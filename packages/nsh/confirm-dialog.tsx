@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, createAnimatedValue, effect, keymap, Overlay, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, windowSize } from 'nsh';
+import { cleanup, colorScheme, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, windowSize, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { NoticeBadge, noticeSurfaceStyle, type NoticeIcon, type NoticeKind } from './error-notice';
 
@@ -43,11 +43,29 @@ export function NativeConfirmDialogHost() {
   const backdropOpacity = createAnimatedValue(1), cardOpacity = createAnimatedValue(1), cardScale = createAnimatedValue(1), cardY = createAnimatedValue(0);
   const anims = [[backdropOpacity, 0, 1, 180], [cardOpacity, 0, 1, 200], [cardScale, 0.95, 1, 220], [cardY, 8, 0, 220]] as const;
 
+  const desktop = () => platform.desktop === true;
+  const desktopBtnStyle = (): ViewStyle | undefined =>
+    !desktop()
+      ? undefined
+      : reduceMotion()
+        ? { transitionProperty: 'background-color, border-color, color, opacity', transitionDuration: '100ms', transitionTimingFunction: 'ease-out' }
+        : { transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow', transitionTimingFunction: 'spring(420, 26)' };
+  const desktopBtnHover = (): ViewStyle | undefined =>
+    !desktop() ? undefined : { opacity: 0.92, ...(reduceMotion() ? {} : { transform: [{ scale: 1.03 }] }) };
+  const desktopBtnActive: ViewStyle | undefined = platform.desktop === true ? { transform: [{ scale: 0.94 }] } : undefined;
+
   effect(() => {
     const entry = active(); if (!entry) return;
     const unbind = keymap.bind('escape', () => { if (canDismiss(entry.options, 'closeOnEscape')) settleConfirm(entry, null); }, { when: 'always' });
     if (reduceMotion()) { anims.forEach(([v, , end]) => v.set(end)); return unbind; }
-    anims.forEach(([v, start, end, duration]) => { v.set(start); void v.timing(end, { duration, easing: 'easeOut' }); });
+    if (desktop()) {
+      backdropOpacity.set(0); void backdropOpacity.timing(1, { duration: 160, easing: 'easeOut' });
+      cardOpacity.set(0); void cardOpacity.timing(1, { duration: 160, easing: 'easeOut' });
+      cardScale.set(0.94); void cardScale.spring(1, { stiffness: 380, damping: 28 });
+      cardY.set(10); void cardY.spring(0, { stiffness: 380, damping: 28 });
+    } else {
+      anims.forEach(([v, start, end, duration]) => { v.set(start); void v.timing(end, { duration, easing: 'easeOut' }); });
+    }
     return () => { unbind(); anims.forEach(([v]) => { void v.stop(); }); };
   });
 
@@ -66,7 +84,7 @@ export function NativeConfirmDialogHost() {
             </View>
           </View>
           <View testID="native-confirm-actions" class={plan().layout === 'row' ? 'flex-row flex-wrap items-center justify-end' : 'flex-col'} style={{ gap: 8 }}>
-            <Each of={plan().ordered}>{item => <Button testID={`native-confirm-action-${item().id}`} class={roleButtonClass(item().role, plan().layout === 'stack')} onPress={() => settleConfirm(entry(), item().id)}><Text class={roleLabelClass(item().role)} style={item().role === 'destructive' ? { color: '#ffffff' } : undefined} allowFontScaling maxFontSizeMultiplier={0}>{item().label}</Text></Button>}</Each>
+            <Each of={plan().ordered}>{item => <Button testID={`native-confirm-action-${item().id}`} class={roleButtonClass(item().role, plan().layout === 'stack')} style={desktopBtnStyle()} hoverStyle={desktopBtnHover()} activeStyle={desktopBtnActive} onPress={() => settleConfirm(entry(), item().id)}><Text class={roleLabelClass(item().role)} style={item().role === 'destructive' ? { color: '#ffffff' } : undefined} allowFontScaling maxFontSizeMultiplier={0}>{item().label}</Text></Button>}</Each>
           </View>
         </View>
       </View>

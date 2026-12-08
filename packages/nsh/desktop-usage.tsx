@@ -9,6 +9,7 @@ import {
   platform,
   reduceMotion,
   Scroll,
+  signal,
   Text,
   untracked,
   View,
@@ -18,7 +19,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'nsh';
-import { Button, Popover } from 'nsh/base';
+import { Button, Popover, Tab, Tabs } from 'nsh/base';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
 import type {
@@ -33,13 +34,19 @@ import { nativeAppearance, nativeTimeFormat } from './appearance';
 import { HeaderProviderLogo } from './chat-header-provider-logo';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_GLASS_PILL_ACTIVE_STYLE,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   desktopConfigureDisclosureLayout,
   DesktopSpinner,
+  DesktopSpringRefreshIcon,
+  desktopIconSpringHoverStyle,
+  desktopSpringTransition,
 } from './desktop-motion';
 import { desktopCurrentDirectory, desktopOpenSettings, desktopState } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
+  desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassCardStyle,
   desktopGlassDividerColor,
@@ -245,26 +252,32 @@ function GlassSegmentedControl<T extends string>(props: {
   const p = () => desktopPalette();
   const isSmall = () => props.size === 'sm';
   return (
-    <View role="tablist" accessibilityLabel={props.ariaLabel} style={desktopGlassSegmentTrackStyle(999)}>
+    <Tabs
+      orientation="horizontal"
+      accessibilityLabel={props.ariaLabel}
+      style={desktopGlassSegmentTrackStyle(999)}
+      indicatorClass="inset-y-[3px]"
+      indicatorStyle={desktopGlassSegmentThumbStyle(999)}
+    >
       <Each of={props.options()} key={opt => opt.value}>
         {opt => {
           const active = computed(() => props.value() === opt().value);
           return (
-            <Button
+            <Tab
               testID={opt().testID}
-              role="tab"
-              accessibilityState={{ selected: active() }}
+              selected={active()}
               style={{
-                ...(active() ? desktopGlassSegmentThumbStyle(999) : { borderRadius: 999, backgroundColor: 'transparent' }),
+                borderRadius: 999,
+                backgroundColor: 'transparent',
                 height: isSmall() ? 26 : 30,
                 paddingHorizontal: isSmall() ? 10 : 14,
                 ...ROW,
                 justifyContent: 'center',
                 gap: 6,
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(),
               }}
               hoverStyle={active() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
               onPress={() => props.onChange(opt().value)}
             >
               <Text
@@ -280,11 +293,11 @@ function GlassSegmentedControl<T extends string>(props: {
                   <Text style={txt(10, p().warning, { fontWeight: '600', ...TABULAR })}>{String(opt().badge)}</Text>
                 </View>
               </If>
-            </Button>
+            </Tab>
           );
         }}
       </Each>
-    </View>
+    </Tabs>
   );
 }
 
@@ -440,6 +453,7 @@ function GlassStackedBarChart(props: {
     hoveredIdx: null as number | null,
     hoveredSeriesKey: null as string | null,
     soloSeriesKey: null as string | null,
+    chartWidth: 520,
   });
 
   effect(() => {
@@ -472,6 +486,17 @@ function GlassStackedBarChart(props: {
 
   const maxBucketValue = computed(() => visibleBuckets().reduce((max, b) => Math.max(max, bucketTotal(b)), 0));
   const labelStep = computed(() => (visibleBuckets().length > 20 ? Math.ceil(visibleBuckets().length / 7) : visibleBuckets().length > 10 ? 2 : 1));
+  const xAxisTicks = computed(() => {
+    const list = visibleBuckets();
+    const step = labelStep();
+    const out: Array<{ idx: number; ts: number; label: string }> = [];
+    for (let i = 0; i < list.length; i++) {
+      if (i === 0 || i === list.length - 1 || i % step === 0) {
+        out.push({ idx: i, ts: list[i]!.ts, label: list[i]!.label });
+      }
+    }
+    return out;
+  });
   const hoveredBucket = computed(() => (chart.hoveredIdx() === null ? null : visibleBuckets()[chart.hoveredIdx()!] ?? null));
 
   const hoveredBreakdown = computed(() => {
@@ -491,6 +516,89 @@ function GlassStackedBarChart(props: {
     const ratio = idx / Math.max(1, len - 1);
     return ratio < 0.24 ? 'left' : ratio > 0.76 ? 'right' : 'center';
   });
+
+  // Single-SVG stacked bar layer replaces 100+ individual native Views + per-bar transitions
+  // while preserving rounded top corners, stacked colors, hover highlight, and focus dimming.
+  const barsSvg = computed(() => {
+    const cols = visibleBuckets();
+    const n = cols.length;
+    const max = maxBucketValue();
+    const w = Math.max(180, chart.chartWidth());
+    const h = chartHeight;
+    if (n === 0 || max <= 0) return '';
+    const gap = 3;
+    const colW = (w - gap * Math.max(0, n - 1)) / n;
+    const barW = Math.max(2, colW - 2);
+    const hoveredIdx = chart.hoveredIdx();
+    const focus = activeFocusSeries();
+    const solo = chart.soloSeriesKey();
+    const sList = props.series();
+    const hoverBg = desktopGlassHoverFill();
+    const primary = p().primary;
+    const sColors = sList.map((s, sIdx) => seriesColor(sIdx, s.key));
+    let defs = '';
+    let shapes = '';
+    for (let i = 0; i < n; i++) {
+      const b = cols[i]!;
+      const colX = i * (colW + gap);
+      const isHovered = hoveredIdx === i;
+      if (isHovered) {
+        shapes += `<rect x="${colX.toFixed(2)}" y="0" width="${colW.toFixed(2)}" height="${h}" rx="6" fill="${hoverBg}"/>`;
+      }
+      const total = bucketTotal(b);
+      if (total <= 0) continue;
+      const barH = Math.max(4, Math.round((total / max) * (h - 14)));
+      const barX = colX + 1;
+      const topY = h - barH;
+      const segs: Array<{ key: string; val: number; color: string }> = [];
+      if (sList.length === 0) {
+        const val = segmentValue(b, 'total');
+        if (val > 0) segs.push({ key: 'total', val, color: primary });
+      } else {
+        for (let sIdx = 0; sIdx < sList.length; sIdx++) {
+          const s = sList[sIdx]!;
+          if (solo && solo !== s.key) continue;
+          const val = segmentValue(b, s.key);
+          if (val > 0) segs.push({ key: s.key, val, color: sColors[sIdx]! });
+        }
+      }
+      if (segs.length === 0) continue;
+      const r = Math.min(5, barW / 2, barH);
+      const bx = barX.toFixed(2);
+      const bw = barW.toFixed(2);
+      if (segs.length === 1) {
+        const seg = segs[0]!;
+        const op = focus && focus !== seg.key ? 0.22 : isHovered ? 1 : 0.88;
+        shapes += `<path d="M${bx},${(topY + r).toFixed(2)} Q${bx},${topY.toFixed(2)} ${(barX + r).toFixed(2)},${topY.toFixed(2)} L${(barX + barW - r).toFixed(2)},${topY.toFixed(2)} Q${(barX + barW).toFixed(2)},${topY.toFixed(2)} ${(barX + barW).toFixed(2)},${(topY + r).toFixed(2)} L${(barX + barW).toFixed(2)},${h} L${bx},${h} Z" fill="${seg.color}" fill-opacity="${op}"/>`;
+      } else {
+        const clipId = `c${i}`;
+        defs += `<clipPath id="${clipId}"><rect x="${bx}" y="${topY.toFixed(2)}" width="${bw}" height="${(barH + 5).toFixed(2)}" rx="${r.toFixed(2)}"/></clipPath>`;
+        let curY = h;
+        let segRects = '';
+        for (let k = 0; k < segs.length; k++) {
+          const seg = segs[k]!;
+          const segH = k === segs.length - 1
+            ? Math.max(2, curY - topY)
+            : Math.max(2, Math.round((seg.val / total) * barH));
+          curY = Math.max(topY, curY - segH);
+          const op = focus && focus !== seg.key ? 0.22 : isHovered ? 1 : 0.88;
+          segRects += `<rect x="${bx}" y="${curY.toFixed(2)}" width="${bw}" height="${segH.toFixed(2)}" fill="${seg.color}" fill-opacity="${op}"/>`;
+        }
+        shapes += `<g clip-path="url(#${clipId})">${segRects}</g>`;
+      }
+    }
+    return 'data:image/svg+xml,' + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(1)}" height="${h}" viewBox="0 0 ${w.toFixed(1)} ${h}">${defs ? `<defs>${defs}</defs>` : ''}${shapes}</svg>`,
+    );
+  });
+
+  function handleBarPointerMove(x: number) {
+    const n = visibleBuckets().length;
+    if (n === 0) return;
+    const w = Math.max(1, chart.chartWidth());
+    const idx = Math.max(0, Math.min(n - 1, Math.floor((x / w) * n)));
+    if (chart.hoveredIdx() !== idx) setChart('hoveredIdx', idx);
+  }
 
   return (
     <If
@@ -557,107 +665,48 @@ function GlassStackedBarChart(props: {
             <View style={{ height: 0.5, backgroundColor: desktopGlassDividerColor() }} />
           </View>
 
-          {/* Stacked Bar Columns */}
-          <View style={{ height: chartHeight, flexDirection: 'row', alignItems: 'flex-end', gap: 3, paddingTop: 10 }}>
-            <Each of={visibleBuckets()} key={b => b.ts}>
-              {(bucket, idx) => {
-                const isHovered = computed(() => chart.hoveredIdx() === idx());
-                const total = computed(() => bucketTotal(bucket()));
-                const barPixelHeight = computed(() => {
-                  const max = maxBucketValue();
-                  const val = total();
-                  return max <= 0 || val <= 0 ? 0 : Math.max(4, Math.round((val / max) * (chartHeight - 14)));
-                });
-                const segments = computed(() => {
-                  const b = bucket();
-                  const solo = chart.soloSeriesKey();
-                  const sList = props.series();
-                  if (sList.length === 0) {
-                    const val = segmentValue(b, 'total');
-                    return val > 0 ? [{ key: 'total', val, color: p().primary }] : [];
-                  }
-                  return sList
-                    .map((s, sIdx) => ({ key: s.key, val: segmentValue(b, s.key), color: seriesColor(sIdx, s.key) }))
-                    .filter(seg => seg.val > 0 && (!solo || solo === seg.key));
-                });
-
-                return (
-                  <View
-                    style={{
-                      flex: 1,
-                      height: '100%',
-                      justifyContent: 'flex-end',
-                      paddingHorizontal: 1,
-                      borderTopLeftRadius: 6,
-                      borderTopRightRadius: 6,
-                      backgroundColor: isHovered() ? desktopGlassHoverFill() : 'transparent',
-                      transitionProperty: 'background-color',
-                      transitionDuration: '120ms',
-                    }}
-                    onMouseEnter={() => setChart('hoveredIdx', idx())}
-                  >
-                    <If when={barPixelHeight() > 0}>
-                      <View
-                        style={{
-                          width: '100%',
-                          height: barPixelHeight(),
-                          flexDirection: 'column-reverse',
-                          overflow: 'hidden',
-                          borderTopLeftRadius: 5,
-                          borderTopRightRadius: 5,
-                          transformOrigin: 'bottom center',
-                          transform: [{ scaleY: props.reveal() }],
-                          transitionProperty: 'transform',
-                          transitionDuration: reduceMotion() ? '10ms' : '320ms',
-                          transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                        }}
-                      >
-                        <Each of={segments()} key={seg => seg.key}>
-                          {seg => {
-                            const segH = computed(() =>
-                              total() <= 0 || barPixelHeight() <= 0 ? 0 : Math.max(2, Math.round((seg().val / total()) * barPixelHeight())),
-                            );
-                            const dimmed = computed(() => Boolean(activeFocusSeries() && activeFocusSeries() !== seg().key));
-                            return (
-                              <View
-                                style={{
-                                  width: '100%',
-                                  height: segH(),
-                                  backgroundColor: seg().color,
-                                  opacity: dimmed() ? 0.22 : isHovered() ? 1 : 0.88,
-                                  transitionProperty: 'opacity',
-                                  transitionDuration: '140ms',
-                                }}
-                              />
-                            );
-                          }}
-                        </Each>
-                      </View>
-                    </If>
-                  </View>
-                );
+          {/* Single-SVG Stacked Bar Layer with unified reveal transform */}
+          <View
+            style={{ width: '100%', height: chartHeight, overflow: 'hidden' }}
+            onLayout={e => {
+              const nextW = e.bounds?.size?.width;
+              if (typeof nextW === 'number' && nextW > 100) {
+                const quantized = Math.round(nextW / 16) * 16;
+                if (quantized !== untracked(chart.chartWidth)) setChart('chartWidth', quantized);
+              }
+            }}
+            onMouseMove={e => handleBarPointerMove(e.position.x)}
+          >
+            <View
+              style={{
+                width: '100%',
+                height: chartHeight,
+                transformOrigin: 'bottom center',
+                transform: [{ scaleY: props.reveal() }],
+                transitionProperty: 'transform',
+                transitionDuration: reduceMotion() ? '10ms' : '320ms',
+                transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
               }}
-            </Each>
+            >
+              <If when={!!barsSvg()}>
+                <Image src={barsSvg()} fadeDuration={0} style={{ width: '100%', height: chartHeight, objectFit: 'fill' }} />
+              </If>
+            </View>
           </View>
 
-          {/* X-Axis Labels */}
-          <View style={{ flexDirection: 'row', gap: 3, marginTop: 6 }}>
-            <Each of={visibleBuckets()} key={b => b.ts}>
-              {(bucket, idx) => {
-                const show = computed(() => idx() === 0 || idx() === visibleBuckets().length - 1 || idx() % labelStep() === 0);
-                return (
-                  <Text
-                    style={txt(10, chart.hoveredIdx() === idx() ? p().foreground : p().mutedForeground, {
-                      flex: 1,
-                      textAlign: 'center',
-                      ...TABULAR,
-                      numberOfLines: 1,
-                    })}
-                  >
-                    {show() ? bucket().label : ''}
-                  </Text>
-                );
-              }}
+          {/* Sparse X-Axis Labels */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
+            <Each of={xAxisTicks()} key={tick => tick.ts}>
+              {tick => (
+                <Text
+                  style={txt(10, chart.hoveredIdx() === tick().idx ? p().foreground : p().mutedForeground, {
+                    ...TABULAR,
+                    numberOfLines: 1,
+                  })}
+                >
+                  {tick().label}
+                </Text>
+              )}
             </Each>
           </View>
         </View>
@@ -915,7 +964,7 @@ function LiquidTickMeter(props: {
   const tickMeterSvg = computed(() => {
     const pct = shownPercent();
     if (pct === null) return '';
-    const fillFloat = (Math.max(0, Math.min(100, pct)) / 100) * TICK_COUNT * props.reveal();
+    const fillFloat = (Math.max(0, Math.min(100, pct)) / 100) * TICK_COUNT;
     const fillColor = barColor();
     const emptyColor = p().dark ? 'rgba(255,255,255,0.085)' : 'rgba(15,23,42,0.08)';
     const w = 320;
@@ -967,7 +1016,15 @@ function LiquidTickMeter(props: {
           role="progressbar"
           accessibilityLabel={label()}
           accessibilityValue={{ min: 0, max: 100, now: shownPercent() ?? 0 }}
-          style={{ width: '100%', height: 11 }}
+          style={{
+            width: '100%',
+            height: 11,
+            transformOrigin: 'left center',
+            transform: [{ scaleX: props.reveal() }],
+            transitionProperty: 'transform',
+            transitionDuration: reduceMotion() ? '10ms' : '320ms',
+            transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
         >
           <Image src={tickMeterSvg()} fadeDuration={0} style={{ width: '100%', height: 11, objectFit: 'fill' }} />
         </View>
@@ -1288,7 +1345,10 @@ function GlassActivityHeatmap(props: {
         style={{ width: '100%', height: Math.ceil(gridMetrics().totalH), justifyContent: 'center' }}
         onLayout={e => {
           const nextW = e.bounds?.size?.width;
-          if (typeof nextW === 'number' && nextW > 100 && Math.abs(nextW - hm.gridWidth()) > 4) setHm('gridWidth', nextW);
+          if (typeof nextW === 'number' && nextW > 100) {
+            const quantized = Math.round(nextW / 16) * 16;
+            if (quantized !== untracked(hm.gridWidth)) setHm('gridWidth', quantized);
+          }
         }}
         onMouseMove={e => handlePointerMove(e.position.x, e.position.y)}
         onMouseLeave={() => setHm('hovered', null)}
@@ -1384,7 +1444,9 @@ export function DesktopUsageView() {
     if (visible) triggerReveal();
   });
 
+  const refreshSpin = signal(0);
   async function handleRefresh() {
+    refreshSpin.set(refreshSpin() + 1);
     if (ui.manualRefreshing()) return;
     setUi('manualRefreshing', true);
     triggerReveal();
@@ -1579,8 +1641,14 @@ export function DesktopUsageView() {
           left: 0,
           right: 0,
           height: 460,
-          backgroundImage: ambientAuraImage(),
-          maskImage: 'linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 45%, rgba(0, 0, 0, 0) 100%)',
+          ...(platform.os === 'macos'
+            ? {
+                backgroundImage: ambientAuraImage(),
+                maskImage: 'linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 45%, rgba(0, 0, 0, 0) 100%)',
+              }
+            : {
+                backgroundImage: `linear-gradient(180deg, ${desktopColorWithAlpha(p().background, 0)} 0%, ${desktopColorWithAlpha(p().background, 0.5)} 45%, ${p().background} 100%), ${ambientAuraImage()}`,
+              }),
           pointerEvents: 'none',
         }}
       />
@@ -1626,23 +1694,26 @@ export function DesktopUsageView() {
             testID="desktop-usage-refresh"
             tooltip={t('usageInsights.actions.refresh')}
             accessibilityLabel={t('usageInsights.actions.refresh')}
-            style={ICON_BTN_STYLE}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            style={{ ...ICON_BTN_STYLE, ...desktopSpringTransition() }}
+            hoverStyle={desktopIconSpringHoverStyle(desktopGlassHoverFill())}
+            activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
             onPress={() => { void handleRefresh(); }}
           >
-            <If when={isRefreshing()} else={<Icon name="refresh" size={15} color={p().mutedForeground} />}>
-              <DesktopSpinner name="refresh" size={15} color={p().primary} />
-            </If>
+            <DesktopSpringRefreshIcon
+              size={15}
+              color={isRefreshing() ? p().primary : p().mutedForeground}
+              spinning={isRefreshing}
+              spinTrigger={refreshSpin}
+            />
           </Button>
 
           <Button
             testID="desktop-usage-settings"
             tooltip={t('usageInsights.actions.settings')}
             accessibilityLabel={t('usageInsights.actions.settings')}
-            style={ICON_BTN_STYLE}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            style={{ ...ICON_BTN_STYLE, ...desktopSpringTransition() }}
+            hoverStyle={desktopIconSpringHoverStyle(desktopGlassHoverFill())}
+            activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
             onPress={() => desktopOpenSettings({ page: 'usage' })}
           >
             <Icon name="settings-3" size={15.5} color={p().mutedForeground} />

@@ -166,7 +166,7 @@ test('quoted queue items unwrap the conversation quote header for preview', () =
   ]);
 }, 40_000);
 
-test('desktop queue renders a full-width Liquid Glass card aligned with the composer without bottom overlap spacer', () => {
+test('desktop queue renders a tucked Liquid Glass tray behind the composer by default and supports undocked mode', () => {
   type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
   const transpile = (file: string) => ts.transpileModule(readFileSync(path.join(directory, file), 'utf8'), {
@@ -259,24 +259,31 @@ test('desktop queue renders a full-width Liquid Glass card aligned with the comp
   const macQueue = loadDesktopQueue('macos', 'dark');
   const macNodes = collect(macQueue.NativeChatQueue({ chat }));
   const shell = macNodes.find(n => n.props.testID === 'chat-queue-shell')!;
+  const overlap = macNodes.find(n => n.props.testID === 'chat-queue-dock-overlap')!;
   const row = macNodes.find(n => n.props.testID === 'queue-row-q1')!;
   const editBtn = macNodes.find(n => n.props.testID === 'queue-edit-q1')!;
   const steerBtn = macNodes.find(n => n.props.testID === 'queue-steer-q1')!;
   expect(shell).toBeDefined();
   expect(shell.props.class).toBeUndefined();
   expect(shell.props.style).toMatchObject({
-    width: '100%',
+    marginHorizontal: 14,
+    marginBottom: -20,
+    zIndex: 0,
     borderRadius: 16,
     borderCurve: 'continuous',
     glassEffect: 'regular',
     paddingHorizontal: 6,
-    paddingVertical: 5,
+    paddingTop: 5,
   });
-  expect((shell.props.style as Record<string, unknown>).marginBottom).toBeUndefined();
-  expect(macNodes.some(n => (n.props.style as Record<string, unknown> | undefined)?.height === 16 && n.props.accessible === false)).toBe(false);
-  expect(row.props.style).toMatchObject({ paddingHorizontal: 10, borderRadius: 10, minHeight: 32, alignItems: 'center' });
+  expect(overlap.props.style).toMatchObject({ height: 20, pointerEvents: 'none' });
+  expect(row.props.style).toMatchObject({ paddingHorizontal: 8, borderRadius: 10, minHeight: 30, alignItems: 'center' });
   expect(editBtn.props.style).toMatchObject({ height: 26, borderRadius: 999 });
   expect(steerBtn.props.style).toMatchObject({ height: 26, borderRadius: 999 });
+
+  const undockedNodes = collect(macQueue.NativeChatQueue({ chat, docked: false }));
+  const undockedShell = undockedNodes.find(n => n.props.testID === 'chat-queue-shell')!;
+  expect(undockedShell.props.style).toMatchObject({ width: '100%', borderRadius: 16, glassEffect: 'regular' });
+  expect(undockedNodes.some(n => n.props.testID === 'chat-queue-dock-overlap')).toBe(false);
 
   const recoveryNodes = collect(macQueue.NativeQueueEditRecovery({ chat: chat as never }));
   const recovery = recoveryNodes.find(n => n.props.testID === 'queue-edit-recovery')!;
@@ -284,6 +291,14 @@ test('desktop queue renders a full-width Liquid Glass card aligned with the comp
 
   const winQueue = loadDesktopQueue('windows', 'light');
   const winShell = collect(winQueue.NativeChatQueue({ chat })).find(n => n.props.testID === 'chat-queue-shell')!;
-  expect(winShell.props.style).toMatchObject({ width: '100%', borderRadius: 16, backdropFilter: 'blur(20px)' });
+  expect(winShell.props.style).toMatchObject({
+    marginHorizontal: 14,
+    marginBottom: -20,
+    borderTopLeftRadius: 14,
+    borderTopRightRadius: 14,
+    borderBottomLeftRadius: 0,
+    borderBottomRightRadius: 0,
+    backdropFilter: 'blur(20px) saturate(1.35)',
+  });
   expect((winShell.props.style as Record<string, unknown>).glassEffect).toBeUndefined();
 });

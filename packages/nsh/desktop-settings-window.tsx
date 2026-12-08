@@ -20,14 +20,19 @@ import { SettingsCompactPaneProvider } from './settings-controls';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
-import { app, loadConnections, refresh, run, switchConnection } from './state';
+import { app, loadConnections, refresh, run } from './state';
+import { DesktopSshPanel } from './desktop-ssh-panel';
+import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_CLOSE_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DESKTOP_SPLIT_HANDLE_CLASS,
   DESKTOP_SPLIT_THUMB_CLASS,
   DesktopModalOverlay,
   DesktopSpinner,
+  desktopCloseButtonHoverStyle,
+  desktopSpringTransition,
 } from './desktop-motion';
 import { desktopCurrentDirectory, desktopOpenMainTab, desktopState } from './desktop-state';
 import {
@@ -526,13 +531,13 @@ function DesktopSettingsWindowBody(props: {
                   zIndex: 20,
                   width: 28,
                   height: 28,
-                  borderRadius: 6,
+                  borderRadius: 8,
                   alignItems: 'center',
                   justifyContent: 'center',
-                  ...DESKTOP_BTN_TRANSITION,
+                  ...desktopSpringTransition(460, 26),
                 }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
+                hoverStyle={desktopCloseButtonHoverStyle(true)}
+                activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
                 onPress={() => desktopState.settingsOpen.set(false)}
               >
                 <Icon name="close" size={16} color={p().mutedForeground} />
@@ -1830,7 +1835,15 @@ function DesktopHostsSettingsPane(props: {
                   }}
                 >
                   <Icon
-                    name={isLocal() ? 'computer' : conn().transport === 'relay' ? 'cloud' : 'server'}
+                    name={
+                      isLocal()
+                        ? 'computer'
+                        : conn().transport === 'ssh'
+                          ? 'terminal-box'
+                          : conn().transport === 'relay'
+                            ? 'cloud'
+                            : 'server'
+                    }
                     size={16}
                     color={isSelected() ? p().foreground : p().mutedForeground}
                   />
@@ -1877,10 +1890,8 @@ function DesktopHostsSettingsPane(props: {
                       hoverStyle={{ backgroundColor: p().buttonSolidHover }}
                       onPress={() => {
                         setState('busyId', conn().id);
-                        const action = isLocal()
-                          ? native('desktop.localServer.ensure', { select: true }).then(() => switchConnection('local'))
-                          : switchConnection(conn().id);
-                        void action.finally(() => { if (alive()) setState('busyId', null); });
+                        void switchDesktopWindowConnection(conn().id)
+                          .finally(() => { if (alive()) setState('busyId', null); });
                       }}
                     >
                       <Text style={{ fontSize: 12, color: p().foreground }}>
@@ -1888,7 +1899,26 @@ function DesktopHostsSettingsPane(props: {
                       </Text>
                     </Button>
                   </If>
-                  <If when={!isLocal()}>
+                  <Button
+                    testID={`desktop-settings-open-window-${conn().id}`}
+                    accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 6,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                    onPress={() => {
+                      desktopState.settingsOpen.set(false);
+                      openNewDesktopWindow({ connectionId: conn().id });
+                    }}
+                  >
+                    <Icon name="external-link" size={14} color={p().mutedForeground} />
+                  </Button>
+                  <If when={!isLocal() && conn().transport !== 'ssh'}>
                     <Button
                       style={{
                         width: 28,
@@ -1917,7 +1947,7 @@ function DesktopHostsSettingsPane(props: {
                       onPress={() => {
                         setState('busyId', conn().id);
                         void native('connection.remove', { id: conn().id })
-                          .then(() => loadConnections())
+                          .then(() => Promise.all([loadConnections(), syncHostPoolFromNative()]))
                           .catch(() => {})
                           .finally(() => { if (alive()) setState('busyId', null); });
                       }}
@@ -1931,6 +1961,19 @@ function DesktopHostsSettingsPane(props: {
           }}
         </Each>
       </View>
+
+      <DesktopSshPanel
+        onConnected={({ connectionId, openInNewWindow }) => {
+          void syncHostPoolFromNative().then(() => {
+            if (openInNewWindow) {
+              desktopState.settingsOpen.set(false);
+              openNewDesktopWindow({ connectionId });
+            } else {
+              void switchDesktopWindowConnection(connectionId);
+            }
+          });
+        }}
+      />
     </Scroll>
   );
 }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
 import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
 import { dict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW';
@@ -19,7 +19,7 @@ vi.mock('nsh', () => ({
   },
 }));
 
-import { language, t } from './i18n';
+import { language, preloadAllLocales, t } from './i18n';
 import { newSessionText, type NewSessionMessage } from './new-session-copy';
 
 const dictionaries = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, fr, es, pl, 'pt-BR': ptBR, uk };
@@ -30,6 +30,9 @@ const messages = [
 ] as const satisfies readonly NewSessionMessage[];
 
 describe('new-session copy from the shared ten-language dictionaries', () => {
+  beforeAll(async () => {
+    await preloadAllLocales();
+  });
   beforeEach(() => {
     language.set('system');
     system.locale = 'en';

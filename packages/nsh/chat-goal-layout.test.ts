@@ -13,26 +13,39 @@ type GoalOwner = { controller: ReturnType<typeof goalModel.createGoalController>
 const settle = async () => { for (let index = 0; index < 80; index++) await Promise.resolve(); };
 
 /** Runs the complete production JSX/callbacks; inspects emitted layout props, not native pixels. */
-function fixture(geometry = { width: 402, height: 874, top: 59, bottom: 34, keyboard: 0 }) {
+function fixture(geometry = { width: 402, height: 874, top: 59, bottom: 34, keyboard: 0 }, options: { desktop?: boolean; os?: 'macos' | 'windows' | 'ios' } = {}) {
   const cleanups: Array<() => void> = [];
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
   const h = (type: unknown, props: Element['props'] | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children });
+  const plat = { os: options.os ?? (options.desktop ? 'macos' : 'ios'), desktop: options.desktop === true };
   const imports: Record<string, unknown> = {
     nsh: { cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name,
+      platform: plat,
       windowSize: () => ({ width: geometry.width, height: geometry.height }), safeArea: () => ({ top: geometry.top, bottom: geometry.bottom, left: 0, right: 0 }), keyboardFrame: () => ({ height: geometry.keyboard }),
       Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button' }, './native-sheet': { NativeSheet: 'Sheet' },
     '../ui/src/lib/sessionGoalPresentation': { sessionGoalStatusLabelKey }, './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key }, './chat-goal-model': goalModel,
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}) },
+    './desktop-theme': {
+      desktopColorWithAlpha: (color: string, alpha: number) => `${color}@${alpha}`,
+      desktopGlassActiveFill: () => 'rgba(0, 0, 0, 0.075)',
+      desktopGlassDividerColor: () => 'rgba(0, 0, 0, 0.06)',
+      desktopGlassHoverFill: () => 'rgba(0, 0, 0, 0.045)',
+      desktopGlassInsetFill: () => 'rgba(0, 0, 0, 0.045)',
+      desktopGlassModalStyle: (radius = 20) => ({ borderRadius: radius, glassEffect: plat.os === 'macos' ? 'regular' : undefined }),
+      desktopPalette: () => ({ dark: false, foreground: '#212121', mutedForeground: '#868585', info: '#0043CE', success: '#198038', error: '#DA1E28' }),
+    },
     './error-notice': { NativeToast: 'NativeToast' },
   };
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-goal.tsx');
   const javascript = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
   const exports: {
     createNativeGoalOwner?: (scope: goalModel.GoalScope, transport: goalModel.GoalTransport, current: () => boolean) => GoalOwner;
+    DesktopGoalPanelCard?: (props: { owner: GoalOwner; onClose: () => void }) => Element;
+    NativeGoalChip?: (props: { owner: GoalOwner; enabled: boolean }) => Element;
     NativeGoalPanel?: (props: { owner: GoalOwner; open: boolean; active: boolean; onClose: () => void }) => Element;
-    NativeGoalRow?: (props: { owner: GoalOwner; enabled: boolean; active: boolean; open: boolean; onOpenChange: (open: boolean) => void }) => Element;
+    NativeGoalRow?: (props: { owner: GoalOwner; enabled: boolean; active: boolean; open: boolean; onOpenChange: (open: boolean) => void; renderPanel?: boolean }) => Element;
   } = {};
   vm.runInNewContext(javascript, { exports, require: (name: string) => { if (!(name in imports)) throw new Error('Unbound Goal fixture import: ' + name); return imports[name]; }, h, If: 'If' }, { filename: file });
   const host = createHost(), saved = host.call('connection.list');
@@ -55,7 +68,9 @@ function fixture(geometry = { width: 402, height: 874, top: 59, bottom: 34, keyb
   const audit = () => host.call('runtime.request', { path: '/api/git/status?directory=%2Fworkspace%2Fproject&mode=light', method: 'GET', expectedHost: saved.runtimeScope }).body.current;
   return { owner, requests, nodes, find, audit,
     panel: (onClose = () => {}, open = true, active = true) => exports.NativeGoalPanel!({ owner, open, active, onClose }),
-    row: (onOpenChange: (open: boolean) => void) => exports.NativeGoalRow!({ owner, enabled: true, active: true, open: false, onOpenChange }),
+    desktopModalCard: (onClose = () => {}) => exports.DesktopGoalPanelCard!({ owner, onClose }),
+    chip: () => exports.NativeGoalChip!({ owner, enabled: true }),
+    row: (onOpenChange: (open: boolean) => void, renderPanel?: boolean) => exports.NativeGoalRow!({ owner, enabled: true, active: true, open: false, onOpenChange, renderPanel }),
     dispose: () => cleanups.reverse().forEach(work => work()),
   };
 }
@@ -114,5 +129,26 @@ test('production Goal panel retains typed Goal command audit in Scroll and close
     for (const closed of [f.panel(() => {}, false), f.panel(() => {}, true, false)]) {
       expect(closed.props.open).toBe(false); expect(f.nodes(closed).filter(node => node.props.testID === 'chat-goal-panel')).toHaveLength(0);
     }
+  } finally { f.dispose(); }
+});
+
+test('desktop Goal row, chip, and modal card align with desktop Liquid Glass geometry', async () => {
+  const f = fixture(undefined, { desktop: true, os: 'macos' });
+  try {
+    await f.owner.controller.refresh();
+    const rowTree = f.row(() => {}, false);
+    const row = f.find(rowTree, 'chat-goal-row');
+    const toggle = f.find(rowTree, 'chat-goal-toggle');
+    expect(row.props.style).toMatchObject({ minHeight: 30, paddingHorizontal: 8, borderRadius: 10, alignItems: 'center' });
+    expect(toggle.props.style).toMatchObject({ height: 26, borderRadius: 999 });
+    expect(f.nodes(rowTree).some(node => node.type === 'Sheet')).toBe(false);
+
+    const chip = f.find(f.chip(), 'chat-goal-chip');
+    expect(chip.props.style).toMatchObject({ height: 26, borderRadius: 999 });
+
+    const modalCard = f.desktopModalCard();
+    expect(modalCard.props.style).toMatchObject({ borderRadius: 20, borderCurve: 'continuous', glassEffect: 'regular' });
+    expect(f.find(modalCard, 'chat-goal-panel-toggle').props.disabled).toBe(false);
+    expect(f.find(modalCard, 'chat-goal-panel-clear').props.disabled).toBe(false);
   } finally { f.dispose(); }
 });

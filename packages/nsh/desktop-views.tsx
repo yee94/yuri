@@ -5,6 +5,7 @@ import {
   AssistantAvatar,
   clearDesktopAvatarPointer,
   reportDesktopAvatarPointer,
+  StaticAssistantAvatar,
 } from './assistants-avatar-live';
 import {
   assistantContacts,
@@ -30,8 +31,11 @@ export { DesktopUsageView } from './desktop-usage';
 import { DesktopChat } from './desktop-chat';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_CLOSE_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
+  desktopCloseButtonHoverStyle,
   desktopConfigurePanelLayout,
+  desktopSpringTransition,
   DesktopSpinner,
 } from './desktop-motion';
 import {
@@ -43,6 +47,7 @@ import {
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
+  desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
@@ -135,15 +140,16 @@ const desktopConnectionScopeKey = () => {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
 };
 
-export function DesktopAssistantsView() {
+export function DesktopAssistantsView(props?: { active?: () => boolean }) {
   return (
     <Each of={[desktopConnectionScopeKey()]} key={k => k}>
-      {() => <DesktopAssistantsViewBody />}
+      {() => <DesktopAssistantsViewBody active={props?.active} />}
     </Each>
   );
 }
 
-function DesktopAssistantsViewBody() {
+function DesktopAssistantsViewBody(props: { active?: () => boolean }) {
+  const viewActive = () => props.active?.() ?? true;
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
   const contacts = computed(() => assistantContacts(bots()));
@@ -315,7 +321,9 @@ function DesktopAssistantsViewBody() {
         gap: 16,
       }}
     >
-      <AssistantWallpaper />
+      <If when={viewActive()}>
+        <AssistantWallpaper />
+      </If>
 
       {/* Top-right Windows window controls overlay */}
       <View style={{ position: 'absolute', top: 0, right: 0, zIndex: 25 }}>
@@ -471,7 +479,7 @@ function DesktopAssistantsViewBody() {
                       <View style={{ position: 'relative', width: 64, height: 64, flexShrink: 0 }}>
                         <AssistantAvatar
                           bot={pinned()}
-                          active
+                          active={viewActive()}
                           blinkOnMount
                           interactive
                           followPointer
@@ -570,13 +578,18 @@ function DesktopAssistantsViewBody() {
                       }}
                     >
                       <View style={{ position: 'relative', width: 44, height: 44, flexShrink: 0 }}>
-                        <AssistantAvatar
-                          bot={bot()}
-                          active
-                          interactive
-                          hovered={hoveredRows.has(botId())}
-                          size={44}
-                        />
+                        <If
+                          when={viewActive() && (hoveredRows.has(botId()) || working())}
+                          else={() => <StaticAssistantAvatar bot={bot()} size={44} />}
+                        >
+                          <AssistantAvatar
+                            bot={bot()}
+                            active={viewActive()}
+                            interactive
+                            hovered={hoveredRows.has(botId())}
+                            size={44}
+                          />
+                        </If>
                         <If when={working()}>
                           <View
                             accessibilityLabel={t('assistants.contact.working')}
@@ -748,6 +761,7 @@ function DesktopAssistantsViewBody() {
               {bot => (
                 <DesktopChat
                   assistantSurface
+                  active={viewActive}
                   target={assistantChatTarget(bot())}
                   contactBot={() => selectedBot()}
                 />
@@ -779,8 +793,14 @@ function DesktopAssistantsViewBody() {
                   right: 0,
                   height: 92,
                   pointerEvents: 'none',
-                  backgroundColor: p().background,
-                  maskImage: 'linear-gradient(to bottom, #000000fa, #000000dc 48%, #00000059 76%, #00000000)',
+                  ...(platform.os === 'macos'
+                    ? {
+                        backgroundColor: p().background,
+                        maskImage: 'linear-gradient(to bottom, #000000fa, #000000dc 48%, #00000059 76%, #00000000)',
+                      }
+                    : {
+                        backgroundImage: `linear-gradient(to bottom, ${desktopColorWithAlpha(p().background, 0.98)}, ${desktopColorWithAlpha(p().background, 0.86)} 48%, ${desktopColorWithAlpha(p().background, 0.35)} 76%, ${desktopColorWithAlpha(p().background, 0)})`,
+                      }),
                 }}
               />
 
@@ -821,7 +841,7 @@ function DesktopAssistantsViewBody() {
                   >
                     <AssistantAvatar
                       bot={selectedBot()!}
-                      active
+                      active={viewActive()}
                       blinkOnMount
                       interactive
                       followPointer
@@ -1546,13 +1566,13 @@ function DesktopSchedulesViewBody() {
               style={{
                 width: 28,
                 height: 28,
-                borderRadius: 6,
+                borderRadius: 7,
                 alignItems: 'center',
                 justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(460, 26),
               }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              hoverStyle={desktopCloseButtonHoverStyle(false)}
+              activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
               onPress={closeDrawer}
             >
               <Icon name="close" size={16} color={p().mutedForeground} />

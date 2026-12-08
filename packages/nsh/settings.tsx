@@ -26,7 +26,9 @@ import type { QuotaCredentialProvider } from './settings-quota-credentials-core'
 import type { RetentionController } from './settings-retention-controller';
 import { createSettingsHeader, SETTINGS_ICON_TONES, settingsCanvasStyle, settingsCardStyle, SettingsGroup, SettingsIconTile, settingsPalette, SettingsRow, settingsSearchSurfaceStyle, type SettingsHeaderRegistration, type SettingsHostOperation } from './settings-controls';
 
-export type SettingsPageID = 'instances' | 'usage-insights' | 'appearance' | 'chat' | 'notifications' | 'sessions' | 'archived-sessions' | 'summary-ai' | 'projects' | 'git' | 'providers' | 'agents' | 'assistants' | 'behavior' | 'commands' | 'mcp' | 'plugins' | 'magic-prompts' | 'skills.installed' | 'usage' | 'voice' | 'about';
+import { SETTINGS_ENTRIES, type SettingsPageID } from './settings-entries';
+export { SETTINGS_ENTRIES, type SettingsPageID } from './settings-entries';
+type IconName = Parameters<typeof Icon>[0]['name'];
 export type SettingsRoute = { page: SettingsPageID; entity?: string; create?: boolean; target?: string; directory?: string; collectionDraft?: SettingsCollectionDraft };
 export type SettingsCallbacks = SettingsCollectionCallbacks & {
   onOpen: (route: SettingsRoute) => void; onBack: () => void; onConnect: () => void; onEditConnection?: (id: string) => void;
@@ -34,24 +36,6 @@ export type SettingsCallbacks = SettingsCollectionCallbacks & {
   onManageQuotaCredentials?: (provider: QuotaCredentialProvider, providerName: string, directory?: string) => void;
   onAppearanceChange?: (value: 'system' | 'light' | 'dark') => void;
 };
-type GroupID = 'connection' | 'personalization' | 'workspace' | 'opencode' | 'content' | 'system';
-type IconName = Parameters<typeof Icon>[0]['name'];
-type Entry = { page: SettingsPageID; title: I18nKey; group: GroupID; icon: IconName };
-
-const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, GroupID, IconName])[] = [
-  ['instances', 'mobile.connect.saved.title', 'connection', 'server'], ['usage-insights', 'usageInsights.title', 'connection', 'bar-chart-2'],
-  ['appearance', 'settings.page.appearance.title', 'personalization', 'palette'], ['chat', 'settings.page.chat.title', 'personalization', 'chat-ai-3'],
-  ['notifications', 'settings.page.notifications.title', 'personalization', 'notification-3'], ['sessions', 'settings.page.sessions.title', 'personalization', 'chat-history'],
-  ['archived-sessions', 'settings.page.archivedSessions.title', 'personalization', 'archive'], ['summary-ai', 'settings.page.summaryAI.title', 'personalization', 'ai-generate-2'],
-  ['projects', 'settings.page.projects.title', 'workspace', 'folders'], ['git', 'settings.page.git.title', 'workspace', 'git-branch'],
-  ['providers', 'settings.page.providers.title', 'opencode', 'cloud'], ['agents', 'settings.page.agents.title', 'opencode', 'node-tree'],
-  ['assistants', 'mobile.tabs.assistant', 'opencode', 'robot-2'], ['behavior', 'settings.behavior.page.title', 'opencode', 'brain'],
-  ['commands', 'settings.page.commands.title', 'opencode', 'slash-commands-2'], ['mcp', 'settings.page.mcp.title', 'opencode', 'mcp'],
-  ['plugins', 'settings.page.plugins.title', 'opencode', 'code-box'], ['magic-prompts', 'settings.page.magicPrompts.title', 'content', 'ai-generate-2'],
-  ['skills.installed', 'settings.page.skills.title', 'content', 'book-open'], ['usage', 'settings.page.usage.title', 'system', 'bar-chart-2'],
-  ['voice', 'settings.page.voice.title', 'system', 'mic'], ['about', 'settings.page.about.title', 'system', 'information'],
-];
-export const SETTINGS_ENTRIES: readonly Entry[] = ENTRY_SPECS.map(([page, title, group, icon]) => ({ page, title, group, icon }));
 
 const settingsGroups = (['personalization', 'workspace', 'opencode', 'content', 'system'] as const).map(group => ({ group, entries: SETTINGS_ENTRIES.filter(e => e.group === group) }));
 const settingsTitles = new Map<SettingsPageID, I18nKey>([...SETTINGS_ENTRIES.map(e => [e.page, e.title] as const), ['instances', 'mobile.settings.switchInstance'], ['assistants', 'settings.page.assistants.title']]);

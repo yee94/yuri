@@ -494,15 +494,14 @@ export function desktopGlassCardStyle(radius = 22): ViewStyle {
         borderRadius: radius,
         ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
         borderWidth: 0.5,
-        borderColor: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.07)',
-        backgroundColor: dark ? 'rgba(30, 32, 38, 0.64)' : 'rgba(255, 255, 255, 0.72)',
+        borderColor: dark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.07)',
+        backgroundColor: dark ? 'rgba(30, 32, 38, 0.72)' : 'rgba(255, 255, 255, 0.82)',
         backgroundImage: dark
-          ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 42%, rgba(0, 0, 0, 0.06) 100%)'
-          : 'linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.54) 50%, rgba(255, 255, 255, 0.68) 100%)',
-        backdropFilter: 'blur(28px) saturate(1.6)',
+          ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.015) 42%, rgba(0, 0, 0, 0.06) 100%)'
+          : 'linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.62) 50%, rgba(255, 255, 255, 0.76) 100%)',
         boxShadow: dark
-          ? '0 14px 36px rgba(0, 0, 0, 0.34), inset 0 0.5px 0 rgba(255, 255, 255, 0.14)'
-          : '0 10px 28px rgba(15, 23, 42, 0.065), 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 0.5px 0 rgba(255, 255, 255, 0.92)',
+          ? '0 10px 28px rgba(0, 0, 0, 0.28)'
+          : '0 8px 22px rgba(15, 23, 42, 0.055)',
       };
 }
 

@@ -16,10 +16,11 @@ export function createOuterHeaderCollapse() {
 }
 export type OuterHeaderCollapse = ReturnType<typeof createOuterHeaderCollapse>;
 
-/** Page-background fade: `maskImage` on iOS/web; Android ignores it, so the same stops are painted as a gradient. */
+/** Page-background fade: `maskImage` on iOS/macOS/web; Android/Windows/Linux ignore it, so the same stops are painted as a gradient. */
 export const headerFadeStyle = (total: number, safeTop = 0, fadeColor?: string, solidSafeTop = false): ViewStyle => {
   const color = fadeColor ?? String(token('background'));
-  return platform.os === 'android' ? { backgroundImage: headerFadeGradient(color, total, safeTop, solidSafeTop) } : { backgroundColor: color, maskImage: headerFadeMask(total, safeTop) };
+  const supportsMaskImage = platform.os === 'ios' || platform.os === 'macos' || platform.os === 'web';
+  return supportsMaskImage ? { backgroundColor: color, maskImage: headerFadeMask(total, safeTop) } : { backgroundImage: headerFadeGradient(color, total, safeTop, solidSafeTop) };
 };
 
 type HeaderMenu = { label: string; testID: string; active: boolean; options: readonly { testID: string; label: string; accessibilityLabel?: string; icon: IconName; symbol: string; selected?: boolean; disabled?: boolean; onSelect: () => void }[] };

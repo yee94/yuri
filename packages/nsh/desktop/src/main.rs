@@ -6,6 +6,7 @@ mod local_server;
 mod modifiers;
 mod os;
 mod relay;
+mod ssh;
 mod store;
 mod stream;
 mod voice;
@@ -108,7 +109,13 @@ fn main() -> ExitCode {
         });
     }
 
-    bridge::register(&host, rt.handle().clone(), std::sync::Arc::clone(&local_server));
+    let ssh_manager = ssh::SshManager::new(host.clone());
+    bridge::register(
+        &host,
+        rt.handle().clone(),
+        std::sync::Arc::clone(&local_server),
+        std::sync::Arc::clone(&ssh_manager),
+    );
     modifiers::install(&host);
 
     let dev_server = parse_arg("--dev-server").or_else(|| {
@@ -130,6 +137,7 @@ fn main() -> ExitCode {
     #[cfg(feature = "dev")]
     if let Some(ws_url) = dev_server {
         let code = platform::run_app(platform::AppSource::DevServer(ws_url), options);
+        ssh_manager.shutdown_all();
         local_server.shutdown();
         return code;
     }
@@ -138,23 +146,172 @@ fn main() -> ExitCode {
 
     let bundle_dir = resolve_bundle_dir();
     let bundle_path = bundle_dir.join("bundle.nshc");
-    // SAFETY: bundle.nshc is produced by our own NSH build pipeline or app bundle.
-    let bundle = match unsafe { platform::Bundle::read_trusted(&bundle_path) } {
+    // Load trusted bytecode WITHOUT pinning the 20+ MB `bundle.js.map` in RAM:
+    // `Bundle::read_trusted` eagerly reads `bundle.js.map` into an Arc<str> that lives forever.
+    let bundle = match load_trusted_desktop_bundle(&bundle_path) {
         Ok(b) => b,
         Err(err) => {
             eprintln!(
                 "Cannot read NSH desktop bundle at {}: {err}",
                 bundle_path.display()
             );
+            ssh_manager.shutdown_all();
             local_server.shutdown();
             return ExitCode::FAILURE;
         }
     };
     options.asset_base = Some(platform::AssetBase::Directory(bundle_dir.join("assets")));
+    #[cfg(target_os = "macos")]
+    {
+        options.chunks = Some(bundle_dir.clone());
+    }
 
     let code = platform::run_app(platform::AppSource::Bundle(bundle), options);
+    ssh_manager.shutdown_all();
     local_server.shutdown();
     code
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn load_trusted_desktop_bundle(path: &std::path::Path) -> std::io::Result<platform::Bundle> {
+    let bytes = std::fs::read(path)?;
+    // SAFETY: bundle.nshc is produced by our own NSH build pipeline or signed app bundle.
+    let mut bundle = unsafe { platform::Bundle::bytecode(bytes) };
+    if let Ok(json) = std::fs::read_to_string(path.with_file_name("capabilities.json"))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&json)
+    {
+        bundle.policy.declared =
+            Some(nsh_engine::Capabilities::from_json(&val).map_err(std::io::Error::other)?);
+    }
+    if let Ok(raw) = std::fs::read_to_string(path.with_file_name("app.json"))
+        && let Ok(info) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        bundle.app_id = info.get("id").and_then(|v| v.as_str()).map(str::to_owned);
+        if let Some(window) = info.get("window") {
+            bundle.main_window = Some(
+                nsh_core::desktop::MainWindowOptions::from_json(window)
+                    .map_err(|e| std::io::Error::other(format!("app.json: {e}")))?,
+            );
+        }
+        if let Some(application) = info.get("application") {
+            bundle.application = Some(
+                nsh_core::desktop::ApplicationOptions::from_json(application)
+                    .map_err(|e| std::io::Error::other(format!("app.json: {e}")))?,
+            );
+        }
+        let (links, ignored) = nsh_core::url_scheme::AppLinks::from_json_lenient(&info);
+        for what in ignored {
+            log::warn!("app.json: {what}, ignored");
+        }
+        bundle.links = links;
+        if nsh_core::file_type::declares_file_types(&info) {
+            let schemes = bundle.links.schemes().to_vec();
+            bundle.links.set_schemes(
+                schemes
+                    .into_iter()
+                    .chain([nsh_core::file_type::FILE_SCHEME.to_owned()]),
+            );
+        }
+    }
+    let dir = nsh_core::access::canonicalize(path)?
+        .parent()
+        .map(std::path::Path::to_path_buf);
+    bundle.system_paths.plugin_dir = dir.clone();
+
+    // Load only the static startup chunks (from `startup-chunks.json` if written by build-desktop.mjs,
+    // or discovered by tracing static `from "./*.js"` imports from `bundle.js`). All lazy `import()`
+    // chunks remain on disk and are loaded on demand via `options.chunks` (macOS) or attached on Windows.
+    if let Some(dir) = dir {
+        let startup_names = discover_startup_chunks(&dir);
+        let mut chunks = Vec::new();
+        for name in &startup_names {
+            let nshc_name = name.strip_suffix(".js").map(|s| format!("{s}.nshc"));
+            if let Some(nshc) = nshc_name
+                && let Ok(bytes) = std::fs::read(dir.join(&nshc))
+            {
+                // SAFETY: precompiled split bytecode generated alongside bundle.nshc.
+                chunks.push(unsafe { nsh_engine::Chunk::bytecode(name.clone(), bytes) });
+            } else if let Ok(code) = std::fs::read_to_string(dir.join(name)) {
+                chunks.push(nsh_engine::Chunk::source(name.clone(), code));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.ends_with(".js")
+                    && name != "bundle.js"
+                    && !startup_names.iter().any(|s| s == name)
+                    && let Ok(code) = std::fs::read_to_string(&p)
+                {
+                    chunks.push(nsh_engine::Chunk::source(name, code));
+                }
+            }
+        }
+        if !chunks.is_empty() {
+            bundle = bundle.with_chunks(chunks);
+        }
+    }
+
+    Ok(bundle)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn discover_startup_chunks(dir: &std::path::Path) -> Vec<String> {
+    if let Ok(raw) = std::fs::read_to_string(dir.join("startup-chunks.json"))
+        && let Ok(list) = serde_json::from_str::<Vec<String>>(&raw)
+    {
+        return list;
+    }
+    let mut visited = Vec::<String>::new();
+    let mut queue = std::collections::VecDeque::from(["bundle.js".to_owned()]);
+    while let Some(file) = queue.pop_front() {
+        let Ok(src) = std::fs::read_to_string(dir.join(&file)) else {
+            continue;
+        };
+        let bytes = src.as_bytes();
+        let mut i = 0;
+        while i + 8 < bytes.len() {
+            let matched = if &bytes[i..i + 4] == b"from" {
+                Some(i + 4)
+            } else if i + 10 < bytes.len() && &bytes[i..i + 6] == b"import" {
+                Some(i + 6)
+            } else {
+                None
+            };
+            if let Some(mut j) = matched {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j + 3 < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let quote = bytes[j];
+                    if &bytes[j + 1..j + 3] == b"./" {
+                        let start = j + 3;
+                        let mut end = start;
+                        while end < bytes.len() && bytes[end] != quote {
+                            end += 1;
+                        }
+                        if end < bytes.len() {
+                            let spec = &src[start..end];
+                            if spec.ends_with(".js")
+                                && !spec.contains('/')
+                                && !visited.iter().any(|v| v == spec)
+                            {
+                                visited.push(spec.to_owned());
+                                queue.push_back(spec.to_owned());
+                            }
+                        }
+                        i = end;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    visited
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

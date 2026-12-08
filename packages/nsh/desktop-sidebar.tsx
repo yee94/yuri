@@ -1,12 +1,16 @@
 import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, platform, signal, Text, untracked, View, type Point, type Signal } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
-import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
+import { buildSessionWorkspaceMetadataPatch, getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nativeAppearance } from './appearance';
-import { AssistantAvatar } from './assistants-avatar-live';
+import { createLazyComponent } from './lazy-component';
+
+const LazySidebarAssistantAvatar = createLazyComponent<
+  Parameters<typeof import('./assistants-avatar-live').AssistantAvatar>[0]
+>(() => import('./assistants-avatar-live').then(m => m.AssistantAvatar));
 import { showNativeConfirm } from './confirm-dialog';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -19,12 +23,13 @@ import {
   type ScopeLane,
   type ScopeLaneController,
 } from './kit';
-import { id as randomId, list, messagesFrom, nameOf, record, sessionActivityAt, text, unwrap, type Message, type Project, type Row, type Session } from './model';
+import { id as randomId, list, messagesFrom, nameOf, record, sessionActivityAt, text, unwrap, type Message, type Project, type RemoteProjectDraftTarget, type Row, type Session } from './model';
 import { projectsAttention } from './projects-attention';
 import { readProjectsBlocking, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
-import { native, query, sessionPath } from './runtime';
+import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-remote-catalog';
+import { bindRemoteRequest, native, query, sessionPath } from './runtime';
 import { app, epoch, invalidateSessionHistoryValidation, refresh, run, sessionIndexCheckouts, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
 import {
   desktopBumpSessionSync,
@@ -47,10 +52,13 @@ import {
 } from './desktop-gui-plugins';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_GLASS_PILL_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopBusyRing,
   DesktopModalOverlay,
   desktopConfigureDisclosureLayout,
+  desktopGlassPillHoverStyle,
+  desktopSpringTransition,
 } from './desktop-motion';
 import {
   DesktopShortcutKbd,
@@ -69,6 +77,7 @@ import {
   desktopSidebarSurfaceStyle,
 } from './desktop-theme';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
+import { buildRemoteSessionChatTarget, DesktopSidebarRemoteSection } from './desktop-sidebar-remote';
 import { NativeShimmerText } from './text-motion';
 import { readSessionTitleGeneration } from './text-motion-model';
 
@@ -542,6 +551,7 @@ export function DesktopSidebar(props: {
   onOpenFiles?: (directory: string) => void;
   onOpenChanges?: (directory: string) => void;
   onOpenMiniChat?: (session: Session) => void;
+  onNewRemoteSession?: (draft: RemoteProjectDraftTarget) => void;
 }) {
   const p = () => desktopPalette();
   const alive = createActive(() => true, false);
@@ -632,7 +642,7 @@ export function DesktopSidebar(props: {
 
   effect(() => {
     const chat = desktopState.activeChat();
-    const id = desktopState.activeMainTab() === 'chat' && chat?.kind === 'session' ? chat.id : null;
+    const id = desktopState.activeMainTab() === 'chat' && chat?.kind === 'session' && !chat.remote ? chat.id : null;
     activeSessionFlags.syncSingle(id);
     const scopeKey = attentionScopeKey();
     if (scopeKey) projectsAttention.setViewedSession(scopeKey, id);
@@ -1326,6 +1336,53 @@ export function DesktopSidebar(props: {
 
   const collapseAllProjects = () => setCollapsedProjects(new Set(app.projects().map(item => item.id)));
   const expandAllProjects = () => setCollapsedProjects(new Set());
+
+  function handleOpenRemoteSession(target: RemoteProjectSessionTarget, entry: RemoteProjectEntry) {
+    desktopOpenSession(buildRemoteSessionChatTarget(target, entry));
+  }
+
+  async function handleNewRemoteSession(draft: RemoteProjectDraftTarget) {
+    if (props.onNewRemoteSession) {
+      props.onNewRemoteSession(draft);
+      return;
+    }
+    const lane = hostLane.lane();
+    const scope = lane?.scope;
+    if (!lane?.current() || !scope) {
+      desktopOpenNewSession(draft.project, draft.directory);
+      return;
+    }
+    try {
+      const send = bindRemoteRequest(scope, draft.remote);
+      const metadata =
+        draft.project.paths && draft.project.paths.length > 1
+          ? buildSessionWorkspaceMetadataPatch(draft.project.id)
+          : undefined;
+      const created = record(
+        unwrap(
+          await send('/api/session', 'POST', {
+            location: { directory: draft.directory },
+            ...(metadata ? { metadata } : {}),
+          }),
+        ),
+      );
+      if (!lane.current()) return;
+      const sessionId = text(created.id);
+      if (!sessionId) throw new Error('remote_session_id_missing');
+      const directory = text(record(created.location).directory) || text(created.directory) || draft.directory;
+      const title = text(created.title) || draft.project.name;
+      desktopOpenSession({
+        kind: 'session',
+        id: sessionId,
+        title,
+        directory,
+        remote: draft.remote,
+        remoteProject: { ...draft, directory, folderId: undefined },
+      });
+    } catch {
+      if (lane.current()) desktopShowToast(t('remoteProjects.host-unavailable'), 'error');
+    }
+  }
 
   const smallActionBtnStyle = () => ({
     width: 20,
@@ -2265,7 +2322,7 @@ export function DesktopSidebar(props: {
                     justifyContent: 'center',
                   }}
                 >
-                  <AssistantAvatar bot={bot()} size={16} active={desktopState.sidebarOpen()} />
+                  <LazySidebarAssistantAvatar bot={bot()} size={16} active={desktopState.sidebarOpen()} />
                 </View>
               )}
             </If>
@@ -2334,7 +2391,8 @@ export function DesktopSidebar(props: {
           flexShrink: 0,
         }}
       >
-        <View
+        <Tabs
+          orientation="horizontal"
           style={{
             height: 28,
             borderRadius: 14,
@@ -2343,6 +2401,14 @@ export function DesktopSidebar(props: {
             flexDirection: 'row',
             alignItems: 'center',
             gap: 2,
+          }}
+          indicatorClass="inset-y-[2px]"
+          indicatorStyle={{
+            borderRadius: 12,
+            backgroundColor: p().background,
+            ...(platform.os === 'android'
+              ? {}
+              : { boxShadow: !p().dark ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined }),
           }}
         >
           {(
@@ -2353,8 +2419,9 @@ export function DesktopSidebar(props: {
           ).map(([mode, icon, label]) => {
             const active = () => desktopState.sidebarView() === mode;
             return (
-              <Button
+              <Tab
                 testID={`desktop-sidebar-view-${mode}`}
+                selected={active()}
                 style={{
                   height: 24,
                   paddingLeft: 7,
@@ -2363,13 +2430,11 @@ export function DesktopSidebar(props: {
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 4,
-                  backgroundColor: active() ? p().background : 'transparent',
-                  ...(platform.os === 'android'
-                    ? {}
-                    : { boxShadow: active() && !p().dark ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined }),
-                  ...DESKTOP_BTN_TRANSITION,
+                  backgroundColor: 'transparent',
+                  ...desktopSpringTransition(),
                 }}
-                hoverStyle={{ backgroundColor: active() ? p().background : p().hover }}
+                hoverStyle={active() ? undefined : { backgroundColor: p().hover }}
+                activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                 onPress={() => {
                   desktopState.sidebarView.set(mode);
                   schedulePersistDesktopLayout();
@@ -2379,10 +2444,10 @@ export function DesktopSidebar(props: {
                 <If when={active()}>
                   <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>{label}</Text>
                 </If>
-              </Button>
+              </Tab>
             );
           })}
-        </View>
+        </Tabs>
 
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
           <If when={desktopState.sidebarView() === 'projects'}>
@@ -2529,6 +2594,17 @@ export function DesktopSidebar(props: {
           </View>
         )}
       </List>
+
+      {/* Hub remote machines & cross-machine projects/tasks (renders only when Hub catalog is supported) */}
+      <DesktopSidebarRemoteSection
+        viewMode={() => desktopState.sidebarView()}
+        searchQuery={searchQuery}
+        activeChat={() => desktopState.activeChat()}
+        active={() => desktopState.sidebarOpen()}
+        maxHeight={() => Math.max(180, Math.min(340, Math.round(sidebar.sidebarHeight() * 0.42)))}
+        onOpenRemoteSession={handleOpenRemoteSession}
+        onNewRemoteSession={draft => { void handleNewRemoteSession(draft); }}
+      />
 
       {/* Settled Tasks Shelf pinned outside main list directly above SidebarFooter */}
       <If when={desktopState.sidebarView() === 'tasks' && settledTaskSessions().length > 0}>
@@ -2687,9 +2763,10 @@ export function DesktopSidebar(props: {
                 backgroundColor: 'transparent',
                 alignItems: 'center',
                 justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(),
               }}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              hoverStyle={desktopGlassPillHoverStyle()}
+              activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
               onPress={() => setSidebar({ newFolderTarget: null, newFolderName: '' })}
             >
               <Text style={{ fontSize: 13, color: p().mutedForeground }}>
@@ -2707,10 +2784,18 @@ export function DesktopSidebar(props: {
                 alignItems: 'center',
                 justifyContent: 'center',
                 opacity: sidebar.newFolderBusy() || !sidebar.newFolderName().trim() ? 0.45 : 1,
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(420, 26),
               }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              hoverStyle={
+                sidebar.newFolderBusy() || !sidebar.newFolderName().trim()
+                  ? undefined
+                  : desktopGlassPillHoverStyle({ backgroundColor: p().buttonSolidHover, prominent: true })
+              }
+              activeStyle={
+                sidebar.newFolderBusy() || !sidebar.newFolderName().trim()
+                  ? undefined
+                  : DESKTOP_GLASS_PILL_ACTIVE_STYLE
+              }
               onPress={() => { void submitCreateFolder(); }}
             >
               <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>

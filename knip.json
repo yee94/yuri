@@ -72,7 +72,7 @@
       ]
     },
     "packages/nsh": {
-      "entry": ["App.tsx", "*.test.ts", "scripts/*.mjs", "tests/**/*.{js,mjs}"],
+      "entry": ["App.tsx", "DesktopApp.tsx", "*.test.ts", "scripts/*.mjs", "tests/**/*.{js,mjs}"],
       "project": ["*.{ts,tsx}", "scripts/*.mjs", "tests/**/*.{js,mjs}"],
       "ignoreDependencies": ["nsh"]
     },

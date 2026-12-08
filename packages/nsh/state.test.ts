@@ -122,6 +122,7 @@ describe('production root error ownership', () => {
     state.rootErrorActions.dismiss(state.rootErrorFeedback()!.id);
     expect(state.rootErrorFeedback()?.visible).toBe(false);
     harness.locale = 'zh-CN';
+    await (await import('./i18n')).ensureLocaleLoaded('zh-CN');
     state.report(Object.assign(new Error("nsh/host: 'connection.list' not granted: add it to capabilities.host /host/private bearer=secret"), { code: 'ERR_ACCESS_DENIED' }));
     expect(state.app.error()).toBe('此版本缺少所需权限。请更新应用后重试。');
     expect(state.rootErrorFeedback()?.retry).toBeUndefined();

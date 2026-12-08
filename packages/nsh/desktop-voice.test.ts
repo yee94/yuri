@@ -181,6 +181,8 @@ function loadDesktopVoice(options?: {
             };
           },
         },
+        createMotion: () => ({ style: {}, play: () => Promise.resolve(), stop: () => {}, reset: () => {} }),
+        reduceMotion: () => false,
         Text: 'Text',
         View: 'View',
       };
@@ -191,13 +193,18 @@ function loadDesktopVoice(options?: {
     if (id === './desktop-motion') {
       return {
         DESKTOP_BTN_TRANSITION: {},
+        DESKTOP_ICON_SPRING_ACTIVE_STYLE: {},
         DESKTOP_SOLID_ACTIVE_STYLE: {},
         DesktopSpinner: 'DesktopSpinner',
+        desktopIconSpringHoverStyle: () => ({}),
+        desktopSpringTransition: () => ({}),
       };
     }
     if (id === './desktop-theme') {
       return {
+        desktopColorWithAlpha: (color: string) => color,
         desktopPalette: () => ({
+          dark: true,
           primary: '#0072C3',
           error: '#DA1E28',
           mutedForeground: '#8A8A8A',

@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveNshExecutable } from './nsh-toolchain.mjs';
+import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,10 +49,29 @@ if (nshSourceDir) {
   }
 }
 
+const cargoBin = path.join(homedir(), '.cargo', 'bin');
 const env = {
   ...process.env,
-  PATH: `${process.env.HOME ?? ''}/.cargo/bin:${process.env.PATH ?? ''}`,
+  PATH: [cargoBin, process.env.PATH ?? ''].filter(Boolean).join(path.delimiter),
 };
+
+async function resolveDesktopNshBin() {
+  if (process.platform !== 'win32') {
+    return resolveNshExecutable();
+  }
+  const explicit = process.env.NSH_BIN?.trim();
+  if (explicit && existsSync(explicit)) return path.resolve(explicit);
+  const bundled = path.join(packageRoot, `.nsh/toolchain/nightly-${nshRevision.slice(0, 7)}/bin/nsh.exe`);
+  if (existsSync(bundled)) return bundled;
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const name of ['nsh.exe', 'nsh']) {
+      const candidate = path.join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  throw new Error('Cannot find nsh.exe on PATH; set NSH_BIN');
+}
 
 execFileSync('cargo', cargoArgs, { cwd: desktopDir, env, stdio: 'inherit' });
 
@@ -74,15 +93,15 @@ if (hostOnly) {
 const bundleDir = path.join(outRoot, 'bundle');
 const guiPreviewDir = path.join(outRoot, 'gui-plugin-preview');
 if (!skipBundle) {
-  const nshBin = await resolveNshExecutable();
+  const nshBin = await resolveDesktopNshBin();
   const stageParent = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-stage-'));
   const stageRoot = path.join(stageParent, 'stage');
   try {
-    const staged = await stageNativeApplication({ root: stageRoot });
+    const staged = await stageNativeApplication({ root: stageRoot, entry: 'packages/nsh/DesktopApp.tsx' });
     rmSync(bundleDir, { recursive: true, force: true });
     execFileSync(
       nshBin,
-      ['build', staged.entry, '--release', '--out', bundleDir],
+      ['build', staged.entry, '--release', '--split', '--out', bundleDir],
       { cwd: staged.cwd, stdio: 'inherit' },
     );
     await validateNativeApplicationBundle(bundleDir, staged.manifest);
@@ -97,6 +116,51 @@ if (!skipBundle) {
   );
 }
 
+const writeStartupChunksManifest = dir => {
+  const visited = [];
+  const seen = new Set();
+  const queue = ['bundle.js'];
+  while (queue.length > 0) {
+    const file = queue.shift();
+    const full = path.join(dir, file);
+    if (!existsSync(full)) continue;
+    const src = readFileSync(full, 'utf8');
+    for (const m of src.matchAll(/\b(?:from|import)\s*["']\.\/([^"'/]+\.js)["']/g)) {
+      const spec = m[1];
+      if (!seen.has(spec)) {
+        seen.add(spec);
+        visited.push(spec);
+        queue.push(spec);
+      }
+    }
+  }
+  writeFileSync(path.join(dir, 'startup-chunks.json'), JSON.stringify(visited));
+  return new Set(visited);
+};
+
+const copyDesktopBundle = (src, dst) => {
+  const startupJs = writeStartupChunksManifest(src);
+  const startupNshc = new Set([...startupJs].map(f => f.replace(/\.js$/, '.nshc')));
+  cpSync(src, dst, {
+    recursive: true,
+    // Ship precompiled `bundle.nshc` + static startup `*.nshc` + on-demand lazy `*.js` chunks + assets.
+    // Exclude `.js.map`, unused root `bundle.js`, startup chunk `.js` (already compiled to `.nshc`),
+    // and lazy chunk `.nshc` (loaded on demand from `.js`).
+    filter: entryPath => {
+      const rel = path.relative(src, entryPath);
+      if (!rel || rel === 'assets' || rel.startsWith(`assets${path.sep}`)) return true;
+      if (rel.endsWith('.map')) return false;
+      if (rel === 'bundle.js') return false;
+      if (rel === 'bundle.nshc' || rel === 'app.json' || rel === 'capabilities.json' || rel === 'startup-chunks.json') {
+        return true;
+      }
+      if (rel.endsWith('.nshc')) return startupNshc.has(rel);
+      if (rel.endsWith('.js')) return !startupJs.has(rel);
+      return true;
+    },
+  });
+};
+
 if (process.platform === 'darwin') {
   const appBundle = path.join(outRoot, 'YuriNative.app');
   const contents = path.join(appBundle, 'Contents');
@@ -108,7 +172,7 @@ if (process.platform === 'darwin') {
 
   cpSync(builtBin, path.join(macosDir, 'YuriNative'));
   if (existsSync(bundleDir)) {
-    cpSync(bundleDir, resourcesNsh, { recursive: true });
+    copyDesktopBundle(bundleDir, resourcesNsh);
   }
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(contents, 'Resources', 'gui-plugin-preview'), { recursive: true });
@@ -175,7 +239,7 @@ if (process.platform === 'darwin') {
   mkdirSync(path.join(winOut, 'nsh'), { recursive: true });
   cpSync(builtBin, path.join(winOut, 'YuriNative.exe'));
   if (existsSync(bundleDir)) {
-    cpSync(bundleDir, path.join(winOut, 'nsh'), { recursive: true });
+    copyDesktopBundle(bundleDir, path.join(winOut, 'nsh'));
   }
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(winOut, 'gui-plugin-preview'), { recursive: true });

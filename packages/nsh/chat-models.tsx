@@ -267,6 +267,13 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const effectiveResolveVariant = (entry: PickerModel, showProvider = false) =>
     hasPendingVariant(entry) ? (pendingVariants()[modelKey(entry)] || undefined) : resolveVariant(entry, showProvider);
 
+  effect(() => {
+    search().trim();
+    untracked(() => {
+      modelScroll?.scrollTo?.({ y: 0, animated: false });
+    });
+  });
+
   let desktopSelectHighlighted: (() => void) | undefined;
   if (desktop) {
     effect(() => { search(); untracked(() => highlightedIndex.set(0)); });
@@ -473,8 +480,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={busyOrLocked()} id="model-variant-option" full onSelect={v => selectModel(variantTarget()!, v)} /></If>
         <If when={!!emptySpec()}><NativeModelPickerEmpty {...emptySpec()!} /></If>
         <If when={showingModels() && rows().length > 0}><View class={desktop ? '' : 'bg-card rounded-2xl overflow-hidden pb-1.5'}>
-          {/* A list keeps its reading position when rows change, so each query starts with a new one at the top. */}
-          <Each of={[search().trim()]}>{() => <List viewport="parent" ref={n => { if (n) modelList = n; }} each={rows()} keyExtractor={r => r.key} estimatedItemSize={desktop ? 40 : rowLayout.estimatedHeight} onViewableItemsChange={({ viewableItems }) => { topRow = viewableItems[0]?.item; followTopRow(); }}>{(row, index) => <View testID={sectionID(row())}><If when={row().entry} else={<View class={desktop ? 'px-2.5 pt-2 pb-1' : index() > 0 ? 'px-3 pt-4 pb-1' : 'px-3 pt-2.5 pb-1'}><Text class={desktop ? 'text-[11px] font-medium text-muted-foreground' : 'font-semibold text-muted-foreground'} style={desktop ? undefined : { fontSize: 12, lineHeight: 16 }}>{row().title}</Text></View>}>{() => renderModel(row)}</If></View>}</List>}</Each>
+          {/* Keep List mounted across search edits to avoid tearing down all native rows on every keystroke. */}
+          <List viewport="parent" ref={n => { if (n) modelList = n; }} each={rows()} keyExtractor={r => r.key} estimatedItemSize={desktop ? 40 : rowLayout.estimatedHeight} onViewableItemsChange={({ viewableItems }) => { topRow = viewableItems[0]?.item; followTopRow(); }}>{(row, index) => <View testID={sectionID(row())}><If when={row().entry} else={<View class={desktop ? 'px-2.5 pt-2 pb-1' : index() > 0 ? 'px-3 pt-4 pb-1' : 'px-3 pt-2.5 pb-1'}><Text class={desktop ? 'text-[11px] font-medium text-muted-foreground' : 'font-semibold text-muted-foreground'} style={desktop ? undefined : { fontSize: 12, lineHeight: 16 }}>{row().title}</Text></View>}>{() => renderModel(row)}</If></View>}</List>
         </View></If>
         <If when={tab === 'agent' && !blockingEmpty() && !searchEmpty()}><Each of={filteredAgents()}>{(a, index) => {
           const name = text(a().name), id = draft ? name : text(a().id) || name, sel = () => (desktop ? (text(selection().agent) || 'build') : selection().agent) === id;

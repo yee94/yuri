@@ -25,11 +25,12 @@ function transpile(filename: string) {
 const errorNoticeCode = transpile('error-notice.tsx');
 const confirmDialogCode = transpile('confirm-dialog.tsx');
 
-function loadConfirm(options: { os?: string; version?: string; scheme?: 'light' | 'dark'; reduced?: boolean } = {}) {
-  const platform = { os: options.os ?? 'ios', version: options.version ?? '26.0' };
+function loadConfirm(options: { os?: string; version?: string; desktop?: boolean; scheme?: 'light' | 'dark'; reduced?: boolean } = {}) {
+  const platform = { os: options.os ?? 'ios', version: options.version ?? '26.0', desktop: options.desktop ?? false };
   const scheme = options.scheme ?? 'light';
   const reduced = options.reduced ?? false;
   const animations: Array<{ to: number; duration: number }> = [];
+  const springs: Array<{ to: number; stiffness?: number; damping?: number }> = [];
   const keyBindings = new Map<string, () => void>();
   const cleanups: Array<() => void> = [];
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
@@ -40,6 +41,11 @@ function loadConfirm(options: { os?: string; version?: string; scheme?: 'light' 
       set(next: number) { current = next; },
       timing(to: number, cfg: { duration: number }) {
         animations.push({ to, duration: cfg.duration });
+        current = to;
+        return Promise.resolve();
+      },
+      spring(to: number, cfg?: { stiffness?: number; damping?: number }) {
+        springs.push({ to, stiffness: cfg?.stiffness, damping: cfg?.damping });
         current = to;
         return Promise.resolve();
       },
@@ -87,6 +93,7 @@ function loadConfirm(options: { os?: string; version?: string; scheme?: 'light' 
           : {},
       };
     }
+    if (id === './desktop-theme') return { desktopGlassPillStyle: (radius = 12) => ({ borderRadius: radius, glassEffect: 'regular' }) };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './runtime') return { native: async () => ({ top: 59 }) };
@@ -118,7 +125,7 @@ function loadConfirm(options: { os?: string; version?: string; scheme?: 'light' 
     require: (id: string) => (id === './error-notice' ? errorNoticeExports : baseRequire(id)),
   });
 
-  return { ...confirmExports, animations, keyBindings, cleanups };
+  return { ...confirmExports, animations, springs, keyBindings, cleanups };
 }
 
 function nodes(value: unknown): Node[] {
@@ -272,5 +279,27 @@ describe('Liquid Glass confirm dialog', () => {
     expect(nextTree.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Second');
     (nextTree.find(n => n.props.testID === 'native-confirm-action-cancel')!.props.onPress as () => void)();
     expect(await second).toEqual({ action: 'cancel' });
+  });
+
+  it('uses spring physics enter and tactile spring action buttons on desktop', async () => {
+    const mod = loadConfirm({ os: 'macos', version: '26.0', desktop: true, scheme: 'dark' });
+    const pending = mod.showNativeConfirm({
+      title: 'Delete session',
+      actions: [
+        { id: 'delete', label: 'Delete', role: 'destructive' },
+        { id: 'cancel', label: 'Cancel', role: 'cancel' },
+      ],
+    });
+    const tree = nodes(mod.NativeConfirmDialogHost());
+    expect(mod.springs).toEqual([
+      { to: 1, stiffness: 380, damping: 28 },
+      { to: 0, stiffness: 380, damping: 28 },
+    ]);
+    const actionButtons = tree.filter(n => n.type === 'Button');
+    expect(actionButtons[0].props.style).toMatchObject({ transitionTimingFunction: 'spring(420, 26)' });
+    expect(actionButtons[0].props.hoverStyle).toMatchObject({ transform: [{ scale: 1.03 }] });
+    expect(actionButtons[0].props.activeStyle).toMatchObject({ transform: [{ scale: 0.94 }] });
+    (actionButtons[0].props.onPress as () => void)();
+    expect(await pending).toEqual({ action: 'cancel' });
   });
 });

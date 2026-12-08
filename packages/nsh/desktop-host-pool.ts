@@ -1,0 +1,1227 @@
+import * as nshModule from 'nsh';
+import { batch, host, signal, untracked, type Accessor, type Context, type JSX, type Signal } from 'nsh';
+import { indexSessionCheckouts, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import {
+  list,
+  projectsFrom,
+  record,
+  runtimeEventDataFrom,
+  sessionWorkLifecycleEvent,
+  text,
+  unwrap,
+  type ChatTarget,
+  type Connection,
+  type Project,
+  type Row,
+  type RuntimeEvent,
+  type Session,
+} from './model';
+import { createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
+import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
+import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
+import { sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
+import { createSessionWork, emptySessionWork } from './session-work';
+import {
+  registerActiveHostRuntimeResolver,
+  report,
+  type ActiveHostRuntime,
+  type CapturedHostOperation,
+  type NotificationCatalogState,
+  type SessionWorkSnapshot,
+} from './state';
+
+type Domain = 'projects' | 'sessions' | 'bots' | 'tasks';
+type DomainStatus = 'unknown' | 'pending' | 'complete' | 'failed';
+type CatalogAuthorityScope = Readonly<{
+  hostID: string;
+  generation: number;
+  authorizationID: string | null;
+  runtimeScope: RuntimeScope | null;
+}>;
+type HostEventSubscriber = (event: RuntimeEvent, payload: Row) => void;
+
+export type HostPoolConnectionSnapshot = ConnectionSnapshot & {
+  leases?: Readonly<Record<string, RuntimeScope | null | undefined>>;
+};
+
+export type HostRuntimeInstance = ActiveHostRuntime & Readonly<{
+  acquire: () => () => void;
+  ready: () => boolean;
+  createSession: (project: Project) => Promise<ChatTarget>;
+  refCount: () => number;
+  disposed: () => boolean;
+}>;
+
+const DOMAINS: Domain[] = ['projects', 'sessions', 'bots', 'tasks'];
+const unknownDomains = (): Record<Domain, DomainStatus> => ({
+  projects: 'unknown',
+  sessions: 'unknown',
+  bots: 'unknown',
+  tasks: 'unknown',
+});
+
+const errText = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
+const assertCompleteList = (raw: Row, field: string, itemValid: (item: Row) => boolean, message: string) => {
+  const items = raw[field];
+  if (!Array.isArray(items) || raw.partial === true || raw.complete === false || items.some(v => !itemValid(record(v)))) {
+    throw new Error(message);
+  }
+  return items;
+};
+
+function createTimer() {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  return {
+    active: () => handle !== undefined,
+    clear() {
+      if (handle !== undefined) {
+        clearTimeout(handle);
+        handle = undefined;
+      }
+    },
+    schedule(fn: () => void, ms: number) {
+      this.clear();
+      handle = setTimeout(() => {
+        handle = undefined;
+        fn();
+      }, Math.max(0, ms));
+    },
+  };
+}
+
+function createBackoffRetry(baseMs: number, maxMs: number, work: () => Promise<boolean | void>) {
+  const timer = createTimer();
+  let delay = baseMs;
+  const attempt = async (guard: () => boolean) => {
+    timer.clear();
+    if (!guard()) return;
+    try {
+      if ((await work()) !== false) {
+        delay = baseMs;
+        return;
+      }
+    } catch {
+      /* Retry continues while host remains active. */
+    }
+    if (!guard() || timer.active()) return;
+    const wait = delay;
+    delay = Math.min(delay * 2, maxMs);
+    timer.schedule(() => {
+      if (guard()) void attempt(guard);
+    }, wait);
+  };
+  return {
+    attempt,
+    reset() {
+      timer.clear();
+      delay = baseMs;
+    },
+    clear: timer.clear,
+  };
+}
+
+function catalogDomainsForEvent(event: RuntimeEvent): Domain[] {
+  if (event.key !== 'global') return [];
+  if (
+    event.type === 'yuri:assistants-changed' ||
+    event.type === 'assistants-changed' ||
+    event.type === 'yuri:contact-turn-start' ||
+    event.type === 'contact-turn-start' ||
+    event.type === 'yuri:contact-turn-end' ||
+    event.type === 'contact-turn-end'
+  ) {
+    return ['bots'];
+  }
+  if (event.type === 'yuri:session-index-changed') return ['sessions'];
+  if (event.type === 'yuri:project-order-changed' || event.type === 'yuri:worktree-topology-changed') return ['projects'];
+  return [];
+}
+
+function parseSnapshot(value: unknown): {
+  connections: Connection[];
+  selected: string | null;
+  runtimeScope: RuntimeScope | null;
+  leases: Map<string, RuntimeScope>;
+} | null {
+  const f = record(value);
+  if (!Array.isArray(f.connections)) return null;
+  const connections: Connection[] = [];
+  for (const item of f.connections) {
+    const c = record(item);
+    if (typeof c.id !== 'string' || !c.id || typeof c.url !== 'string' || !c.url) continue;
+    connections.push(c as Connection);
+  }
+  const selected = typeof f.selected === 'string' && f.selected ? f.selected : null;
+  const runtimeScope = runtimeScopeFrom(f.runtimeScope);
+  const leases = new Map<string, RuntimeScope>();
+  const rawLeases = record(f.leases);
+  for (const [id, rawScope] of Object.entries(rawLeases)) {
+    const parsed = runtimeScopeFrom(rawScope);
+    if (parsed && parsed.hostID === id) {
+      leases.set(id, parsed);
+    }
+  }
+  if (runtimeScope && selected && runtimeScope.hostID === selected && !leases.has(selected)) {
+    leases.set(selected, runtimeScope);
+  }
+  return { connections, selected, runtimeScope, leases };
+}
+
+function sameCatalogScope(a: CatalogAuthorityScope | null, b: CatalogAuthorityScope | null): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.hostID === b.hostID &&
+    a.generation === b.generation &&
+    a.authorizationID === b.authorizationID &&
+    sameRuntimeScope(a.runtimeScope, b.runtimeScope)
+  );
+}
+
+// ---- HostRuntime Context & Synchronous Scope Stack ----
+
+function createOptionalNshContext<T>(defaultValue: T): Context<T> | null {
+  try {
+    const create = (nshModule as { context?: <V>(v: V) => Context<V> }).context;
+    return typeof create === 'function' ? create(defaultValue) : null;
+  } catch {
+    return null;
+  }
+}
+
+const HostRuntimeContext = createOptionalNshContext<HostRuntimeInstance | null>(null);
+const hostRuntimeStack: Array<HostRuntimeInstance | null> = [];
+
+export function runWithHostRuntime<T>(runtime: HostRuntimeInstance | null, fn: () => T): T {
+  hostRuntimeStack.push(runtime);
+  try {
+    return fn();
+  } finally {
+    hostRuntimeStack.pop();
+  }
+}
+
+export function useHostRuntime(): HostRuntimeInstance | null {
+  if (hostRuntimeStack.length > 0) {
+    return hostRuntimeStack[hostRuntimeStack.length - 1] ?? null;
+  }
+  if (HostRuntimeContext) {
+    try {
+      return HostRuntimeContext() ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function HostRuntimeProvider(props: {
+  value: HostRuntimeInstance | null;
+  children?: JSX.Element;
+}): JSX.Element {
+  if (HostRuntimeContext) {
+    return HostRuntimeContext.Provider({ value: props.value, children: props.children });
+  }
+  return (props.children ?? null) as JSX.Element;
+}
+
+export function installDesktopHostRuntimeResolver(): () => void {
+  return registerActiveHostRuntimeResolver(useHostRuntime);
+}
+
+// ---- Multi-Active HostRuntime Pool ----
+
+type InternalHostEntry = {
+  readonly connectionId: string;
+  readonly instance: HostRuntimeInstance;
+  readonly streamKey: string;
+  isActive: () => boolean;
+  syncFromPool: (connection: Connection | null, lease: RuntimeScope | null) => void;
+  handleEvent: (event: RuntimeEvent, envelope: Row) => void;
+  handleDisconnected: (envelope: Row) => void;
+  dispose: () => void;
+};
+
+function createDesktopHostPool() {
+  const entries = new Map<string, InternalHostEntry>();
+  const latestConnections = new Map<string, Connection>();
+  const latestLeases = new Map<string, RuntimeScope>();
+  let latestSelected: string | null = null;
+  let latestSelectedScope: RuntimeScope | null = null;
+
+  let stopEventListener: (() => void) | undefined;
+  let stopEventsListener: (() => void) | undefined;
+  let stopDisconnectedListener: (() => void) | undefined;
+
+  function resolveTargetEntry(envelope: Row): InternalHostEntry | undefined {
+    const expected = runtimeScopeFrom(envelope.expectedHost);
+    if (expected) {
+      const byHost = entries.get(expected.hostID);
+      if (byHost && sameRuntimeScope(expected, untracked(byHost.instance.runtimeScope))) {
+        return byHost;
+      }
+      return undefined;
+    }
+    const rawKey = typeof envelope.key === 'string' ? envelope.key : '';
+    if (rawKey.startsWith('global:')) {
+      return entries.get(rawKey.slice('global:'.length));
+    }
+    return undefined;
+  }
+
+  function normalizeEventKey(rawKey: unknown, entry: InternalHostEntry): RuntimeEvent['key'] | null {
+    if (rawKey === 'chat') return 'chat';
+    if (rawKey === 'global' || rawKey === entry.streamKey) return 'global';
+    return null;
+  }
+
+  function ensureHostListeners() {
+    if (stopEventListener) return;
+    if (typeof host?.on !== 'function') return;
+
+    stopEventListener = host.on('runtime.event', payload => {
+      const envelope = record(payload);
+      const target = resolveTargetEntry(envelope);
+      if (!target) return;
+      const key = normalizeEventKey(envelope.key, target);
+      if (!key) return;
+      const event: RuntimeEvent | null =
+        envelope.type === 'reconnected'
+          ? { key, type: 'reconnected', body: {}, directory: '' }
+          : typeof envelope.data === 'string'
+            ? runtimeEventDataFrom(key, envelope.data)
+            : null;
+      if (!event) return;
+      target.handleEvent(event, envelope);
+    });
+
+    stopEventsListener = host.on('runtime.events', payload => {
+      const envelope = record(payload);
+      const target = resolveTargetEntry(envelope);
+      if (!target) return;
+      const key = normalizeEventKey(envelope.key, target);
+      if (!key || !Array.isArray(envelope.items) || !envelope.items.length) return;
+      batch(() => {
+        for (const item of envelope.items as unknown[]) {
+          if (typeof item !== 'string') continue;
+          const event = runtimeEventDataFrom(key, item);
+          if (event) target.handleEvent(event, envelope);
+        }
+      });
+    });
+
+    stopDisconnectedListener = host.on('runtime.disconnected', payload => {
+      const envelope = record(payload);
+      const target = resolveTargetEntry(envelope);
+      if (!target) return;
+      target.handleDisconnected(envelope);
+    });
+  }
+
+  function maybeTeardownHostListeners() {
+    for (const entry of entries.values()) {
+      if (entry.isActive()) return;
+    }
+    stopEventListener?.();
+    stopEventsListener?.();
+    stopDisconnectedListener?.();
+    stopEventListener = undefined;
+    stopEventsListener = undefined;
+    stopDisconnectedListener = undefined;
+  }
+
+  function applyPoolSnapshot(raw: unknown) {
+    const parsed = parseSnapshot(raw);
+    if (!parsed) return;
+    latestConnections.clear();
+    for (const conn of parsed.connections) {
+      latestConnections.set(conn.id, conn);
+    }
+    latestLeases.clear();
+    for (const [id, scope] of parsed.leases) {
+      latestLeases.set(id, scope);
+    }
+    latestSelected = parsed.selected;
+    latestSelectedScope = parsed.runtimeScope;
+
+    for (const [id, entry] of [...entries]) {
+      const nextConn = latestConnections.get(id);
+      if (!nextConn) {
+        entry.dispose();
+        entries.delete(id);
+      } else {
+        const nextLease = latestLeases.get(id) ?? (latestSelected === id ? latestSelectedScope : null);
+        entry.syncFromPool(nextConn, nextLease);
+      }
+    }
+    maybeTeardownHostListeners();
+  }
+
+  function createHostEntry(connectionId: string): InternalHostEntry {
+    const streamKey = `global:${connectionId}`;
+    const initialConnection = latestConnections.get(connectionId) ?? null;
+    const initialLease =
+      latestLeases.get(connectionId) ?? (latestSelected === connectionId ? latestSelectedScope : null);
+
+    const connectionSig = signal<Connection | null>(initialConnection ? { ...initialConnection } : null);
+    const runtimeScopeSig = signal<RuntimeScope | null>(initialLease);
+    const onlineSig = signal(false);
+    const loadingSig = signal(false);
+    const authExpiredSig = signal(false);
+    const relayAuthFailedSig = signal(false);
+    const everConnectedSig = signal(false);
+    const projectsSig = signal<Project[]>([]);
+    const activeProjectIdSig = signal<string | null>(null);
+    const sessionsSig = signal<Session[]>([]);
+    const botsSig = signal<Row[]>([]);
+    const botsEnabledSig = signal(false);
+    const tasksSig = signal<Row[]>([]);
+    const sessionWorkSig = signal<SessionWorkSnapshot>(emptySessionWork);
+    const sessionIndexCheckoutsSig = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+    const sessionIndexPinsSig = signal<readonly string[]>([]);
+    const sessionIndexSupportsTaskSettleSig = signal(false);
+    const notificationCatalogAuthority = signal<NotificationCatalogState>({
+      scope: null,
+      refreshGeneration: 0,
+      complete: false,
+      domains: unknownDomains(),
+      error: null,
+    });
+    const epochSig = signal(1);
+    const readySig = signal(false);
+
+    const catalogSources: {
+      projects?: readonly Project[];
+      sessions?: readonly Session[];
+      bots?: readonly Row[];
+      tasks?: readonly Row[];
+    } = {};
+    const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 };
+    const dirtyDomains = new Set<Domain>();
+    const eventSubscribers = new Set<HostEventSubscriber>();
+
+    let refCount = 0;
+    let disposed = false;
+    let activationSeq = 0;
+    let connectivityRevision = 0;
+    let globalDisconnected = false;
+    let catalogRefreshGeneration = 0;
+    let refreshFlight: Promise<void> | undefined;
+    let activeWork: ReturnType<typeof createSessionWork> | undefined;
+    let activeStreamScope: RuntimeScope | null = null;
+    let transportOpened = false;
+
+    const catalogFallbackTimer = createTimer();
+    const catalogDebounceTimer = createTimer();
+    const streamRetry = createBackoffRetry(1000, 30_000, async () => {
+      const scope = untracked(runtimeScopeSig);
+      if (!scope) return false;
+      await native('runtime.stream', {
+        path: '/api/yuri/events',
+        key: streamKey,
+        expectedHost: scope,
+      });
+    });
+
+    const getEpoch = () => epochSig();
+    const bumpEpoch = () => {
+      epochSig.set(untracked(epochSig) + 1);
+    };
+
+    const currentCatalogScope = (): CatalogAuthorityScope | null => {
+      const c = untracked(connectionSig);
+      if (!c) return null;
+      return {
+        hostID: c.id,
+        generation: untracked(epochSig),
+        authorizationID: typeof c.authorizationID === 'string' ? c.authorizationID : null,
+        runtimeScope: untracked(runtimeScopeSig),
+      };
+    };
+
+    const retireCatalog = () => {
+      catalogRefreshGeneration++;
+      for (const d of DOMAINS) catalogDomainRevisions[d]++;
+      notificationCatalogAuthority.set({
+        scope: null,
+        refreshGeneration: catalogRefreshGeneration,
+        complete: false,
+        domains: unknownDomains(),
+        error: null,
+      });
+    };
+
+    const invalidateCatalog = (changed: readonly Domain[]) => {
+      if (!changed.length) return;
+      const previous = untracked(notificationCatalogAuthority);
+      const next = { ...previous.domains };
+      for (const d of changed) {
+        catalogDomainRevisions[d]++;
+        next[d] = 'unknown';
+      }
+      notificationCatalogAuthority.set({ ...previous, domains: next, complete: false });
+    };
+
+    const notificationCatalog: Accessor<NotificationCatalogState> = () => {
+      const receipt = notificationCatalogAuthority();
+      if (!receipt.complete) return receipt;
+      const domainValues: Record<Domain, unknown> = {
+        projects: projectsSig(),
+        sessions: sessionsSig(),
+        bots: botsSig(),
+        tasks: tasksSig(),
+      };
+      const stale = DOMAINS.filter(d => catalogSources[d] !== domainValues[d]);
+      if (!stale.length) return receipt;
+      const status = { ...receipt.domains };
+      for (const d of stale) status[d] = 'unknown';
+      return { ...receipt, domains: status, complete: false };
+    };
+
+    const captureHostRequest = () => bindRequest(untracked(runtimeScopeSig));
+
+    const captureHostOperation = (remote?: RemoteRuntimeTarget): CapturedHostOperation => {
+      const scope = runtimeScopeFrom(untracked(runtimeScopeSig));
+      const capturedEpoch = untracked(epochSig);
+      const conn = untracked(connectionSig);
+      const hostID = conn?.id;
+      const origin = conn?.url;
+      const authorizationID = conn?.authorizationID;
+      const admitted = !disposed && untracked(readySig) && !!conn && !!scope;
+      const current = () =>
+        admitted &&
+        !disposed &&
+        readySig() &&
+        capturedEpoch === epochSig() &&
+        hostID === connectionSig()?.id &&
+        origin === connectionSig()?.url &&
+        authorizationID === connectionSig()?.authorizationID &&
+        sameRuntimeScope(scope, runtimeScopeSig());
+      const send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
+      return Object.freeze({
+        scope,
+        generation: capturedEpoch,
+        current,
+        request: async (path: string, method = 'GET', body?: unknown) => {
+          if (!current()) throw new Error('host_operation_stale');
+          const value = await send(path, method, body);
+          if (!current()) throw new Error('host_operation_stale');
+          return value;
+        },
+      });
+    };
+
+    async function refresh(): Promise<void> {
+      if (disposed || !untracked(readySig) || !untracked(connectionSig) || !untracked(runtimeScopeSig)) return;
+      if (refreshFlight) return refreshFlight;
+
+      const startedEpoch = untracked(epochSig);
+      const capturedScope = untracked(runtimeScopeSig);
+      const request = bindRequest(capturedScope);
+      const scope = currentCatalogScope();
+      const turn = ++catalogRefreshGeneration;
+      const connectivityAtStart = connectivityRevision;
+      const selected = dirtyDomains.size ? [...dirtyDomains] : DOMAINS;
+      dirtyDomains.clear();
+
+      const prev = untracked(notificationCatalogAuthority);
+      const samePrev = sameCatalogScope(scope, prev.scope);
+      const status: Record<Domain, DomainStatus> = samePrev ? { ...prev.domains } : unknownDomains();
+      const revisions = { ...catalogDomainRevisions };
+      let sessionIssues: SessionCatalogIssues | undefined = samePrev ? prev.sessionIssues : undefined;
+      selected.forEach(d => {
+        status[d] = 'pending';
+      });
+      notificationCatalogAuthority.set({
+        scope,
+        refreshGeneration: turn,
+        complete: false,
+        domains: { ...status },
+        error: null,
+        ...(sessionIssues ? { sessionIssues } : {}),
+      });
+
+      const aliveScope = () =>
+        !disposed &&
+        startedEpoch === untracked(epochSig) &&
+        sameRuntimeScope(capturedScope, untracked(runtimeScopeSig));
+      const catalogCurrent = () =>
+        aliveScope() &&
+        untracked(readySig) &&
+        turn === catalogRefreshGeneration &&
+        sameCatalogScope(scope, currentCatalogScope());
+      const connectivityCurrent = () =>
+        catalogCurrent() && connectivityAtStart === connectivityRevision && !globalDisconnected;
+
+      loadingSig.set(true);
+
+      const domainLoaders: Record<Domain, () => Promise<boolean | void>> = {
+        projects: async () => {
+          const raw = record(unwrap(await request('/api/config/settings')));
+          assertCompleteList(raw, 'projects', v => !!text(v.id) && !!text(v.path), 'Invalid projects catalog');
+          const value = projectsFrom(raw);
+          if (aliveScope()) {
+            batch(() => {
+              projectsSig.set(value);
+              activeProjectIdSig.set(text(raw.activeProjectId) || null);
+            });
+            catalogSources.projects = value;
+          }
+          if (connectivityCurrent()) {
+            batch(() => {
+              authExpiredSig.set(false);
+              relayAuthFailedSig.set(false);
+              everConnectedSig.set(true);
+              onlineSig.set(true);
+            });
+          }
+        },
+        sessions: async () => {
+          const raw = await request('/api/yuri/session-index');
+          if (!catalogCurrent()) return;
+          const value = sessionCatalogFrom(raw, untracked(sessionsSig));
+          const indexRecord = record(raw);
+          batch(() => {
+            sessionIndexCheckoutsSig.set(
+              indexSessionCheckouts(
+                list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
+                untracked(sessionIndexCheckoutsSig),
+              ),
+            );
+            if (Array.isArray(indexRecord.pinnedSessionIds)) {
+              sessionIndexPinsSig.set(indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
+            }
+            if (typeof indexRecord.supportsTaskSettle === 'boolean') {
+              sessionIndexSupportsTaskSettleSig.set(indexRecord.supportsTaskSettle);
+            }
+            sessionsSig.set(value.sessions);
+          });
+          activeWork?.setCatalog(value.sessions);
+          catalogSources.sessions = value.sessions;
+          sessionIssues = value.issues;
+          return value.complete;
+        },
+        bots: async () => {
+          const value = record(await request('/api/yuri/assistants/snapshot'));
+          assertCompleteList(value, 'assistants', i => !!text(i.id), 'Invalid assistants snapshot');
+          if (aliveScope()) {
+            const rows = list(value.assistants);
+            batch(() => {
+              botsSig.set(rows);
+              botsEnabledSig.set(value.enabled === true);
+            });
+            catalogSources.bots = rows;
+          }
+        },
+        tasks: async () => {
+          const value = record(await request('/api/yuri/scheduled-tasks'));
+          if (value.failedProjectIds !== undefined && !Array.isArray(value.failedProjectIds)) {
+            throw new Error('Invalid scheduled tasks snapshot');
+          }
+          assertCompleteList(
+            value,
+            'tasks',
+            i => !!text(i.projectId) && !!text(record(i.task).id),
+            'Invalid scheduled tasks snapshot',
+          );
+          if (!aliveScope()) return;
+          const failed = new Set(Array.isArray(value.failedProjectIds) ? value.failedProjectIds : []);
+          const merged = [...list(value.tasks), ...untracked(tasksSig).filter(i => failed.has(i.projectId))];
+          tasksSig.set(merged);
+          if (failed.size) throw new Error('部分项目的定时任务未能加载');
+          catalogSources.tasks = merged;
+        },
+      };
+
+      const loadDomain = async (domain: Domain) => {
+        try {
+          const complete = await domainLoaders[domain]();
+          status[domain] =
+            catalogDomainRevisions[domain] !== revisions[domain]
+              ? 'unknown'
+              : complete === false
+                ? 'failed'
+                : 'complete';
+        } catch (failure) {
+          status[domain] = catalogDomainRevisions[domain] === revisions[domain] ? 'failed' : 'unknown';
+          throw failure;
+        }
+      };
+
+      const flight = (async () => {
+        const results = await Promise.allSettled(selected.map(loadDomain));
+        if (!aliveScope()) return;
+        for (const d of DOMAINS) {
+          if (catalogDomainRevisions[d] !== revisions[d]) status[d] = 'unknown';
+        }
+        const failed = results.find(r => r.status === 'rejected');
+        if (catalogCurrent()) {
+          notificationCatalogAuthority.set({
+            scope,
+            refreshGeneration: turn,
+            complete: !dirtyDomains.size && DOMAINS.every(d => status[d] === 'complete'),
+            domains: { ...status },
+            error: failed?.status === 'rejected' ? errText(failed.reason) : null,
+            ...(sessionIssues ? { sessionIssues } : {}),
+          });
+        }
+        if (connectivityCurrent()) {
+          const settings = results[selected.indexOf('projects')];
+          const settingsStatus =
+            settings?.status === 'rejected' ? (settings.reason as { status?: unknown } | null)?.status : undefined;
+          batch(() => {
+            if (settingsStatus === 401 || settingsStatus === 403) {
+              authExpiredSig.set(true);
+              relayAuthFailedSig.set(false);
+            }
+            const online =
+              results.some(r => r.status === 'fulfilled') &&
+              !untracked(authExpiredSig) &&
+              !untracked(relayAuthFailedSig);
+            if (online) everConnectedSig.set(true);
+            onlineSig.set(online);
+          });
+        }
+        if (failed?.status === 'rejected') throw failed.reason;
+      })();
+
+      refreshFlight = flight;
+      try {
+        await flight;
+      } finally {
+        if (refreshFlight === flight) refreshFlight = undefined;
+        if (aliveScope()) {
+          loadingSig.set(false);
+          if (dirtyDomains.size && refCount > 0) {
+            void refresh().catch(() => {});
+          }
+        }
+      }
+    }
+
+    async function createSession(project: Project): Promise<ChatTarget> {
+      const started = untracked(epochSig);
+      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', { location: { directory: project.path } })));
+      if (disposed || started !== untracked(epochSig)) throw new Error('Connection changed');
+      if (!text(value.id)) throw new Error('Server returned no session ID');
+      return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
+    }
+
+    function stopTransport(options: { sendNativeStop?: boolean } = {}) {
+      const sendNativeStop = options.sendNativeStop !== false;
+      activationSeq++;
+      catalogFallbackTimer.clear();
+      catalogDebounceTimer.clear();
+      streamRetry.clear();
+      transportOpened = false;
+      if (activeWork) {
+        activeWork.dispose();
+        activeWork = undefined;
+      }
+      const prevStreamScope = activeStreamScope;
+      activeStreamScope = null;
+      connectivityRevision++;
+      refreshFlight = undefined;
+      onlineSig.set(false);
+      if (sendNativeStop && prevStreamScope) {
+        void native('runtime.stop', { key: streamKey, expectedHost: prevStreamScope }).catch(() => {});
+      }
+    }
+
+    function startTransportForScope(scope: RuntimeScope, token: number) {
+      if (disposed || refCount <= 0 || token !== activationSeq) return;
+      ensureHostListeners();
+      const capturedEpoch = untracked(epochSig);
+      const current = () =>
+        !disposed &&
+        refCount > 0 &&
+        token === activationSeq &&
+        untracked(readySig) &&
+        capturedEpoch === untracked(epochSig) &&
+        sameRuntimeScope(scope, untracked(runtimeScopeSig));
+
+      activeStreamScope = scope;
+      transportOpened = false;
+      globalDisconnected = false;
+
+      const work = createSessionWork({
+        current,
+        request: bindRequest(scope),
+        publish: v => sessionWorkSig.set(v),
+        previous: untracked(sessionWorkSig),
+      });
+      work.setCatalog(untracked(sessionsSig));
+      activeWork = work;
+      void work.refresh();
+
+      streamRetry.reset();
+      void streamRetry.attempt(current);
+
+      const triggerRefresh = () => {
+        if (current()) void refresh().catch(() => {});
+      };
+      if (untracked(everConnectedSig)) {
+        catalogFallbackTimer.schedule(triggerRefresh, 250);
+      } else {
+        triggerRefresh();
+      }
+    }
+
+    async function activateAndStart() {
+      const token = ++activationSeq;
+      let resolvedConn: Connection | null = untracked(connectionSig) ?? latestConnections.get(connectionId) ?? null;
+      let resolvedScope: RuntimeScope | null = null;
+
+      try {
+        const res = record(await native<Record<string, unknown>>('connection.activate', { id: connectionId }));
+        if (res.snapshot) {
+          applyPoolSnapshot(res.snapshot);
+        }
+        const connRow = record(res.connection);
+        if (typeof connRow.id === 'string' && connRow.id === connectionId && typeof connRow.url === 'string') {
+          resolvedConn = connRow as Connection;
+          latestConnections.set(connectionId, resolvedConn);
+        }
+        const scopeFromActivate = runtimeScopeFrom(res.runtimeScope);
+        if (scopeFromActivate && scopeFromActivate.hostID === connectionId) {
+          resolvedScope = scopeFromActivate;
+          latestLeases.set(connectionId, resolvedScope);
+        }
+      } catch {
+        // Fallback for older hosts without `connection.activate`.
+        resolvedScope =
+          latestLeases.get(connectionId) ??
+          (latestSelected === connectionId ? latestSelectedScope : null) ??
+          untracked(runtimeScopeSig);
+        if (!resolvedScope || !resolvedConn) {
+          try {
+            const snap = await native<unknown>('connection.list');
+            applyPoolSnapshot(snap);
+            resolvedConn = latestConnections.get(connectionId) ?? resolvedConn;
+            resolvedScope =
+              latestLeases.get(connectionId) ??
+              (latestSelected === connectionId ? latestSelectedScope : null) ??
+              resolvedScope;
+          } catch {
+            // Host unavailable; remain not-ready without throwing unhandled rejection.
+          }
+        }
+      }
+
+      if (disposed || refCount <= 0 || token !== activationSeq) return;
+      if (!resolvedConn || !resolvedScope || resolvedScope.hostID !== connectionId) {
+        batch(() => {
+          readySig.set(false);
+          onlineSig.set(false);
+        });
+        return;
+      }
+
+      const prevConn = untracked(connectionSig);
+      const prevScope = untracked(runtimeScopeSig);
+      const identityChanged =
+        prevConn?.id !== resolvedConn.id ||
+        prevConn?.url !== resolvedConn.url ||
+        prevConn?.authorizationID !== resolvedConn.authorizationID;
+      const scopeChanged = !sameRuntimeScope(prevScope, resolvedScope);
+
+      batch(() => {
+        if (identityChanged) {
+          projectsSig.set([]);
+          activeProjectIdSig.set(null);
+          sessionsSig.set([]);
+          botsSig.set([]);
+          botsEnabledSig.set(false);
+          tasksSig.set([]);
+          sessionWorkSig.set(emptySessionWork);
+          sessionIndexCheckoutsSig.set(new Map());
+          sessionIndexPinsSig.set([]);
+          sessionIndexSupportsTaskSettleSig.set(false);
+          authExpiredSig.set(false);
+          relayAuthFailedSig.set(false);
+          everConnectedSig.set(false);
+          retireCatalog();
+        }
+        if (identityChanged || scopeChanged) {
+          bumpEpoch();
+        }
+        connectionSig.set({ ...resolvedConn });
+        runtimeScopeSig.set(resolvedScope);
+        readySig.set(true);
+      });
+
+      startTransportForScope(resolvedScope, token);
+    }
+
+    function syncFromPool(nextConn: Connection | null, nextLease: RuntimeScope | null) {
+      if (disposed || !nextConn) return;
+      const prevConn = untracked(connectionSig);
+      const prevScope = untracked(runtimeScopeSig);
+      const identityChanged =
+        prevConn?.id !== nextConn.id ||
+        prevConn?.url !== nextConn.url ||
+        prevConn?.authorizationID !== nextConn.authorizationID;
+      const effectiveLease = nextLease ?? (identityChanged ? null : prevScope);
+      const scopeChanged = !sameRuntimeScope(prevScope, effectiveLease);
+      const metaChanged =
+        identityChanged ||
+        prevConn?.label !== nextConn.label ||
+        prevConn?.transport !== nextConn.transport ||
+        prevConn?.sshHostId !== nextConn.sshHostId ||
+        prevConn?.transportID !== nextConn.transportID;
+
+      if (!metaChanged && !scopeChanged) return;
+
+      const wasRunning = refCount > 0 && activeStreamScope !== null;
+      if ((identityChanged || scopeChanged) && wasRunning) {
+        stopTransport({ sendNativeStop: true });
+      }
+
+      batch(() => {
+        if (identityChanged) {
+          projectsSig.set([]);
+          activeProjectIdSig.set(null);
+          sessionsSig.set([]);
+          botsSig.set([]);
+          botsEnabledSig.set(false);
+          tasksSig.set([]);
+          sessionWorkSig.set(emptySessionWork);
+          sessionIndexCheckoutsSig.set(new Map());
+          sessionIndexPinsSig.set([]);
+          sessionIndexSupportsTaskSettleSig.set(false);
+          authExpiredSig.set(false);
+          relayAuthFailedSig.set(false);
+          everConnectedSig.set(false);
+          onlineSig.set(false);
+          retireCatalog();
+        }
+        if (identityChanged || scopeChanged) {
+          bumpEpoch();
+        }
+        connectionSig.set({ ...nextConn });
+        if (scopeChanged) {
+          runtimeScopeSig.set(effectiveLease);
+          if (!effectiveLease) readySig.set(false);
+        }
+      });
+
+      if (refCount > 0 && (identityChanged || scopeChanged)) {
+        if (effectiveLease) {
+          readySig.set(true);
+          const token = ++activationSeq;
+          startTransportForScope(effectiveLease, token);
+        } else {
+          void activateAndStart();
+        }
+      }
+    }
+
+    function handleEvent(event: RuntimeEvent, envelope: Row) {
+      if (disposed || refCount <= 0 || !untracked(readySig)) return;
+      const scope = untracked(runtimeScopeSig);
+      if (!scope) return;
+
+      if (event.key === 'global') {
+        if (event.type === 'yuri:session-work') {
+          activeWork?.enableLiveEvents();
+          activeWork?.event(sessionWorkLifecycleEvent(event));
+        } else if (event.type === 'yuri:event-stream-ready') {
+          if (event.body.sessionWork === true) activeWork?.enableLiveEvents();
+          if (!transportOpened) void activeWork?.refresh();
+        } else if (event.type === 'yuri:session-work-ready') {
+          activeWork?.enableLiveEvents();
+          void activeWork?.refresh();
+        } else if (event.type === 'reconnected') {
+          catalogFallbackTimer.clear();
+          transportOpened = true;
+          connectivityRevision++;
+          globalDisconnected = false;
+          void activeWork?.refresh();
+          batch(() => {
+            authExpiredSig.set(false);
+            relayAuthFailedSig.set(false);
+            onlineSig.set(false);
+            invalidateCatalog(DOMAINS);
+          });
+          DOMAINS.forEach(d => dirtyDomains.add(d));
+          void refresh().catch(() => {});
+        } else {
+          activeWork?.event(event);
+          const changed = catalogDomainsForEvent(event);
+          if (changed.length) {
+            invalidateCatalog(changed);
+            changed.forEach(d => dirtyDomains.add(d));
+            if (!catalogDebounceTimer.active()) {
+              const startedEpoch = untracked(epochSig);
+              catalogDebounceTimer.schedule(() => {
+                if (!disposed && refCount > 0 && startedEpoch === untracked(epochSig)) {
+                  void refresh().catch(() => {});
+                }
+              }, 120);
+            }
+          }
+        }
+      }
+
+      if (eventSubscribers.size > 0) {
+        const snapshot = [...eventSubscribers];
+        for (const subscriber of snapshot) {
+          if (eventSubscribers.has(subscriber)) {
+            try {
+              subscriber(event, envelope);
+            } catch {
+              /* Subscriber errors must not interrupt host runtime event delivery. */
+            }
+          }
+        }
+      }
+    }
+
+    function handleDisconnected(envelope: Row) {
+      if (disposed || refCount <= 0) return;
+      const rawKey = envelope.key;
+      if (rawKey !== streamKey && rawKey !== 'global') return;
+      transportOpened = false;
+      connectivityRevision++;
+      globalDisconnected = true;
+      const reason = envelope.reason;
+      batch(() => {
+        onlineSig.set(false);
+        if (reason === 'unauthorized' || reason === 'relay_auth') {
+          authExpiredSig.set(reason === 'unauthorized');
+          relayAuthFailedSig.set(reason === 'relay_auth');
+        }
+      });
+    }
+
+    function acquire(): () => void {
+      if (disposed) return () => {};
+      let released = false;
+      refCount++;
+      if (refCount === 1) {
+        ensureHostListeners();
+        void activateAndStart();
+      }
+      return () => {
+        if (released) return;
+        released = true;
+        if (refCount > 0) refCount--;
+        if (refCount === 0 && !disposed) {
+          stopTransport({ sendNativeStop: true });
+          maybeTeardownHostListeners();
+        }
+      };
+    }
+
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      refCount = 0;
+      stopTransport({ sendNativeStop: true });
+      eventSubscribers.clear();
+      dirtyDomains.clear();
+      batch(() => {
+        bumpEpoch();
+        readySig.set(false);
+        runtimeScopeSig.set(null);
+        onlineSig.set(false);
+        loadingSig.set(false);
+        sessionWorkSig.set(emptySessionWork);
+        retireCatalog();
+      });
+    }
+
+    const subscribeEvents = (handler: HostEventSubscriber): (() => void) => {
+      if (disposed) return () => {};
+      eventSubscribers.add(handler);
+      return () => {
+        eventSubscribers.delete(handler);
+      };
+    };
+
+    const instance: HostRuntimeInstance = {
+      connectionId,
+      connection: connectionSig as Signal<Connection | null>,
+      runtimeScope: runtimeScopeSig as Signal<RuntimeScope | null>,
+      online: onlineSig as Signal<boolean>,
+      loading: loadingSig as Signal<boolean>,
+      authExpired: authExpiredSig as Signal<boolean>,
+      relayAuthFailed: relayAuthFailedSig as Signal<boolean>,
+      everConnectedForHost: everConnectedSig as Signal<boolean>,
+      projects: projectsSig as Signal<Project[]>,
+      activeProjectId: activeProjectIdSig as Signal<string | null>,
+      sessions: sessionsSig as Signal<Session[]>,
+      bots: botsSig as Signal<Row[]>,
+      botsEnabled: botsEnabledSig as Signal<boolean>,
+      tasks: tasksSig as Signal<Row[]>,
+      sessionWork: sessionWorkSig as Signal<SessionWorkSnapshot>,
+      sessionIndexCheckouts: sessionIndexCheckoutsSig as Signal<ReadonlyMap<string, SessionCheckout>>,
+      sessionIndexPins: sessionIndexPinsSig as Signal<readonly string[]>,
+      sessionIndexSupportsTaskSettle: sessionIndexSupportsTaskSettleSig as Signal<boolean>,
+      notificationCatalog,
+      epoch: getEpoch,
+      ready: () => !disposed && readySig(),
+      captureHostOperation,
+      captureHostRequest,
+      refresh,
+      createSession,
+      subscribeEvents,
+      acquire,
+      refCount: () => refCount,
+      disposed: () => disposed,
+    };
+
+    return {
+      connectionId,
+      instance,
+      streamKey,
+      isActive: () => !disposed && refCount > 0,
+      syncFromPool,
+      handleEvent,
+      handleDisconnected,
+      dispose,
+    };
+  }
+
+  return {
+    syncConnections(snapshot: unknown): void {
+      applyPoolSnapshot(snapshot);
+    },
+    getOrCreate(connectionId: string): HostRuntimeInstance {
+      const existing = entries.get(connectionId);
+      if (existing && !existing.instance.disposed()) {
+        return existing.instance;
+      }
+      const created = createHostEntry(connectionId);
+      entries.set(connectionId, created);
+      return created.instance;
+    },
+    get(connectionId: string): HostRuntimeInstance | undefined {
+      const existing = entries.get(connectionId);
+      return existing && !existing.instance.disposed() ? existing.instance : undefined;
+    },
+    activeConnectionIds(): string[] {
+      const ids: string[] = [];
+      for (const [id, entry] of entries) {
+        if (entry.isActive()) ids.push(id);
+      }
+      return ids;
+    },
+    disposeHost(connectionId: string): void {
+      const existing = entries.get(connectionId);
+      if (!existing) return;
+      entries.delete(connectionId);
+      existing.dispose();
+      maybeTeardownHostListeners();
+    },
+    disposeAll(): void {
+      for (const [, entry] of [...entries]) {
+        entry.dispose();
+      }
+      entries.clear();
+      latestConnections.clear();
+      latestLeases.clear();
+      latestSelected = null;
+      latestSelectedScope = null;
+      maybeTeardownHostListeners();
+    },
+  };
+}
+
+export const desktopHostPool = createDesktopHostPool();
+
+/** Per-Host observer for a desktop window shell: delivers host-scoped events, unread attention, and catalog change notifications. */
+export function observeHostRuntime(
+  runtime: HostRuntimeInstance,
+  onChange: () => void,
+  onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void,
+): () => void {
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attentionScope: string | undefined;
+
+  const makeAttentionSource = () =>
+    createProjectsAttentionSource({
+      attention: projectsAttention,
+      sessions: () => untracked(runtime.sessions),
+      request: runtime.captureHostRequest(),
+      syncUnread: true,
+      workSession: id => untracked(runtime.sessionWork).identities.get(id),
+      onUnreadWriteFailure: failure => report(failure),
+      current: key =>
+        !disposed &&
+        runtime.ready() &&
+        key === JSON.stringify([untracked(runtime.epoch), untracked(runtime.connection)?.id]),
+    });
+
+  let attentionSource = makeAttentionSource();
+
+  function syncAttentionScope() {
+    const conn = untracked(runtime.connection);
+    const key =
+      !disposed && runtime.ready() && conn
+        ? JSON.stringify([untracked(runtime.epoch), conn.id])
+        : undefined;
+    if (key !== attentionScope) {
+      if (attentionScope) projectsAttention.retire(attentionScope);
+      attentionSource.dispose();
+      attentionSource = makeAttentionSource();
+      attentionScope = key;
+      if (key) projectsAttention.activate(key);
+    }
+    return key;
+  }
+
+  const stopEvents = runtime.subscribeEvents((event, payload) => {
+    if (disposed || !runtime.ready()) return;
+    const expected = runtimeScopeFrom(record(payload).expectedHost);
+    if (expected && !sameRuntimeScope(expected, untracked(runtime.runtimeScope))) return;
+    const hostID = untracked(runtime.connection)?.id ?? runtime.connectionId;
+    const currentGen = untracked(runtime.epoch);
+    if (onEvent && hostID) {
+      try {
+        onEvent(event, { hostID, generation: currentGen });
+      } catch (error) {
+        report(error);
+      }
+    }
+    const attentionEvent = sessionWorkLifecycleEvent(event);
+    if (isProjectsAttentionEvent(attentionEvent)) {
+      const key = syncAttentionScope();
+      if (key) {
+        attentionSource.setActive(key, true);
+        attentionSource.accept(key, attentionEvent);
+      }
+    }
+    const changed = catalogDomainsForEvent(event);
+    if (!changed.length || timer) return;
+    const started = currentGen;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!disposed && started === untracked(runtime.epoch)) {
+        onChange();
+      }
+    }, 120);
+  });
+
+  syncAttentionScope();
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    stopEvents();
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    attentionSource.dispose();
+    if (attentionScope) {
+      projectsAttention.retire(attentionScope);
+      attentionScope = undefined;
+    }
+  };
+}
+
+// Install transparent resolver for desktop windows; returns null outside HostRuntimeProvider / runWithHostRuntime
+// so mobile and single-host flows stay 100% unchanged.
+installDesktopHostRuntimeResolver();

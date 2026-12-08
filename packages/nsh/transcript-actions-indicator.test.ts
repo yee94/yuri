@@ -78,6 +78,7 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './i18n') return { t: (key: string) => key };
       if (id === './runtime') return { native: async () => ({ top: 59 }) };
+      if (id === './desktop-theme') return { desktopGlassPillStyle: () => ({}) };
       if (id === './theme.json') return theme;
       throw new Error(`Unexpected import in error-notice: ${id}`);
     },
@@ -112,6 +113,15 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
       if (id === './appearance') return { nativeAppearance: { current: () => null } };
       if (id === './chat-preferences-core') return { nativeAssistantTps: () => undefined };
       if (id === './transcript-actions-storage') return { inNativeSessionActionStorageLane: (_: string, fn: () => unknown) => fn() };
+      if (id === './desktop-motion') return {
+        DESKTOP_BTN_TRANSITION: {},
+        DESKTOP_ICON_SPRING_ACTIVE_STYLE: {},
+        DesktopConfirmPop: 'DesktopConfirmPop',
+        DesktopSpinner: 'DesktopSpinner',
+        desktopIconSpringHoverStyle: () => ({}),
+        desktopSpringTransition: () => ({}),
+      };
+      if (id === './desktop-theme') return { desktopPalette: () => ({ success: '#198038' }) };
       if (id === '../ui/src/components/chat/message/partUtils') return { hasVisibleText: () => true };
       throw new Error(`Unexpected import in transcript-actions: ${id}`);
     },

@@ -6,7 +6,7 @@ import { YuriDesktopApp } from './desktop-application';
 import { desktopStartupBootstrapMessage, DesktopStartupSplash } from './desktop-onboarding';
 import { NativeAuthorizationCacheCleanupRoot } from './newauthorization-cache-cleanup-root';
 import { retireHistoryAuthorization } from './state';
-import { t } from './i18n';
+import { ensureLocaleLoaded, t } from './i18n';
 import { Icon } from './Icon';
 import { StartupConnectionSplash } from './mobile-welcome';
 
@@ -20,11 +20,13 @@ function isDesktopSurface() {
 
 /** The production entry cannot hydrate history until native retirement receipts are swept. */
 export function NativeStartup(props?: { forceDesktop?: boolean }) {
-  const ready = signal(false), status = signal({ busy: true, failed: false });
+  const cleanupReady = signal(false), localeReady = signal(false), status = signal({ busy: true, failed: false });
   let retry: (() => Promise<void>) | null = null;
   const desktop = props?.forceDesktop === true || isDesktopSurface();
+  void ensureLocaleLoaded().finally(() => localeReady.set(true));
+  const ready = () => cleanupReady() && localeReady();
   return <View class="flex-1 bg-background">
-    <NativeAuthorizationCacheCleanupRoot retire={retireHistoryAuthorization} onReady={() => ready.set(true)}
+    <NativeAuthorizationCacheCleanupRoot retire={retireHistoryAuthorization} onReady={() => cleanupReady.set(true)}
       onState={status.set} onRetryAvailable={next => { retry = next; }} />
     <If when={ready()} else={() => <>
       <If when={desktop} else={() => <StartupConnectionSplash />}>

@@ -1,0 +1,413 @@
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => {
+  type Listener<T> = (v: T) => void;
+  function makeSignal<T>(initial: T) {
+    let current = initial;
+    const listeners = new Set<Listener<T>>();
+    const read = () => current;
+    read.set = (next: T) => {
+      current = next;
+      for (const fn of listeners) fn(current);
+    };
+    read.update = (fn: (prev: T) => T) => {
+      read.set(fn(current));
+    };
+    return read;
+  }
+
+  const storageMap = new Map<string, string>();
+  const nativeCalls: Array<{ name: string; body: Record<string, unknown> }> = [];
+  const closedWindowIds: string[] = [];
+  const placementsByWindow = new Map<string, unknown>();
+  const restoredPlacements = new Map<string, unknown>();
+  const activePool = new Map<string, { connectionId: string; refreshed: number }>();
+
+  const state = {
+    nativeHandler: (async () => null) as (name: string, body: Record<string, unknown>) => Promise<unknown>,
+  };
+
+  return {
+    makeSignal,
+    storageMap,
+    nativeCalls,
+    closedWindowIds,
+    placementsByWindow,
+    restoredPlacements,
+    activePool,
+    state,
+    globalConnections: makeSignal<Array<Record<string, unknown>>>([]),
+    globalConnection: makeSignal<Record<string, unknown> | null>(null),
+    globalRuntimeScope: makeSignal<{ hostID: string; lease: string } | null>(null),
+    globalOnline: makeSignal(true),
+  };
+});
+
+vi.mock('nsh', () => ({
+  signal: mocks.makeSignal,
+  computed: (fn: () => unknown) => fn,
+  effect: (fn: () => void) => fn(),
+  cleanup: () => {},
+  batch: (fn: () => void) => fn(),
+  untracked: <T,>(fn: () => T) => fn(),
+  Storage: {
+    getItem: async (k: string) => mocks.storageMap.get(k) ?? null,
+    setItem: async (k: string, v: string) => {
+      mocks.storageMap.set(k, v);
+    },
+    removeItem: async (k: string) => {
+      mocks.storageMap.delete(k);
+    },
+  },
+  host: {
+    available: () => true,
+    on: () => () => {},
+    call: async (name: string, body: Record<string, unknown> = {}) => {
+      mocks.nativeCalls.push({ name, body });
+      return await mocks.state.nativeHandler(name, body);
+    },
+  },
+}));
+
+vi.mock('nsh/desktop', () => ({
+  isAvailable: true,
+  Window: {
+    get: (id: string) => ({
+      id,
+      state: () => ({ placement: mocks.placementsByWindow.get(id) }),
+      focus: () => {},
+      show: () => {},
+      close: () => {
+        mocks.closedWindowIds.push(id);
+      },
+      setPlacement: (p: unknown) => {
+        mocks.restoredPlacements.set(id, p);
+      },
+    }),
+  },
+}));
+
+vi.mock('./desktop-motion', () => ({
+  desktopConfigureDisclosureLayout: () => {},
+}));
+
+vi.mock('./runtime', () => ({
+  native: async (name: string, body: Record<string, unknown> = {}) => {
+    mocks.nativeCalls.push({ name, body });
+    return await mocks.state.nativeHandler(name, body);
+  },
+  bindRequest: () => async () => ({}),
+  bindRawRequest: () => async () => ({ status: 200, body: {} }),
+  bindRemoteRequest: () => async () => ({}),
+  bindRemoteRawRequest: () => async () => ({ status: 200, body: {} }),
+}));
+
+vi.mock('./state', () => ({
+  app: {
+    connections: mocks.globalConnections,
+    connection: mocks.globalConnection,
+    runtimeScope: mocks.globalRuntimeScope,
+    online: mocks.globalOnline,
+  },
+  loadConnections: async () => {
+    const snap = (await mocks.state.nativeHandler('connection.list', {})) as {
+      connections?: Array<Record<string, unknown>>;
+      selected?: string | null;
+      runtimeScope?: { hostID: string; lease: string } | null;
+    } | null;
+    if (snap?.connections) {
+      mocks.globalConnections.set(snap.connections);
+      mocks.globalConnection.set(snap.connections.find(c => c.id === snap.selected) ?? null);
+      mocks.globalRuntimeScope.set(snap.runtimeScope ?? null);
+    }
+  },
+  registerActiveHostRuntimeResolver: () => () => {},
+  subscribeRawRuntimeEvents: () => () => {},
+}));
+
+vi.mock('./desktop-host-pool', () => ({
+  desktopHostPool: {
+    activeConnectionIds: () => [...mocks.activePool.keys()],
+    syncConnections: (snap: { connections?: Array<{ id: string }> }) => {
+      const nextIds = new Set((snap?.connections ?? []).map(c => c.id));
+      for (const id of [...mocks.activePool.keys()]) {
+        if (!nextIds.has(id)) mocks.activePool.delete(id);
+      }
+    },
+    getOrCreate: (id: string) => {
+      let entry = mocks.activePool.get(id);
+      if (!entry) {
+        entry = { connectionId: id, refreshed: 0 };
+        mocks.activePool.set(id, entry);
+      }
+      return {
+        connectionId: id,
+        refresh: async () => {
+          entry!.refreshed++;
+        },
+      };
+    },
+    disposeAll: () => mocks.activePool.clear(),
+  },
+}));
+
+import {
+  closeDesktopMainWindow,
+  handleDesktopQuitFreeze,
+  openNewDesktopWindow,
+  registerMiniChatWindowOwner,
+  resetDesktopWindowManagerForTest,
+  restoreDesktopWindowSessionOnStartup,
+  secondaryDesktopWindowIds,
+  switchDesktopWindowConnection,
+  syncHostPoolFromNative,
+} from './desktop-window-manager';
+import {
+  createDesktopWindowState,
+  DESKTOP_WINDOW_SESSION_STORAGE_KEY,
+  disposeDesktopWindowState,
+  getDesktopWindowState,
+  isDesktopWindowSessionFrozen,
+  listDesktopWindowIds,
+  unfreezeDesktopWindowSession,
+} from './desktop-state';
+import { desktopHostPool } from './desktop-host-pool';
+
+describe('desktop-window-manager multi-window, multi-host & quit/restart restoration', () => {
+  beforeEach(() => {
+    mocks.storageMap.clear();
+    mocks.nativeCalls.length = 0;
+    mocks.closedWindowIds.length = 0;
+    mocks.placementsByWindow.clear();
+    mocks.restoredPlacements.clear();
+    unfreezeDesktopWindowSession();
+    resetDesktopWindowManagerForTest();
+    desktopHostPool.disposeAll();
+    for (const id of [...listDesktopWindowIds()]) {
+      disposeDesktopWindowState(id);
+    }
+    mocks.globalConnections.set([]);
+    mocks.globalConnection.set(null);
+    mocks.globalRuntimeScope.set(null);
+  });
+
+  test('full Quit freezes all 3 windows (local, relay, ssh) and relaunch restores every window + auto-reconnects SSH tunnel', async () => {
+    const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 3, transport: 'direct' };
+    const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 2, transport: 'relay' };
+    const sshConn = { id: 'ssh:devbox', label: 'DevBox', url: 'http://127.0.0.1:41001', lastUsedAt: 1, transport: 'ssh', sshHostId: 'devbox' };
+
+    mocks.globalConnections.set([localConn, relayConn, sshConn]);
+    mocks.globalConnection.set(localConn);
+
+    // 1. Setup 3 concurrent windows bound to 3 distinct instances with distinct placements & chats
+    const mainWin = createDesktopWindowState('main', { initialConnectionId: 'local' });
+    mainWin.setState({
+      activeMainTab: 'chat',
+      activeChat: { kind: 'session', id: 'ses-local', title: 'Local Task', directory: '/local' },
+    });
+    mocks.placementsByWindow.set('main', { bounds: { x: 40, y: 40, width: 1200, height: 780 } });
+
+    const win2Id = openNewDesktopWindow({
+      connectionId: 'relay-1',
+      mainTab: 'assistant',
+      activeChat: null,
+    });
+    mocks.placementsByWindow.set(win2Id, { bounds: { x: 140, y: 120, width: 1180, height: 760 } });
+
+    const win3Id = openNewDesktopWindow({
+      connectionId: 'ssh:devbox',
+      mainTab: 'chat',
+      activeChat: { kind: 'session', id: 'ses-ssh', title: 'SSH Remote Build', directory: '/srv/app' },
+    });
+    mocks.placementsByWindow.set(win3Id, { bounds: { x: 260, y: 180, width: 1280, height: 820 } });
+
+    // 2. Full Quit: freeze & persist snapshot, then simulate OS sequentially closing windows
+    const frozenEntries = await handleDesktopQuitFreeze();
+    expect(frozenEntries.map(e => [e.windowId, e.connectionId])).toEqual([
+      ['main', 'local'],
+      [win2Id, 'relay-1'],
+      [win3Id, 'ssh:devbox'],
+    ]);
+    expect(isDesktopWindowSessionFrozen()).toBe(true);
+
+    closeDesktopMainWindow(win3Id);
+    closeDesktopMainWindow(win2Id);
+    disposeDesktopWindowState('main');
+
+    // Storage snapshot must still hold all 3 windows untouched after sequential closes
+    const storedAfterQuit = JSON.parse(mocks.storageMap.get(DESKTOP_WINDOW_SESSION_STORAGE_KEY) || '[]');
+    expect(storedAfterQuit).toHaveLength(3);
+
+    // 3. Simulate cold relaunch (in-memory windows cleared, SSH tunnel not yet up)
+    resetDesktopWindowManagerForTest();
+    desktopHostPool.disposeAll();
+    mocks.nativeCalls.length = 0;
+
+    let sshTunnelUp = false;
+    mocks.state.nativeHandler = async (name, body) => {
+      if (name === 'connection.list') {
+        const list = sshTunnelUp ? [localConn, relayConn, sshConn] : [localConn, relayConn];
+        return {
+          connections: list,
+          selected: 'local',
+          runtimeScope: { hostID: 'local', lease: 'lease-local' },
+          leases: {
+            local: { hostID: 'local', lease: 'lease-local' },
+            'relay-1': { hostID: 'relay-1', lease: 'lease-relay-1' },
+            ...(sshTunnelUp ? { 'ssh:devbox': { hostID: 'ssh:devbox', lease: 'lease-ssh' } } : {}),
+          },
+        };
+      }
+      if (name === 'desktop.ssh.list') {
+        return {
+          hosts: [{ id: 'devbox', label: 'DevBox', host: 'devbox.internal', autoUpgrade: true, createdAt: 1, updatedAt: 1 }],
+          statuses: {},
+        };
+      }
+      if (name === 'desktop.ssh.connect') {
+        expect(body).toEqual({ id: 'devbox', select: false });
+        sshTunnelUp = true;
+        return {
+          status: { id: 'devbox', phase: 'connected', localPort: 41001, connectionId: 'ssh:devbox', updatedAt: 10 },
+          connection: sshConn,
+          runtimeScope: { hostID: 'ssh:devbox', lease: 'lease-ssh' },
+          snapshot: {
+            connections: [localConn, relayConn, sshConn],
+            selected: 'local',
+            runtimeScope: { hostID: 'local', lease: 'lease-local' },
+          },
+        };
+      }
+      if (name === 'connection.activate') {
+        const id = String(body.id);
+        return {
+          connection: id === 'relay-1' ? relayConn : localConn,
+          runtimeScope: { hostID: id, lease: `lease-${id}` },
+          snapshot: {
+            connections: sshTunnelUp ? [localConn, relayConn, sshConn] : [localConn, relayConn],
+            selected: 'local',
+            runtimeScope: { hostID: 'local', lease: 'lease-local' },
+          },
+        };
+      }
+      return null;
+    };
+
+    const ensureLocalReady = vi.fn(async () => {});
+    const restored = await restoreDesktopWindowSessionOnStartup({ ensureLocalReady });
+
+    expect(ensureLocalReady).toHaveBeenCalledWith(true);
+    expect(restored.sshReconnectErrors).toEqual({});
+    expect(restored.plan.map(p => [p.windowId, p.connectionId, p.needsSshConnect])).toEqual([
+      ['main', 'local', false],
+      [win2Id, 'relay-1', false],
+      [win3Id, 'ssh:devbox', true],
+    ]);
+    expect(secondaryDesktopWindowIds()).toEqual([win2Id, win3Id]);
+    expect(getDesktopWindowState('main')?.boundConnectionId()).toBe('local');
+    expect(getDesktopWindowState('main')?.state.activeChat()?.id).toBe('ses-local');
+    expect(getDesktopWindowState(win2Id)?.boundConnectionId()).toBe('relay-1');
+    expect(getDesktopWindowState(win2Id)?.state.activeMainTab()).toBe('assistant');
+    expect(getDesktopWindowState(win3Id)?.boundConnectionId()).toBe('ssh:devbox');
+    expect(getDesktopWindowState(win3Id)?.state.activeChat()?.id).toBe('ses-ssh');
+    expect(mocks.restoredPlacements.get('main')).toEqual({ bounds: { x: 40, y: 40, width: 1200, height: 780 } });
+    expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(true);
+    expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'relay-1')).toBe(true);
+  });
+
+  test('SSH reconnect failure on relaunch is isolated and never blocks restoring local or relay windows', async () => {
+    const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 2, transport: 'direct' };
+    const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 1, transport: 'relay' };
+
+    mocks.storageMap.set(
+      DESKTOP_WINDOW_SESSION_STORAGE_KEY,
+      JSON.stringify([
+        { windowId: 'main', connectionId: 'local' },
+        { windowId: 'main-2', connectionId: 'relay-1' },
+        { windowId: 'main-3', connectionId: 'ssh:offline-box' },
+      ]),
+    );
+
+    mocks.state.nativeHandler = async (name, body) => {
+      if (name === 'connection.list') {
+        return {
+          connections: [localConn, relayConn],
+          selected: 'local',
+          runtimeScope: { hostID: 'local', lease: 'lease-local' },
+        };
+      }
+      if (name === 'desktop.ssh.list') {
+        return {
+          hosts: [{ id: 'offline-box', label: 'Offline Box', host: 'offline.internal', createdAt: 1, updatedAt: 1 }],
+          statuses: {},
+        };
+      }
+      if (name === 'desktop.ssh.connect') {
+        throw new Error('ssh_connection_refused');
+      }
+      if (name === 'connection.activate') {
+        return {
+          connection: relayConn,
+          runtimeScope: { hostID: String(body.id), lease: 'lease-relay-1' },
+          snapshot: { connections: [localConn, relayConn], selected: 'local', runtimeScope: { hostID: 'local', lease: 'lease-local' } },
+        };
+      }
+      return null;
+    };
+
+    const ensureLocalReady = vi.fn(async () => {});
+    const restored = await restoreDesktopWindowSessionOnStartup({ ensureLocalReady });
+
+    expect(ensureLocalReady).toHaveBeenCalledWith(true);
+    expect(restored.sshReconnectErrors).toEqual({ 'offline-box': 'ssh_connection_refused' });
+    expect(secondaryDesktopWindowIds()).toEqual(['main-2', 'main-3']);
+    expect(getDesktopWindowState('main')?.boundConnectionId()).toBe('local');
+    expect(getDesktopWindowState('main-2')?.boundConnectionId()).toBe('relay-1');
+    expect(getDesktopWindowState('main-3')?.boundConnectionId()).toBe('ssh:offline-box');
+  });
+
+  test('switching a secondary window connection uses connection.activate without disturbing primary window or unrelated Mini Chats', async () => {
+    const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 2, transport: 'direct' };
+    const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 1, transport: 'relay' };
+    mocks.globalConnections.set([localConn, relayConn]);
+    mocks.globalConnection.set(localConn);
+
+    const mainWin = createDesktopWindowState('main', { initialConnectionId: 'local' });
+    const secondId = openNewDesktopWindow({ connectionId: 'local' });
+
+    mocks.state.nativeHandler = async (name, body) => {
+      if (name === 'connection.activate') {
+        return {
+          connection: relayConn,
+          runtimeScope: { hostID: String(body.id), lease: 'lease-relay' },
+          snapshot: { connections: [localConn, relayConn], selected: 'local', runtimeScope: { hostID: 'local', lease: 'lease-local' } },
+        };
+      }
+      if (name === 'connection.list') {
+        return { connections: [localConn, relayConn], selected: 'local', runtimeScope: { hostID: 'local', lease: 'lease-local' } };
+      }
+      return null;
+    };
+
+    await switchDesktopWindowConnection('relay-1', secondId);
+    expect(mainWin.boundConnectionId()).toBe('local');
+    expect(getDesktopWindowState(secondId)?.boundConnectionId()).toBe('relay-1');
+    expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'relay-1')).toBe(true);
+    expect(mocks.nativeCalls.some(c => c.name === 'connection.select')).toBe(false);
+
+    // Removing relay-1 closes only relay-1's Mini Chat, leaving local's Mini Chat intact
+    desktopHostPool.getOrCreate('local');
+    desktopHostPool.getOrCreate('relay-1');
+    registerMiniChatWindowOwner('mini-chat:local:s1', 'local');
+    registerMiniChatWindowOwner('mini-chat:relay-1:s2', 'relay-1');
+
+    mocks.state.nativeHandler = async name => {
+      if (name === 'connection.list') {
+        return { connections: [localConn], selected: 'local', runtimeScope: { hostID: 'local', lease: 'lease-local' } };
+      }
+      return null;
+    };
+    await syncHostPoolFromNative();
+    expect(mocks.closedWindowIds).toEqual(['mini-chat:relay-1:s2']);
+  });
+});

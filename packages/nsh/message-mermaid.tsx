@@ -1,6 +1,5 @@
-import { Clipboard, colorScheme, computed, View, windowSize } from 'nsh';
+import { Clipboard, colorScheme, computed, signal, View, windowSize } from 'nsh';
 import { Button, TextView, type TextViewStyles } from 'nsh/base';
-import { layoutMermaidDiagram, mermaidThemeColors } from '../ui/src/components/chat/markdown/mermaidLayout';
 import { DualLimitLru } from '../ui/src/lib/dualLimitLru';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { nativeAppearance } from './appearance';
@@ -8,17 +7,35 @@ import { NativeContentImage } from './native-image-preview';
 import { Icon } from './Icon';
 import { t } from './i18n';
 
+type MermaidLayoutModule = typeof import('../ui/src/components/chat/markdown/mermaidLayout');
+let mermaidMod: MermaidLayoutModule | null = null;
+let mermaidLoading: Promise<void> | null = null;
+const mermaidReady = signal(0);
+
+function ensureMermaidLoaded(): void {
+  if (mermaidMod || mermaidLoading) return;
+  mermaidLoading = import('../ui/src/components/chat/markdown/mermaidLayout')
+    .then(mod => {
+      mermaidMod = mod;
+      mermaidReady.set(mermaidReady() + 1);
+    })
+    .catch(() => {})
+    .finally(() => {
+      mermaidLoading = null;
+    });
+}
+
 type Diagram = { src: string; width: number; height: number };
 const diagrams = new DualLimitLru<string, Diagram | null>({ maxEntries: 100, maxBytes: 8 * 1024 * 1024 });
 
-function nativeDiagram(source: string, colors: Record<string, string>): Diagram | null {
+function nativeDiagram(source: string, colors: Record<string, string>, layout: MermaidLayoutModule['layoutMermaidDiagram']): Diagram | null {
   if (source.length > 50_000) return null;
   const key = JSON.stringify([colors, new Date().toDateString(), source]);
   const cached = diagrams.get(key);
   if (cached !== undefined) return cached;
   let result: Diagram | null = null;
   try {
-    const { svg, width, height } = layoutMermaidDiagram(source);
+    const { svg, width, height } = layout(source);
     // NSH's SVG image renderer needs concrete paint values instead of CSS custom properties.
     const variables: Record<string, string> = Object.create(null);
     for (const [name, color] of Object.entries(colors)) {
@@ -38,8 +55,14 @@ function nativeDiagram(source: string, colors: Record<string, string>): Diagram 
 
 export function NativeMessageMermaid(props: { source: string; meta?: string; current?: () => boolean; styles?: TextViewStyles }) {
   const diagram = computed(() => {
+    void mermaidReady();
+    const mod = mermaidMod;
+    if (!mod) {
+      ensureMermaidLoaded();
+      return null;
+    }
     const scheme = colorScheme();
-    return nativeDiagram(props.source, mermaidThemeColors(nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark')));
+    return nativeDiagram(props.source, mod.mermaidThemeColors(nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark')), mod.layoutMermaidDiagram);
   });
   return <If when={!!diagram()} else={<TextView document={{ blocks: [{ type: 'codeBlock', code: props.source, language: 'mermaid', meta: props.meta }] }}
     selectable styles={props.styles} codeBlockActions={[{ id: 'copy' }]} />}>

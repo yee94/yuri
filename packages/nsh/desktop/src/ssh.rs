@@ -1,0 +1,2500 @@
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use nsh_engine::HostChannel;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+
+use crate::os::{app_data_dir, random_uuid, write_atomic_private};
+
+const MAX_LOG_LINES: usize = 200;
+const DEFAULT_SSH_PORT: u16 = 22;
+const DEFAULT_REMOTE_PORT: u16 = 3456;
+
+fn now_millis() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHostConfig {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_jump: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_config_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_upgrade: Option<bool>,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SshConnectionPhase {
+    Disconnected,
+    Connecting,
+    Tunneling,
+    Probing,
+    Connected,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SshBackgroundUpdateState {
+    Checking,
+    Running,
+    Restarting,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshBackgroundUpdate {
+    pub state: SshBackgroundUpdateState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHostStatus {
+    pub id: String,
+    pub phase: SshConnectionPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_update: Option<SshBackgroundUpdate>,
+    pub updated_at: f64,
+}
+
+impl SshHostStatus {
+    pub fn disconnected(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            phase: SshConnectionPhase::Disconnected,
+            local_port: None,
+            local_url: None,
+            connection_id: None,
+            error: None,
+            remote_version: None,
+            target_version: None,
+            update_available: None,
+            background_update: None,
+            updated_at: now_millis(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigDiscoveryEntry {
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_jump: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedHostUpdateCheck {
+    pub remote_version: Option<String>,
+    pub target_version: Option<String>,
+    pub update_available: bool,
+    pub method: String,
+    pub supported: bool,
+    pub reason: Option<String>,
+    pub channel: Option<String>,
+    pub plan_id: Option<String>,
+    pub endpoint: Option<String>,
+    pub remote_operation: Option<SshBackgroundUpdate>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SshUpdateCheckOutcome {
+    pub status: SshHostStatus,
+    pub check: ParsedHostUpdateCheck,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SshHostsFile {
+    #[serde(default)]
+    hosts: Vec<SshHostConfig>,
+}
+
+struct ActiveTunnel {
+    run_id: String,
+    local_port: u16,
+    local_url: String,
+    child: Arc<Mutex<Child>>,
+    intentional_stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct UpgradeMemory {
+    channel: Option<String>,
+    target_version: Option<String>,
+    endpoint: Option<String>,
+}
+
+struct SshInner {
+    hosts: Vec<SshHostConfig>,
+    statuses: HashMap<String, SshHostStatus>,
+    logs: HashMap<String, VecDeque<String>>,
+    tunnels: HashMap<String, ActiveTunnel>,
+    upgrade_meta: HashMap<String, UpgradeMemory>,
+}
+
+pub struct SshManager {
+    path: PathBuf,
+    host_channel: Option<HostChannel>,
+    inner: Mutex<SshInner>,
+}
+
+fn validate_ssh_token(value: &str, err_code: &str, allow_spaces: bool) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(err_code.to_owned());
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("{err_code}_option_injection"));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(err_code.to_owned());
+    }
+    if !allow_spaces && trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err(err_code.to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn validate_ssh_host_config(cfg: &SshHostConfig) -> Result<(), String> {
+    validate_ssh_token(&cfg.host, "invalid_ssh_host", false)?;
+    if let Some(ref user) = cfg.user
+        && !user.trim().is_empty()
+    {
+        validate_ssh_token(user, "invalid_ssh_user", false)?;
+    }
+    if let Some(port) = cfg.port
+        && port == 0
+    {
+        return Err("invalid_ssh_port".to_owned());
+    }
+    if let Some(remote_port) = cfg.remote_port
+        && remote_port == 0
+    {
+        return Err("invalid_remote_port".to_owned());
+    }
+    if let Some(ref id_file) = cfg.identity_file
+        && !id_file.trim().is_empty()
+    {
+        validate_ssh_token(id_file, "invalid_identity_file", true)?;
+    }
+    if let Some(ref pj) = cfg.proxy_jump
+        && !pj.trim().is_empty()
+    {
+        for hop in pj.split(',') {
+            validate_ssh_token(hop, "invalid_proxy_jump", false)?;
+        }
+    }
+    Ok(())
+}
+
+fn home_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = home_dir()
+    {
+        return home.join(rest).to_string_lossy().into_owned();
+    }
+    path.to_owned()
+}
+
+pub fn build_ssh_args(cfg: &SshHostConfig, local_port: u16) -> Result<Vec<String>, String> {
+    validate_ssh_host_config(cfg)?;
+    let remote_port = cfg.remote_port.unwrap_or(DEFAULT_REMOTE_PORT);
+    let mut args = vec![
+        "-N".to_owned(),
+        "-T".to_owned(),
+        "-o".to_owned(),
+        "ExitOnForwardFailure=yes".to_owned(),
+        "-o".to_owned(),
+        "BatchMode=yes".to_owned(),
+        "-o".to_owned(),
+        "ServerAliveInterval=15".to_owned(),
+        "-o".to_owned(),
+        "ServerAliveCountMax=3".to_owned(),
+        "-L".to_owned(),
+        format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
+    ];
+    if let Some(port) = cfg.port {
+        args.push("-p".to_owned());
+        args.push(port.to_string());
+    }
+    if let Some(ref identity) = cfg.identity_file {
+        let trimmed = identity.trim();
+        if !trimmed.is_empty() {
+            args.push("-i".to_owned());
+            args.push(expand_tilde(trimmed));
+        }
+    }
+    if let Some(ref proxy_jump) = cfg.proxy_jump {
+        let trimmed = proxy_jump.trim();
+        if !trimmed.is_empty() {
+            args.push("-J".to_owned());
+            args.push(trimmed.to_owned());
+        }
+    }
+    args.push("--".to_owned());
+    let target = match cfg.user.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(user) => format!("{user}@{}", cfg.host.trim()),
+        None => cfg.host.trim().to_owned(),
+    };
+    args.push(target);
+    Ok(args)
+}
+
+pub fn build_ssh_exec_args(cfg: &SshHostConfig, remote_cmd: &str) -> Result<Vec<String>, String> {
+    validate_ssh_host_config(cfg)?;
+    let mut args = vec![
+        "-T".to_owned(),
+        "-o".to_owned(),
+        "BatchMode=yes".to_owned(),
+        "-o".to_owned(),
+        "ConnectTimeout=8".to_owned(),
+    ];
+    if let Some(port) = cfg.port {
+        args.push("-p".to_owned());
+        args.push(port.to_string());
+    }
+    if let Some(ref identity) = cfg.identity_file {
+        let trimmed = identity.trim();
+        if !trimmed.is_empty() {
+            args.push("-i".to_owned());
+            args.push(expand_tilde(trimmed));
+        }
+    }
+    if let Some(ref proxy_jump) = cfg.proxy_jump {
+        let trimmed = proxy_jump.trim();
+        if !trimmed.is_empty() {
+            args.push("-J".to_owned());
+            args.push(trimmed.to_owned());
+        }
+    }
+    args.push("--".to_owned());
+    let target = match cfg.user.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(user) => format!("{user}@{}", cfg.host.trim()),
+        None => cfg.host.trim().to_owned(),
+    };
+    args.push(target);
+    args.push(remote_cmd.to_owned());
+    Ok(args)
+}
+
+pub fn sanitize_log_line(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches(['\r', '\n']);
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("-----begin ") && lower.contains("private key-----") {
+        return "[REDACTED PRIVATE KEY]".to_owned();
+    }
+
+    let mut result = trimmed.to_owned();
+
+    // Redact Bearer tokens (case-insensitive)
+    result = redact_after_keyword(&result, "bearer ");
+    // Redact common secret key=value / JSON key:value fields
+    for key in [
+        "password",
+        "passphrase",
+        "clienttoken",
+        "client_token",
+        "access_token",
+        "token",
+        "secret",
+    ] {
+        result = redact_key_assignment(&result, key);
+    }
+
+    if result.len() > 1000 {
+        result.truncate(1000);
+        result.push_str("...");
+    }
+    result
+}
+
+fn redact_after_keyword(input: &str, needle_lower: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find(needle_lower) {
+        let start = cursor + rel;
+        let val_start = start + needle_lower.len();
+        out.push_str(&input[cursor..val_start]);
+        out.push_str("[REDACTED]");
+        let mut end = val_start;
+        let bytes = input.as_bytes();
+        while end < bytes.len()
+            && !bytes[end].is_ascii_whitespace()
+            && bytes[end] != b'"'
+            && bytes[end] != b'\''
+            && bytes[end] != b','
+            && bytes[end] != b';'
+            && bytes[end] != b'}'
+        {
+            end += 1;
+        }
+        cursor = end;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn redact_key_assignment(input: &str, key_lower: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find(key_lower) {
+        let start = cursor + rel;
+        let before_ok = start == 0
+            || !bytes[start - 1].is_ascii_alphanumeric() && bytes[start - 1] != b'_';
+        let after_key = start + key_lower.len();
+        if !before_ok {
+            out.push_str(&input[cursor..after_key]);
+            cursor = after_key;
+            continue;
+        }
+        let mut sep = after_key;
+        if sep < bytes.len() && (bytes[sep] == b'"' || bytes[sep] == b'\'') {
+            sep += 1;
+        }
+        while sep < bytes.len() && bytes[sep] == b' ' {
+            sep += 1;
+        }
+        if sep < bytes.len() && (bytes[sep] == b'=' || bytes[sep] == b':') {
+            sep += 1;
+            while sep < bytes.len() && bytes[sep] == b' ' {
+                sep += 1;
+            }
+            let quote = if sep < bytes.len() && (bytes[sep] == b'"' || bytes[sep] == b'\'') {
+                let q = bytes[sep];
+                sep += 1;
+                Some(q)
+            } else {
+                None
+            };
+            out.push_str(&input[cursor..sep]);
+            out.push_str("[REDACTED]");
+            let mut end = sep;
+            if let Some(q) = quote {
+                while end < bytes.len() && bytes[end] != q {
+                    end += 1;
+                }
+            } else {
+                while end < bytes.len()
+                    && !bytes[end].is_ascii_whitespace()
+                    && bytes[end] != b','
+                    && bytes[end] != b';'
+                    && bytes[end] != b'}'
+                    && bytes[end] != b'&'
+                {
+                    end += 1;
+                }
+            }
+            cursor = end;
+        } else {
+            out.push_str(&input[cursor..after_key]);
+            cursor = after_key;
+        }
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+pub fn parse_ssh_config(content: &str) -> Vec<SshConfigDiscoveryEntry> {
+    let mut entries: Vec<SshConfigDiscoveryEntry> = Vec::new();
+    let mut alias_index: HashMap<String, usize> = HashMap::new();
+    let mut active_indices: Vec<usize> = Vec::new();
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, raw_val)) = split_ssh_config_kv(line) else {
+            continue;
+        };
+        let key_lower = key.to_ascii_lowercase();
+        let val = strip_quotes(raw_val.trim());
+
+        if key_lower == "match" {
+            active_indices.clear();
+            continue;
+        }
+        if key_lower == "host" {
+            active_indices.clear();
+            for token in raw_val.split_whitespace() {
+                let alias = strip_quotes(token);
+                if alias.is_empty()
+                    || alias.contains('*')
+                    || alias.contains('?')
+                    || alias.starts_with('!')
+                    || alias.starts_with('-')
+                    || alias.chars().any(|c| c.is_control())
+                {
+                    continue;
+                }
+                let idx = if let Some(&existing) = alias_index.get(alias) {
+                    existing
+                } else {
+                    let next_idx = entries.len();
+                    entries.push(SshConfigDiscoveryEntry {
+                        alias: alias.to_owned(),
+                        host_name: None,
+                        user: None,
+                        port: None,
+                        identity_file: None,
+                        proxy_jump: None,
+                    });
+                    alias_index.insert(alias.to_owned(), next_idx);
+                    next_idx
+                };
+                if !active_indices.contains(&idx) {
+                    active_indices.push(idx);
+                }
+            }
+            continue;
+        }
+
+        if active_indices.is_empty() || val.is_empty() {
+            continue;
+        }
+
+        for &idx in &active_indices {
+            let entry = &mut entries[idx];
+            match key_lower.as_str() {
+                "hostname" => {
+                    if entry.host_name.is_none() {
+                        entry.host_name = Some(val.to_owned());
+                    }
+                }
+                "user" => {
+                    if entry.user.is_none() {
+                        entry.user = Some(val.to_owned());
+                    }
+                }
+                "port" => {
+                    if entry.port.is_none()
+                        && let Ok(p) = val.parse::<u16>()
+                        && p > 0
+                    {
+                        entry.port = Some(p);
+                    }
+                }
+                "identityfile" => {
+                    if entry.identity_file.is_none() {
+                        entry.identity_file = Some(val.to_owned());
+                    }
+                }
+                "proxyjump" => {
+                    if entry.proxy_jump.is_none() && !val.eq_ignore_ascii_case("none") {
+                        entry.proxy_jump = Some(val.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    entries
+}
+
+fn split_ssh_config_kv(line: &str) -> Option<(&str, &str)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+        i += 1;
+    }
+    if i == 0 || i >= bytes.len() {
+        return None;
+    }
+    let key = &line[..i];
+    let mut j = i;
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if j < bytes.len() && bytes[j] == b'=' {
+        j += 1;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+    }
+    if j >= bytes.len() {
+        return None;
+    }
+    Some((key, &line[j..]))
+}
+
+fn strip_quotes(s: &str) -> &str {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+pub fn discover_ssh_config() -> Vec<SshConfigDiscoveryEntry> {
+    let Some(home) = home_dir() else {
+        return Vec::new();
+    };
+    let path = home.join(".ssh").join("config");
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_ssh_config(&content)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Semver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<String>,
+}
+
+fn parse_semver(raw: &str) -> Option<Semver> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let without_build = cleaned.split('+').next()?;
+    let (core, pre_part) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let mut nums = core.split('.');
+    let major = nums.next()?.parse::<u64>().ok()?;
+    let minor = nums.next()?.parse::<u64>().ok()?;
+    let patch = nums.next()?.parse::<u64>().ok()?;
+    if nums.next().is_some() {
+        return None;
+    }
+    let pre = pre_part
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split('.').map(str::to_owned).collect())
+        .unwrap_or_default();
+    Some(Semver {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+pub fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let va = parse_semver(a)?;
+    let vb = parse_semver(b)?;
+    let core_ord = (va.major, va.minor, va.patch).cmp(&(vb.major, vb.minor, vb.patch));
+    if core_ord != Ordering::Equal {
+        return Some(core_ord);
+    }
+    match (va.pre.is_empty(), vb.pre.is_empty()) {
+        (true, true) => Some(Ordering::Equal),
+        (true, false) => Some(Ordering::Greater),
+        (false, true) => Some(Ordering::Less),
+        (false, false) => {
+            for (pa, pb) in va.pre.iter().zip(vb.pre.iter()) {
+                let ord = match (pa.parse::<u64>(), pb.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => pa.cmp(pb),
+                };
+                if ord != Ordering::Equal {
+                    return Some(ord);
+                }
+            }
+            Some(va.pre.len().cmp(&vb.pre.len()))
+        }
+    }
+}
+
+fn map_remote_operation_state(status: &str) -> Option<SshBackgroundUpdateState> {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "checking" => Some(SshBackgroundUpdateState::Checking),
+        "running" | "downloading" | "installing" | "preparing" => {
+            Some(SshBackgroundUpdateState::Running)
+        }
+        "restarting" => Some(SshBackgroundUpdateState::Restarting),
+        "succeeded" | "completed" | "done" => Some(SshBackgroundUpdateState::Succeeded),
+        "failed" | "error" => Some(SshBackgroundUpdateState::Failed),
+        _ => None,
+    }
+}
+
+fn classify_update_method(update_body: Option<&Value>, supported: bool) -> String {
+    if let Some(body) = update_body {
+        let candidates = [
+            body.get("method").and_then(Value::as_str),
+            body.get("installMethod").and_then(Value::as_str),
+            body.get("update")
+                .and_then(|u| u.get("method").or_else(|| u.get("kind")))
+                .and_then(Value::as_str),
+            body.get("operation")
+                .and_then(|o| o.get("method").or_else(|| o.get("kind")))
+                .and_then(Value::as_str),
+            body.get("host").and_then(Value::as_str),
+        ];
+        for cand in candidates.into_iter().flatten() {
+            let lower = cand.trim().to_ascii_lowercase();
+            if lower.contains("portable")
+                || lower.contains("self-contained")
+                || lower.contains("download_release")
+            {
+                return "portable".to_owned();
+            }
+            if lower == "npm" || lower.contains("npm") {
+                return "npm".to_owned();
+            }
+            if lower == "host-update" {
+                return "host-update".to_owned();
+            }
+        }
+        if supported {
+            return "host-update".to_owned();
+        }
+    }
+    if supported {
+        "host-update".to_owned()
+    } else {
+        "none".to_owned()
+    }
+}
+
+pub fn parse_host_update_check(
+    health_body: Option<&Value>,
+    update_body: Option<&Value>,
+    endpoint: Option<&str>,
+    expected_local_version: Option<&str>,
+) -> ParsedHostUpdateCheck {
+    let remote_version = update_body
+        .and_then(|b| {
+            b.get("currentVersion")
+                .or_else(|| b.get("remoteVersion"))
+                .or_else(|| b.get("version"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            health_body
+                .and_then(|h| h.get("version").and_then(Value::as_str))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let update_obj = update_body.and_then(|b| b.get("update")).filter(|v| v.is_object());
+    let plan_id = update_obj
+        .and_then(|u| u.get("planId").and_then(Value::as_str))
+        .or_else(|| update_body.and_then(|b| b.get("planId").and_then(Value::as_str)))
+        .map(str::to_owned);
+
+    let mut target_version = update_obj
+        .and_then(|u| u.get("version").and_then(Value::as_str))
+        .or_else(|| {
+            update_body.and_then(|b| {
+                b.get("targetVersion")
+                    .or_else(|| b.get("latestVersion"))
+                    .and_then(Value::as_str)
+            })
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if target_version.is_none()
+        && let Some(expected) = expected_local_version.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(ref remote) = remote_version
+        && compare_semver(expected, remote) == Some(std::cmp::Ordering::Greater)
+    {
+        target_version = Some(expected.to_owned());
+    }
+
+    let channel = update_body
+        .and_then(|b| b.get("channel").and_then(Value::as_str))
+        .map(str::to_owned)
+        .or_else(|| {
+            remote_version.as_deref().map(|v| {
+                if v.contains('-') {
+                    "beta".to_owned()
+                } else {
+                    "stable".to_owned()
+                }
+            })
+        });
+
+    let explicit_supported = update_body.and_then(|b| b.get("supported").and_then(Value::as_bool));
+    let hinted_method = classify_update_method(update_body, true);
+    let supported = match explicit_supported {
+        Some(v) => v,
+        None => {
+            update_body.is_some()
+                && (update_obj.is_some()
+                    || matches!(hinted_method.as_str(), "portable" | "npm" | "host-update"))
+        }
+    };
+    let method = classify_update_method(update_body, supported);
+
+    let reason = update_body
+        .and_then(|b| {
+            b.get("reason")
+                .or_else(|| b.get("checkError"))
+                .and_then(Value::as_str)
+        })
+        .map(sanitize_log_line)
+        .filter(|s| !s.is_empty());
+
+    let explicit_available = update_body.and_then(|b| {
+        b.get("updateAvailable")
+            .or_else(|| b.get("available"))
+            .and_then(Value::as_bool)
+    });
+
+    let update_available = match (remote_version.as_deref(), target_version.as_deref()) {
+        (Some(rem), Some(tgt)) => match compare_semver(tgt, rem) {
+            Some(std::cmp::Ordering::Greater) => true,
+            Some(_) => false,
+            None => tgt != rem && explicit_available.unwrap_or(true),
+        },
+        (None, Some(_)) => explicit_available.unwrap_or(true),
+        _ => explicit_available.unwrap_or(false),
+    };
+
+    let remote_operation = update_body
+        .and_then(|b| b.get("operation"))
+        .and_then(|op| {
+            let state = op
+                .get("status")
+                .or_else(|| op.get("state"))
+                .and_then(Value::as_str)
+                .and_then(map_remote_operation_state)?;
+            let to = op
+                .get("version")
+                .or_else(|| op.get("to"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| target_version.clone());
+            let progress = op.get("progress").and_then(Value::as_f64);
+            let err = op
+                .get("error")
+                .and_then(Value::as_str)
+                .map(sanitize_log_line)
+                .filter(|s| !s.is_empty());
+            let op_method = if method == "none" {
+                None
+            } else {
+                Some(method.clone())
+            };
+            Some(SshBackgroundUpdate {
+                state,
+                from: remote_version.clone(),
+                to,
+                method: op_method,
+                progress,
+                error: err,
+            })
+        });
+
+    ParsedHostUpdateCheck {
+        remote_version,
+        target_version,
+        update_available,
+        method,
+        supported,
+        reason,
+        channel,
+        plan_id,
+        endpoint: endpoint.map(str::to_owned),
+        remote_operation,
+    }
+}
+
+fn allocate_loopback_port() -> Result<u16, String> {
+    let listener =
+        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("allocate_port_failed: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("allocate_port_failed: {e}"))?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
+fn make_ssh_agent(timeout_secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(timeout_secs.min(5))))
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .build()
+        .into()
+}
+
+fn http_get_json(url: &str, token: &str, timeout_secs: u64) -> Result<(u16, Option<Value>), String> {
+    let agent = make_ssh_agent(timeout_secs);
+    let mut req = agent.get(url).header("accept", "application/json");
+    if !token.is_empty() {
+        req = req.header("authorization", &format!("Bearer {token}"));
+    }
+    let mut resp = req.call().map_err(|e| sanitize_log_line(&e.to_string()))?;
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    let body = serde_json::from_str::<Value>(&text).ok();
+    Ok((status, body))
+}
+
+fn http_post_json(
+    url: &str,
+    token: &str,
+    payload: &Value,
+    timeout_secs: u64,
+) -> Result<(u16, Option<Value>), String> {
+    let agent = make_ssh_agent(timeout_secs);
+    let mut req = agent
+        .post(url)
+        .header("accept", "application/json")
+        .header("content-type", "application/json");
+    if !token.is_empty() {
+        req = req.header("authorization", &format!("Bearer {token}"));
+    }
+    let bytes = serde_json::to_vec(payload).map_err(|e| format!("encode_failed: {e}"))?;
+    let mut resp = req
+        .send(bytes.as_slice())
+        .map_err(|e| sanitize_log_line(&e.to_string()))?;
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    let body = serde_json::from_str::<Value>(&text).ok();
+    Ok((status, body))
+}
+
+fn fetch_remote_health_and_update(
+    local_url: &str,
+    token: &str,
+    channel: Option<&str>,
+    preferred_endpoint: Option<&str>,
+) -> Result<(Option<Value>, Option<Value>, Option<String>), String> {
+    let base = local_url.trim_end_matches('/');
+    let (health_status, health_body) = http_get_json(&format!("{base}/health"), token, 6)?;
+    if health_status != 200 {
+        return Err(format!("health_http_{health_status}"));
+    }
+
+    let query = match channel.map(str::trim).filter(|c| *c == "stable" || *c == "beta") {
+        Some(ch) => format!("?channel={ch}"),
+        None => String::new(),
+    };
+
+    let mut endpoints = Vec::new();
+    if let Some(pref) = preferred_endpoint {
+        endpoints.push(pref);
+    }
+    for ep in ["/api/yuri/host-update", "/api/system/update"] {
+        if !endpoints.contains(&ep) {
+            endpoints.push(ep);
+        }
+    }
+
+    for ep in endpoints {
+        let url = format!("{base}{ep}{query}");
+        match http_get_json(&url, token, 10) {
+            Ok((200 | 502, Some(body))) => {
+                return Ok((health_body, Some(body), Some(ep.to_owned())));
+            }
+            Ok((404 | 405, _)) => continue,
+            Ok((501, body)) => {
+                return Ok((health_body, body, Some(ep.to_owned())));
+            }
+            Ok((status, body)) => {
+                if body.is_some() {
+                    return Ok((health_body, body, Some(ep.to_owned())));
+                }
+                return Err(format!("update_check_http_{status}"));
+            }
+            Err(_) => continue,
+        }
+    }
+
+    Ok((health_body, None, None))
+}
+
+fn spawn_ssh_process(args: &[String]) -> Result<Child, String> {
+    let mut cmd = Command::new("ssh");
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    cmd.spawn().map_err(|e| format!("ssh_spawn_failed: {e}"))
+}
+
+fn probe_remote_cli_over_ssh(cfg: &SshHostConfig) -> Result<String, String> {
+    let script = "yuri --version 2>/dev/null || \"$HOME/.yuri/current/yuri\" --version 2>/dev/null || true";
+    let args = build_ssh_exec_args(cfg, script)?;
+    let mut cmd = Command::new("ssh");
+    cmd.args(&args).stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("ssh_probe_failed: {}", sanitize_log_line(&e.to_string())))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok(sanitize_log_line(&stdout))
+}
+
+impl SshManager {
+    pub fn new(host_channel: HostChannel) -> Arc<Self> {
+        Self::new_with_path(Some(host_channel), app_data_dir().join("ssh-hosts.json"))
+    }
+
+    pub fn new_with_path(host_channel: Option<HostChannel>, path: PathBuf) -> Arc<Self> {
+        let loaded = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SshHostsFile>(&raw).ok())
+            .unwrap_or_default();
+        let mut statuses = HashMap::new();
+        for h in &loaded.hosts {
+            statuses.insert(h.id.clone(), SshHostStatus::disconnected(&h.id));
+        }
+        Arc::new(Self {
+            path,
+            host_channel,
+            inner: Mutex::new(SshInner {
+                hosts: loaded.hosts,
+                statuses,
+                logs: HashMap::new(),
+                tunnels: HashMap::new(),
+                upgrade_meta: HashMap::new(),
+            }),
+        })
+    }
+
+    fn persist_hosts(&self, hosts: &[SshHostConfig]) -> Result<(), String> {
+        let file = SshHostsFile {
+            hosts: hosts.to_vec(),
+        };
+        let bytes =
+            serde_json::to_vec_pretty(&file).map_err(|e| format!("serialize_failed: {e}"))?;
+        write_atomic_private(&self.path, &bytes)
+    }
+
+    fn emit_status(&self, status: &SshHostStatus) {
+        if let Some(ref ch) = self.host_channel
+            && let Ok(val) = serde_json::to_value(status)
+        {
+            let _ = ch.send("desktop.ssh.status", val);
+        }
+    }
+
+    fn append_log(&self, id: &str, line: &str) {
+        let clean = sanitize_log_line(line);
+        if clean.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let buf = guard.logs.entry(id.to_owned()).or_default();
+        buf.push_back(clean);
+        while buf.len() > MAX_LOG_LINES {
+            buf.pop_front();
+        }
+    }
+
+    fn update_status<F>(&self, id: &str, f: F) -> SshHostStatus
+    where
+        F: FnOnce(&mut SshHostStatus),
+    {
+        let status = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard
+                .statuses
+                .entry(id.to_owned())
+                .or_insert_with(|| SshHostStatus::disconnected(id));
+            f(entry);
+            entry.updated_at = now_millis();
+            entry.clone()
+        };
+        self.emit_status(&status);
+        status
+    }
+
+    pub fn list(&self) -> (Vec<SshHostConfig>, HashMap<String, SshHostStatus>) {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut statuses = HashMap::new();
+        for h in &guard.hosts {
+            let st = guard
+                .statuses
+                .get(&h.id)
+                .cloned()
+                .unwrap_or_else(|| SshHostStatus::disconnected(&h.id));
+            statuses.insert(h.id.clone(), st);
+        }
+        (guard.hosts.clone(), statuses)
+    }
+
+    pub fn status(&self, id: Option<&str>) -> HashMap<String, SshHostStatus> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(target) = id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut map = HashMap::new();
+            let st = guard
+                .statuses
+                .get(target)
+                .cloned()
+                .unwrap_or_else(|| SshHostStatus::disconnected(target));
+            map.insert(target.to_owned(), st);
+            return map;
+        }
+        let mut map = HashMap::new();
+        for h in &guard.hosts {
+            let st = guard
+                .statuses
+                .get(&h.id)
+                .cloned()
+                .unwrap_or_else(|| SshHostStatus::disconnected(&h.id));
+            map.insert(h.id.clone(), st);
+        }
+        map
+    }
+
+    pub fn logs(&self, id: &str) -> Vec<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .logs
+            .get(id)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn get_host(&self, id: &str) -> Option<SshHostConfig> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.hosts.iter().find(|h| h.id == id).cloned()
+    }
+
+    pub fn save_from_value(
+        &self,
+        raw: &Value,
+    ) -> Result<(SshHostConfig, Vec<SshHostConfig>), String> {
+        // Security invariant: SSH hosts must never carry relay configuration.
+        for forbidden in ["relay", "relayUrl", "relayConfig"] {
+            if raw.get(forbidden).is_some_and(|v| !v.is_null()) {
+                return Err("ssh_relay_forbidden".to_owned());
+            }
+        }
+
+        let host_raw = raw
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let req_id = raw
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let label_raw = raw
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let user = raw
+            .get("user")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let port = match raw.get("port") {
+            Some(Value::Number(n)) => {
+                let p = n.as_u64().ok_or_else(|| "invalid_ssh_port".to_owned())?;
+                if p == 0 || p > u16::MAX as u64 {
+                    return Err("invalid_ssh_port".to_owned());
+                }
+                Some(p as u16)
+            }
+            Some(Value::Null) | None => None,
+            _ => return Err("invalid_ssh_port".to_owned()),
+        };
+        let remote_port = match raw.get("remotePort") {
+            Some(Value::Number(n)) => {
+                let p = n.as_u64().ok_or_else(|| "invalid_remote_port".to_owned())?;
+                if p == 0 || p > u16::MAX as u64 {
+                    return Err("invalid_remote_port".to_owned());
+                }
+                Some(p as u16)
+            }
+            Some(Value::Null) | None => None,
+            _ => return Err("invalid_remote_port".to_owned()),
+        };
+        let identity_file = raw
+            .get("identityFile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let proxy_jump = raw
+            .get("proxyJump")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let ssh_config_alias = raw
+            .get("sshConfigAlias")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let auto_upgrade = raw.get("autoUpgrade").and_then(Value::as_bool);
+
+        let now = now_millis();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = req_id
+            .as_deref()
+            .and_then(|id| guard.hosts.iter().find(|h| h.id == id))
+            .cloned();
+
+        let id = existing
+            .as_ref()
+            .map(|e| e.id.clone())
+            .or(req_id)
+            .unwrap_or_else(random_uuid);
+        let created_at = existing.as_ref().map(|e| e.created_at).unwrap_or(now);
+        let label = label_raw
+            .or_else(|| ssh_config_alias.clone())
+            .unwrap_or_else(|| host_raw.clone());
+
+        let cfg = SshHostConfig {
+            id: id.clone(),
+            label,
+            host: host_raw,
+            user,
+            port: port.or(Some(DEFAULT_SSH_PORT)),
+            identity_file,
+            proxy_jump,
+            remote_port: remote_port.or(Some(DEFAULT_REMOTE_PORT)),
+            ssh_config_alias,
+            auto_upgrade: auto_upgrade.or_else(|| existing.as_ref().and_then(|e| e.auto_upgrade)),
+            created_at,
+            updated_at: now,
+        };
+        validate_ssh_host_config(&cfg)?;
+
+        if let Some(slot) = guard.hosts.iter_mut().find(|h| h.id == id) {
+            *slot = cfg.clone();
+        } else {
+            guard.hosts.push(cfg.clone());
+        }
+        guard
+            .statuses
+            .entry(id.clone())
+            .or_insert_with(|| SshHostStatus::disconnected(&id));
+        let hosts_snapshot = guard.hosts.clone();
+        self.persist_hosts(&hosts_snapshot)?;
+        Ok((cfg, hosts_snapshot))
+    }
+
+    pub fn remove_host(&self, id: &str) -> Result<Vec<SshHostConfig>, String> {
+        let _ = self.stop_tunnel_internal(id, true);
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.hosts.retain(|h| h.id != id);
+        guard.statuses.remove(id);
+        guard.logs.remove(id);
+        guard.upgrade_meta.remove(id);
+        let hosts_snapshot = guard.hosts.clone();
+        self.persist_hosts(&hosts_snapshot)?;
+        Ok(hosts_snapshot)
+    }
+
+    fn stop_tunnel_internal(&self, id: &str, emit_disconnected: bool) -> SshHostStatus {
+        let removed = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.tunnels.remove(id)
+        };
+        if let Some(tunnel) = removed {
+            tunnel
+                .intentional_stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut child) = tunnel.child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            self.append_log(
+                id,
+                &format!("SSH tunnel on 127.0.0.1:{} stopped", tunnel.local_port),
+            );
+        }
+        if emit_disconnected {
+            self.update_status(id, |st| {
+                st.phase = SshConnectionPhase::Disconnected;
+                st.local_port = None;
+                st.local_url = None;
+                st.connection_id = None;
+                st.error = None;
+            })
+        } else {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .statuses
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| SshHostStatus::disconnected(id))
+        }
+    }
+
+    pub fn disconnect(&self, id: &str) -> SshHostStatus {
+        self.stop_tunnel_internal(id, true)
+    }
+
+    pub fn shutdown_all(&self) {
+        let tunnels: Vec<(String, ActiveTunnel)> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.tunnels.drain().collect()
+        };
+        for (_, tunnel) in tunnels {
+            tunnel
+                .intentional_stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut child) = tunnel.child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    pub async fn establish_tunnel(
+        self: &Arc<Self>,
+        id: &str,
+        password: Option<&str>,
+        existing_token: Option<&str>,
+    ) -> Result<(SshHostConfig, String, String, Option<String>), String> {
+        let cfg = self
+            .get_host(id)
+            .ok_or_else(|| "ssh_host_not_found".to_owned())?;
+        validate_ssh_host_config(&cfg)?;
+
+        // Stop any previous tunnel for this host without touching other hosts.
+        let _ = self.stop_tunnel_internal(id, false);
+
+        self.update_status(id, |st| {
+            st.phase = SshConnectionPhase::Connecting;
+            st.error = None;
+            st.local_port = None;
+            st.local_url = None;
+        });
+
+        let local_port = allocate_loopback_port().inspect_err(|e| {
+            self.set_error_status(id, e);
+        })?;
+        let local_url = format!("http://127.0.0.1:{local_port}");
+        let args = build_ssh_args(&cfg, local_port).inspect_err(|e| {
+            self.set_error_status(id, e);
+        })?;
+
+        self.append_log(
+            id,
+            &format!(
+                "Starting SSH tunnel to {} (127.0.0.1:{local_port} -> 127.0.0.1:{})",
+                cfg.host,
+                cfg.remote_port.unwrap_or(DEFAULT_REMOTE_PORT)
+            ),
+        );
+
+        let mut child = spawn_ssh_process(&args).inspect_err(|e| {
+            self.append_log(id, e);
+            self.set_error_status(id, e);
+        })?;
+        let stderr = child.stderr.take();
+        let child_arc = Arc::new(Mutex::new(child));
+        let intentional_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let run_id = random_uuid();
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.tunnels.insert(
+                id.to_owned(),
+                ActiveTunnel {
+                    run_id: run_id.clone(),
+                    local_port,
+                    local_url: local_url.clone(),
+                    child: Arc::clone(&child_arc),
+                    intentional_stop: Arc::clone(&intentional_stop),
+                },
+            );
+        }
+
+        // Background stderr reader (sanitized) & unexpected exit watcher.
+        if let Some(stderr_pipe) = stderr {
+            let mgr = Arc::clone(self);
+            let host_id = id.to_owned();
+            let watched_run_id = run_id.clone();
+            let watched_stop = Arc::clone(&intentional_stop);
+            std::thread::Builder::new()
+                .name(format!("ssh-stderr-{host_id}"))
+                .spawn(move || {
+                    let reader = BufReader::new(stderr_pipe);
+                    for line in reader.lines().map_while(Result::ok) {
+                        mgr.append_log(&host_id, &line);
+                    }
+                    // When stderr closes, check if this run is still active and stopped unexpectedly.
+                    if watched_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    let still_same_run = {
+                        let mut guard = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard
+                            .tunnels
+                            .get(&host_id)
+                            .is_some_and(|t| t.run_id == watched_run_id)
+                        {
+                            let tunnel = guard.tunnels.remove(&host_id);
+                            if let Some(t) = tunnel
+                                && let Ok(mut c) = t.child.lock()
+                            {
+                                let _ = c.wait();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if still_same_run {
+                        let last_err = mgr
+                            .logs(&host_id)
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| "ssh_tunnel_closed".to_owned());
+                        mgr.update_status(&host_id, |st| {
+                            if st.phase == SshConnectionPhase::Connected {
+                                st.phase = SshConnectionPhase::Error;
+                                st.error = Some(last_err);
+                            }
+                        });
+                    }
+                })
+                .ok();
+        }
+
+        self.update_status(id, |st| {
+            st.phase = SshConnectionPhase::Tunneling;
+            st.local_port = Some(local_port);
+            st.local_url = Some(local_url.clone());
+        });
+
+        // Wait for local loopback port to accept TCP connections (up to 12s).
+        let wait_child = Arc::clone(&child_arc);
+        let wait_res = tokio::task::spawn_blocking(move || {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < deadline {
+                if let Ok(mut c) = wait_child.lock()
+                    && let Ok(Some(exit_status)) = c.try_wait()
+                {
+                    return Err(format!("ssh_process_exited_{}", exit_status.code().unwrap_or(-1)));
+                }
+                if TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], local_port)),
+                    Duration::from_millis(200),
+                )
+                .is_ok()
+                {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err("ssh_tunnel_timeout".to_owned())
+        })
+        .await
+        .map_err(|e| format!("ssh_wait_join: {e}"))
+        .and_then(|r| r);
+
+        if let Err(err) = wait_res {
+            let _ = self.stop_tunnel_internal(id, false);
+            let detail = self
+                .logs(id)
+                .last()
+                .filter(|l| !l.starts_with("Starting SSH tunnel") && !l.starts_with("SSH tunnel"))
+                .cloned()
+                .unwrap_or(err);
+            self.set_error_status(id, &detail);
+            return Err(detail);
+        }
+
+        self.update_status(id, |st| {
+            st.phase = SshConnectionPhase::Probing;
+        });
+
+        // Probe /health and optional login over the local forwarded port.
+        let probe_url = local_url.clone();
+        let password_owned = password.map(str::to_owned);
+        let existing_token_owned = existing_token.map(str::to_owned);
+        let probe_res = tokio::task::spawn_blocking(move || {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut health_body: Option<Value> = None;
+            let mut last_err = "ssh_health_probe_failed".to_owned();
+            while Instant::now() < deadline {
+                match http_get_json(&format!("{probe_url}/health"), "", 3) {
+                    Ok((200, body)) => {
+                        health_body = body;
+                        break;
+                    }
+                    Ok((status, _)) => {
+                        last_err = format!("health_http_{status}");
+                    }
+                    Err(e) => {
+                        last_err = e;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if health_body.is_none() {
+                return Err(last_err);
+            }
+            let remote_version = health_body
+                .as_ref()
+                .and_then(|b| b.get("version").and_then(Value::as_str))
+                .map(str::to_owned);
+
+            let mut token = existing_token_owned.unwrap_or_default();
+            if let Some(pwd) = password_owned.as_deref().filter(|p| !p.is_empty()) {
+                let login_payload = json!({
+                    "password": pwd,
+                    "issueClientToken": true,
+                    "trustDevice": true,
+                    "clientKind": "desktop",
+                    "clientLabel": format!("Yuri Native {}", crate::os::platform_name()),
+                    "devicePlatform": crate::os::platform_name(),
+                    "dedupeKey": format!("yuri-nsh-desktop-{}", crate::os::platform_name()),
+                    "appVersion": env!("CARGO_PKG_VERSION"),
+                });
+                let mut authed = false;
+                for auth_path in ["/auth/session", "/auth/login"] {
+                    match http_post_json(&format!("{probe_url}{auth_path}"), "", &login_payload, 10)
+                    {
+                        Ok((200, Some(body))) => {
+                            if let Some(cred) = body
+                                .get("clientToken")
+                                .or_else(|| body.get("token"))
+                                .and_then(Value::as_str)
+                            {
+                                token = cred.to_owned();
+                                authed = true;
+                                break;
+                            }
+                        }
+                        Ok((404, _)) => continue,
+                        Ok((401 | 403, _)) => return Err("unlock_failed".to_owned()),
+                        _ => {}
+                    }
+                }
+                if !authed {
+                    return Err("unlock_failed".to_owned());
+                }
+            }
+
+            // Verify authenticated settings endpoint.
+            match http_get_json(&format!("{probe_url}/api/config/settings"), &token, 8) {
+                Ok((200, _)) => Ok((token, remote_version)),
+                Ok((401 | 403, _)) => Err("auth_required".to_owned()),
+                Ok((status, _)) => Err(format!("probe_http_{status}")),
+                Err(e) => Err(e),
+            }
+        })
+        .await
+        .map_err(|e| format!("ssh_probe_join: {e}"))
+        .and_then(|r| r);
+
+        match probe_res {
+            Ok((token, remote_version)) => {
+                self.append_log(
+                    id,
+                    &format!(
+                        "SSH remote Yuri ready on 127.0.0.1:{local_port} (version={})",
+                        remote_version.as_deref().unwrap_or("unknown")
+                    ),
+                );
+                Ok((cfg, local_url, token, remote_version))
+            }
+            Err(err) => {
+                let _ = self.stop_tunnel_internal(id, false);
+                self.set_error_status(id, &err);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn mark_connected(
+        &self,
+        id: &str,
+        local_url: &str,
+        connection_id: &str,
+        remote_version: Option<String>,
+    ) -> SshHostStatus {
+        let local_port = local_url
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u16>().ok());
+        self.update_status(id, |st| {
+            st.phase = SshConnectionPhase::Connected;
+            st.local_port = local_port.or(st.local_port);
+            st.local_url = Some(local_url.to_owned());
+            st.connection_id = Some(connection_id.to_owned());
+            st.error = None;
+            if remote_version.is_some() {
+                st.remote_version = remote_version;
+            }
+        })
+    }
+
+    fn set_error_status(&self, id: &str, err: &str) -> SshHostStatus {
+        let clean = sanitize_log_line(err);
+        self.update_status(id, |st| {
+            st.phase = SshConnectionPhase::Error;
+            st.error = Some(clean);
+        })
+    }
+
+    fn active_local_url_and_run(&self, id: &str) -> Option<(String, String)> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .tunnels
+            .get(id)
+            .map(|t| (t.local_url.clone(), t.run_id.clone()))
+    }
+
+    pub async fn check_update(
+        self: &Arc<Self>,
+        id: &str,
+        channel: Option<String>,
+        token: String,
+    ) -> Result<SshUpdateCheckOutcome, String> {
+        let (local_url, _) = self
+            .active_local_url_and_run(id)
+            .ok_or_else(|| "ssh_not_connected".to_owned())?;
+        let preferred_endpoint = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .upgrade_meta
+                .get(id)
+                .and_then(|m| m.endpoint.clone())
+        };
+
+        let ch_clone = channel.clone();
+        let (health_body, update_body, endpoint) = tokio::task::spawn_blocking(move || {
+            fetch_remote_health_and_update(
+                &local_url,
+                &token,
+                ch_clone.as_deref(),
+                preferred_endpoint.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("check_update_join: {e}"))??;
+
+        let parsed = parse_host_update_check(
+            health_body.as_ref(),
+            update_body.as_ref(),
+            endpoint.as_deref(),
+            None,
+        );
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.upgrade_meta.insert(
+                id.to_owned(),
+                UpgradeMemory {
+                    channel: channel.or_else(|| parsed.channel.clone()),
+                    target_version: parsed.target_version.clone(),
+                    endpoint: parsed.endpoint.clone(),
+                },
+            );
+        }
+
+        let status = self.update_status(id, |st| {
+            if parsed.remote_version.is_some() {
+                st.remote_version = parsed.remote_version.clone();
+            }
+            st.target_version = parsed.target_version.clone();
+            st.update_available = Some(parsed.update_available);
+            if let Some(ref remote_op) = parsed.remote_operation {
+                st.background_update = Some(remote_op.clone());
+            }
+        });
+
+        self.append_log(
+            id,
+            &format!(
+                "Version check: remote={} target={} available={} method={} supported={}",
+                parsed.remote_version.as_deref().unwrap_or("unknown"),
+                parsed.target_version.as_deref().unwrap_or("none"),
+                parsed.update_available,
+                parsed.method,
+                parsed.supported
+            ),
+        );
+
+        Ok(SshUpdateCheckOutcome {
+            status,
+            check: parsed,
+        })
+    }
+
+    pub fn spawn_auto_check_if_enabled(
+        self: &Arc<Self>,
+        id: String,
+        token: String,
+        rt: Handle,
+    ) {
+        let Some(cfg) = self.get_host(&id) else {
+            return;
+        };
+        if cfg.auto_upgrade == Some(false) {
+            return;
+        }
+        let mgr = Arc::clone(self);
+        let rt_for_upgrade = rt.clone();
+        rt.spawn(async move {
+            match mgr.check_update(&id, None, token.clone()).await {
+                Ok(outcome) if outcome.check.update_available && outcome.check.supported => {
+                    let _ = mgr.start_upgrade(
+                        &id,
+                        outcome.check.target_version,
+                        outcome.check.channel,
+                        token,
+                        rt_for_upgrade,
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    mgr.append_log(&id, &format!("Auto version check skipped: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn start_upgrade(
+        self: &Arc<Self>,
+        id: &str,
+        target_version: Option<String>,
+        channel: Option<String>,
+        token: String,
+        rt: Handle,
+    ) -> Result<SshHostStatus, String> {
+        let (local_url, run_id) = self
+            .active_local_url_and_run(id)
+            .ok_or_else(|| "ssh_not_connected".to_owned())?;
+        let cfg = self
+            .get_host(id)
+            .ok_or_else(|| "ssh_host_not_found".to_owned())?;
+
+        // Idempotent guard if already active.
+        {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(st) = guard.statuses.get(id)
+                && let Some(ref bg) = st.background_update
+                && matches!(
+                    bg.state,
+                    SshBackgroundUpdateState::Checking
+                        | SshBackgroundUpdateState::Running
+                        | SshBackgroundUpdateState::Restarting
+                )
+            {
+                return Ok(st.clone());
+            }
+        }
+
+        let status = self.update_status(id, |st| {
+            let from = st.remote_version.clone();
+            let to = target_version.clone().or_else(|| st.target_version.clone());
+            st.background_update = Some(SshBackgroundUpdate {
+                state: SshBackgroundUpdateState::Checking,
+                from,
+                to,
+                method: None,
+                progress: None,
+                error: None,
+            });
+        });
+
+        let mgr = Arc::clone(self);
+        let host_id = id.to_owned();
+        rt.spawn(async move {
+            mgr.run_background_upgrade(
+                host_id,
+                cfg,
+                local_url,
+                run_id,
+                target_version,
+                channel,
+                token,
+            )
+            .await;
+        });
+
+        Ok(status)
+    }
+
+    pub fn retry_update(
+        self: &Arc<Self>,
+        id: &str,
+        token: String,
+        rt: Handle,
+    ) -> Result<SshHostStatus, String> {
+        let (target_version, channel) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // Reset failed state so start_upgrade can proceed cleanly.
+            if let Some(st) = guard.statuses.get_mut(id)
+                && let Some(ref mut bg) = st.background_update
+                && bg.state == SshBackgroundUpdateState::Failed
+            {
+                bg.error = None;
+            }
+            let meta = guard.upgrade_meta.get(id);
+            let tv = meta
+                .and_then(|m| m.target_version.clone())
+                .or_else(|| guard.statuses.get(id).and_then(|s| s.target_version.clone()));
+            let ch = meta.and_then(|m| m.channel.clone());
+            (tv, ch)
+        };
+        self.start_upgrade(id, target_version, channel, token, rt)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_background_upgrade(
+        self: Arc<Self>,
+        id: String,
+        cfg: SshHostConfig,
+        local_url: String,
+        run_id: String,
+        requested_target: Option<String>,
+        requested_channel: Option<String>,
+        token: String,
+    ) {
+        let check = match self.check_update(&id, requested_channel.clone(), token.clone()).await {
+            Ok(outcome) => outcome.check,
+            Err(err) => {
+                self.set_bg_failed(&id, None, requested_target, None, &err);
+                return;
+            }
+        };
+
+        let from_ver = check.remote_version.clone();
+        let target_ver = requested_target.or_else(|| check.target_version.clone());
+        let method_opt = if check.method == "none" {
+            None
+        } else {
+            Some(check.method.clone())
+        };
+
+        if let (Some(rem), Some(tgt)) = (from_ver.as_deref(), target_ver.as_deref())
+            && compare_semver(tgt, rem) == Some(std::cmp::Ordering::Equal)
+        {
+            self.update_status(&id, |st| {
+                st.remote_version = Some(rem.to_owned());
+                st.update_available = Some(false);
+                st.background_update = Some(SshBackgroundUpdate {
+                    state: SshBackgroundUpdateState::Succeeded,
+                    from: from_ver.clone(),
+                    to: target_ver.clone(),
+                    method: method_opt.clone(),
+                    progress: Some(100.0),
+                    error: None,
+                });
+            });
+            return;
+        }
+
+        let Some(endpoint) = check.endpoint.clone().filter(|_| check.supported) else {
+            // Older remote without host-update API: probe CLI over direct SSH without disturbing the tunnel.
+            let cfg_clone = cfg.clone();
+            let probe = tokio::task::spawn_blocking(move || probe_remote_cli_over_ssh(&cfg_clone))
+                .await
+                .unwrap_or_else(|e| Err(format!("ssh_probe_join: {e}")));
+            let reason = check
+                .reason
+                .unwrap_or_else(|| "host_update_unsupported".to_owned());
+            match probe {
+                Ok(cli_ver) if !cli_ver.is_empty() => {
+                    self.append_log(
+                        &id,
+                        &format!("Remote CLI detected over SSH ({cli_ver}), host-update API unavailable: {reason}"),
+                    );
+                }
+                Ok(_) => {
+                    self.append_log(
+                        &id,
+                        &format!("Remote host-update API unavailable: {reason}"),
+                    );
+                }
+                Err(e) => {
+                    self.append_log(&id, &format!("Remote CLI probe failed: {e}"));
+                }
+            }
+            self.set_bg_failed(&id, from_ver, target_ver, method_opt, &reason);
+            return;
+        };
+
+        self.update_status(&id, |st| {
+            st.background_update = Some(SshBackgroundUpdate {
+                state: SshBackgroundUpdateState::Running,
+                from: from_ver.clone(),
+                to: target_ver.clone(),
+                method: method_opt.clone(),
+                progress: Some(0.0),
+                error: None,
+            });
+        });
+
+        let mut post_body = serde_json::Map::new();
+        if let Some(ref v) = target_ver {
+            post_body.insert("version".into(), json!(v));
+        }
+        let eff_channel = requested_channel
+            .or_else(|| check.channel.clone())
+            .unwrap_or_else(|| "stable".to_owned());
+        post_body.insert("channel".into(), json!(eff_channel));
+        if let Some(ref pid) = check.plan_id {
+            post_body.insert("planId".into(), json!(pid));
+        }
+
+        let post_url = format!("{}{}", local_url.trim_end_matches('/'), endpoint);
+        let post_token = token.clone();
+        let post_payload = Value::Object(post_body);
+        let post_res = tokio::task::spawn_blocking(move || {
+            http_post_json(&post_url, &post_token, &post_payload, 15)
+        })
+        .await
+        .map_err(|e| format!("upgrade_post_join: {e}"))
+        .and_then(|r| r);
+
+        match post_res {
+            Ok((200 | 202, _)) => {
+                self.append_log(&id, &format!("Triggered remote upgrade via {endpoint}"));
+            }
+            Ok((status, body)) => {
+                let code = body
+                    .as_ref()
+                    .and_then(|b| b.get("error").and_then(Value::as_str))
+                    .map(sanitize_log_line)
+                    .unwrap_or_else(|| format!("upgrade_http_{status}"));
+                self.append_log(&id, &format!("Remote upgrade rejected: {code}"));
+                self.set_bg_failed(&id, from_ver, target_ver, method_opt, &code);
+                return;
+            }
+            Err(err) => {
+                self.append_log(&id, &format!("Remote upgrade request failed: {err}"));
+                self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
+                return;
+            }
+        }
+
+        // Poll GET endpoint and /health until restart completes and version reaches target.
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let mut saw_restart = false;
+        while Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if self.active_local_url_and_run(&id).map(|(_, r)| r) != Some(run_id.clone()) {
+                return;
+            }
+
+            let poll_url = local_url.clone();
+            let poll_tok = token.clone();
+            let poll_ep = endpoint.clone();
+            let poll_ch = eff_channel.clone();
+            let poll_res = tokio::task::spawn_blocking(move || {
+                fetch_remote_health_and_update(&poll_url, &poll_tok, Some(&poll_ch), Some(&poll_ep))
+            })
+            .await;
+
+            match poll_res {
+                Ok(Ok((health_body, update_body, ep))) => {
+                    let parsed = parse_host_update_check(
+                        health_body.as_ref(),
+                        update_body.as_ref(),
+                        ep.as_deref(),
+                        None,
+                    );
+                    let current_ver = parsed.remote_version.clone();
+                    let reached_target = match (current_ver.as_deref(), target_ver.as_deref()) {
+                        (Some(cur), Some(tgt)) => {
+                            compare_semver(cur, tgt)
+                                .is_some_and(|o| o != std::cmp::Ordering::Less)
+                                || cur == tgt
+                        }
+                        _ => false,
+                    };
+
+                    if let Some(op) = parsed.remote_operation {
+                        match op.state {
+                            SshBackgroundUpdateState::Succeeded => {
+                                self.update_status(&id, |st| {
+                                    if current_ver.is_some() {
+                                        st.remote_version = current_ver.clone();
+                                    }
+                                    st.update_available = Some(false);
+                                    st.background_update = Some(SshBackgroundUpdate {
+                                        state: SshBackgroundUpdateState::Succeeded,
+                                        from: from_ver.clone(),
+                                        to: target_ver.clone().or(current_ver.clone()),
+                                        method: method_opt.clone(),
+                                        progress: Some(100.0),
+                                        error: None,
+                                    });
+                                });
+                                self.append_log(&id, "Remote Yuri upgrade succeeded");
+                                return;
+                            }
+                            SshBackgroundUpdateState::Failed => {
+                                let err = op
+                                    .error
+                                    .unwrap_or_else(|| "remote_upgrade_failed".to_owned());
+                                self.append_log(&id, &format!("Remote Yuri upgrade failed: {err}"));
+                                self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
+                                return;
+                            }
+                            SshBackgroundUpdateState::Restarting => {
+                                saw_restart = true;
+                                self.update_status(&id, |st| {
+                                    st.background_update = Some(SshBackgroundUpdate {
+                                        state: SshBackgroundUpdateState::Restarting,
+                                        from: from_ver.clone(),
+                                        to: target_ver.clone(),
+                                        method: method_opt.clone(),
+                                        progress: op.progress,
+                                        error: None,
+                                    });
+                                });
+                            }
+                            SshBackgroundUpdateState::Running
+                            | SshBackgroundUpdateState::Checking => {
+                                self.update_status(&id, |st| {
+                                    st.background_update = Some(SshBackgroundUpdate {
+                                        state: SshBackgroundUpdateState::Running,
+                                        from: from_ver.clone(),
+                                        to: target_ver.clone(),
+                                        method: method_opt.clone(),
+                                        progress: op.progress,
+                                        error: None,
+                                    });
+                                });
+                            }
+                        }
+                    } else if reached_target || (saw_restart && current_ver.is_some()) {
+                        self.update_status(&id, |st| {
+                            if current_ver.is_some() {
+                                st.remote_version = current_ver.clone();
+                            }
+                            st.update_available = Some(!reached_target);
+                            st.background_update = Some(SshBackgroundUpdate {
+                                state: SshBackgroundUpdateState::Succeeded,
+                                from: from_ver.clone(),
+                                to: target_ver.clone().or(current_ver.clone()),
+                                method: method_opt.clone(),
+                                progress: Some(100.0),
+                                error: None,
+                            });
+                        });
+                        self.append_log(&id, "Remote Yuri upgrade completed after restart");
+                        return;
+                    }
+                }
+                _ => {
+                    // Transient disconnect while remote Yuri restarts; stay in Restarting state.
+                    saw_restart = true;
+                    self.update_status(&id, |st| {
+                        st.background_update = Some(SshBackgroundUpdate {
+                            state: SshBackgroundUpdateState::Restarting,
+                            from: from_ver.clone(),
+                            to: target_ver.clone(),
+                            method: method_opt.clone(),
+                            progress: None,
+                            error: None,
+                        });
+                    });
+                }
+            }
+        }
+
+        self.set_bg_failed(&id, from_ver, target_ver, method_opt, "upgrade_timeout");
+    }
+
+    fn set_bg_failed(
+        &self,
+        id: &str,
+        from: Option<String>,
+        to: Option<String>,
+        method: Option<String>,
+        err: &str,
+    ) {
+        let clean = sanitize_log_line(err);
+        self.update_status(id, |st| {
+            st.background_update = Some(SshBackgroundUpdate {
+                state: SshBackgroundUpdateState::Failed,
+                from: from.or_else(|| st.remote_version.clone()),
+                to: to.or_else(|| st.target_version.clone()),
+                method,
+                progress: None,
+                error: Some(clean),
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_cfg(host: &str) -> SshHostConfig {
+        SshHostConfig {
+            id: "h1".to_owned(),
+            label: "Prod".to_owned(),
+            host: host.to_owned(),
+            user: Some("ubuntu".to_owned()),
+            port: Some(2222),
+            identity_file: Some("~/.ssh/id_ed25519".to_owned()),
+            proxy_jump: Some("bastion.internal".to_owned()),
+            remote_port: Some(3456),
+            ssh_config_alias: Some("prod".to_owned()),
+            auto_upgrade: Some(true),
+            created_at: 1.0,
+            updated_at: 1.0,
+        }
+    }
+
+    #[test]
+    fn parses_ssh_config_ignoring_wildcards_and_match_blocks() {
+        let content = r#"
+# Global defaults
+Host *
+    ServerAliveInterval 60
+    User ignored_global
+
+Host devbox staging-? !excluded
+    HostName 10.0.0.10
+    User alice
+    Port 2202
+    IdentityFile "~/.ssh/id_dev"
+    ProxyJump jump.example.com
+
+Match host *.internal
+    User match_ignored
+
+Host prod=alias
+    HostName=10.0.0.20
+    User=bob
+    Port=2222
+    ProxyJump=none
+
+Host devbox
+    HostName 10.0.0.99
+    User should_not_override_first_match
+"#;
+        let entries = parse_ssh_config(content);
+        assert_eq!(entries.len(), 2);
+
+        assert_eq!(entries[0].alias, "devbox");
+        assert_eq!(entries[0].host_name.as_deref(), Some("10.0.0.10"));
+        assert_eq!(entries[0].user.as_deref(), Some("alice"));
+        assert_eq!(entries[0].port, Some(2202));
+        assert_eq!(entries[0].identity_file.as_deref(), Some("~/.ssh/id_dev"));
+        assert_eq!(entries[0].proxy_jump.as_deref(), Some("jump.example.com"));
+
+        assert_eq!(entries[1].alias, "prod=alias");
+        assert_eq!(entries[1].host_name.as_deref(), Some("10.0.0.20"));
+        assert_eq!(entries[1].user.as_deref(), Some("bob"));
+        assert_eq!(entries[1].port, Some(2222));
+        assert_eq!(entries[1].proxy_jump, None);
+    }
+
+    #[test]
+    fn prevents_ssh_option_injection_and_builds_safe_args() {
+        let bad_host = sample_cfg("-oProxyCommand=id");
+        assert!(build_ssh_args(&bad_host, 45000).is_err());
+
+        let mut bad_user = sample_cfg("10.0.0.5");
+        bad_user.user = Some("-oEvil=yes".to_owned());
+        assert!(build_ssh_args(&bad_user, 45000).is_err());
+
+        let mut bad_jump = sample_cfg("10.0.0.5");
+        bad_jump.proxy_jump = Some("jump1,-oProxyCommand=evil".to_owned());
+        assert!(build_ssh_args(&bad_jump, 45000).is_err());
+
+        let mut space_host = sample_cfg("10.0.0.5 extra");
+        space_host.user = None;
+        assert!(build_ssh_args(&space_host, 45000).is_err());
+
+        let good = sample_cfg("10.0.0.5");
+        let args = build_ssh_args(&good, 45000).expect("valid args");
+        assert!(args.contains(&"-N".to_owned()));
+        assert!(args.contains(&"-T".to_owned()));
+        assert!(args.contains(&"ExitOnForwardFailure=yes".to_owned()));
+        assert!(args.contains(&"BatchMode=yes".to_owned()));
+        assert!(args.contains(&"ServerAliveInterval=15".to_owned()));
+        assert!(args.contains(&"ServerAliveCountMax=3".to_owned()));
+        assert!(args.contains(&"127.0.0.1:45000:127.0.0.1:3456".to_owned()));
+        let dd_pos = args.iter().position(|a| a == "--").expect("has -- separator");
+        assert_eq!(args[dd_pos + 1], "ubuntu@10.0.0.5");
+    }
+
+    #[test]
+    fn save_rejects_relay_fields_and_persists_atomically() {
+        let dir = std::env::temp_dir().join(format!("yuri-ssh-test-{}", random_uuid()));
+        let path = dir.join("ssh-hosts.json");
+        let mgr = SshManager::new_with_path(None, path.clone());
+
+        let err = mgr
+            .save_from_value(&json!({
+                "host": "10.0.0.8",
+                "relay": { "relayUrl": "wss://relay.example.com" }
+            }))
+            .unwrap_err();
+        assert_eq!(err, "ssh_relay_forbidden");
+
+        let (saved, hosts) = mgr
+            .save_from_value(&json!({
+                "label": "Dev Box",
+                "host": "10.0.0.8",
+                "user": "dev",
+                "port": 2222,
+                "remotePort": 3456,
+                "autoUpgrade": false
+            }))
+            .expect("save valid ssh host");
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(saved.auto_upgrade, Some(false));
+
+        // Reload from disk and verify persistence.
+        let reloaded = SshManager::new_with_path(None, path);
+        let (reloaded_hosts, _) = reloaded.list();
+        assert_eq!(reloaded_hosts.len(), 1);
+        assert_eq!(reloaded_hosts[0].id, saved.id);
+        assert_eq!(reloaded_hosts[0].auto_upgrade, Some(false));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sanitizes_sensitive_credentials_in_logs() {
+        assert_eq!(
+            sanitize_log_line("Authorization: Bearer secret_abc_123 failed"),
+            "Authorization: Bearer [REDACTED] failed"
+        );
+        assert_eq!(
+            sanitize_log_line("Header bearer tok999, next=ok"),
+            "Header bearer [REDACTED], next=ok"
+        );
+        assert_eq!(
+            sanitize_log_line(r#"{"password":"my-super-secret","clientToken":"tok-xyz"}"#),
+            r#"{"password":"[REDACTED]","clientToken":"[REDACTED]"}"#
+        );
+        assert_eq!(
+            sanitize_log_line("-----BEGIN OPENSSH PRIVATE KEY-----"),
+            "[REDACTED PRIVATE KEY]"
+        );
+        assert_eq!(
+            sanitize_log_line("debug1: Local forwarding listening on 127.0.0.1 port 45000."),
+            "debug1: Local forwarding listening on 127.0.0.1 port 45000."
+        );
+    }
+
+    #[test]
+    fn compares_semver_including_prerelease_and_v_prefix() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_semver("1.2.3", "1.2.4"), Some(Ordering::Less));
+        assert_eq!(compare_semver("v1.10.0", "1.2.9"), Some(Ordering::Greater));
+        assert_eq!(
+            compare_semver("1.2.0-beta.2", "1.2.0-beta.10"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_semver("1.2.0-beta.10", "1.2.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(compare_semver("1.2.0", "1.2.0"), Some(Ordering::Equal));
+    }
+
+    #[test]
+    fn parses_portable_container_and_npm_host_update_responses() {
+        let health = json!({ "status": "ok", "version": "1.18.0" });
+
+        // 1. Portable self-contained installation (including inside container).
+        let portable_resp = json!({
+            "currentVersion": "1.18.0",
+            "supported": true,
+            "method": "portable",
+            "channel": "stable",
+            "available": true,
+            "update": {
+                "version": "1.19.0",
+                "kind": "portable",
+                "planId": "plan-portable-1"
+            }
+        });
+        let p = parse_host_update_check(
+            Some(&health),
+            Some(&portable_resp),
+            Some("/api/yuri/host-update"),
+            None,
+        );
+        assert_eq!(p.remote_version.as_deref(), Some("1.18.0"));
+        assert_eq!(p.target_version.as_deref(), Some("1.19.0"));
+        assert!(p.update_available);
+        assert!(p.supported);
+        assert_eq!(p.method, "portable");
+        assert_eq!(p.plan_id.as_deref(), Some("plan-portable-1"));
+
+        // 2. npm global installation via /api/system/update.
+        let npm_resp = json!({
+            "currentVersion": "1.18.0",
+            "supported": true,
+            "installMethod": "npm",
+            "channel": "beta",
+            "update": {
+                "version": "1.19.0-beta.2",
+                "kind": "npm",
+                "planId": "plan-npm-1"
+            }
+        });
+        let n = parse_host_update_check(
+            Some(&health),
+            Some(&npm_resp),
+            Some("/api/system/update"),
+            None,
+        );
+        assert!(n.update_available);
+        assert!(n.supported);
+        assert_eq!(n.method, "npm");
+        assert_eq!(n.channel.as_deref(), Some("beta"));
+
+        // 3. Up-to-date remote returns updateAvailable = false.
+        let up_to_date = json!({
+            "currentVersion": "1.19.0",
+            "supported": true,
+            "method": "portable",
+            "update": { "version": "1.19.0" }
+        });
+        let u = parse_host_update_check(Some(&health), Some(&up_to_date), None, None);
+        assert!(!u.update_available);
+        assert!(u.supported);
+
+        // 4. Operation state mapping (downloading -> running, restarting -> restarting).
+        let active_resp = json!({
+            "currentVersion": "1.18.0",
+            "supported": true,
+            "method": "portable",
+            "operation": {
+                "status": "downloading",
+                "version": "1.19.0",
+                "progress": 42.5
+            }
+        });
+        let a = parse_host_update_check(Some(&health), Some(&active_resp), None, None);
+        let op = a.remote_operation.expect("parsed operation");
+        assert_eq!(op.state, SshBackgroundUpdateState::Running);
+        assert_eq!(op.progress, Some(42.5));
+        assert_eq!(op.to.as_deref(), Some("1.19.0"));
+    }
+
+    #[test]
+    fn background_update_state_transitions_and_retry_reset() {
+        let dir = std::env::temp_dir().join(format!("yuri-ssh-state-test-{}", random_uuid()));
+        let mgr = SshManager::new_with_path(None, dir.join("ssh-hosts.json"));
+        let (saved, _) = mgr
+            .save_from_value(&json!({ "host": "10.0.0.9" }))
+            .expect("save host");
+
+        // checking -> running -> restarting -> succeeded
+        let s1 = mgr.update_status(&saved.id, |st| {
+            st.remote_version = Some("1.0.0".to_owned());
+            st.target_version = Some("1.1.0".to_owned());
+            st.update_available = Some(true);
+            st.background_update = Some(SshBackgroundUpdate {
+                state: SshBackgroundUpdateState::Checking,
+                from: Some("1.0.0".to_owned()),
+                to: Some("1.1.0".to_owned()),
+                method: Some("portable".to_owned()),
+                progress: None,
+                error: None,
+            });
+        });
+        assert_eq!(
+            s1.background_update.as_ref().map(|b| b.state),
+            Some(SshBackgroundUpdateState::Checking)
+        );
+
+        let s2 = mgr.update_status(&saved.id, |st| {
+            if let Some(ref mut bg) = st.background_update {
+                bg.state = SshBackgroundUpdateState::Running;
+                bg.progress = Some(50.0);
+            }
+        });
+        assert_eq!(
+            s2.background_update.as_ref().map(|b| b.state),
+            Some(SshBackgroundUpdateState::Running)
+        );
+
+        let s3 = mgr.update_status(&saved.id, |st| {
+            if let Some(ref mut bg) = st.background_update {
+                bg.state = SshBackgroundUpdateState::Restarting;
+            }
+        });
+        assert_eq!(
+            s3.background_update.as_ref().map(|b| b.state),
+            Some(SshBackgroundUpdateState::Restarting)
+        );
+
+        // Simulate failure then retry error reset.
+        mgr.set_bg_failed(
+            &saved.id,
+            Some("1.0.0".to_owned()),
+            Some("1.1.0".to_owned()),
+            Some("portable".to_owned()),
+            "Bearer secret-tok network_error",
+        );
+        let failed = mgr.status(Some(&saved.id)).remove(&saved.id).unwrap();
+        let bg = failed.background_update.unwrap();
+        assert_eq!(bg.state, SshBackgroundUpdateState::Failed);
+        assert_eq!(bg.error.as_deref(), Some("Bearer [REDACTED] network_error"));
+
+        // Retry when not connected resets old error and rejects cleanly with ssh_not_connected.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = mgr
+            .retry_update(&saved.id, String::new(), rt.handle().clone())
+            .unwrap_err();
+        assert_eq!(err, "ssh_not_connected");
+        let after_retry = mgr.status(Some(&saved.id)).remove(&saved.id).unwrap();
+        assert_eq!(after_retry.background_update.unwrap().error, None);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fetch_remote_health_and_update_falls_back_to_system_update_endpoint() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","version":"1.18.0"}"#)
+                } else if first_line.starts_with("GET /api/yuri/host-update") {
+                    ("404 Not Found", r#"{"error":"not_found"}"#)
+                } else if first_line.starts_with("GET /api/system/update") {
+                    (
+                        "200 OK",
+                        r#"{"currentVersion":"1.18.0","supported":true,"method":"portable","channel":"stable","available":true,"update":{"version":"1.19.1","kind":"portable","planId":"p-99"}}"#,
+                    )
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (health, update, ep) = fetch_remote_health_and_update(
+            &format!("http://127.0.0.1:{port}"),
+            "tok-test",
+            Some("stable"),
+            None,
+        )
+        .expect("fetch fallback");
+        server.join().expect("server thread");
+
+        assert_eq!(ep.as_deref(), Some("/api/system/update"));
+        let parsed = parse_host_update_check(health.as_ref(), update.as_ref(), ep.as_deref(), None);
+        assert_eq!(parsed.remote_version.as_deref(), Some("1.18.0"));
+        assert_eq!(parsed.target_version.as_deref(), Some("1.19.1"));
+        assert!(parsed.update_available);
+        assert!(parsed.supported);
+        assert_eq!(parsed.method, "portable");
+        assert_eq!(parsed.plan_id.as_deref(), Some("p-99"));
+    }
+}

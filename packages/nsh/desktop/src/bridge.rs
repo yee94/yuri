@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,21 +19,29 @@ use crate::os::{
     save_text_file, write_atomic_private,
 };
 use crate::relay::RelayTunnel;
+use crate::ssh::{SshManager, discover_ssh_config};
 use crate::store::{ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection};
 use crate::stream::{TerminalSession, open_terminal_socket, spawn_event_stream};
 
 struct ActiveStream {
     owner_id: Option<String>,
-    host_id: Option<String>,
+    host_id: String,
+    relay_key: Option<String>,
     handle: tokio::task::JoinHandle<()>,
+}
+
+struct TerminalEntry {
+    host_id: String,
+    relay_key: Option<String>,
+    session: TerminalSession,
 }
 
 pub(crate) struct BridgeState {
     store: ConnectionStore,
     drafts: DraftFileStore,
     tunnels: HashMap<String, RelayTunnel>,
-    streams: HashMap<String, ActiveStream>,
-    terminals: HashMap<String, TerminalSession>,
+    streams: HashMap<(String, String), ActiveStream>,
+    terminals: HashMap<String, TerminalEntry>,
     staged_attachments: HashMap<String, PathBuf>,
     cleanup_owner: String,
     diagnostics_enabled: bool,
@@ -76,7 +84,12 @@ impl BridgeState {
         required: bool,
     ) -> Result<(SavedConnection, Option<RelayTunnel>), String> {
         let conn = self.store.verify_scope(expected, required)?;
-        let tunnel = conn.relay.as_ref().map(|r| self.tunnel_for(r));
+        conn.validate_security()?;
+        let tunnel = if conn.ssh_host_id.is_some() {
+            None
+        } else {
+            conn.relay.as_ref().map(|r| self.tunnel_for(r))
+        };
         Ok((conn, tunnel))
     }
 
@@ -88,7 +101,12 @@ impl BridgeState {
             .selected()
             .cloned()
             .ok_or_else(|| "host_unavailable".to_owned())?;
-        let tunnel = conn.relay.as_ref().map(|r| self.tunnel_for(r));
+        conn.validate_security()?;
+        let tunnel = if conn.ssh_host_id.is_some() {
+            None
+        } else {
+            conn.relay.as_ref().map(|r| self.tunnel_for(r))
+        };
         Ok((conn, tunnel))
     }
 
@@ -96,14 +114,60 @@ impl BridgeState {
         self.drafts.clone()
     }
 
+    fn relay_key(relay: &RelayConfiguration) -> String {
+        format!("{}|{}", relay.relay_url, relay.server_id)
+    }
+
     fn tunnel_for(&mut self, relay: &RelayConfiguration) -> RelayTunnel {
-        let key = format!("{}|{}", relay.relay_url, relay.server_id);
+        let key = Self::relay_key(relay);
         self.tunnels
             .entry(key)
             .or_insert_with(|| RelayTunnel::new(relay.clone()))
             .clone()
     }
 
+    fn stop_streams_for_host(&mut self, host_id: &str) -> Vec<RelayTunnel> {
+        let stream_keys: Vec<(String, String)> = self
+            .streams
+            .iter()
+            .filter(|((hid, _), active)| hid == host_id || active.host_id == host_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in stream_keys {
+            if let Some(active) = self.streams.remove(&key) {
+                active.handle.abort();
+            }
+        }
+        self.terminals.retain(|_, entry| entry.host_id != host_id);
+
+        let mut referenced_relays: HashSet<String> = self.store.active_relay_keys(Some(host_id));
+        for active in self.streams.values() {
+            if let Some(ref rk) = active.relay_key {
+                referenced_relays.insert(rk.clone());
+            }
+        }
+        for entry in self.terminals.values() {
+            if let Some(ref rk) = entry.relay_key {
+                referenced_relays.insert(rk.clone());
+            }
+        }
+
+        let unused_keys: Vec<String> = self
+            .tunnels
+            .keys()
+            .filter(|k| !referenced_relays.contains(*k))
+            .cloned()
+            .collect();
+        let mut closed = Vec::new();
+        for key in unused_keys {
+            if let Some(tunnel) = self.tunnels.remove(&key) {
+                closed.push(tunnel);
+            }
+        }
+        closed
+    }
+
+    #[allow(dead_code)]
     fn stop_all_streams(&mut self) -> Vec<RelayTunnel> {
         for (_, active) in self.streams.drain() {
             active.handle.abort();
@@ -383,7 +447,12 @@ where
     });
 }
 
-pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerManager>) {
+pub fn register(
+    host: &HostChannel,
+    rt: Handle,
+    local_server: Arc<LocalServerManager>,
+    ssh_manager: Arc<SshManager>,
+) {
     let state = Arc::new(Mutex::new(BridgeState::new()));
 
     // ---- Authorization cache cleanup (matches authorization-cache-cleanup.ts strict string tickets) ----
@@ -569,32 +638,53 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
     }
     {
         let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        handle_async(host, "connection.select", rt.clone(), move |call| {
+        handle_async(host, "connection.activate", rt.clone(), move |call| {
             let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
             async move {
-                let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                let id = call
+                    .data()
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
                 let res = tokio::task::spawn_blocking(move || {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    match guard.store.select(&id) {
-                        Ok(changed) => {
-                            let old = if changed { guard.stop_all_streams() } else { Vec::new() };
-                            Ok((guard.store.snapshot(), old))
-                        }
-                        Err(e) => Err(e),
-                    }
+                    guard.store.activate(&id).map(|(conn, scope)| {
+                        json!({
+                            "connection": conn.public_value(),
+                            "runtimeScope": scope,
+                            "snapshot": guard.store.snapshot(),
+                        })
+                    })
                 })
                 .await
                 .map_err(|e| format!("task_join_failed: {e}"))
                 .and_then(|r| r);
                 match res {
-                    Ok((snap, old)) => {
-                        if !old.is_empty() {
-                            close_tunnels(&rt_clone, old);
-                        }
-                        call.resolve(snap);
-                    }
+                    Ok(payload) => call.resolve(payload),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "connection.select", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                let res = tokio::task::spawn_blocking(move || {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .store
+                        .select(&id)
+                        .map(|_| guard.store.snapshot())
+                })
+                .await
+                .map_err(|e| format!("task_join_failed: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok(snap) => call.resolve(snap),
                     Err(e) => call.reject(e),
                 }
             }
@@ -607,10 +697,20 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
             async move {
+                let id = call
+                    .data()
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let res = tokio::task::spawn_blocking(move || {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    let old = guard.stop_all_streams();
-                    guard.store.unselect().map(|()| (guard.store.snapshot(), old))
+                    guard.store.disconnect(id.as_deref()).map(|target| {
+                        let old = match target {
+                            Some(ref hid) => guard.stop_streams_for_host(hid),
+                            None => Vec::new(),
+                        };
+                        (guard.store.snapshot(), old)
+                    })
                 })
                 .await
                 .map_err(|e| format!("task_join_failed: {e}"))
@@ -638,8 +738,8 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                 let res = tokio::task::spawn_blocking(move || {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     match guard.store.remove(&id) {
-                        Ok(was_selected) => {
-                            let old = if was_selected { guard.stop_all_streams() } else { Vec::new() };
+                        Ok(_) => {
+                            let old = guard.stop_streams_for_host(&id);
                             Ok((guard.store.snapshot(), old))
                         }
                         Err(e) => Err(e),
@@ -769,6 +869,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                                 token: String::new(),
                                 last_used_at: 0.0,
                                 relay: Some(cfg),
+                                ssh_host_id: None,
                                 editor_version: None,
                                 authorization_id: None,
                                 transport_id: None,
@@ -803,6 +904,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                                 token: String::new(),
                                 last_used_at: 0.0,
                                 relay: None,
+                                ssh_host_id: None,
                                 editor_version: None,
                                 authorization_id: None,
                                 transport_id: None,
@@ -903,6 +1005,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                             token: String::new(),
                             last_used_at: 0.0,
                             relay: None,
+                            ssh_host_id: None,
                             editor_version: None,
                             authorization_id: None,
                             transport_id: None,
@@ -953,6 +1056,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     token: token.clone(),
                     last_used_at: 0.0,
                     relay: relay_cfg.clone(),
+                    ssh_host_id: None,
                     editor_version: None,
                     authorization_id: None,
                     transport_id: None,
@@ -992,16 +1096,19 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                 let old_tunnels = {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     let res = if let Some(eid) = editing_id {
-                        guard.store.replace(&eid, url_str, token, label, relay_cfg)
+                        guard
+                            .store
+                            .replace(&eid, url_str, token, label, relay_cfg)
+                            .map(|()| eid)
                     } else {
                         guard
                             .store
                             .save(url_str, token, label, relay_cfg)
-                            .map(|_| ())
+                            .map(|saved| saved.id)
                     };
                     match res {
-                        Ok(()) => {
-                            let old = guard.stop_all_streams();
+                        Ok(saved_id) => {
+                            let old = guard.stop_streams_for_host(&saved_id);
                             let mut snap = guard.store.snapshot();
                             if let Some(obj) = snap.as_object_mut() {
                                 obj.insert("runtimeInvalidated".into(), json!(true));
@@ -1228,9 +1335,15 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     return;
                 }
             };
-            let host_id = Some(conn.id.clone());
-            let tunnel = conn.relay.as_ref().map(|r| guard.tunnel_for(r));
-            if let Some(old) = guard.streams.remove(&key) {
+            let host_id = conn.id.clone();
+            let relay_key = conn.relay.as_ref().map(BridgeState::relay_key);
+            let tunnel = if conn.ssh_host_id.is_some() {
+                None
+            } else {
+                conn.relay.as_ref().map(|r| guard.tunnel_for(r))
+            };
+            let stream_key = (host_id.clone(), key.clone());
+            if let Some(old) = guard.streams.remove(&stream_key) {
                 old.handle.abort();
             }
             let handle = spawn_event_stream(
@@ -1244,10 +1357,11 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                 owner_id.clone(),
             );
             guard.streams.insert(
-                key,
+                stream_key,
                 ActiveStream {
                     owner_id,
                     host_id,
+                    relay_key,
                     handle,
                 },
             );
@@ -1265,19 +1379,35 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                 .and_then(|v| v.get("hostID"))
                 .and_then(Value::as_str);
             let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-            let should_remove = guard.streams.get(key).is_some_and(|active| {
-                let owner_ok = match (req_owner, active.owner_id.as_deref()) {
-                    (Some(ro), Some(ao)) => ro == ao,
-                    _ => true,
-                };
-                let host_ok = match (req_host, active.host_id.as_deref()) {
-                    (Some(rh), Some(ah)) => rh == ah,
-                    _ => true,
-                };
-                owner_ok && host_ok
-            });
-            if should_remove && let Some(old) = guard.streams.remove(key) {
-                old.handle.abort();
+            if let Some(rh) = req_host {
+                let composite = (rh.to_owned(), key.to_owned());
+                let should_remove = guard.streams.get(&composite).is_some_and(|active| {
+                    match (req_owner, active.owner_id.as_deref()) {
+                        (Some(ro), Some(ao)) => ro == ao,
+                        _ => true,
+                    }
+                });
+                if should_remove && let Some(old) = guard.streams.remove(&composite) {
+                    old.handle.abort();
+                }
+            } else {
+                let matching_keys: Vec<(String, String)> = guard
+                    .streams
+                    .iter()
+                    .filter(|((_, k), active)| {
+                        k == key
+                            && match (req_owner, active.owner_id.as_deref()) {
+                                (Some(ro), Some(ao)) => ro == ao,
+                                _ => true,
+                            }
+                    })
+                    .map(|(ck, _)| ck.clone())
+                    .collect();
+                for ck in matching_keys {
+                    if let Some(old) = guard.streams.remove(&ck) {
+                        old.handle.abort();
+                    }
+                }
             }
             call.resolve(json!(true));
         });
@@ -1741,6 +1871,8 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     None
                 };
 
+                let host_id = conn.id.clone();
+                let relay_key = conn.relay.as_ref().map(BridgeState::relay_key);
                 match open_terminal_socket(
                     host_clone,
                     conn,
@@ -1755,7 +1887,14 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                         st.lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .terminals
-                            .insert(session_id, session);
+                            .insert(
+                                session_id,
+                                TerminalEntry {
+                                    host_id,
+                                    relay_key,
+                                    session,
+                                },
+                            );
                         call.resolve(json!(true));
                     }
                     Err(e) => call.reject(e),
@@ -1787,9 +1926,11 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
 
                 let fallback = {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(term) = guard.terminals.get(&sid) {
-                        let host_ok = req_host.is_none_or(|h| h == term.expected_host_id);
-                        if host_ok && term.tx.send(data.clone()).is_ok() {
+                    if let Some(entry) = guard.terminals.get(&sid) {
+                        let host_ok = req_host.is_none_or(|h| {
+                            h == entry.host_id || h == entry.session.expected_host_id
+                        });
+                        if host_ok && entry.session.tx.send(data.clone()).is_ok() {
                             None
                         } else {
                             guard
@@ -2245,6 +2386,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     token: ready.client_token.clone(),
                     last_used_at: 0.0,
                     relay: None,
+                    ssh_host_id: None,
                     editor_version: None,
                     authorization_id: None,
                     transport_id: None,
@@ -2272,7 +2414,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     {
                         Ok(invalidated) => {
                             let old = if invalidated {
-                                guard.stop_all_streams()
+                                guard.stop_streams_for_host(crate::store::LOCAL_CONNECTION_ID)
                             } else {
                                 Vec::new()
                             };
@@ -2321,7 +2463,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                         .upsert_local(ready.url.clone(), ready.client_token.clone(), true)
                     {
                         Ok(_) => {
-                            let old = guard.stop_all_streams();
+                            let old = guard.stop_streams_for_host(crate::store::LOCAL_CONNECTION_ID);
                             let mut snap = guard.store.snapshot();
                             if let Some(obj) = snap.as_object_mut() {
                                 obj.insert("runtimeInvalidated".into(), json!(true));
@@ -2360,6 +2502,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     token: ready.client_token,
                     last_used_at: 0.0,
                     relay: None,
+                    ssh_host_id: None,
                     editor_version: None,
                     authorization_id: None,
                     transport_id: None,
@@ -2407,6 +2550,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     token: ready.client_token,
                     last_used_at: 0.0,
                     relay: None,
+                    ssh_host_id: None,
                     editor_version: None,
                     authorization_id: None,
                     transport_id: None,
@@ -2462,6 +2606,7 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
                     token: ready.client_token,
                     last_used_at: 0.0,
                     relay: None,
+                    ssh_host_id: None,
                     editor_version: None,
                     authorization_id: None,
                     transport_id: None,
@@ -2610,4 +2755,380 @@ pub fn register(host: &HostChannel, rt: Handle, local_server: Arc<LocalServerMan
             Err(e) => call.reject(format!("save_file_join: {e}")),
         }
     });
+
+    // ---- SSH remote host management (direct local port-forwarding only; relay forbidden) ----
+    handle_async(host, "desktop.ssh.discoverConfig", rt.clone(), |call| async move {
+        match tokio::task::spawn_blocking(discover_ssh_config).await {
+            Ok(entries) => call.resolve(json!({ "entries": entries })),
+            Err(e) => call.reject(format!("ssh_discover_join: {e}")),
+        }
+    });
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        host.handle("desktop.ssh.list", move |call| {
+            let (hosts, statuses) = ssh.list();
+            call.resolve(json!({
+                "hosts": hosts,
+                "statuses": statuses,
+            }));
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        handle_async(host, "desktop.ssh.save", rt.clone(), move |call| {
+            let ssh = Arc::clone(&ssh);
+            async move {
+                let data = call.data().clone();
+                let payload = data
+                    .get("host")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or(data);
+                let res = tokio::task::spawn_blocking(move || ssh.save_from_value(&payload))
+                    .await
+                    .map_err(|e| format!("ssh_save_join: {e}"))
+                    .and_then(|r| r);
+                match res {
+                    Ok((saved, hosts)) => call.resolve(json!({
+                        "host": saved,
+                        "hosts": hosts,
+                    })),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "desktop.ssh.remove", rt.clone(), move |call| {
+            let ssh = Arc::clone(&ssh);
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let id = call
+                    .data()
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if id.is_empty() {
+                    call.reject("invalid_ssh_host");
+                    return;
+                }
+                let conn_id = format!("ssh:{id}");
+                let res = tokio::task::spawn_blocking(move || {
+                    let hosts = ssh.remove_host(&id)?;
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = guard.store.remove(&conn_id);
+                    let old_tunnels = guard.stop_streams_for_host(&conn_id);
+                    let snap = guard.store.snapshot();
+                    Ok::<_, String>((hosts, snap, old_tunnels))
+                })
+                .await
+                .map_err(|e| format!("ssh_remove_join: {e}"))
+                .and_then(|r| r);
+                match res {
+                    Ok((hosts, snap, old_tunnels)) => {
+                        if !old_tunnels.is_empty() {
+                            close_tunnels(&rt_clone, old_tunnels);
+                        }
+                        call.resolve(json!({
+                            "hosts": hosts,
+                            "snapshot": snap,
+                        }));
+                    }
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "desktop.ssh.connect", rt.clone(), move |call| {
+            let ssh = Arc::clone(&ssh);
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let args = call.data().clone();
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if id.is_empty() {
+                    call.reject("invalid_ssh_host");
+                    return;
+                }
+                let password = args
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned);
+                let select = args
+                    .get("select")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let conn_id = format!("ssh:{id}");
+                let existing_token = {
+                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .store
+                        .get(&conn_id)
+                        .map(|c| c.token.clone())
+                        .filter(|t| !t.is_empty())
+                };
+
+                let (cfg, local_url, token, remote_version) = match ssh
+                    .establish_tunnel(&id, password.as_deref(), existing_token.as_deref())
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        call.reject(e);
+                        return;
+                    }
+                };
+
+                let store_res = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.store.upsert_ssh(
+                        &cfg.id,
+                        cfg.label.clone(),
+                        local_url.clone(),
+                        token.clone(),
+                        select,
+                    ) {
+                        Ok((conn, scope, credentials_changed)) => {
+                            let old = if credentials_changed {
+                                guard.stop_streams_for_host(&conn.id)
+                            } else {
+                                Vec::new()
+                            };
+                            Ok((conn, scope, guard.store.snapshot(), old))
+                        }
+                        Err(e) => Err(e),
+                    }
+                };
+
+                match store_res {
+                    Ok((conn, scope, snap, old_tunnels)) => {
+                        if !old_tunnels.is_empty() {
+                            close_tunnels(&rt_clone, old_tunnels);
+                        }
+                        let status =
+                            ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
+                        ssh.spawn_auto_check_if_enabled(id.clone(), token, rt_clone.clone());
+                        call.resolve(json!({
+                            "status": status,
+                            "connection": conn.public_value(),
+                            "runtimeScope": scope,
+                            "snapshot": snap,
+                        }));
+                    }
+                    Err(e) => {
+                        let _ = ssh.disconnect(&id);
+                        call.reject(e);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "desktop.ssh.disconnect", rt.clone(), move |call| {
+            let ssh = Arc::clone(&ssh);
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let id = call
+                    .data()
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if id.is_empty() {
+                    call.reject("invalid_ssh_host");
+                    return;
+                }
+                let conn_id = format!("ssh:{id}");
+                let res = tokio::task::spawn_blocking(move || {
+                    let status = ssh.disconnect(&id);
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = guard.store.disconnect(Some(&conn_id));
+                    let old_tunnels = guard.stop_streams_for_host(&conn_id);
+                    let snap = guard.store.snapshot();
+                    (status, snap, old_tunnels)
+                })
+                .await;
+                match res {
+                    Ok((status, snap, old_tunnels)) => {
+                        if !old_tunnels.is_empty() {
+                            close_tunnels(&rt_clone, old_tunnels);
+                        }
+                        call.resolve(json!({
+                            "status": status,
+                            "snapshot": snap,
+                        }));
+                    }
+                    Err(e) => call.reject(format!("ssh_disconnect_join: {e}")),
+                }
+            }
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        host.handle("desktop.ssh.status", move |call| {
+            let id = call.data().get("id").and_then(Value::as_str);
+            let statuses = ssh.status(id);
+            call.resolve(json!({ "statuses": statuses }));
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        host.handle("desktop.ssh.logs", move |call| {
+            let id = call
+                .data()
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let lines = ssh.logs(id);
+            call.resolve(json!({ "lines": lines }));
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        handle_async(host, "desktop.ssh.checkUpdate", rt.clone(), move |call| {
+            let ssh = Arc::clone(&ssh);
+            let st = Arc::clone(&st);
+            async move {
+                let args = call.data().clone();
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if id.is_empty() {
+                    call.reject("invalid_ssh_host");
+                    return;
+                }
+                let channel = args
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let conn_id = format!("ssh:{id}");
+                let token = {
+                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .store
+                        .get(&conn_id)
+                        .map(|c| c.token.clone())
+                        .unwrap_or_default()
+                };
+                match ssh.check_update(&id, channel, token).await {
+                    Ok(outcome) => call.resolve(json!({
+                        "status": outcome.status,
+                        "remoteVersion": outcome.check.remote_version,
+                        "targetVersion": outcome.check.target_version,
+                        "updateAvailable": outcome.check.update_available,
+                        "method": outcome.check.method,
+                        "supported": outcome.check.supported,
+                        "reason": outcome.check.reason,
+                    })),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "desktop.ssh.upgrade", rt.clone(), move |call| {
+            let ssh = Arc::clone(&ssh);
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let args = call.data().clone();
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if id.is_empty() {
+                    call.reject("invalid_ssh_host");
+                    return;
+                }
+                let target_version = args
+                    .get("targetVersion")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let channel = args
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let conn_id = format!("ssh:{id}");
+                let token = {
+                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .store
+                        .get(&conn_id)
+                        .map(|c| c.token.clone())
+                        .unwrap_or_default()
+                };
+                match ssh.start_upgrade(&id, target_version, channel, token, rt_clone) {
+                    Ok(status) => call.resolve(json!({ "status": status })),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        handle_async(host, "desktop.ssh.retryUpdate", rt.clone(), move |call| {
+            let ssh = Arc::clone(&ssh);
+            let st = Arc::clone(&st);
+            let rt_clone = rt_clone.clone();
+            async move {
+                let id = call
+                    .data()
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if id.is_empty() {
+                    call.reject("invalid_ssh_host");
+                    return;
+                }
+                let conn_id = format!("ssh:{id}");
+                let token = {
+                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .store
+                        .get(&conn_id)
+                        .map(|c| c.token.clone())
+                        .unwrap_or_default()
+                };
+                match ssh.retry_update(&id, token, rt_clone) {
+                    Ok(status) => call.resolve(json!({ "status": status })),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
 }

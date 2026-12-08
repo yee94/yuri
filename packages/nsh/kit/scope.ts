@@ -1,5 +1,6 @@
 import { cleanup, effect, lifecycle, signal, untracked, type Accessor } from 'nsh';
-import { app, captureHostOperation, epoch } from '../state';
+import * as stateModule from '../state';
+import type { ActiveHostRuntime } from '../state';
 import { createSettingsTransaction, type SettingsRequest } from '../settings-protocol';
 import type { RemoteRuntimeTarget, RuntimeScope } from '../runtime-scope';
 import type { Row } from '../model';
@@ -63,10 +64,26 @@ function fenceRequest(send: ScopeLaneRequest, valid: () => boolean, err: string)
   };
 }
 
+function tryResolveActiveHostRuntime(): ActiveHostRuntime | null {
+  try {
+    const fn = (stateModule as { resolveActiveHostRuntime?: () => ActiveHostRuntime | null }).resolveActiveHostRuntime;
+    return typeof fn === 'function' ? fn() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Unified Host/Lease authority lane for NSH views and controllers. */
 export function createScopeLane(options: ScopeLaneOptions = {}): ScopeLaneController {
   const activeCheck = options.active ?? (() => true), requireLifecycle = options.requireLifecycleActive !== false;
-  const mounted = app.connection();
+  const boundRuntime = tryResolveActiveHostRuntime();
+  const readConnection = () => (boundRuntime ? boundRuntime.connection() : stateModule.app.connection());
+  const readScope = () => (boundRuntime ? boundRuntime.runtimeScope() : stateModule.app.runtimeScope());
+  const readEpoch = () => (boundRuntime ? boundRuntime.epoch() : stateModule.epoch());
+  const captureOp = (remote?: RemoteRuntimeTarget) =>
+    boundRuntime ? boundRuntime.captureHostOperation(remote) : stateModule.captureHostOperation(remote);
+
+  const mounted = readConnection();
   const identity = mounted ? { id: mounted.id, url: mounted.url, authorizationID: mounted.authorizationID ?? null } : null;
   const identityKey = JSON.stringify([identity, options.remote ?? null]);
   const lane = signal<ScopeLane | null>(null);
@@ -74,7 +91,7 @@ export function createScopeLane(options: ScopeLaneOptions = {}): ScopeLaneContro
   let alive = true, retired = false, activeAbort: (() => void) | null = null;
 
   function displayCurrent(): boolean {
-    const next = app.connection();
+    const next = readConnection();
     if (next?.id !== identity?.id || next?.url !== identity?.url || (next?.authorizationID ?? null) !== (identity?.authorizationID ?? null)) retired = true;
     return alive && !retired;
   }
@@ -89,9 +106,9 @@ export function createScopeLane(options: ScopeLaneOptions = {}): ScopeLaneContro
   }
 
   effect(() => {
-    app.connection(); app.runtimeScope(); epoch();
+    readConnection(); readScope(); readEpoch();
     if (requireLifecycle) isLifecycleActive();
-    const displayed = displayCurrent(), visible = activeCheck(), candidate = captureHostOperation(options.remote), admitted = candidate.current();
+    const displayed = displayCurrent(), visible = activeCheck(), candidate = captureOp(options.remote), admitted = candidate.current();
     untracked(() => {
       if (!displayed || !visible || (requireLifecycle && !isLifecycleActive()) || !admitted) { retire(); return; }
       const previous = lane();

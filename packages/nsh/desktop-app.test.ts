@@ -9,14 +9,15 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows' }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
+  const hostPlatform = options?.platform ?? 'macos';
   const macTestDir = options?.platform ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
     `
-    export const params = { desktop: true, platform: 'macos' };
+    export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)} };
     export function createHost() {
       let sent = false;
       let savedContent = 'export const answer = 42;\\n';
@@ -387,8 +388,9 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("index.ts");
       await app.waitFor("id:desktop-file-editor-pane");
 
-      // Open Git sidebar from composer changes button, then click changed file to open single-file Diff tab (no text Diff button)
-      await app.press("id:desktop-composer-changes");
+      // Open Git sidebar from the right workbench rail (composer no longer shows a git-branch button), then click changed file to open single-file Diff tab
+      expect(app.shows("id:desktop-composer-changes")).toBe(false);
+      await app.press("id:desktop-right-rail-git");
       await app.waitFor("id:desktop-git-sidebar");
       await app.press("id:changes-working-index.ts");
       await app.waitFor("id:desktop-diff-pane");
@@ -654,5 +656,40 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-sidebar-brand-button", { state: "gone" });
       await app.press("id:desktop-settings-close");
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('renders Windows titlebar controls, app menu button, Ctrl shortcuts, and mask-free views on Windows', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("id:desktop-app-menu-button");
+      await app.waitFor("id:desktop-windows-window-controls");
+
+      // Open session and verify Ctrl+P command palette (Windows Mod = Ctrl)
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-windows-window-controls");
+      await app.keyboard.press("ctrl+p");
+      await app.waitFor("id:desktop-command-palette");
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-command-palette", { state: "gone" });
+
+      // Right workbench renders Windows controls when expanded
+      await app.press("id:desktop-header-right-panel-button");
+      await app.waitFor("index.ts");
+      await app.waitFor("id:desktop-windows-window-controls");
+      await app.press("id:desktop-header-right-panel-button");
+
+      // Exclusive views (Assistants, Schedules, Usage) render cleanly with Windows controls & gradient fallbacks
+      await app.press("id:desktop-nav-assistants");
+      await app.waitFor("Desktop Bot");
+      await app.waitFor("id:desktop-windows-window-controls");
+      await app.press("id:desktop-nav-schedules");
+      await app.waitFor("Daily digest");
+      await app.waitFor("id:desktop-windows-window-controls");
+      await app.press("id:desktop-footer-usage");
+      await app.waitFor("id:desktop-usage-view");
+      await app.waitFor("id:desktop-windows-window-controls");
+    `, { platform: 'windows' });
   }, 60_000);
 });

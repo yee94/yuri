@@ -3,6 +3,7 @@
   "id": "com.yee94.yuri.nsh",
   "version": "0.1.0",
   "build": 1,
+  "singleInstance": true,
   "appearance": "system",
   "theme": "theme.json",
   "tailwind": { "spacing": 4.24 },
@@ -40,6 +41,7 @@
       "notification.external.take",
       "liveActivity.command",
       "connection.connect",
+      "connection.activate",
       "connection.select",
       "connection.disconnect",
       "connection.remove",
@@ -135,7 +137,18 @@
       "desktop.localServer.restart",
       "desktop.localServer.checkOpenCode",
       "desktop.localServer.retryOpenCode",
-      "desktop.localServer.setOpenCodeBinary"
+      "desktop.localServer.setOpenCodeBinary",
+      "desktop.ssh.discoverConfig",
+      "desktop.ssh.list",
+      "desktop.ssh.save",
+      "desktop.ssh.remove",
+      "desktop.ssh.connect",
+      "desktop.ssh.disconnect",
+      "desktop.ssh.status",
+      "desktop.ssh.logs",
+      "desktop.ssh.checkUpdate",
+      "desktop.ssh.upgrade",
+      "desktop.ssh.retryUpdate"
     ]
   }
 }

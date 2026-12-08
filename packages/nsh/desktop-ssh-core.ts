@@ -1,0 +1,930 @@
+import { host } from 'nsh';
+import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { effectiveLocale, t } from './i18n';
+import { record } from './model';
+import { native } from './runtime';
+
+export const DEFAULT_SSH_PORT = 22;
+export const DEFAULT_SSH_REMOTE_PORT = 3456;
+
+export type SshHostConfig = {
+  id: string;
+  label: string;
+  host: string;
+  user?: string;
+  port?: number;
+  identityFile?: string;
+  proxyJump?: string;
+  remotePort?: number;
+  sshConfigAlias?: string;
+  autoUpgrade?: boolean;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type SshConnectionPhase =
+  | 'disconnected'
+  | 'connecting'
+  | 'tunneling'
+  | 'probing'
+  | 'connected'
+  | 'error';
+
+export type SshUpdateChannel = 'stable' | 'beta';
+
+export type SshUpdateMethod = 'portable' | 'host-update' | 'npm';
+
+export type SshBackgroundUpdateState =
+  | 'checking'
+  | 'running'
+  | 'restarting'
+  | 'succeeded'
+  | 'failed';
+
+export type SshBackgroundUpdateStatus = {
+  state: SshBackgroundUpdateState;
+  from?: string;
+  to?: string;
+  method?: SshUpdateMethod;
+  progress?: number;
+  error?: string;
+};
+
+export type SshHostStatus = {
+  id: string;
+  phase: SshConnectionPhase;
+  localPort?: number;
+  localUrl?: string;
+  connectionId?: string;
+  error?: string;
+  remoteVersion?: string;
+  targetVersion?: string;
+  updateAvailable?: boolean;
+  backgroundUpdate?: SshBackgroundUpdateStatus;
+  updatedAt: number;
+};
+
+export type SshConfigDiscoveryEntry = {
+  alias: string;
+  hostName?: string;
+  user?: string;
+  port?: number;
+  identityFile?: string;
+  proxyJump?: string;
+};
+
+export type SshHostDraft = {
+  id?: string;
+  label?: string;
+  host: string;
+  user?: string;
+  port?: number | string;
+  identityFile?: string;
+  proxyJump?: string;
+  remotePort?: number | string;
+  sshConfigAlias?: string;
+  autoUpgrade?: boolean;
+};
+
+export type SshValidationErrorCode =
+  | 'host_required'
+  | 'host_invalid'
+  | 'host_option_injection'
+  | 'user_invalid'
+  | 'user_option_injection'
+  | 'proxy_jump_invalid'
+  | 'proxy_jump_option_injection'
+  | 'identity_file_invalid'
+  | 'label_invalid'
+  | 'alias_invalid'
+  | 'id_invalid'
+  | 'port_invalid'
+  | 'remote_port_invalid'
+  | 'ssh_relay_forbidden';
+
+export type ValidatedSshHostInput = {
+  id?: string;
+  label: string;
+  host: string;
+  user?: string;
+  port: number;
+  identityFile?: string;
+  proxyJump?: string;
+  remotePort: number;
+  sshConfigAlias?: string;
+  autoUpgrade: boolean;
+};
+
+export type SshValidationResult =
+  | { ok: true; value: ValidatedSshHostInput }
+  | { ok: false; code: SshValidationErrorCode; field: string; message: string };
+
+export type SshConnectOptions = {
+  password?: string;
+  select?: boolean;
+};
+
+export type SshConnectResult = {
+  status: SshHostStatus;
+  connectionId?: string;
+  connection?: unknown;
+  runtimeScope?: unknown;
+  snapshot?: unknown;
+};
+
+export type SshCheckUpdateResult = {
+  status?: SshHostStatus;
+  remoteVersion?: string;
+  targetVersion?: string;
+  updateAvailable: boolean;
+  method?: SshUpdateMethod | 'none';
+  supported: boolean;
+  reason?: string;
+};
+
+export type SshUpgradeOptions = {
+  targetVersion?: string;
+  channel?: SshUpdateChannel;
+};
+
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
+const WHITESPACE_RE = /\s/;
+const DIGITS_ONLY_RE = /^\d+$/;
+const FORBIDDEN_RELAY_KEYS = [
+  'relay',
+  'relayUrl',
+  'relayURL',
+  'relayHost',
+  'relayToken',
+  'useRelay',
+  'viaRelay',
+] as const;
+
+const VALID_PHASES = new Set<SshConnectionPhase>([
+  'disconnected',
+  'connecting',
+  'tunneling',
+  'probing',
+  'connected',
+  'error',
+]);
+
+const VALID_UPDATE_STATES = new Set<SshBackgroundUpdateState>([
+  'checking',
+  'running',
+  'restarting',
+  'succeeded',
+  'failed',
+]);
+
+const VALID_UPDATE_METHODS = new Set<SshUpdateMethod>([
+  'portable',
+  'host-update',
+  'npm',
+]);
+
+function hasForbiddenRelayField(raw: Record<string, unknown>): boolean {
+  for (const key of FORBIDDEN_RELAY_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    const value = raw[key];
+    if (value !== undefined && value !== null && value !== false && value !== '') {
+      return true;
+    }
+  }
+  if (typeof raw.transport === 'string' && raw.transport.trim().toLowerCase() === 'relay') {
+    return true;
+  }
+  return false;
+}
+
+function parsePortValue(raw: unknown, fallback: number): number | null {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    if (!DIGITS_ONLY_RE.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    return parsed >= 1 && parsed <= 65535 ? parsed : null;
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw)) return null;
+    return raw >= 1 && raw <= 65535 ? raw : null;
+  }
+  return null;
+}
+
+function optionalString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function optionalPort(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return undefined;
+  return value >= 1 && value <= 65535 ? value : undefined;
+}
+
+function optionalTimestamp(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function validateTokenField(
+  raw: unknown,
+  field: 'host' | 'user' | 'sshConfigAlias' | 'id',
+): { ok: true; value?: string } | { ok: false; code: SshValidationErrorCode; field: string; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'string') {
+    const code =
+      field === 'host'
+        ? 'host_invalid'
+        : field === 'user'
+          ? 'user_invalid'
+          : field === 'sshConfigAlias'
+            ? 'alias_invalid'
+            : 'id_invalid';
+    return { ok: false, code, field, message: `Invalid ${field}.` };
+  }
+  if (CONTROL_CHARS_RE.test(raw)) {
+    const code =
+      field === 'host'
+        ? 'host_invalid'
+        : field === 'user'
+          ? 'user_invalid'
+          : field === 'sshConfigAlias'
+            ? 'alias_invalid'
+            : 'id_invalid';
+    return { ok: false, code, field, message: `${field} must not contain control characters.` };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  if (WHITESPACE_RE.test(trimmed)) {
+    const code =
+      field === 'host'
+        ? 'host_invalid'
+        : field === 'user'
+          ? 'user_invalid'
+          : field === 'sshConfigAlias'
+            ? 'alias_invalid'
+            : 'id_invalid';
+    return { ok: false, code, field, message: `${field} must not contain whitespace.` };
+  }
+  if (field !== 'id' && trimmed.startsWith('-')) {
+    const code =
+      field === 'host'
+        ? 'host_option_injection'
+        : field === 'user'
+          ? 'user_option_injection'
+          : 'alias_invalid';
+    return { ok: false, code, field, message: `${field} must not start with "-".` };
+  }
+  if (trimmed.length > 255) {
+    const code =
+      field === 'host'
+        ? 'host_invalid'
+        : field === 'user'
+          ? 'user_invalid'
+          : field === 'sshConfigAlias'
+            ? 'alias_invalid'
+            : 'id_invalid';
+    return { ok: false, code, field, message: `${field} is too long.` };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function validateProxyJump(
+  raw: unknown,
+): { ok: true; value?: string } | { ok: false; code: SshValidationErrorCode; field: string; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'string') {
+    return { ok: false, code: 'proxy_jump_invalid', field: 'proxyJump', message: 'Invalid ProxyJump.' };
+  }
+  if (CONTROL_CHARS_RE.test(raw)) {
+    return { ok: false, code: 'proxy_jump_invalid', field: 'proxyJump', message: 'ProxyJump must not contain control characters.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  if (WHITESPACE_RE.test(trimmed)) {
+    return { ok: false, code: 'proxy_jump_invalid', field: 'proxyJump', message: 'ProxyJump must not contain whitespace.' };
+  }
+  const hops = trimmed.split(',');
+  for (const hop of hops) {
+    if (!hop) {
+      return { ok: false, code: 'proxy_jump_invalid', field: 'proxyJump', message: 'ProxyJump contains an empty jump target.' };
+    }
+    if (hop.startsWith('-')) {
+      return { ok: false, code: 'proxy_jump_option_injection', field: 'proxyJump', message: 'ProxyJump target must not start with "-".' };
+    }
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateSshHostInput(input: SshHostDraft | Record<string, unknown>): SshValidationResult {
+  const raw = record(input);
+  if (hasForbiddenRelayField(raw)) {
+    return {
+      ok: false,
+      code: 'ssh_relay_forbidden',
+      field: 'relay',
+      message: 'SSH hosts must connect directly over an SSH tunnel and cannot use relay.',
+    };
+  }
+
+  const idCheck = validateTokenField(raw.id, 'id');
+  if (!idCheck.ok) return idCheck;
+
+  const hostCheck = validateTokenField(raw.host, 'host');
+  if (!hostCheck.ok) return hostCheck;
+  if (!hostCheck.value) {
+    return { ok: false, code: 'host_required', field: 'host', message: 'Host is required.' };
+  }
+
+  const userCheck = validateTokenField(raw.user, 'user');
+  if (!userCheck.ok) return userCheck;
+
+  const proxyJumpCheck = validateProxyJump(raw.proxyJump);
+  if (!proxyJumpCheck.ok) return proxyJumpCheck;
+
+  const aliasCheck = validateTokenField(raw.sshConfigAlias, 'sshConfigAlias');
+  if (!aliasCheck.ok) return aliasCheck;
+
+  let identityFile: string | undefined;
+  if (raw.identityFile !== undefined && raw.identityFile !== null) {
+    if (typeof raw.identityFile !== 'string' || CONTROL_CHARS_RE.test(raw.identityFile)) {
+      return {
+        ok: false,
+        code: 'identity_file_invalid',
+        field: 'identityFile',
+        message: 'IdentityFile must not contain control characters.',
+      };
+    }
+    const trimmedIdentity = raw.identityFile.trim();
+    if (trimmedIdentity.startsWith('-')) {
+      return {
+        ok: false,
+        code: 'identity_file_invalid',
+        field: 'identityFile',
+        message: 'IdentityFile must not start with "-".',
+      };
+    }
+    if (trimmedIdentity.length > 0) identityFile = trimmedIdentity;
+  }
+
+  let label = hostCheck.value;
+  if (raw.label !== undefined && raw.label !== null) {
+    if (typeof raw.label !== 'string' || CONTROL_CHARS_RE.test(raw.label)) {
+      return {
+        ok: false,
+        code: 'label_invalid',
+        field: 'label',
+        message: 'Label must not contain control characters.',
+      };
+    }
+    const trimmedLabel = raw.label.trim();
+    if (trimmedLabel.length > 0) label = trimmedLabel;
+  }
+
+  const port = parsePortValue(raw.port, DEFAULT_SSH_PORT);
+  if (port === null) {
+    return {
+      ok: false,
+      code: 'port_invalid',
+      field: 'port',
+      message: 'SSH port must be an integer between 1 and 65535.',
+    };
+  }
+
+  const remotePort = parsePortValue(raw.remotePort, DEFAULT_SSH_REMOTE_PORT);
+  if (remotePort === null) {
+    return {
+      ok: false,
+      code: 'remote_port_invalid',
+      field: 'remotePort',
+      message: 'Remote port must be an integer between 1 and 65535.',
+    };
+  }
+
+  const autoUpgrade = raw.autoUpgrade !== false;
+
+  const value: ValidatedSshHostInput = {
+    ...(idCheck.value ? { id: idCheck.value } : {}),
+    label,
+    host: hostCheck.value,
+    ...(userCheck.value ? { user: userCheck.value } : {}),
+    port,
+    ...(identityFile ? { identityFile } : {}),
+    ...(proxyJumpCheck.value ? { proxyJump: proxyJumpCheck.value } : {}),
+    remotePort,
+    ...(aliasCheck.value ? { sshConfigAlias: aliasCheck.value } : {}),
+    autoUpgrade,
+  };
+
+  return { ok: true, value };
+}
+
+export function formatSshTargetSummary(
+  hostConfig: Pick<SshHostConfig, 'host' | 'user' | 'port' | 'remotePort'>,
+): string {
+  const hostValue = hostConfig.host.trim();
+  const formattedHost =
+    hostValue.includes(':') && !hostValue.startsWith('[') ? `[${hostValue}]` : hostValue;
+  const userPrefix = hostConfig.user?.trim() ? `${hostConfig.user.trim()}@` : '';
+  const sshPort = optionalPort(hostConfig.port) ?? DEFAULT_SSH_PORT;
+  const remotePort = optionalPort(hostConfig.remotePort) ?? DEFAULT_SSH_REMOTE_PORT;
+  return `${userPrefix}${formattedHost}:${sshPort} -> :${remotePort}`;
+}
+
+export function isSshPhaseBusy(phase: SshConnectionPhase | undefined | null): boolean {
+  return phase === 'connecting' || phase === 'tunneling' || phase === 'probing';
+}
+
+export function isSshPhaseConnected(phase: SshConnectionPhase | undefined | null): boolean {
+  return phase === 'connected';
+}
+
+export function isSshBackgroundUpdateBusy(
+  update: SshBackgroundUpdateStatus | undefined | null,
+): boolean {
+  return (
+    update?.state === 'checking' ||
+    update?.state === 'running' ||
+    update?.state === 'restarting'
+  );
+}
+
+export function sshPhaseLabelKey(phase: SshConnectionPhase | undefined | null): I18nKey {
+  switch (phase) {
+    case 'connecting':
+      return 'desktopHostSwitcher.sshPhase.connectingSsh';
+    case 'tunneling':
+      return 'desktopHostSwitcher.sshPhase.forwardingPorts';
+    case 'probing':
+      return 'desktopHostSwitcher.sshPhase.probingRemote';
+    case 'connected':
+      return 'desktopHostSwitcher.status.connected';
+    case 'error':
+      return 'desktopHostSwitcher.sshPhase.error';
+    case 'disconnected':
+    default:
+      return 'assistants.channels.status.disconnected';
+  }
+}
+
+export function sshPhaseLabel(phase: SshConnectionPhase | undefined | null): string {
+  return t(sshPhaseLabelKey(phase));
+}
+
+export function formatSshVersion(version: string | undefined | null): string {
+  const trimmed = typeof version === 'string' ? version.trim() : '';
+  if (!trimmed) return '';
+  return trimmed.startsWith('v') || trimmed.startsWith('V') ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+}
+
+function isZhLocale(): boolean {
+  try {
+    return effectiveLocale().toLowerCase().startsWith('zh');
+  } catch {
+    return false;
+  }
+}
+
+export function formatSshUpdateSummary(status: SshHostStatus | undefined | null): string {
+  if (!status) return '';
+  const zh = isZhLocale();
+  const bg = status.backgroundUpdate;
+  const current = formatSshVersion(bg?.from ?? status.remoteVersion);
+  const target = formatSshVersion(bg?.to ?? status.targetVersion);
+
+  if (bg) {
+    switch (bg.state) {
+      case 'checking':
+        return current
+          ? zh
+            ? `${current} · 正在检查远端更新`
+            : `${current} · Checking remote update`
+          : zh
+            ? '正在检查远端更新'
+            : 'Checking remote update';
+      case 'running': {
+        const versionSpan = current && target && current !== target
+          ? `${current} -> ${target}`
+          : target || current;
+        const pct =
+          typeof bg.progress === 'number' && Number.isFinite(bg.progress)
+            ? ` ${Math.round(Math.max(0, Math.min(100, bg.progress)))}%`
+            : '';
+        if (versionSpan) {
+          return zh
+            ? `正在升级远端 ${versionSpan}${pct}`
+            : `Upgrading remote ${versionSpan}${pct}`;
+        }
+        return zh ? `正在升级远端${pct}` : `Upgrading remote${pct}`;
+      }
+      case 'restarting': {
+        const dest = target || current;
+        return dest
+          ? zh
+            ? `正在重启远端服务 (${dest})`
+            : `Restarting remote service (${dest})`
+          : zh
+            ? '正在重启远端服务'
+            : 'Restarting remote service';
+      }
+      case 'succeeded': {
+        const dest = target || current;
+        return dest
+          ? zh
+            ? `已升级至 ${dest}`
+            : `Upgraded to ${dest}`
+          : zh
+            ? '远端升级完成'
+            : 'Remote upgrade complete';
+      }
+      case 'failed': {
+        const detail = bg.error?.trim();
+        if (detail) {
+          return zh ? `远端升级失败：${detail}` : `Remote upgrade failed: ${detail}`;
+        }
+        return zh ? '远端升级失败' : 'Remote upgrade failed';
+      }
+    }
+  }
+
+  if (status.updateAvailable && target) {
+    if (current && current !== target) {
+      return zh
+        ? `${current} · 可升级至 ${target}`
+        : `${current} · Update available (${target})`;
+    }
+    return zh ? `可升级至 ${target}` : `Update available (${target})`;
+  }
+
+  return current;
+}
+
+export function draftFromDiscoveryEntry(entry: SshConfigDiscoveryEntry): SshHostDraft {
+  return {
+    label: entry.alias,
+    host: entry.alias,
+    user: entry.user ?? '',
+    port: entry.port ?? DEFAULT_SSH_PORT,
+    identityFile: entry.identityFile ?? '',
+    proxyJump: entry.proxyJump ?? '',
+    remotePort: DEFAULT_SSH_REMOTE_PORT,
+    sshConfigAlias: entry.alias,
+    autoUpgrade: true,
+  };
+}
+
+export function normalizeSshPhase(value: unknown): SshConnectionPhase {
+  if (typeof value === 'string' && VALID_PHASES.has(value as SshConnectionPhase)) {
+    return value as SshConnectionPhase;
+  }
+  return 'disconnected';
+}
+
+export function normalizeSshBackgroundUpdate(
+  value: unknown,
+): SshBackgroundUpdateStatus | undefined {
+  const row = record(value);
+  if (typeof row.state !== 'string' || !VALID_UPDATE_STATES.has(row.state as SshBackgroundUpdateState)) {
+    return undefined;
+  }
+  const from = optionalString(row.from);
+  const to = optionalString(row.to);
+  const method =
+    typeof row.method === 'string' && VALID_UPDATE_METHODS.has(row.method as SshUpdateMethod)
+      ? (row.method as SshUpdateMethod)
+      : undefined;
+  const progress =
+    typeof row.progress === 'number' && Number.isFinite(row.progress)
+      ? Math.max(0, Math.min(100, row.progress))
+      : undefined;
+  const error = optionalString(row.error);
+
+  return {
+    state: row.state as SshBackgroundUpdateState,
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+    ...(method ? { method } : {}),
+    ...(progress !== undefined ? { progress } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
+export function normalizeSshHostConfig(value: unknown): SshHostConfig | null {
+  const row = record(value);
+  const id = optionalString(row.id);
+  const hostValue = optionalString(row.host);
+  if (!id || !hostValue) return null;
+  const label = optionalString(row.label) ?? hostValue;
+  const user = optionalString(row.user);
+  const port = optionalPort(row.port);
+  const identityFile = optionalString(row.identityFile);
+  const proxyJump = optionalString(row.proxyJump);
+  const remotePort = optionalPort(row.remotePort);
+  const sshConfigAlias = optionalString(row.sshConfigAlias);
+  const autoUpgrade = typeof row.autoUpgrade === 'boolean' ? row.autoUpgrade : true;
+  const now = Date.now();
+  return {
+    id,
+    label,
+    host: hostValue,
+    ...(user ? { user } : {}),
+    ...(port !== undefined ? { port } : {}),
+    ...(identityFile ? { identityFile } : {}),
+    ...(proxyJump ? { proxyJump } : {}),
+    ...(remotePort !== undefined ? { remotePort } : {}),
+    ...(sshConfigAlias ? { sshConfigAlias } : {}),
+    autoUpgrade,
+    createdAt: optionalTimestamp(row.createdAt, now),
+    updatedAt: optionalTimestamp(row.updatedAt, now),
+  };
+}
+
+export function normalizeSshHostStatus(value: unknown): SshHostStatus | null {
+  const row = record(value);
+  const id = optionalString(row.id);
+  if (!id) return null;
+  const phase = normalizeSshPhase(row.phase);
+  const localPort = optionalPort(row.localPort);
+  const localUrl =
+    optionalString(row.localUrl) ?? (localPort !== undefined ? `http://127.0.0.1:${localPort}` : undefined);
+  const connectionId = optionalString(row.connectionId);
+  const error = optionalString(row.error);
+  const remoteVersion = optionalString(row.remoteVersion);
+  const targetVersion = optionalString(row.targetVersion);
+  const updateAvailable = typeof row.updateAvailable === 'boolean' ? row.updateAvailable : undefined;
+  const backgroundUpdate = normalizeSshBackgroundUpdate(row.backgroundUpdate);
+  return {
+    id,
+    phase,
+    ...(localPort !== undefined ? { localPort } : {}),
+    ...(localUrl ? { localUrl } : {}),
+    ...(connectionId ? { connectionId } : {}),
+    ...(error ? { error } : {}),
+    ...(remoteVersion ? { remoteVersion } : {}),
+    ...(targetVersion ? { targetVersion } : {}),
+    ...(updateAvailable !== undefined ? { updateAvailable } : {}),
+    ...(backgroundUpdate ? { backgroundUpdate } : {}),
+    updatedAt: optionalTimestamp(row.updatedAt, Date.now()),
+  };
+}
+
+export function normalizeSshDiscoveryEntry(value: unknown): SshConfigDiscoveryEntry | null {
+  const row = record(value);
+  const alias = optionalString(row.alias);
+  if (!alias || alias.startsWith('-') || WHITESPACE_RE.test(alias) || CONTROL_CHARS_RE.test(alias)) {
+    return null;
+  }
+  const hostName = optionalString(row.hostName);
+  const user = optionalString(row.user);
+  const port = optionalPort(row.port);
+  const identityFile = optionalString(row.identityFile);
+  const proxyJump = optionalString(row.proxyJump);
+  return {
+    alias,
+    ...(hostName ? { hostName } : {}),
+    ...(user ? { user } : {}),
+    ...(port !== undefined ? { port } : {}),
+    ...(identityFile ? { identityFile } : {}),
+    ...(proxyJump ? { proxyJump } : {}),
+  };
+}
+
+function normalizeHostList(value: unknown): SshHostConfig[] {
+  if (!Array.isArray(value)) return [];
+  const result: SshHostConfig[] = [];
+  for (const item of value) {
+    const normalized = normalizeSshHostConfig(item);
+    if (normalized) result.push(normalized);
+  }
+  return result;
+}
+
+function normalizeStatusMap(value: unknown): Record<string, SshHostStatus> {
+  const raw = record(value);
+  const result: Record<string, SshHostStatus> = {};
+  for (const [key, item] of Object.entries(raw)) {
+    const normalized = normalizeSshHostStatus(item);
+    if (normalized) {
+      result[normalized.id] = normalized;
+    } else if (key.trim()) {
+      const withId = normalizeSshHostStatus({ ...record(item), id: key });
+      if (withId) result[withId.id] = withId;
+    }
+  }
+  return result;
+}
+
+function assertValidHostId(id: string): string {
+  const trimmed = typeof id === 'string' ? id.trim() : '';
+  if (!trimmed || WHITESPACE_RE.test(trimmed) || CONTROL_CHARS_RE.test(trimmed)) {
+    throw new Error('ssh_host_id_required');
+  }
+  return trimmed;
+}
+
+export async function listSshHosts(): Promise<{
+  hosts: SshHostConfig[];
+  statuses: Record<string, SshHostStatus>;
+}> {
+  const response = record(await native('desktop.ssh.list', {}));
+  return {
+    hosts: normalizeHostList(response.hosts),
+    statuses: normalizeStatusMap(response.statuses),
+  };
+}
+
+export async function discoverSshConfig(): Promise<SshConfigDiscoveryEntry[]> {
+  const response = record(await native('desktop.ssh.discoverConfig', {}));
+  if (!Array.isArray(response.entries)) return [];
+  const result: SshConfigDiscoveryEntry[] = [];
+  for (const item of response.entries) {
+    const normalized = normalizeSshDiscoveryEntry(item);
+    if (normalized) result.push(normalized);
+  }
+  return result;
+}
+
+export async function saveSshHost(
+  input: SshHostDraft,
+): Promise<{ host: SshHostConfig; hosts: SshHostConfig[] }> {
+  const validation = validateSshHostInput(input);
+  if (!validation.ok) {
+    throw new Error(validation.code);
+  }
+  const response = record(await native('desktop.ssh.save', { host: validation.value }));
+  const saved = normalizeSshHostConfig(response.host);
+  const hosts = normalizeHostList(response.hosts);
+  if (!saved) {
+    const fallback = hosts.find(item => item.id === validation.value.id || item.host === validation.value.host);
+    if (!fallback) throw new Error('invalid_ssh_host_response');
+    return { host: fallback, hosts };
+  }
+  return { host: saved, hosts };
+}
+
+export async function removeSshHost(
+  id: string,
+): Promise<{ hosts: SshHostConfig[]; snapshot?: unknown }> {
+  const hostId = assertValidHostId(id);
+  const response = record(await native('desktop.ssh.remove', { id: hostId }));
+  return {
+    hosts: normalizeHostList(response.hosts),
+    ...(response.snapshot !== undefined ? { snapshot: response.snapshot } : {}),
+  };
+}
+
+export async function connectSshHost(
+  id: string,
+  options: SshConnectOptions = {},
+): Promise<SshConnectResult> {
+  const hostId = assertValidHostId(id);
+  const payload: Record<string, unknown> = { id: hostId };
+  if (typeof options.password === 'string' && options.password.length > 0) {
+    payload.password = options.password;
+  }
+  if (typeof options.select === 'boolean') {
+    payload.select = options.select;
+  }
+  const response = record(await native('desktop.ssh.connect', payload, { timeout: 60_000 }));
+  const status =
+    normalizeSshHostStatus(response.status) ?? {
+      id: hostId,
+      phase: 'disconnected',
+      updatedAt: Date.now(),
+    };
+  const connectionRow = record(response.connection);
+  const connectionId =
+    status.connectionId ??
+    optionalString(connectionRow.id) ??
+    (status.phase === 'connected' ? `ssh:${hostId}` : undefined);
+
+  return {
+    status: connectionId && !status.connectionId ? { ...status, connectionId } : status,
+    ...(connectionId ? { connectionId } : {}),
+    ...(response.connection !== undefined ? { connection: response.connection } : {}),
+    ...(response.runtimeScope !== undefined ? { runtimeScope: response.runtimeScope } : {}),
+    ...(response.snapshot !== undefined ? { snapshot: response.snapshot } : {}),
+  };
+}
+
+export async function disconnectSshHost(
+  id: string,
+): Promise<{ status: SshHostStatus; snapshot?: unknown }> {
+  const hostId = assertValidHostId(id);
+  const response = record(await native('desktop.ssh.disconnect', { id: hostId }));
+  const status =
+    normalizeSshHostStatus(response.status) ?? {
+      id: hostId,
+      phase: 'disconnected',
+      updatedAt: Date.now(),
+    };
+  return {
+    status,
+    ...(response.snapshot !== undefined ? { snapshot: response.snapshot } : {}),
+  };
+}
+
+export async function getSshStatuses(
+  id?: string,
+): Promise<Record<string, SshHostStatus>> {
+  const payload = id !== undefined ? { id: assertValidHostId(id) } : {};
+  const response = record(await native('desktop.ssh.status', payload));
+  return normalizeStatusMap(response.statuses);
+}
+
+export async function getSshLogs(id: string): Promise<string[]> {
+  const hostId = assertValidHostId(id);
+  const response = record(await native('desktop.ssh.logs', { id: hostId }));
+  if (!Array.isArray(response.lines)) return [];
+  return response.lines.filter((line): line is string => typeof line === 'string');
+}
+
+export async function checkSshHostUpdate(
+  id: string,
+  channel?: SshUpdateChannel,
+): Promise<SshCheckUpdateResult> {
+  const hostId = assertValidHostId(id);
+  const payload: Record<string, unknown> = { id: hostId };
+  if (channel === 'stable' || channel === 'beta') {
+    payload.channel = channel;
+  }
+  const response = record(await native('desktop.ssh.checkUpdate', payload, { timeout: 30_000 }));
+  const status = normalizeSshHostStatus(response.status) ?? undefined;
+  const remoteVersion = optionalString(response.remoteVersion) ?? status?.remoteVersion;
+  const targetVersion = optionalString(response.targetVersion) ?? status?.targetVersion;
+  const updateAvailable =
+    typeof response.updateAvailable === 'boolean'
+      ? response.updateAvailable
+      : Boolean(status?.updateAvailable);
+  const rawMethod = response.method;
+  const method: SshUpdateMethod | 'none' | undefined =
+    rawMethod === 'none'
+      ? 'none'
+      : typeof rawMethod === 'string' && VALID_UPDATE_METHODS.has(rawMethod as SshUpdateMethod)
+        ? (rawMethod as SshUpdateMethod)
+        : undefined;
+  const supported = typeof response.supported === 'boolean' ? response.supported : true;
+  const reason = optionalString(response.reason);
+
+  return {
+    ...(status ? { status } : {}),
+    ...(remoteVersion ? { remoteVersion } : {}),
+    ...(targetVersion ? { targetVersion } : {}),
+    updateAvailable,
+    ...(method ? { method } : {}),
+    supported,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+export async function upgradeSshHost(
+  id: string,
+  options: SshUpgradeOptions = {},
+): Promise<{ status: SshHostStatus }> {
+  const hostId = assertValidHostId(id);
+  const payload: Record<string, unknown> = { id: hostId };
+  if (typeof options.targetVersion === 'string' && options.targetVersion.trim()) {
+    const trimmed = options.targetVersion.trim();
+    if (CONTROL_CHARS_RE.test(trimmed) || WHITESPACE_RE.test(trimmed) || trimmed.startsWith('-')) {
+      throw new Error('invalid_target_version');
+    }
+    payload.targetVersion = trimmed;
+  }
+  if (options.channel === 'stable' || options.channel === 'beta') {
+    payload.channel = options.channel;
+  }
+  const response = record(await native('desktop.ssh.upgrade', payload, { timeout: 30_000 }));
+  const status =
+    normalizeSshHostStatus(response.status) ?? {
+      id: hostId,
+      phase: 'connected',
+      updatedAt: Date.now(),
+    };
+  return { status };
+}
+
+export async function retrySshHostUpdate(id: string): Promise<{ status: SshHostStatus }> {
+  const hostId = assertValidHostId(id);
+  const response = record(await native('desktop.ssh.retryUpdate', { id: hostId }, { timeout: 30_000 }));
+  const status =
+    normalizeSshHostStatus(response.status) ?? {
+      id: hostId,
+      phase: 'connected',
+      updatedAt: Date.now(),
+    };
+  return { status };
+}
+
+export function subscribeSshStatus(listener: (status: SshHostStatus) => void): () => void {
+  if (!host || typeof host.on !== 'function') {
+    return () => {};
+  }
+  return host.on('desktop.ssh.status', raw => {
+    const payload = record(raw);
+    const candidate = payload.status !== undefined ? payload.status : payload;
+    const normalized = normalizeSshHostStatus(candidate);
+    if (normalized) listener(normalized);
+  });
+}

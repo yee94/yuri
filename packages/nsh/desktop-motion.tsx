@@ -38,9 +38,119 @@ export const DESKTOP_BTN_TRANSITION = Object.freeze({
 export const DESKTOP_PANEL_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 /** Subtle press feedback for desktop solid buttons. */
-export const DESKTOP_SOLID_ACTIVE_STYLE = Object.freeze({
+export const DESKTOP_SOLID_ACTIVE_STYLE: ViewStyle = Object.freeze({
   transform: [{ scale: 0.98 }],
 });
+
+/** Native physics spring transition for tactile desktop pills, icon buttons, and close controls. */
+export function desktopSpringTransition(stiffness = 420, damping = 26): ViewStyle {
+  if (reduceMotion()) {
+    return { transitionProperty: 'background-color, border-color, color, opacity', transitionDuration: '100ms', transitionTimingFunction: 'ease-out' };
+  }
+  return {
+    transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow',
+    transitionTimingFunction: `spring(${stiffness}, ${damping})`,
+  };
+}
+
+/** Tactile Liquid Glass pill hover: subtle spring lift, luminous rim, and top specular highlight. */
+export function desktopGlassPillHoverStyle(options?: { backgroundColor?: string; prominent?: boolean }): ViewStyle {
+  const dark = desktopPalette().dark;
+  const bg = options?.backgroundColor ?? (options?.prominent
+    ? (dark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.085)')
+    : desktopGlassHoverFill());
+  return {
+    backgroundColor: bg,
+    ...(options?.prominent
+      ? {
+          borderColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.12)',
+          boxShadow: dark
+            ? '0 2px 10px rgba(0, 0, 0, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.26)'
+            : '0 2px 8px rgba(15, 23, 42, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.90)',
+        }
+      : {
+          boxShadow: dark
+            ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.16)'
+            : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.80)',
+        }),
+    ...(reduceMotion() ? {} : { transform: [{ scale: 1.03 }] }),
+  };
+}
+
+/** Crisp spring compression for Liquid Glass capsule buttons. */
+export const DESKTOP_GLASS_PILL_ACTIVE_STYLE: ViewStyle = {
+  transform: [{ scale: 0.94 }],
+};
+
+/** Tactile spring lift for desktop icon buttons (titlebar, workbench, terminal, composer). */
+export function desktopIconSpringHoverStyle(backgroundColor?: string, lift = 1.06): ViewStyle {
+  const p = desktopPalette();
+  return {
+    backgroundColor: backgroundColor ?? p.hover,
+    opacity: 1,
+    ...(reduceMotion() ? {} : { transform: [{ scale: lift }] }),
+  };
+}
+
+/** Crisp spring press for desktop icon buttons. */
+export const DESKTOP_ICON_SPRING_ACTIVE_STYLE: ViewStyle = {
+  transform: [{ scale: 0.91 }],
+};
+
+/** Luminous spring pop for modal / panel / sheet close buttons. */
+export function desktopCloseButtonHoverStyle(glass = true): ViewStyle {
+  const p = desktopPalette();
+  return {
+    backgroundColor: glass ? desktopGlassHoverFill() : p.hover,
+    ...(glass
+      ? {
+          boxShadow: p.dark
+            ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.18)'
+            : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.85)',
+        }
+      : {}),
+    ...(reduceMotion() ? {} : { transform: [{ scale: 1.07 }] }),
+  };
+}
+
+/** Crisp press compression for close buttons. */
+export const DESKTOP_CLOSE_ACTIVE_STYLE: ViewStyle = {
+  transform: [{ scale: 0.89 }],
+};
+
+/** Tactile spring lift and crisp shadow for primary composer send / stop circular buttons. */
+export function desktopSendButtonHoverStyle(): ViewStyle {
+  const dark = desktopPalette().dark;
+  return {
+    opacity: 0.94,
+    boxShadow: dark
+      ? '0 3px 12px rgba(0, 0, 0, 0.36)'
+      : '0 3px 12px rgba(15, 23, 42, 0.16)',
+    ...(reduceMotion() ? {} : { transform: [{ scale: 1.07 }] }),
+  };
+}
+
+/** Tactile press compression for primary composer send / stop circular buttons. */
+export const DESKTOP_SEND_ACTIVE_STYLE: ViewStyle = {
+  transform: [{ scale: 0.90 }],
+};
+
+/** Buoyant hover lift for floating Liquid Glass circular pills (e.g. jump-to-bottom). */
+export function desktopFloatingPillHoverStyle(): ViewStyle {
+  return {
+    backgroundColor: desktopGlassHoverFill(),
+    ...(reduceMotion() ? {} : { transform: [{ translateY: -1.5 }, { scale: 1.08 }] }),
+  };
+}
+
+/** Gentle buoyant lift for new-session starter prompt pills. */
+export function desktopStarterHoverStyle(): ViewStyle {
+  const p = desktopPalette();
+  return {
+    backgroundColor: p.hover,
+    ...(reduceMotion() ? {} : { transform: [{ translateY: -1.5 }, { scale: 1.02 }] }),
+  };
+}
 
 /** Shared handle classes for Electron-style ResizablePanelGroup dividers. */
 export const DESKTOP_SPLIT_HANDLE_CLASS =
@@ -391,7 +501,7 @@ export function DesktopModalOverlay(props: {
 }) {
   const p = () => desktopPalette();
   const backdropMotion = createMotion({ initial: { opacity: 0 } });
-  const cardMotion = createMotion({ initial: { opacity: 0, scale: 0.98 } });
+  const cardMotion = createMotion({ initial: { opacity: 0, scale: 0.96, translateY: 6 } });
 
   effect(() => {
     if (!props.open()) return;
@@ -412,19 +522,19 @@ export function DesktopModalOverlay(props: {
         { duration: 150, easing: 'easeOut' },
       );
       void cardMotion.play(
-        { keyframes: [{ opacity: 0, scale: 0.98 }, { opacity: 1, scale: 1 }] },
-        { duration: 150, easing: 'easeOut' },
+        { keyframes: [{ opacity: 0, scale: 0.96, translateY: 6 }, { opacity: 1, scale: 1, translateY: 0 }] },
+        { spring: { stiffness: 420, damping: 32, mass: 1 } },
       );
     },
     onExit: () =>
       Promise.all([
         backdropMotion.play(
           { keyframes: [{ opacity: 1 }, { opacity: 0 }] },
-          { duration: 140, easing: 'easeIn' },
+          { duration: 130, easing: 'easeIn' },
         ),
         cardMotion.play(
-          { keyframes: [{ opacity: 1, scale: 1 }, { opacity: 0, scale: 0.98 }] },
-          { duration: 140, easing: 'easeIn' },
+          { keyframes: [{ opacity: 1, scale: 1, translateY: 0 }, { opacity: 0, scale: 0.97, translateY: 4 }] },
+          { duration: 130, easing: 'easeIn' },
         ),
       ]),
     onCleanup: () => {
@@ -526,6 +636,122 @@ export function DesktopFadeSlide(props: {
       <View style={{ ...motion.style, pointerEvents: props.open() ? 'auto' : 'none' }}>
         {typeof props.children === 'function' ? props.children() : props.children}
       </View>
+    </If>
+  );
+}
+
+/**
+ * Spring slide-out wrapper for trays tucked behind the desktop composer (Queue + Goal).
+ * Slides cleanly upward out from behind the composer on enter and tucks back down on exit.
+ */
+export function DesktopTraySlide(props: {
+  open: () => boolean;
+  offsetY?: number;
+  children: JSX.Element | (() => JSX.Element);
+}) {
+  const offset = props.offsetY ?? 16;
+  const motion = createMotion({ initial: { opacity: 0, translateY: offset } });
+  const mounted = createPresenceMotion({
+    open: props.open,
+    exitFallbackMs: 160,
+    onReset: () => motion.reset(),
+    onEnter: () => {
+      void motion.play(
+        {
+          keyframes: [
+            { opacity: 0, translateY: offset },
+            { opacity: 1, translateY: 0 },
+          ],
+        },
+        { spring: { stiffness: 400, damping: 32, mass: 1 } },
+      );
+    },
+    onExit: () =>
+      motion.play(
+        {
+          keyframes: [
+            { opacity: 1, translateY: 0 },
+            { opacity: 0, translateY: offset },
+          ],
+        },
+        { duration: 120, easing: 'easeIn' },
+      ),
+    onCleanup: () => motion.stop(),
+  });
+
+  return (
+    <If when={mounted()}>
+      <View style={{ ...motion.style, width: '100%', zIndex: 0, pointerEvents: props.open() ? 'auto' : 'none' }}>
+        {typeof props.children === 'function' ? props.children() : props.children}
+      </View>
+    </If>
+  );
+}
+
+/**
+ * Short spring confirmation pop when an icon flips into a confirmed state (e.g. copy -> check).
+ */
+export function DesktopConfirmPop(props: { active: () => boolean; children: JSX.Element }) {
+  const motion = createMotion();
+  let wasActive = untracked(props.active);
+
+  effect(() => {
+    const active = props.active();
+    const entered = active && !wasActive;
+    wasActive = active;
+    if (!entered || reduceMotion()) return;
+    void motion.play(
+      {
+        keyframes: [
+          { scale: 0.72, opacity: 0.75 },
+          { scale: 1.14, opacity: 1, offset: 0.55 },
+          { scale: 1, opacity: 1 },
+        ],
+      },
+      { duration: 240, easing: 'easeOut' },
+    );
+  });
+
+  cleanup(() => motion.stop());
+  return <View style={motion.style}>{props.children}</View>;
+}
+
+/**
+ * Refresh icon that plays a crisp 360-degree spin on manual click (`spinTrigger`)
+ * and continues spinning seamlessly while `spinning` is true.
+ */
+export function DesktopSpringRefreshIcon(props: {
+  size?: number;
+  color?: string;
+  spinning?: () => boolean;
+  spinTrigger?: () => number;
+}) {
+  const motion = createMotion();
+  let lastTrigger = untracked(() => props.spinTrigger?.() ?? 0);
+
+  effect(() => {
+    const nextTrigger = props.spinTrigger?.() ?? 0;
+    const fired = nextTrigger !== lastTrigger;
+    lastTrigger = nextTrigger;
+    if (!fired || reduceMotion() || props.spinning?.()) return;
+    void motion.play(
+      { keyframes: [{ rotate: 0 }, { rotate: 360 }] },
+      { duration: 420, easing: 'easeOut' },
+    );
+  });
+
+  cleanup(() => motion.stop());
+
+  return (
+    <If
+      when={Boolean(props.spinning?.())}
+      else={
+        <View style={motion.style}>
+          <Icon name="refresh" size={props.size ?? 15} color={props.color} />
+        </View>
+      }
+    >
+      <DesktopSpinner name="refresh" size={props.size ?? 15} color={props.color} />
     </If>
   );
 }

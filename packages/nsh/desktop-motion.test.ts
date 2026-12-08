@@ -80,6 +80,7 @@ function loadDesktopMotion(reduced: () => boolean) {
 
   return {
     rt,
+    exports,
     configureNext,
     createDesktopPanelMotion: exports.createDesktopPanelMotion as (options: {
       axis: 'horizontal' | 'vertical';
@@ -282,5 +283,25 @@ describe('createDesktopPanelMotion', () => {
     expect(panel.open()).toBe(true);
     expect(panel.animating()).toBe(false);
     expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+  });
+
+  it('emits physics spring transitions normally and disables transform lift under reduced motion', () => {
+    const reduced = { value: false };
+    const { exports } = loadDesktopMotion(() => reduced.value);
+    const springTransition = exports.desktopSpringTransition as (stiffness?: number, damping?: number) => Record<string, unknown>;
+    const pillHover = exports.desktopGlassPillHoverStyle as (opts?: { prominent?: boolean }) => Record<string, unknown>;
+    const closeHover = exports.desktopCloseButtonHoverStyle as (glass?: boolean) => Record<string, unknown>;
+    const sendHover = exports.desktopSendButtonHoverStyle as () => Record<string, unknown>;
+
+    expect(springTransition()).toMatchObject({ transitionTimingFunction: 'spring(420, 26)' });
+    expect(pillHover({ prominent: true })).toMatchObject({ transform: [{ scale: 1.03 }] });
+    expect(closeHover(true)).toMatchObject({ transform: [{ scale: 1.07 }] });
+    expect(sendHover()).toMatchObject({ transform: [{ scale: 1.07 }] });
+
+    reduced.value = true;
+    expect(springTransition()).toMatchObject({ transitionTimingFunction: 'ease-out', transitionDuration: '100ms' });
+    expect(pillHover({ prominent: true }).transform).toBeUndefined();
+    expect(closeHover(true).transform).toBeUndefined();
+    expect(sendHover().transform).toBeUndefined();
   });
 });

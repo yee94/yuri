@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, Image, keymap, List, openUrl, platform, Scroll, Text, token, untracked, View, WebView, windowSize, type JSX } from 'nsh';
+import { batch, cleanup, computed, effect, Image, keymap, List, openUrl, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type JSX } from 'nsh';
 import {
   Button,
   DiffView,
@@ -61,10 +61,16 @@ import {
 } from './desktop-state';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_CLOSE_ACTIVE_STYLE,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DESKTOP_SPLIT_HANDLE_CLASS,
   DESKTOP_SPLIT_THUMB_CLASS,
   DesktopSpinner,
+  DesktopSpringRefreshIcon,
+  desktopCloseButtonHoverStyle,
+  desktopIconSpringHoverStyle,
+  desktopSpringTransition,
 } from './desktop-motion';
 import { DESKTOP_GEOMETRY, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
@@ -158,6 +164,13 @@ function desktopConnKey(): string {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : 'none';
 }
 
+function compareFsName(a: string, b: string): number {
+  const la = a.toLowerCase();
+  const lb = b.toLowerCase();
+  if (la === lb) return a < b ? -1 : a > b ? 1 : 0;
+  return la < lb ? -1 : 1;
+}
+
 function parseFsEntries(raw: unknown): FsEntry[] {
   const res = record(raw);
   return list(res.entries ?? res.files ?? res.data)
@@ -167,7 +180,7 @@ function parseFsEntries(raw: unknown): FsEntry[] {
       isDirectory: item.isDirectory === true || item.type === 'directory',
     }))
     .filter(item => !!item.path)
-    .sort((a, b) => (a.isDirectory !== b.isDirectory ? (a.isDirectory ? -1 : 1) : a.name.localeCompare(b.name)));
+    .sort((a, b) => (a.isDirectory !== b.isDirectory ? (a.isDirectory ? -1 : 1) : compareFsName(a.name, b.name)));
 }
 
 function extractFileContent(raw: unknown): string {
@@ -210,10 +223,10 @@ function WorkbenchIconButton(props: {
         alignItems: 'center',
         justifyContent: 'center',
         ...(props.opacity !== undefined ? { opacity: props.opacity } : {}),
-        ...DESKTOP_BTN_TRANSITION,
+        ...desktopSpringTransition(),
       }}
-      hoverStyle={{ backgroundColor: props.selected ? p().selection : p().hover }}
-      activeStyle={props.activeBackground ? { backgroundColor: props.activeBackground } : DESKTOP_SOLID_ACTIVE_STYLE}
+      hoverStyle={desktopIconSpringHoverStyle(props.selected ? p().selection : p().hover)}
+      activeStyle={props.activeBackground ? { backgroundColor: props.activeBackground, ...DESKTOP_ICON_SPRING_ACTIVE_STYLE } : DESKTOP_ICON_SPRING_ACTIVE_STYLE}
       onPress={props.onPress}
     >
       {props.children}
@@ -1549,6 +1562,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
     fileActionMutation.mutate({ item, action });
   }
 
+  const diffRefreshSpin = signal(0);
   const refreshActive = () => {
     if (activeScope() === 'turn') {
       void turnQuery.refetch(true);
@@ -1968,9 +1982,17 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
           <WorkbenchIconButton
             testID="desktop-diff-refresh"
             accessibilityLabel={t('filesView.tree.actions.refreshTitle')}
-            onPress={refreshActive}
+            onPress={() => {
+              diffRefreshSpin.set(diffRefreshSpin() + 1);
+              refreshActive();
+            }}
           >
-            <DesktopSpinner name="refresh" size={13} color={p().mutedForeground} spinning={isAnyLoading()} />
+            <DesktopSpringRefreshIcon
+              size={13}
+              color={p().mutedForeground}
+              spinning={isAnyLoading}
+              spinTrigger={diffRefreshSpin}
+            />
           </WorkbenchIconButton>
         </View>
       </View>
@@ -2597,6 +2619,13 @@ export function DesktopWorkbench() {
   });
   const showDocPane = () => activeTab() !== null;
   const showRightRail = () => desktopState.rightSidebarOpen();
+  const filesMounted = signal(untracked(desktopState.rightSidebarTab) === 'files');
+  const gitMounted = signal(untracked(desktopState.rightSidebarTab) === 'git');
+  effect(() => {
+    const tab = desktopState.rightSidebarTab();
+    if (tab === 'files' && !untracked(filesMounted)) filesMounted.set(true);
+    else if (tab === 'git' && !untracked(gitMounted)) gitMounted.set(true);
+  });
 
   return (
     <View
@@ -2771,10 +2800,19 @@ export function DesktopWorkbench() {
               />
             </WorkbenchIconButton>
 
-            <WorkbenchIconButton
+            <Button
               testID="desktop-workbench-close"
-              size={26}
               accessibilityLabel={t('contextPanel.actions.closePanel')}
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 7,
+                alignItems: 'center',
+                justifyContent: 'center',
+                ...desktopSpringTransition(460, 26),
+              }}
+              hoverStyle={desktopCloseButtonHoverStyle(false)}
+              activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
               onPress={() => {
                 batch(() => {
                   desktopState.contextPanelOpen.set(false);
@@ -2784,7 +2822,7 @@ export function DesktopWorkbench() {
               }}
             >
               <Icon name="close" size={14} color={p().mutedForeground} />
-            </WorkbenchIconButton>
+            </Button>
 
             <DesktopWindowsWindowControls visible />
           </View>
@@ -2855,12 +2893,16 @@ export function DesktopWorkbench() {
                 }}
               >
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'files' ? 'flex' : 'none' }}>
-                  <Each of={[connKey()]} key={k => k}>
-                    {() => <DesktopFilesTreePane directory={directory()} />}
-                  </Each>
+                  <If when={filesMounted()}>
+                    <Each of={[connKey()]} key={k => k}>
+                      {() => <DesktopFilesTreePane directory={directory()} />}
+                    </Each>
+                  </If>
                 </View>
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'git' ? 'flex' : 'none' }}>
-                  <DesktopGitSidebarPane directory={directory()} />
+                  <If when={gitMounted()}>
+                    <DesktopGitSidebarPane directory={directory()} />
+                  </If>
                 </View>
               </View>
             </ResizablePanel>

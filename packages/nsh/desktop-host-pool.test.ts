@@ -1,0 +1,712 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const hoisted = vi.hoisted(() => {
+  type ContextImpl<T> = {
+    (): T;
+    Provider: (props: { value: T; children?: unknown }) => unknown;
+  };
+  type Computation = {
+    run: () => void;
+    deps: Set<Set<Computation>>;
+    cleanups: Array<() => void>;
+    disposed: boolean;
+  };
+
+  let currentComp: Computation | null = null;
+  let currentCleanups: Array<() => void> | null = null;
+  let batchDepth = 0;
+  const queued = new Set<Computation>();
+  let rootCleanups: Array<() => void> = [];
+  let eventListeners = new Map<string, Set<(payload: unknown) => void>>();
+  const storageMap = new Map<string, string>();
+  let callHandler: (name: string, body: Record<string, unknown>) => Promise<unknown> = async () => ({});
+
+  function flush() {
+    if (batchDepth > 0) return;
+    while (queued.size > 0) {
+      const next = [...queued];
+      queued.clear();
+      for (const comp of next) {
+        if (!comp.disposed) comp.run();
+      }
+    }
+  }
+
+  function signal<T>(initial: T, options?: { equals?: false | ((a: T, b: T) => boolean) }) {
+    let value = initial;
+    const subs = new Set<Computation>();
+    const equals = options?.equals;
+    const read = (() => {
+      if (currentComp) {
+        subs.add(currentComp);
+        currentComp.deps.add(subs);
+      }
+      return value;
+    }) as { (): T; set: (next: T) => void; update: (fn: (prev: T) => T) => void };
+    read.set = (next: T) => {
+      const same = equals === false ? false : equals ? equals(value, next) : Object.is(value, next);
+      if (same) return;
+      value = next;
+      for (const sub of [...subs]) queued.add(sub);
+      flush();
+    };
+    read.update = (fn: (prev: T) => T) => read.set(fn(value));
+    return read;
+  }
+
+  function untracked<T>(fn: () => T): T {
+    const prev = currentComp;
+    currentComp = null;
+    try {
+      return fn();
+    } finally {
+      currentComp = prev;
+    }
+  }
+
+  function batch<T>(fn: () => T): T {
+    batchDepth++;
+    try {
+      return fn();
+    } finally {
+      batchDepth--;
+      flush();
+    }
+  }
+
+  function cleanup(fn: () => void) {
+    if (currentCleanups) currentCleanups.push(fn);
+    else rootCleanups.push(fn);
+  }
+
+  function runCleanups(list: Array<() => void>) {
+    for (const fn of list.splice(0, list.length)) fn();
+  }
+
+  function detach(comp: Computation) {
+    for (const set of comp.deps) set.delete(comp);
+    comp.deps.clear();
+  }
+
+  function effect(fn: () => void | (() => void)) {
+    const comp: Computation = {
+      deps: new Set(),
+      cleanups: [],
+      disposed: false,
+      run() {
+        if (comp.disposed) return;
+        runCleanups(comp.cleanups);
+        detach(comp);
+        const prevComp = currentComp;
+        const prevCleanups = currentCleanups;
+        currentComp = comp;
+        currentCleanups = comp.cleanups;
+        try {
+          const ret = fn();
+          if (typeof ret === 'function') comp.cleanups.push(ret);
+        } finally {
+          currentComp = prevComp;
+          currentCleanups = prevCleanups;
+        }
+      },
+    };
+    cleanup(() => {
+      comp.disposed = true;
+      runCleanups(comp.cleanups);
+      detach(comp);
+      queued.delete(comp);
+    });
+    comp.run();
+  }
+
+  function computed<T>(fn: (prev: T | undefined) => T) {
+    const out = signal<T>(undefined as T);
+    let prev: T | undefined;
+    effect(() => {
+      prev = fn(prev);
+      out.set(prev);
+    });
+    return () => out();
+  }
+
+  const lifecycleSig = signal<'active' | 'background' | 'inactive'>('active');
+
+  function makeContext<T>(defaultValue: T): ContextImpl<T> {
+    const stack: T[] = [];
+    const read = (() => (stack.length > 0 ? stack[stack.length - 1]! : defaultValue)) as ContextImpl<T>;
+    read.Provider = (props: { value: T; children?: unknown }) => {
+      stack.push(props.value);
+      try {
+        return typeof props.children === 'function' ? (props.children as () => unknown)() : props.children;
+      } finally {
+        stack.pop();
+      }
+    };
+    return read;
+  }
+
+  const rt = {
+    signal,
+    computed,
+    effect,
+    batch,
+    untracked,
+    cleanup,
+    lifecycle: lifecycleSig,
+    host: {
+      on(event: string, listener: (payload: unknown) => void) {
+        let set = eventListeners.get(event);
+        if (!set) {
+          set = new Set();
+          eventListeners.set(event, set);
+        }
+        set.add(listener);
+        return () => set!.delete(listener);
+      },
+      emit(event: string, payload: unknown) {
+        eventListeners.get(event)?.forEach(fn => fn(payload));
+      },
+    },
+    Storage: {
+      _map: storageMap,
+      getItem: async (key: string) => storageMap.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        storageMap.set(key, value);
+      },
+      removeItem: async (key: string) => {
+        storageMap.delete(key);
+      },
+    },
+  };
+
+  return {
+    rt,
+    resetRuntime() {
+      runCleanups(rootCleanups);
+      queued.clear();
+      eventListeners = new Map();
+      storageMap.clear();
+      lifecycleSig.set('active');
+    },
+    setCallHandler(fn: (name: string, body: Record<string, unknown>) => Promise<unknown>) {
+      callHandler = fn;
+    },
+    call(name: string, body: Record<string, unknown>) {
+      return callHandler(name, body);
+    },
+    makeContext,
+  };
+});
+
+vi.mock('nsh', () => ({
+  signal: (...args: unknown[]) => (hoisted.rt.signal as any)(...args),
+  computed: (...args: unknown[]) => (hoisted.rt.computed as any)(...args),
+  effect: (...args: unknown[]) => (hoisted.rt.effect as any)(...args),
+  batch: (...args: unknown[]) => (hoisted.rt.batch as any)(...args),
+  untracked: (...args: unknown[]) => (hoisted.rt.untracked as any)(...args),
+  cleanup: (...args: unknown[]) => (hoisted.rt.cleanup as any)(...args),
+  lifecycle: () => hoisted.rt.lifecycle(),
+  locale: () => 'en',
+  platform: { os: 'macos', desktop: true },
+  context: hoisted.makeContext,
+  host: {
+    params: { desktop: true },
+    available: () => true,
+    call: (name: string, body: Record<string, unknown> = {}) => hoisted.call(name, body),
+    on: (event: string, listener: (payload: unknown) => void) => hoisted.rt.host.on(event, listener),
+  },
+  Storage: {
+    getItem: (key: string) => hoisted.rt.Storage.getItem(key),
+    setItem: (key: string, value: string) => hoisted.rt.Storage.setItem(key, value),
+    removeItem: (key: string) => hoisted.rt.Storage.removeItem(key),
+  },
+}));
+
+import {
+  desktopHostPool,
+  HostRuntimeProvider,
+  installDesktopHostRuntimeResolver,
+  observeHostRuntime,
+  runWithHostRuntime,
+  useHostRuntime,
+} from './desktop-host-pool';
+import { createScopeLane } from './kit/scope';
+import { app, captureHostOperation, captureHostRequest, createSession, epoch, refresh } from './state';
+import type { Connection } from './model';
+
+async function flushMicrotasks(rounds = 8) {
+  for (let i = 0; i < rounds; i++) {
+    await Promise.resolve();
+  }
+}
+
+const localConn: Connection = {
+  id: 'local',
+  label: 'Local Mac',
+  url: 'http://127.0.0.1:3456',
+  lastUsedAt: 100,
+  transport: 'direct',
+};
+
+const sshConn: Connection = {
+  id: 'ssh:prod',
+  label: 'Prod SSH',
+  url: 'http://127.0.0.1:45678',
+  lastUsedAt: 200,
+  transport: 'ssh',
+  sshHostId: 'prod',
+};
+
+function createMultiHostMock() {
+  const calls: Array<{ name: string; body: Record<string, unknown> }> = [];
+  const leases = new Map<string, { hostID: string; lease: string }>([
+    ['local', { hostID: 'local', lease: 'lease-local-1' }],
+    ['ssh:prod', { hostID: 'ssh:prod', lease: 'lease-ssh-1' }],
+  ]);
+  const conns = new Map<string, Connection>([
+    ['local', localConn],
+    ['ssh:prod', sshConn],
+  ]);
+  let allowActivate = true;
+
+  const handler = async (name: string, body: Record<string, unknown>): Promise<unknown> => {
+    calls.push({ name, body });
+
+    if (name === 'connection.activate') {
+      if (!allowActivate) throw new Error('unknown_method: connection.activate');
+      const id = String(body.id ?? '');
+      const conn = conns.get(id);
+      const scope = leases.get(id);
+      if (!conn || !scope) throw new Error('connection_not_found');
+      return {
+        connection: conn,
+        runtimeScope: scope,
+        snapshot: {
+          connections: [...conns.values()],
+          selected: 'local',
+          runtimeScope: leases.get('local') ?? null,
+          leases: Object.fromEntries(leases.entries()),
+        },
+      };
+    }
+
+    if (name === 'connection.list') {
+      return {
+        connections: [...conns.values()],
+        selected: 'local',
+        runtimeScope: leases.get('local') ?? null,
+        leases: Object.fromEntries(leases.entries()),
+      };
+    }
+
+    if (name === 'runtime.stream' || name === 'runtime.stop') {
+      return true;
+    }
+
+    if (name === 'runtime.request') {
+      const expectedHost = body.expectedHost as { hostID?: string; lease?: string } | undefined;
+      const hostID = expectedHost?.hostID ?? '';
+      const path = String(body.path ?? '');
+      const method = String(body.method ?? 'GET');
+
+      if (hostID === 'local') {
+        if (path === '/api/config/settings') {
+          return {
+            status: 200,
+            body: {
+              activeProjectId: 'proj-local',
+              projects: [{ id: 'proj-local', name: 'Local Repo', path: '/Users/dev/local-repo' }],
+            },
+          };
+        }
+        if (path === '/api/yuri/session-index') {
+          return {
+            status: 200,
+            body: {
+              available: true,
+              supportsTaskSettle: true,
+              pinnedSessionIds: ['ses-local-1'],
+              directories: [
+                {
+                  directory: '/Users/dev/local-repo',
+                  sessions: [{ id: 'ses-local-1', title: 'Local Session', time: { updated: 1000 } }],
+                },
+              ],
+            },
+          };
+        }
+        if (path === '/api/yuri/assistants/snapshot') {
+          return { status: 200, body: { enabled: true, assistants: [{ id: 'bot-local', name: 'Local Bot' }] } };
+        }
+        if (path === '/api/yuri/scheduled-tasks') {
+          return { status: 200, body: { tasks: [], failedProjectIds: [] } };
+        }
+        if (path === '/api/session/active') {
+          return { status: 200, body: { data: {} } };
+        }
+        if (path === '/api/session' && method === 'POST') {
+          return { status: 200, body: { data: { id: 'ses-local-new', title: 'New Local' } } };
+        }
+        if (path === '/api/custom-ping') {
+          return { status: 200, body: { from: 'local', lease: expectedHost?.lease } };
+        }
+      }
+
+      if (hostID === 'ssh:prod') {
+        if (path === '/api/config/settings') {
+          return {
+            status: 200,
+            body: {
+              activeProjectId: 'proj-prod',
+              projects: [{ id: 'proj-prod', name: 'Prod Service', path: '/srv/prod-service' }],
+            },
+          };
+        }
+        if (path === '/api/yuri/session-index') {
+          return {
+            status: 200,
+            body: {
+              available: true,
+              supportsTaskSettle: false,
+              pinnedSessionIds: ['ses-prod-1'],
+              directories: [
+                {
+                  directory: '/srv/prod-service',
+                  sessions: [{ id: 'ses-prod-1', title: 'Prod Debug', time: { updated: 2000 } }],
+                },
+              ],
+            },
+          };
+        }
+        if (path === '/api/yuri/assistants/snapshot') {
+          return { status: 200, body: { enabled: false, assistants: [] } };
+        }
+        if (path === '/api/yuri/scheduled-tasks') {
+          return {
+            status: 200,
+            body: {
+              tasks: [{ projectId: 'proj-prod', task: { id: 'task-prod-1', name: 'Nightly Check' } }],
+              failedProjectIds: [],
+            },
+          };
+        }
+        if (path === '/api/session/active') {
+          return { status: 200, body: { data: {} } };
+        }
+        if (path === '/api/session' && method === 'POST') {
+          return { status: 200, body: { data: { id: 'ses-prod-new', title: 'New Prod' } } };
+        }
+        if (path === '/api/custom-ping') {
+          return { status: 200, body: { from: 'ssh:prod', lease: expectedHost?.lease } };
+        }
+      }
+
+      return { status: 404, body: { error: `unhandled ${hostID} ${path}` } };
+    }
+
+    return null;
+  };
+
+  return {
+    calls,
+    leases,
+    conns,
+    setAllowActivate(v: boolean) {
+      allowActivate = v;
+    },
+    handler,
+  };
+}
+
+describe('desktopHostPool multi-active HostRuntime pool', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    hoisted.resetRuntime();
+    desktopHostPool.disposeAll();
+    installDesktopHostRuntimeResolver();
+  });
+
+  afterEach(() => {
+    desktopHostPool.disposeAll();
+    hoisted.resetRuntime();
+    vi.useRealTimers();
+  });
+
+  it('maintains isolated projects, sessions, runtimeScope, streams, and scope lanes for two concurrent hosts', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+
+    const releaseLocal = localRt.acquire();
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks();
+
+    expect(desktopHostPool.activeConnectionIds().sort()).toEqual(['local', 'ssh:prod']);
+
+    expect(localRt.runtimeScope()).toEqual({ hostID: 'local', lease: 'lease-local-1' });
+    expect(sshRt.runtimeScope()).toEqual({ hostID: 'ssh:prod', lease: 'lease-ssh-1' });
+
+    expect(localRt.online()).toBe(true);
+    expect(sshRt.online()).toBe(true);
+    expect(localRt.projects().map(p => p.id)).toEqual(['proj-local']);
+    expect(sshRt.projects().map(p => p.id)).toEqual(['proj-prod']);
+    expect(localRt.sessions().map(s => s.id)).toEqual(['ses-local-1']);
+    expect(sshRt.sessions().map(s => s.id)).toEqual(['ses-prod-1']);
+    expect(localRt.botsEnabled()).toBe(true);
+    expect(sshRt.botsEnabled()).toBe(false);
+    expect(sshRt.tasks()).toHaveLength(1);
+    expect(localRt.sessionIndexPins()).toEqual(['ses-local-1']);
+    expect(sshRt.sessionIndexPins()).toEqual(['ses-prod-1']);
+
+    // Verify independent SSE stream keys were opened for each host.
+    const streamCalls = mock.calls.filter(c => c.name === 'runtime.stream');
+    expect(streamCalls.map(c => c.body.key).sort()).toEqual(['global:local', 'global:ssh:prod']);
+
+    // Verify transparent routing of state.ts exports via runWithHostRuntime.
+    expect(runWithHostRuntime(localRt, () => app.connection()?.id)).toBe('local');
+    expect(runWithHostRuntime(sshRt, () => app.connection()?.id)).toBe('ssh:prod');
+    expect(runWithHostRuntime(localRt, () => app.projects()[0]?.name)).toBe('Local Repo');
+    expect(runWithHostRuntime(sshRt, () => app.projects()[0]?.name)).toBe('Prod Service');
+    expect(runWithHostRuntime(localRt, () => epoch())).toBe(localRt.epoch());
+
+    // Verify createSession routes to the bound HostRuntimeInstance.
+    const createdSsh = await runWithHostRuntime(sshRt, () =>
+      createSession({ id: 'proj-prod', name: 'Prod Service', path: '/srv/prod-service' }),
+    );
+    expect(createdSsh.id).toBe('ses-prod-new');
+
+    // Verify createScopeLane locks onto the HostRuntimeInstance captured at creation time,
+    // even when later executed inside another host's context or after the other host is disposed.
+    const localLane = runWithHostRuntime(localRt, () => createScopeLane());
+    const sshLane = runWithHostRuntime(sshRt, () => createScopeLane());
+
+    expect(localLane.current()).toBe(true);
+    expect(sshLane.current()).toBe(true);
+
+    const localPing = await runWithHostRuntime(sshRt, () => localLane.capture().request('/api/custom-ping'));
+    expect(localPing).toEqual({ from: 'local', lease: 'lease-local-1' });
+
+    const sshPing = await runWithHostRuntime(localRt, () => sshLane.capture().request('/api/custom-ping'));
+    expect(sshPing).toEqual({ from: 'ssh:prod', lease: 'lease-ssh-1' });
+
+    // Verify HostRuntimeProvider NSH context routing.
+    const fromProvider = HostRuntimeProvider({
+      value: sshRt,
+      children: () => ({
+        ctxId: useHostRuntime()?.connectionId,
+        routedProject: app.projects()[0]?.id,
+      }) as any,
+    }) as unknown as { ctxId: string; routedProject: string };
+    expect(fromProvider).toEqual({ ctxId: 'ssh:prod', routedProject: 'proj-prod' });
+
+    releaseLocal();
+    releaseSsh();
+  });
+
+  it('shares a single HostRuntimeInstance across multiple windows via ref-counting with zero duplicate streams or fetches', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+
+    const rtA = desktopHostPool.getOrCreate('local');
+    const rtB = desktopHostPool.getOrCreate('local');
+    expect(rtA).toBe(rtB);
+
+    const releaseWin1 = rtA.acquire();
+    await flushMicrotasks();
+
+    const activateCountAfterWin1 = mock.calls.filter(c => c.name === 'connection.activate').length;
+    const streamCountAfterWin1 = mock.calls.filter(c => c.name === 'runtime.stream').length;
+    const settingsCountAfterWin1 = mock.calls.filter(
+      c => c.name === 'runtime.request' && c.body.path === '/api/config/settings',
+    ).length;
+
+    expect(rtA.refCount()).toBe(1);
+    expect(activateCountAfterWin1).toBe(1);
+    expect(streamCountAfterWin1).toBe(1);
+    expect(settingsCountAfterWin1).toBe(1);
+
+    // Second window acquires the same connection: zero extra activate, stream, or catalog fetches.
+    const releaseWin2 = rtB.acquire();
+    await flushMicrotasks();
+
+    expect(rtA.refCount()).toBe(2);
+    expect(mock.calls.filter(c => c.name === 'connection.activate')).toHaveLength(1);
+    expect(mock.calls.filter(c => c.name === 'runtime.stream')).toHaveLength(1);
+    expect(
+      mock.calls.filter(c => c.name === 'runtime.request' && c.body.path === '/api/config/settings'),
+    ).toHaveLength(1);
+
+    // Releasing window 1 keeps the shared stream alive.
+    releaseWin1();
+    await flushMicrotasks();
+    expect(rtA.refCount()).toBe(1);
+    expect(mock.calls.filter(c => c.name === 'runtime.stop')).toHaveLength(0);
+    expect(desktopHostPool.activeConnectionIds()).toEqual(['local']);
+
+    // Idempotent duplicate release must not decrement refCount below 1.
+    releaseWin1();
+    expect(rtA.refCount()).toBe(1);
+
+    // Releasing the last window stops only that connection's stream.
+    releaseWin2();
+    await flushMicrotasks();
+    expect(rtA.refCount()).toBe(0);
+    expect(desktopHostPool.activeConnectionIds()).toEqual([]);
+    const stopCalls = mock.calls.filter(c => c.name === 'runtime.stop');
+    expect(stopCalls).toHaveLength(1);
+    expect(stopCalls[0]!.body).toEqual({
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+    });
+  });
+
+  it('isolates single-host disconnect and release without affecting other active hosts', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseLocal = localRt.acquire();
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks();
+
+    expect(localRt.online()).toBe(true);
+    expect(sshRt.online()).toBe(true);
+
+    // Emit disconnect only for local host.
+    hoisted.rt.host.emit('runtime.disconnected', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      reason: 'unauthorized',
+    });
+
+    expect(localRt.online()).toBe(false);
+    expect(localRt.authExpired()).toBe(true);
+    // ssh:prod remains online and unaffected.
+    expect(sshRt.online()).toBe(true);
+    expect(sshRt.authExpired()).toBe(false);
+
+    // Releasing local stops only global:local and leaves ssh:prod active.
+    releaseLocal();
+    await flushMicrotasks();
+    expect(desktopHostPool.activeConnectionIds()).toEqual(['ssh:prod']);
+    expect(sshRt.online()).toBe(true);
+    expect(sshRt.refCount()).toBe(1);
+
+    // Host-scoped requests on ssh:prod continue working seamlessly.
+    const res = await runWithHostRuntime(sshRt, () => captureHostRequest()('/api/custom-ping'));
+    expect(res).toEqual({ from: 'ssh:prod', lease: 'lease-ssh-1' });
+
+    releaseSsh();
+  });
+
+  it('auto-retires removed connections on syncConnections and keeps remaining hosts healthy', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseLocal = localRt.acquire();
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks();
+
+    const sshOp = runWithHostRuntime(sshRt, () => captureHostOperation());
+    expect(sshOp.current()).toBe(true);
+
+    // Sync snapshot with ssh:prod removed.
+    desktopHostPool.syncConnections({
+      connections: [localConn],
+      selected: 'local',
+      runtimeScope: { hostID: 'local', lease: 'lease-local-1' },
+      leases: { local: { hostID: 'local', lease: 'lease-local-1' } },
+    });
+    await flushMicrotasks();
+
+    expect(sshRt.disposed()).toBe(true);
+    expect(sshRt.ready()).toBe(false);
+    expect(sshRt.runtimeScope()).toBeNull();
+    expect(sshOp.current()).toBe(false);
+    expect(desktopHostPool.get('ssh:prod')).toBeUndefined();
+    expect(desktopHostPool.activeConnectionIds()).toEqual(['local']);
+
+    // Local host remains completely unaffected.
+    expect(localRt.disposed()).toBe(false);
+    expect(localRt.online()).toBe(true);
+    expect(localRt.projects().map(p => p.id)).toEqual(['proj-local']);
+
+    releaseLocal();
+    releaseSsh();
+  });
+
+  it('gracefully falls back to synced leases when older hosts do not implement connection.activate', async () => {
+    const mock = createMultiHostMock();
+    mock.setAllowActivate(false);
+    hoisted.setCallHandler(mock.handler);
+
+    desktopHostPool.syncConnections({
+      connections: [localConn, sshConn],
+      selected: 'local',
+      runtimeScope: { hostID: 'local', lease: 'lease-local-1' },
+      leases: {
+        local: { hostID: 'local', lease: 'lease-local-1' },
+        'ssh:prod': { hostID: 'ssh:prod', lease: 'lease-ssh-1' },
+      },
+    });
+
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const release = sshRt.acquire();
+    await flushMicrotasks();
+
+    expect(sshRt.ready()).toBe(true);
+    expect(sshRt.runtimeScope()).toEqual({ hostID: 'ssh:prod', lease: 'lease-ssh-1' });
+    expect(sshRt.projects().map(p => p.id)).toEqual(['proj-prod']);
+
+    await runWithHostRuntime(sshRt, () => refresh());
+    expect(sshRt.online()).toBe(true);
+
+    release();
+  });
+
+  it('observeHostRuntime delivers only events matching its bound host', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseLocal = localRt.acquire();
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks();
+
+    const localChanges = vi.fn();
+    const localEvents: string[] = [];
+    const sshEvents: string[] = [];
+
+    const stopLocalObs = observeHostRuntime(localRt, localChanges, ev => localEvents.push(ev.type));
+    const stopSshObs = observeHostRuntime(sshRt, () => {}, ev => sshEvents.push(ev.type));
+
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({ type: 'yuri:session-index-changed' }),
+    });
+
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:ssh:prod',
+      expectedHost: { hostID: 'ssh:prod', lease: 'lease-ssh-1' },
+      data: JSON.stringify({ type: 'yuri:project-order-changed' }),
+    });
+
+    expect(localEvents).toEqual(['yuri:session-index-changed']);
+    expect(sshEvents).toEqual(['yuri:project-order-changed']);
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(localChanges).toHaveBeenCalledTimes(1);
+
+    stopLocalObs();
+    stopSshObs();
+    releaseLocal();
+    releaseSsh();
+  });
+});

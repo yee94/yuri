@@ -19,7 +19,14 @@ import { nativeAppearance } from './appearance';
 import { nativeAssistantTps } from './chat-preferences-core';
 import { inNativeSessionActionStorageLane } from './transcript-actions-storage';
 import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
-import { DESKTOP_BTN_TRANSITION, DesktopSpinner } from './desktop-motion';
+import {
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
+  DesktopConfirmPop,
+  DesktopSpinner,
+  desktopIconSpringHoverStyle,
+  desktopSpringTransition,
+} from './desktop-motion';
+import { desktopPalette } from './desktop-theme';
 
 const revertSecondaryPill = 'shrink-0 h-7 px-2.5 rounded-full bg-secondary hover:bg-accent active:bg-accent disabled:opacity-40 flex-row items-center justify-center gap-1';
 const revertPrimaryPill = 'shrink-0 h-8 pl-3 pr-2.5 rounded-full bg-primary flex-row items-center justify-center gap-1.5 hover:opacity-90 active:opacity-90 disabled:opacity-40';
@@ -90,9 +97,10 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
       : iconAction;
   const actionHitSlop = props.desktop ? 4 : 10;
   const actionStyle: ViewStyle | undefined = props.desktop
-    ? { width: 24, height: 24, borderRadius: 6, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }
+    ? { width: 24, height: 24, borderRadius: 6, alignItems: 'center', justifyContent: 'center', ...desktopSpringTransition() }
     : undefined;
-  const actionHoverStyle = () => (props.desktop ? { backgroundColor: token('accent') } : undefined);
+  const actionHoverStyle = () => (props.desktop ? desktopIconSpringHoverStyle(token('accent')) : undefined);
+  const actionActiveStyle = () => (props.desktop ? DESKTOP_ICON_SPRING_ACTIVE_STYLE : undefined);
   const showSpinner = (kind: 'copy' | 'revert' | 'edit' | 'fork') => props.desktop === true && pending() && (pendingAction() === kind || pendingAction() === null);
   // Virtualization/revert may remove this row while the page-owned operation settles.
   const disabled = () => pending() || !binding().actions.current() || binding().actions.pending();
@@ -102,10 +110,26 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
     if (kind === 'copy' || kind === 'revert' || kind === 'edit' || kind === 'fork') pendingAction.set(kind);
     try { await work(captured); } catch (failure) { if (captured.scope.current()) captured.options.onError(failure, kind); } finally { if (alive() && captured === binding()) { pending.set(false); pendingAction.set(null); } }
   }
-  const renderAction = (p: { kind: 'copy' | 'revert' | 'edit' | 'fork'; testID: string; icon: 'arrow-go-back' | 'edit' | 'git-branch' | 'file-copy' | 'check'; label: string; disabled?: boolean; onPress: () => void }) =>
-    <Button testID={p.testID} class={actionClass} style={actionStyle} hoverStyle={actionHoverStyle()} hitSlop={actionHitSlop} accessibilityLabel={p.label} disabled={p.disabled} onPress={p.onPress}>
-      <If when={showSpinner(p.kind)} else={<Icon name={p.icon} size={iconSize} color={footerColor()} />}><DesktopSpinner size={14} color={footerColor()} /></If>
-    </Button>;
+  const renderAction = (p: { kind: 'copy' | 'revert' | 'edit' | 'fork'; testID: string; icon: 'arrow-go-back' | 'edit' | 'git-branch' | 'file-copy' | 'check'; label: string; disabled?: boolean; onPress: () => void }) => {
+    const confirmed = () => p.kind === 'copy' && copied();
+    const color = () => (props.desktop && confirmed() ? desktopPalette().success : footerColor());
+    return (
+      <Button testID={p.testID} class={actionClass} style={actionStyle} hoverStyle={actionHoverStyle()} activeStyle={actionActiveStyle()} hitSlop={actionHitSlop} accessibilityLabel={p.label} disabled={p.disabled} onPress={p.onPress}>
+        <If
+          when={showSpinner(p.kind)}
+          else={
+            <If when={props.desktop === true && p.kind === 'copy'} else={<Icon name={p.icon} size={iconSize} color={color()} />}>
+              <DesktopConfirmPop active={confirmed}>
+                <Icon name={p.icon} size={iconSize} color={color()} />
+              </DesktopConfirmPop>
+            </If>
+          }
+        >
+          <DesktopSpinner size={14} color={footerColor()} />
+        </If>
+      </Button>
+    );
+  };
   const isUser = () => message().role === 'user', isSession = () => options().target.kind === 'session';
   const isEditCommitting = () => isSession() && isUser() && props.history.committingEdit?.() === message().id;
   const isEditStaged = () => isSession() && isUser() && !isEditCommitting() && props.history.stagedEdit?.() === message().id;

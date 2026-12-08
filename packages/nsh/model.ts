@@ -9,7 +9,7 @@ export const unwrap = (value: unknown): unknown => record(value).data ?? value;
 export const nameOf = (path: string): string => path.replace(/\/$/, '').split('/').pop() || path;
 export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
 
-export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
+export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay' | 'ssh'; sshHostId?: string; authorizationID?: string; transportID?: string };
 export type Project = { id: string; name: string; path: string; paths?: string[]; label?: string; icon?: string; color?: string; iconImage?: { updatedAt: number }; addedAt?: number; lastOpenedAt?: number };
 export type Session = { id: string; title: string; directory: string; updated: number; created?: number; settledAt?: number; archivedAt?: number; parentID?: string; projectID?: string; metadata?: Row };
 /** A remote project a new session drafts into; kept here so pure model consumers never load the remote catalog's runtime graph. */

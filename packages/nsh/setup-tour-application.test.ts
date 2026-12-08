@@ -45,6 +45,7 @@ function application() {
   modules['./model'] = { ...modules['./model'], id: () => `synthetic-owner-${++serial}` };
   modules['./i18n'] = { t: (key: string) => key };
   modules['./settings'] = { ...modules['./settings'], SETTINGS_ENTRIES: [] };
+  modules['./settings-entries'] = { ...modules['./settings-entries'], SETTINGS_ENTRIES: [] };
   modules['./page-operations'] = { createPageOperations: (active: () => boolean) => ({ operation: () => active() ? operation : null }) };
   modules['./kit'] = {
     createScopeLane: (opts?: { active?: () => boolean }) => ({ lane: () => (opts?.active ? opts.active() : true) ? operation : null, displayCurrent: () => true, current: () => operation.current() }),

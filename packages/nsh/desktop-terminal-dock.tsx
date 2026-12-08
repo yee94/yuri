@@ -8,8 +8,13 @@ import { app } from './state';
 import { nativeAppearance } from './appearance';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_CLOSE_ACTIVE_STYLE,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopSpinner,
+  desktopCloseButtonHoverStyle,
+  desktopIconSpringHoverStyle,
+  desktopSpringTransition,
 } from './desktop-motion';
 import {
   desktopCurrentDirectory,
@@ -557,10 +562,10 @@ export function DesktopTerminalDock() {
               borderRadius: 6,
               alignItems: 'center',
               justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
+              ...desktopSpringTransition(),
             }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            hoverStyle={desktopIconSpringHoverStyle()}
+            activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
             onPress={() => { void spawnTab(); }}
           >
             <Icon name="add" size={14} color={p().mutedForeground} />
@@ -580,10 +585,10 @@ export function DesktopTerminalDock() {
               borderRadius: 6,
               alignItems: 'center',
               justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
+              ...desktopSpringTransition(),
             }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            hoverStyle={desktopIconSpringHoverStyle()}
+            activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
             onPress={() => {
               desktopState.bottomTerminalExpanded.set(!desktopState.bottomTerminalExpanded());
             }}
@@ -600,13 +605,13 @@ export function DesktopTerminalDock() {
             style={{
               width: 28,
               height: 28,
-              borderRadius: 6,
+              borderRadius: 7,
               alignItems: 'center',
               justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
+              ...desktopSpringTransition(460, 26),
             }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            hoverStyle={desktopCloseButtonHoverStyle(false)}
+            activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
             onPress={desktopToggleBottomTerminal}
           >
             <Icon name="close" size={15} color={p().mutedForeground} />

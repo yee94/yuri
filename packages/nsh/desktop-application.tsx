@@ -17,11 +17,14 @@ import {
 } from 'nsh';
 import { Button, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import {
+  Application,
   currentWindow,
+  focusedWindow,
   isAvailable as isDesktopAvailable,
   Menu,
   Window,
   type MenuItem,
+  type WindowPlacement,
 } from 'nsh/desktop';
 import type { Connection, Session } from './model';
 import { NativeAppearanceSync } from './appearance';
@@ -39,23 +42,37 @@ import {
   app,
   disconnectConnection,
   loadConnections,
-  observeRuntime,
   refresh,
   run,
   runtimeLifecycle,
 } from './state';
+import {
+  desktopHostPool,
+  HostRuntimeProvider,
+  observeHostRuntime,
+  runWithHostRuntime,
+  useHostRuntime,
+} from './desktop-host-pool';
+import {
+  closeDesktopMainWindow,
+  focusAnyOpenDesktopWindow,
+  handleDesktopQuitFreeze,
+  openNewDesktopWindow,
+  registerDesktopWindowRef,
+  registerMiniChatWindowOwner,
+  restoreDesktopWindowSessionOnStartup,
+  secondaryDesktopWindowIds,
+  syncDesktopWindowPlacement,
+  syncHostPoolFromNative,
+  unregisterMiniChatWindowOwner,
+} from './desktop-window-manager';
 import { NativeConfirmDialogHost } from './confirm-dialog';
-import { DesktopChat } from './desktop-chat';
+import type { DesktopChatProps } from './desktop-chat';
 import {
   DesktopGuiPluginCatalogProbe,
   DesktopGuiPluginPageView,
 } from './desktop-gui-plugins';
-import {
-  DesktopAddProjectDialog,
-  DesktopCommandPalette,
-  DesktopConnectionSurface,
-  DesktopShortcutsHelpDialog,
-} from './desktop-command-palette';
+import { createLazyComponent } from './lazy-component';
 import {
   createDesktopPanelMotion,
   DESKTOP_BTN_TRANSITION,
@@ -65,7 +82,6 @@ import {
   desktopConfigureDisclosureLayout,
   DesktopToastHost,
 } from './desktop-motion';
-import { DesktopNewSessionWelcome } from './desktop-new-session';
 import {
   DesktopOnboardingChooser,
   DesktopStartupSplash,
@@ -74,7 +90,6 @@ import {
   type DesktopBootPhase,
   type DesktopStartupSplashAction,
 } from './desktop-onboarding';
-import { DesktopSettingsWindow } from './desktop-settings-window';
 import {
   clearDesktopModHints,
   desktopLeaderKey,
@@ -96,8 +111,10 @@ import {
 } from './desktop-shortcut-registry';
 import { DesktopSidebar } from './desktop-sidebar';
 import {
+  createDesktopWindowState,
   DESKTOP_ZOOM_MAX,
   DESKTOP_ZOOM_MIN,
+  DesktopWindowStateProvider,
   desktopCloseContextTab,
   desktopCurrentDirectory,
   desktopDismissToast,
@@ -112,6 +129,7 @@ import {
   desktopOpenRightSidebar,
   desktopOpenSession,
   desktopOpenSettings,
+  desktopOpenSetupTour,
   desktopOpenShortcutsHelp,
   desktopResetForHostSwitch,
   desktopResetZoom,
@@ -123,25 +141,81 @@ import {
   desktopToggleSidebar,
   desktopZoomIn,
   desktopZoomOut,
+  getDesktopWindowState,
+  getFocusedDesktopWindowId,
   hydrateDesktopLayout,
   isDesktopLayoutHydrating,
+  persistDesktopWindowSession,
+  runWithDesktopWindowState,
   schedulePersistDesktopLayout,
   setDesktopState,
+  setFocusedDesktopWindowId,
+  useDesktopWindowState,
   type DesktopContextUsage,
 } from './desktop-state';
-import { DesktopTerminalDock } from './desktop-terminal-dock';
 import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette } from './desktop-theme';
-import { DesktopHeader, DesktopTitlebarLeftControls } from './desktop-titlebar';
-import {
-  DesktopAssistantsView,
-  DesktopSchedulesView,
-  DesktopUsageView,
-} from './desktop-views';
-import { DesktopWorkbench } from './desktop-workbench';
+import { DesktopHeader, DesktopTitlebarLeftControls, DesktopWindowsWindowControls } from './desktop-titlebar';
+
+const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
+  import('./desktop-chat').then(m => m.DesktopChat),
+);
+const LazyDesktopNewSessionWelcome = createLazyComponent(() =>
+  import('./desktop-new-session').then(m => m.DesktopNewSessionWelcome),
+);
+const LazyDesktopUsageView = createLazyComponent(() =>
+  import('./desktop-usage').then(m => m.DesktopUsageView),
+);
+const LazyDesktopAssistantsView = createLazyComponent<{ active?: () => boolean }>(() =>
+  import('./desktop-views').then(m => m.DesktopAssistantsView),
+);
+const LazyDesktopSchedulesView = createLazyComponent(() =>
+  import('./desktop-views').then(m => m.DesktopSchedulesView),
+);
+const LazyDesktopSettingsWindow = createLazyComponent(() =>
+  import('./desktop-settings-window').then(m => m.DesktopSettingsWindow),
+);
+const LazyDesktopCommandPalette = createLazyComponent(() =>
+  import('./desktop-command-palette').then(m => m.DesktopCommandPalette),
+);
+const LazyDesktopShortcutsHelpDialog = createLazyComponent(() =>
+  import('./desktop-command-palette').then(m => m.DesktopShortcutsHelpDialog),
+);
+const LazyDesktopAddProjectDialog = createLazyComponent(() =>
+  import('./desktop-command-palette').then(m => m.DesktopAddProjectDialog),
+);
+const LazyDesktopConnectionSurface = createLazyComponent<{
+  modal?: boolean;
+  open?: () => boolean;
+  onClose?: () => void;
+}>(() => import('./desktop-command-palette').then(m => m.DesktopConnectionSurface));
+const LazyDesktopSetupTour = createLazyComponent<{
+  open?: () => boolean;
+  firstRun?: boolean;
+  onClose?: () => void;
+  onStartChat?: (initialPrompt?: string) => void;
+}>(() => import('./desktop-setup-tour').then(m => m.DesktopSetupTour));
+const LazyDesktopWorkbench = createLazyComponent(() =>
+  import('./desktop-workbench').then(m => m.DesktopWorkbench),
+);
+const LazyDesktopTerminalDock = createLazyComponent(() =>
+  import('./desktop-terminal-dock').then(m => m.DesktopTerminalDock),
+);
 
 function menuShortcutFor(actionId: string): string | undefined {
   const combo = getEffectiveDesktopShortcutCombo(actionId);
   return shortcutComboToNshKeystroke(combo) ?? undefined;
+}
+
+function runInFocusedDesktopWindow(work: () => void) {
+  const focusedId =
+    (isDesktopAvailable ? focusedWindow()?.id : null) ??
+    getFocusedDesktopWindowId() ??
+    'main';
+  const targetId = getDesktopWindowState(focusedId) ? focusedId : 'main';
+  const winState = getDesktopWindowState(targetId);
+  const connId = winState ? untracked(winState.boundConnectionId) : null;
+  const hostRuntime = connId ? desktopHostPool.getOrCreate(connId) : null;
+  runWithDesktopWindowState(targetId, () => runWithHostRuntime(hostRuntime, work));
 }
 
 function buildDesktopMenus(
@@ -153,31 +227,49 @@ function buildDesktopMenus(
       label: t('layout.rightSidebar.files'),
       submenu: [
         {
+          label: t('desktopHostSwitcher.actions.openInNewWindow'),
+          shortcut: menuShortcutFor('new_window'),
+          onSelect: () => {
+            runInFocusedDesktopWindow(() => {
+              openNewDesktopWindow();
+            });
+          },
+        },
+        { type: 'separator' },
+        {
           label: t('sessions.sidebar.header.actions.newSession'),
           shortcut: menuShortcutFor('new_chat'),
           onSelect: () => {
-            if (!app.connection() || desktopHasOpenModal()) return;
-            desktopOpenNewSession();
+            runInFocusedDesktopWindow(() => {
+              if (!app.connection() || desktopHasOpenModal()) return;
+              desktopOpenNewSession();
+            });
           },
         },
         {
           label: t('helpDialog.item.createNewWorktreeDraft'),
           shortcut: menuShortcutFor('new_chat_worktree'),
           onSelect: () => {
-            if (!app.connection() || desktopHasOpenModal()) return;
-            desktopOpenNewSession();
-            deferCommand('open-draft-branch-picker');
+            runInFocusedDesktopWindow(() => {
+              if (!app.connection() || desktopHasOpenModal()) return;
+              desktopOpenNewSession();
+              deferCommand('open-draft-branch-picker');
+            });
           },
         },
         {
           label: t('sessions.sidebar.header.actions.addProject'),
-          onSelect: () => desktopOpenAddProject(),
+          onSelect: () => {
+            runInFocusedDesktopWindow(() => desktopOpenAddProject());
+          },
         },
         { type: 'separator' },
         {
           label: t('sessions.sidebar.footer.actions.settings'),
           shortcut: menuShortcutFor('open_settings'),
-          onSelect: () => desktopOpenSettings(),
+          onSelect: () => {
+            runInFocusedDesktopWindow(() => desktopOpenSettings());
+          },
         },
         ...(mac
           ? []
@@ -205,28 +297,37 @@ function buildDesktopMenus(
         {
           label: t('helpDialog.item.openCommandPalette'),
           shortcut: menuShortcutFor('open_command_palette'),
-          onSelect: () => desktopOpenCommandPalette(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopOpenCommandPalette()),
         },
         {
           label: t('helpDialog.title'),
           shortcut: menuShortcutFor('open_help'),
-          onSelect: () => desktopOpenShortcutsHelp(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopOpenShortcutsHelp()),
+        },
+        {
+          label: t('tour.open'),
+          onSelect: () => {
+            runInFocusedDesktopWindow(() => {
+              if (!app.connection()) return;
+              desktopOpenSetupTour(true);
+            });
+          },
         },
         { type: 'separator' },
         {
           label: t('helpDialog.item.toggleSessionSidebar'),
           shortcut: menuShortcutFor('toggle_sidebar'),
-          onSelect: () => desktopToggleSidebar(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopToggleSidebar()),
         },
         {
           label: t('helpDialog.item.toggleRightSidebar'),
           shortcut: menuShortcutFor('toggle_right_sidebar'),
-          onSelect: () => desktopToggleContextPanel(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopToggleContextPanel()),
         },
         {
           label: t('header.actions.toggleTerminalPanel'),
           shortcut: menuShortcutFor('toggle_terminal'),
-          onSelect: () => desktopToggleBottomTerminal(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopToggleBottomTerminal()),
         },
         { type: 'separator' },
         {
@@ -238,17 +339,17 @@ function buildDesktopMenus(
         {
           label: t('helpDialog.item.zoomIn'),
           shortcut: menuShortcutFor('zoom_in'),
-          onSelect: () => desktopZoomIn(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopZoomIn()),
         },
         {
           label: t('helpDialog.item.zoomOut'),
           shortcut: menuShortcutFor('zoom_out'),
-          onSelect: () => desktopZoomOut(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopZoomOut()),
         },
         {
           label: t('helpDialog.item.zoomReset'),
           shortcut: menuShortcutFor('zoom_reset'),
-          onSelect: () => desktopResetZoom(),
+          onSelect: () => runInFocusedDesktopWindow(() => desktopResetZoom()),
         },
         { type: 'separator' },
         { role: 'toggleFullScreen' },
@@ -292,6 +393,38 @@ function DesktopHostScopeBridge(props: {
 
   // Trigger a single non-blocking startup session-index sync per connection epoch when fresh server has 0 sessions
   let startupSyncGeneration = -1;
+  let setupTourCheckedScope = '';
+  effect(() => {
+    const lane = scopeLane.lane();
+    const projectsStatus = app.notificationCatalog().domains.projects;
+    const conn = app.connection();
+    if (!lane || !conn || projectsStatus !== 'complete') return;
+    const scopeId = `${conn.id}:${conn.url}`;
+    if (setupTourCheckedScope === scopeId) return;
+    setupTourCheckedScope = scopeId;
+    const projectCount = untracked(app.projects).length;
+    if (projectCount > 0 || untracked(desktopHasOpenModal)) return;
+    void import('./desktop-setup-tour')
+      .then(async m => {
+        const saved = await m.readDesktopSetupTourProgress(scopeId);
+        if (!lane.current() || untracked(app.projects).length > 0 || untracked(desktopHasOpenModal)) return;
+        if (m.shouldAutoOpenDesktopSetupTour({
+          connected: true,
+          projectsLoaded: true,
+          projectCount: untracked(app.projects).length,
+          dismissed: saved.dismissed,
+        })) {
+          desktopState.firstRunTourActive.set(true);
+          if (isDesktopAvailable) {
+            const win = currentWindow();
+            win.setBounds({ size: { width: 840, height: 700 }, animated: true });
+            win.center();
+          }
+        }
+      })
+      .catch(() => {});
+  });
+
   effect(() => {
     const lane = scopeLane.lane();
     const sessionsStatus = app.notificationCatalog().domains.sessions;
@@ -380,8 +513,13 @@ function DesktopZoomViewport(props: {
   );
 }
 
-function YuriDesktopShell() {
+function YuriDesktopShell(props: {
+  windowId: string;
+  isPrimaryWindow: boolean;
+  onOpenNewWindow: () => void;
+}) {
   const p = () => desktopPalette();
+  const winState = useDesktopWindowState();
   const activeChatKey = computed(() => {
     const chat = desktopState.activeChat();
     return chat ? `${chat.kind}:${chat.id}:${chat.directory}` : '';
@@ -389,8 +527,15 @@ function YuriDesktopShell() {
   const [shell, setShell] = createStore({
     liveTitleOverride: null as { key: string; title: string } | null,
     contextUsage: null as DesktopContextUsage | null,
-    assistantsVisited: untracked(() => desktopState.activeMainTab() === 'assistant'),
     visitedPluginPages: [] as string[],
+    workbenchMounted: untracked(() => desktopState.contextPanelOpen()),
+    terminalMounted: untracked(() => desktopState.bottomTerminalOpen()),
+    settingsMounted: untracked(() => desktopState.settingsOpen()),
+    paletteMounted: untracked(() => desktopState.commandPaletteOpen()),
+    shortcutsMounted: untracked(() => desktopState.shortcutsHelpOpen()),
+    addProjectMounted: untracked(() => desktopState.addProjectDialogOpen()),
+    addConnectionMounted: untracked(() => desktopState.addConnectionDialogOpen()),
+    setupTourMounted: untracked(() => desktopState.setupTourOpen()),
   });
   const liveTitle = computed(() => {
     const key = activeChatKey();
@@ -401,8 +546,29 @@ function YuriDesktopShell() {
     return desktopState.activeChat()?.title ?? '';
   });
   effect(() => {
-    if (desktopState.activeMainTab() === 'assistant') {
-      untracked(() => setShell('assistantsVisited', true));
+    if (desktopState.contextPanelOpen()) {
+      untracked(() => { if (!shell.workbenchMounted()) setShell('workbenchMounted', true); });
+    }
+    if (desktopState.bottomTerminalOpen()) {
+      untracked(() => { if (!shell.terminalMounted()) setShell('terminalMounted', true); });
+    }
+    if (desktopState.settingsOpen()) {
+      untracked(() => { if (!shell.settingsMounted()) setShell('settingsMounted', true); });
+    }
+    if (desktopState.commandPaletteOpen()) {
+      untracked(() => { if (!shell.paletteMounted()) setShell('paletteMounted', true); });
+    }
+    if (desktopState.shortcutsHelpOpen()) {
+      untracked(() => { if (!shell.shortcutsMounted()) setShell('shortcutsMounted', true); });
+    }
+    if (desktopState.addProjectDialogOpen()) {
+      untracked(() => { if (!shell.addProjectMounted()) setShell('addProjectMounted', true); });
+    }
+    if (desktopState.addConnectionDialogOpen()) {
+      untracked(() => { if (!shell.addConnectionMounted()) setShell('addConnectionMounted', true); });
+    }
+    if (desktopState.setupTourOpen()) {
+      untracked(() => { if (!shell.setupTourMounted()) setShell('setupTourMounted', true); });
     }
     if (desktopState.activeMainTab() === 'plugin') {
       const key = desktopState.activePluginPageKey();
@@ -426,11 +592,29 @@ function YuriDesktopShell() {
   // Configure hidden custom titlebar on native desktop window (48px matching Electron)
   if (isDesktopAvailable) {
     const win = currentWindow();
+    registerDesktopWindowRef(props.windowId, win);
+    cleanup(() => {
+      registerDesktopWindowRef(props.windowId, null);
+    });
+    cleanup(
+      win.on('focusChange', e => {
+        if (e.focused) setFocusedDesktopWindowId(props.windowId);
+      }),
+    );
+    cleanup(
+      win.on('boundsChange', () => {
+        syncDesktopWindowPlacement(props.windowId, win);
+        void persistDesktopWindowSession();
+      }),
+    );
     effect(() => {
       const z = desktopState.zoomFactor();
       const headerHeight = Math.max(28, Math.round(DESKTOP_GEOMETRY.headerHeight * z));
+      const conn = app.connection();
+      const windowTitle =
+        conn && conn.id !== 'local' && conn.label ? `Yuri — ${conn.label}` : 'Yuri';
       win.set({
-        title: 'Yuri',
+        title: windowTitle,
         ...(platform.os === 'macos' ? { backdrop: 'sidebar' as const } : {}),
         titleBar: {
           style: 'hidden',
@@ -438,38 +622,6 @@ function YuriDesktopShell() {
           controlsOffset: { x: 16, y: Math.max(8, Math.round(headerHeight / 2 - 7)) },
         },
       });
-    });
-
-    effect(() => {
-      // Re-sync native application menu whenever language or custom shortcut overrides change.
-      language();
-      desktopShortcutOverrides();
-      const mac = platform.os === 'macos';
-      Menu.setApplicationMenu([
-        ...(mac
-          ? [
-              {
-                label: 'Yuri',
-                submenu: [
-                  { role: 'about' as const },
-                  { type: 'separator' as const },
-                  {
-                    label: t('sessions.sidebar.footer.actions.settings'),
-                    shortcut: menuShortcutFor('open_settings'),
-                    onSelect: () => desktopOpenSettings(),
-                  },
-                  { type: 'separator' as const },
-                  { role: 'hide' as const },
-                  { role: 'hideOthers' as const },
-                  { role: 'showAll' as const },
-                  { type: 'separator' as const },
-                  { role: 'quit' as const },
-                ],
-              },
-            ]
-          : []),
-        ...buildDesktopMenus(deferShortcutCommand),
-      ]);
     });
   }
 
@@ -636,6 +788,21 @@ function YuriDesktopShell() {
 
   // Bootstrap layout persistence, language, connections, and managed local Yuri server
   const initializeDesktop = async () => {
+    if (!props.isPrimaryWindow) {
+      await winState.hydrateLayout();
+      if (!untracked(isAlive)) return;
+      const boundId = untracked(winState.boundConnectionId);
+      if (boundId && boundId !== 'local') {
+        const boundConn = untracked(app.connections).find(c => c.id === boundId);
+        if (boundConn) {
+          await connectRemoteStartup(boundConn);
+          return;
+        }
+      }
+      setBoot('phase', 'ready');
+      return;
+    }
+
     const [savedLanguage] = await Promise.all([
       Storage.getItem('language'),
       hydrateDesktopLayout(),
@@ -643,25 +810,47 @@ function YuriDesktopShell() {
     ]);
     language.set(savedLanguage || 'system');
     await loadConnections();
+    await syncHostPoolFromNative();
     if (!untracked(isAlive)) return;
 
-    const currentConn = app.connection();
-    if (currentConn && currentConn.id !== 'local') {
-      // User previously chose an explicit remote host; connect directly to it while keeping the splash up.
-      await connectRemoteStartup(currentConn);
-      return;
-    }
+    const restored = await restoreDesktopWindowSessionOnStartup({
+      ensureLocalReady: ensureLocalServerReady,
+      connectRemotePrimary: connectRemoteStartup,
+    });
+    if (!untracked(isAlive)) return;
 
-    await ensureLocalServerReady(!currentConn);
+    const mainPlan = restored.plan[0];
+    if (mainPlan && mainPlan.connectionId !== 'local') {
+      const boundConn = untracked(app.connections).find(c => c.id === mainPlan.connectionId);
+      if (boundConn) {
+        await connectRemoteStartup(boundConn);
+        return;
+      }
+    }
+    if (untracked(boot.phase) !== 'needs-opencode' && untracked(boot.phase) !== 'local-error') {
+      setBoot('phase', 'ready');
+    }
   };
   void run(initializeDesktop, { retry: initializeDesktop, current: () => true });
-  runtimeLifecycle();
-  observeRuntime(() => {
-    void run(refresh, { retry: refresh, current: () => true });
+
+  // Persist multi-window session whenever this window's route or bound connection changes
+  effect(() => {
+    winState.boundConnectionId();
+    desktopState.activeMainTab();
+    desktopState.activeChat();
+    if (boot.phase() !== 'ready') return;
+    untracked(() => {
+      void persistDesktopWindowSession();
+    });
   });
 
-  // Native primary modifier monitor (macOS NSEvent flagsChanged -> Cmd-hold session badges)
-  ensureDesktopModifierMonitor();
+  // Transition a secondary window out of connecting state as soon as its bound host becomes ready
+  effect(() => {
+    if (props.isPrimaryWindow) return;
+    if (boot.phase() === 'connecting-remote' && isBootConnected()) {
+      setBoot('phase', 'ready');
+    }
+  });
   effect(() => {
     const active = lifecycle() === 'active';
     if (!active) {
@@ -790,14 +979,31 @@ function YuriDesktopShell() {
     const termFocused = desktopTerminalFocused() && desktopState.bottomTerminalOpen();
     const unbinds: Array<() => void> = [];
 
+    const isThisWindowFocused = () => {
+      if (!isDesktopAvailable) return true;
+      const focused = focusedWindow();
+      if (!focused) return props.isPrimaryWindow;
+      return focused.id === props.windowId;
+    };
+    const scopedOptions = (options: KeyBindingOptions = { when: 'always' }): KeyBindingOptions =>
+      props.isPrimaryWindow ? options : { ...options, scope: 'window' };
+
     const bindAction = (
       actionId: string,
       handler: () => void,
       options: KeyBindingOptions = { when: 'always' },
     ) => {
+      const boundOptions = scopedOptions(options);
       for (const combo of getEffectiveDesktopShortcutCombos(actionId, overrides)) {
         unbinds.push(
-          safeBindDesktopKeymap(shortcutComboToNshKeystroke(combo), handler, options),
+          safeBindDesktopKeymap(
+            shortcutComboToNshKeystroke(combo),
+            () => {
+              if (!isThisWindowFocused()) return;
+              handler();
+            },
+            boundOptions,
+          ),
         );
       }
     };
@@ -879,6 +1085,10 @@ function YuriDesktopShell() {
         setDesktopState('bottomTerminalExpanded', prev => !prev);
       }
       schedulePersistDesktopLayout();
+    });
+    bindAction('new_window', () => {
+      clearDesktopModHints();
+      props.onOpenNewWindow();
     });
     bindConnected('open_new_terminal', () => emitDesktopShortcutCommand('open-new-terminal'));
     bindConnected('new_chat', () => desktopOpenNewSession());
@@ -1095,7 +1305,6 @@ function YuriDesktopShell() {
         setShell({
           liveTitleOverride: null,
           contextUsage: null,
-          assistantsVisited: false,
           visitedPluginPages: [],
         });
       });
@@ -1164,7 +1373,10 @@ function YuriDesktopShell() {
       desktopOpenSession(session);
       return;
     }
-    const winId = `mini-chat:${session.id}`;
+    const ownerHost = useHostRuntime();
+    const ownerConnId = ownerHost?.connectionId ?? untracked(app.connection)?.id ?? 'local';
+    const ownerWindowId = props.windowId;
+    const winId = `mini-chat:${ownerConnId}:${session.id}`;
     const existing = Window.get(winId);
     if (existing) {
       existing.focus();
@@ -1178,15 +1390,19 @@ function YuriDesktopShell() {
         title: session.title,
         directory: session.directory,
       };
+      registerMiniChatWindowOwner(winId, ownerConnId);
       Window.open(
         () => {
           const mp = () => desktopPalette();
           const win = currentWindow();
+          cleanup(() => {
+            unregisterMiniChatWindowOwner(winId);
+          });
           effect(() => {
             const z = desktopState.zoomFactor();
             win.set({ titleBar: { style: 'hidden', height: Math.max(28, Math.round(40 * z)) } });
           });
-          return (
+          const body = (
             <DesktopZoomViewport
               testID={`desktop-mini-chat-window-${session.id}`}
               backgroundColor={() => mp().background}
@@ -1198,7 +1414,7 @@ function YuriDesktopShell() {
                   height: 40,
                   flexShrink: 0,
                   paddingLeft: mac ? Math.ceil(78 / desktopState.zoomFactor()) : 12,
-                  paddingRight: 10,
+                  paddingRight: mac ? 10 : 0,
                   flexDirection: 'row',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -1221,7 +1437,7 @@ function YuriDesktopShell() {
                 >
                   {session.title || t('sessions.switcher.draftTitle')}
                 </Text>
-                <View desktop={{ windowDrag: false }}>
+                <View desktop={{ windowDrag: false }} style={{ flexDirection: 'row', alignItems: 'center', gap: mac ? 0 : 4 }}>
                   <Button
                     accessibilityLabel={t('sessions.sidebar.session.menu.openMiniChatWindow')}
                     style={{
@@ -1234,20 +1450,22 @@ function YuriDesktopShell() {
                     }}
                     hoverStyle={{ backgroundColor: mp().hover }}
                     onPress={() => {
-                      desktopOpenSession(session);
-                      Window.get('main')?.focus();
+                      runWithDesktopWindowState(ownerWindowId, () => desktopOpenSession(session));
+                      Window.get(ownerWindowId)?.focus();
                       win.close();
                     }}
                   >
                     <Icon name="external-link" size={14} color={mp().mutedForeground} />
                   </Button>
+                  <DesktopWindowsWindowControls visible height={40} testID="desktop-mini-chat-window-controls" />
                 </View>
               </View>
               <View style={{ flex: 1, minHeight: 0 }}>
-                <DesktopChat target={target} />
+                <LazyDesktopChat target={target} />
               </View>
             </DesktopZoomViewport>
           );
+          return ownerHost ? <HostRuntimeProvider value={ownerHost}>{body}</HostRuntimeProvider> : body;
         },
         {
           id: winId,
@@ -1261,6 +1479,7 @@ function YuriDesktopShell() {
         },
       );
     } catch {
+      unregisterMiniChatWindowOwner(winId);
       desktopOpenSession(session);
       desktopShowToast(t('common.unavailable'), 'error');
     }
@@ -1346,11 +1565,49 @@ function YuriDesktopShell() {
 
       {/* Unconnected Welcome (only when local server is disabled/unavailable and no host is selected) */}
       <If when={boot.phase() === 'ready' && !isConnected()}>
-        <DesktopConnectionSurface />
+        <LazyDesktopConnectionSurface />
+      </If>
+
+      {/* First-Run Exclusive Standalone Onboarding Window (no workspace visible behind it) */}
+      <If when={boot.phase() === 'ready' && isConnected() && desktopState.firstRunTourActive()}>
+        <View style={{ flex: 1, width: '100%', height: '100%' }}>
+          <Each of={app.connection() ? [app.connection()!] : []} key={connectionScopeKey}>
+            {() => (
+              <DesktopHostScopeBridge
+                onAttach={lane => {
+                  activeHostLane = lane;
+                }}
+                onDetach={lane => {
+                  if (activeHostLane === lane) activeHostLane = null;
+                }}
+              />
+            )}
+          </Each>
+          <LazyDesktopSetupTour
+            firstRun
+            onClose={() => {
+              desktopState.firstRunTourActive.set(false);
+              if (isDesktopAvailable) {
+                const win = currentWindow();
+                win.setBounds({ size: { width: 1280, height: 800 }, animated: true });
+                win.center();
+              }
+            }}
+            onStartChat={initialPrompt => {
+              desktopState.firstRunTourActive.set(false);
+              if (isDesktopAvailable) {
+                const win = currentWindow();
+                win.setBounds({ size: { width: 1280, height: 800 }, animated: true });
+                win.center();
+              }
+              desktopOpenNewSession(undefined, undefined, initialPrompt);
+            }}
+          />
+        </View>
       </If>
 
       {/* Connected 3-Column + Bottom-Dock Electron Desktop Shell */}
-      <If when={boot.phase() === 'ready' && isConnected()}>
+      <If when={boot.phase() === 'ready' && isConnected() && !desktopState.firstRunTourActive()}>
         <View style={{ flex: 1, flexDirection: 'row', position: 'relative' }}>
           <Each of={app.connection() ? [app.connection()!] : []} key={connectionScopeKey}>
             {() => (
@@ -1466,23 +1723,17 @@ function YuriDesktopShell() {
                   </View>
                 </If>
 
-                {/* Assistants view kept mounted once visited so switching tabs preserves selected bot, scroll position, and draft */}
-                <If when={shell.assistantsVisited()}>
-                  <View
-                    style={{
-                      flex: 1,
-                      minHeight: 0,
-                      display: desktopState.activeMainTab() === 'assistant' ? 'flex' : 'none',
-                    }}
-                  >
-                    <DesktopAssistantsView />
+                {/* Assistants view mounts only while active; selected bot, editor state, and drafts live in desktopState/state so switching tabs stays lossless without keeping dead views/avatars alive */}
+                <If when={desktopState.activeMainTab() === 'assistant'}>
+                  <View style={{ flex: 1, minHeight: 0 }}>
+                    <LazyDesktopAssistantsView active={() => desktopState.activeMainTab() === 'assistant'} />
                   </View>
                 </If>
                 <If when={desktopState.activeMainTab() === 'schedule'}>
-                  <DesktopSchedulesView />
+                  <LazyDesktopSchedulesView />
                 </If>
                 <If when={desktopState.activeMainTab() === 'usage'}>
-                  <DesktopUsageView />
+                  <LazyDesktopUsageView />
                 </If>
                 <Each of={shell.visitedPluginPages()} key={pageKey => pageKey}>
                   {pageKey => (
@@ -1571,7 +1822,7 @@ function YuriDesktopShell() {
                             >
                               <If
                                 when={desktopState.activeChat() !== null}
-                                else={() => <DesktopNewSessionWelcome />}
+                                else={() => <LazyDesktopNewSessionWelcome />}
                               >
                                 <Each
                                   of={desktopState.activeChat() ? [desktopState.activeChat()!] : []}
@@ -1580,8 +1831,9 @@ function YuriDesktopShell() {
                                   {target => {
                                     const targetKey = `${target().kind}:${target().id}:${target().directory}`;
                                     return (
-                                      <DesktopChat
+                                      <LazyDesktopChat
                                         target={target()}
+                                        active={() => !isExclusive()}
                                         onTitleChange={title => {
                                           if (title && untracked(activeChatKey) === targetKey) {
                                             setShell('liveTitleOverride', { key: targetKey, title });
@@ -1641,7 +1893,9 @@ function YuriDesktopShell() {
                               style={terminalPanel.slotStyle()}
                             >
                               <View style={terminalPanel.contentStyle()}>
-                                <DesktopTerminalDock />
+                                <If when={shell.terminalMounted()}>
+                                  <LazyDesktopTerminalDock />
+                                </If>
                               </View>
                             </View>
                           </ResizablePanel>
@@ -1672,7 +1926,9 @@ function YuriDesktopShell() {
                         style={workbenchPanel.slotStyle()}
                       >
                         <View style={workbenchPanel.contentStyle()}>
-                          <DesktopWorkbench />
+                          <If when={shell.workbenchMounted()}>
+                            <LazyDesktopWorkbench />
+                          </If>
                         </View>
                       </View>
                     </ResizablePanel>
@@ -1682,16 +1938,58 @@ function YuriDesktopShell() {
             </ResizablePanel>
           </ResizablePanelGroup>
 
-          {/* Desktop Modals & Overlays (internally animated via DesktopModalOverlay for enter + exit motion) */}
-          <DesktopSettingsWindow />
-          <DesktopCommandPalette />
-          <DesktopShortcutsHelpDialog />
-          <DesktopAddProjectDialog />
-          <DesktopConnectionSurface
-            modal
-            open={() => desktopState.addConnectionDialogOpen()}
-            onClose={() => desktopState.addConnectionDialogOpen.set(false)}
-          />
+          {/* Desktop Modals & Overlays (lazy-loaded on first open; kept mounted afterwards for exit motion) */}
+          <If when={shell.settingsMounted()}>
+            <LazyDesktopSettingsWindow />
+          </If>
+          <If when={shell.paletteMounted()}>
+            <LazyDesktopCommandPalette />
+          </If>
+          <If when={shell.shortcutsMounted()}>
+            <LazyDesktopShortcutsHelpDialog />
+          </If>
+          <If when={shell.addProjectMounted()}>
+            <LazyDesktopAddProjectDialog />
+          </If>
+          <If when={shell.addConnectionMounted()}>
+            <LazyDesktopConnectionSurface
+              modal
+              open={() => desktopState.addConnectionDialogOpen()}
+              onClose={() => desktopState.addConnectionDialogOpen.set(false)}
+            />
+          </If>
+          {/* Reopened Setup Tour as a dedicated standalone native Liquid Glass Window (never a modal dialog) */}
+          <If when={props.isPrimaryWindow && isDesktopAvailable && shell.setupTourMounted()}>
+            <Window
+              id="yuri-setup-tour"
+              open={desktopState.setupTourOpen()}
+              title={t('tour.welcomeTitle')}
+              defaultSize={{ width: 840, height: 700 }}
+              minSize={{ width: 760, height: 640 }}
+              defaultPosition="center"
+              {...(platform.os === 'macos' ? { backdrop: 'window' as const } : {})}
+              titleBar={{
+                style: 'hidden',
+                height: 52,
+                controlsOffset: { x: 18, y: 19 },
+              }}
+              onOpenChange={e => {
+                if (!e.open) desktopState.setupTourOpen.set(false);
+              }}
+            >
+              <LazyDesktopSetupTour
+                open={() => desktopState.setupTourOpen()}
+                onClose={() => desktopState.setupTourOpen.set(false)}
+                onStartChat={initialPrompt => {
+                  desktopState.setupTourOpen.set(false);
+                  Window.get(props.windowId)?.focus();
+                  runWithDesktopWindowState(props.windowId, () =>
+                    desktopOpenNewSession(undefined, undefined, initialPrompt),
+                  );
+                }}
+              />
+            </Window>
+          </If>
           <NativeConfirmDialogHost />
         </View>
       </If>
@@ -1700,9 +1998,175 @@ function YuriDesktopShell() {
 }
 
 /**
- * Top-level Desktop entry rendering inside NSH's implicit main window
- * (configured via `currentWindow().set(...)` for hidden 48px titlebar and bounds).
+ * Per-window isolation root: owns a dedicated `DesktopWindowState` and acquires the
+ * shared reference-counted `HostRuntimeInstance` for this window's bound connection.
+ */
+function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }) {
+  const winState = createDesktopWindowState(props.windowId);
+  const boundConnectionId = computed(() => {
+    const explicit = winState.boundConnectionId();
+    if (explicit) return explicit;
+    return app.connection()?.id ?? null;
+  });
+
+  const hostRuntime = computed(() => {
+    const id = boundConnectionId();
+    return id ? desktopHostPool.getOrCreate(id) : null;
+  });
+
+  effect(() => {
+    const rt = hostRuntime();
+    if (!rt) return;
+    const release = rt.acquire();
+    const stopObserve = observeHostRuntime(rt, () => {
+      void rt.refresh().catch(() => {});
+    });
+    cleanup(() => {
+      stopObserve();
+      release();
+    });
+  });
+
+  return (
+    <DesktopWindowStateProvider value={winState}>
+      <HostRuntimeProvider value={hostRuntime()}>
+        <YuriDesktopShell
+          windowId={props.windowId}
+          isPrimaryWindow={props.isPrimaryWindow}
+          onOpenNewWindow={() => {
+            openNewDesktopWindow({ connectionId: untracked(boundConnectionId) });
+          }}
+        />
+      </HostRuntimeProvider>
+    </DesktopWindowStateProvider>
+  );
+}
+
+/**
+ * Top-level Desktop entry hosting the primary window (`main`), dynamically opened
+ * secondary workspace windows (`main-2`, `main-3`, ...), global application menus,
+ * and Quit/Reopen multi-window session restoration.
  */
 export function YuriDesktopApp() {
-  return <YuriDesktopShell />;
+  const deferredMenuCommandTimer = createTimeout();
+  const deferMenuCommand = (cmd: Parameters<typeof emitDesktopShortcutCommand>[0]) => {
+    deferredMenuCommandTimer.schedule(() => emitDesktopShortcutCommand(cmd), 0);
+  };
+
+  runtimeLifecycle();
+  ensureDesktopModifierMonitor();
+
+  if (isDesktopAvailable) {
+    effect(() => {
+      // Re-sync native application menu whenever language or custom shortcut overrides change.
+      language();
+      desktopShortcutOverrides();
+      const mac = platform.os === 'macos';
+      Menu.setApplicationMenu([
+        ...(mac
+          ? [
+              {
+                label: 'Yuri',
+                submenu: [
+                  { role: 'about' as const },
+                  { type: 'separator' as const },
+                  {
+                    label: t('sessions.sidebar.footer.actions.settings'),
+                    shortcut: menuShortcutFor('open_settings'),
+                    onSelect: () => runInFocusedDesktopWindow(() => desktopOpenSettings()),
+                  },
+                  { type: 'separator' as const },
+                  { role: 'hide' as const },
+                  { role: 'hideOthers' as const },
+                  { role: 'showAll' as const },
+                  { type: 'separator' as const },
+                  { role: 'quit' as const },
+                ],
+              },
+            ]
+          : []),
+        ...buildDesktopMenus(deferMenuCommand),
+      ]);
+    });
+
+    // Freeze and persist all open windows + their bound connections before OS closes windows sequentially on Quit.
+    cleanup(
+      Application.on('quitRequest', async () => {
+        await handleDesktopQuitFreeze();
+        Application.quit();
+      }),
+    );
+    cleanup(
+      Application.on('quit', () => {
+        void handleDesktopQuitFreeze();
+      }),
+    );
+    cleanup(
+      Application.on('reopen', () => {
+        focusAnyOpenDesktopWindow();
+      }),
+    );
+    cleanup(
+      Application.on('secondInstance', () => {
+        focusAnyOpenDesktopWindow();
+      }),
+    );
+  }
+
+  return (
+    <View style={{ flex: 1, width: '100%', height: '100%' }}>
+      <DesktopWindowRoot windowId="main" isPrimaryWindow />
+      <If when={isDesktopAvailable}>
+        <Each of={secondaryDesktopWindowIds()} key={id => id}>
+          {windowId => {
+            const id = windowId();
+            const mac = platform.os === 'macos';
+            const savedPlacement = untracked(() => getDesktopWindowState(id)?.placement());
+            return (
+              <Window
+                id={id}
+                open
+                title="Yuri"
+                defaultSize={{ width: 1280, height: 800 }}
+                minSize={{ width: 900, height: 600 }}
+                defaultPosition="center"
+                restoreBounds
+                {...(mac ? { backdrop: 'sidebar' as const } : {})}
+                titleBar={{
+                  style: 'hidden',
+                  height: DESKTOP_GEOMETRY.headerHeight,
+                  controlsOffset: {
+                    x: 16,
+                    y: Math.max(8, Math.round(DESKTOP_GEOMETRY.headerHeight / 2 - 7)),
+                  },
+                }}
+                ref={node => {
+                  registerDesktopWindowRef(id, node);
+                  if (savedPlacement) {
+                    try {
+                      node.setPlacement(savedPlacement as WindowPlacement);
+                    } catch {
+                      // Ignore stale placements on altered displays.
+                    }
+                  }
+                }}
+                onFocusChange={e => {
+                  if (e.focused) setFocusedDesktopWindowId(id);
+                }}
+                onBoundsChange={() => {
+                  syncDesktopWindowPlacement(id);
+                  void persistDesktopWindowSession();
+                }}
+                onOpenChange={e => {
+                  if (!e.open) closeDesktopMainWindow(id);
+                }}
+              >
+                <DesktopWindowRoot windowId={id} isPrimaryWindow={false} />
+              </Window>
+            );
+          }}
+        </Each>
+      </If>
+    </View>
+  );
 }

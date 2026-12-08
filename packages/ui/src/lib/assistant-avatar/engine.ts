@@ -11,10 +11,12 @@ export { assistantAvatarPigment } from './palette';
 
 const AVATAR_RENDER_SIZE = 256;
 const config = makeConfig(recipes);
-// Pure, bounded, catalog-level data. Never regenerate the pencil trail or morph
-// generators for each contact or each rendered frame.
-const generators = makeMorphGenerators(config);
-const trail = makeTrail(config);
+// Pure, bounded, catalog-level data. Constructed lazily on first morph frame so
+// static/resting/compact avatars never pay for morph generators or pencil trail caches.
+let cachedGenerators: ReturnType<typeof makeMorphGenerators> | null = null;
+let cachedTrail: ReturnType<typeof makeTrail> | null = null;
+const getGenerators = () => (cachedGenerators ??= makeMorphGenerators(config));
+const getTrail = () => (cachedTrail ??= makeTrail(config));
 const rgb = (hex: string): Vector => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as Vector;
 const themeFor = (recipe: AssistantAvatarRecipe, eyeColor?: AvatarEyeColor): Theme => ({
   ink: rgb(assistantAvatarPigment(recipe.color)),
@@ -33,7 +35,17 @@ function modelFor(frame: Frame, theme: Theme, compact = false): Model {
       zoom: 1, inkPaint: hex(theme.ink), spotPaint: hex(theme.spot), cutout: theme.cutout,
     };
   }
-  return buildModel(frame, theme, AVATAR_RENDER_SIZE, config, generators, trail, unsupportedBody, buildAvatarBody);
+  const hasMorph = frame.morph != null;
+  return buildModel(
+    frame,
+    theme,
+    AVATAR_RENDER_SIZE,
+    config,
+    hasMorph ? getGenerators() : (undefined as unknown as ReturnType<typeof makeMorphGenerators>),
+    hasMorph ? getTrail() : (undefined as unknown as ReturnType<typeof makeTrail>),
+    unsupportedBody,
+    buildAvatarBody,
+  );
 }
 const restModels = new Map<AvatarShape, { frame: Frame; cutout: Model; painted?: Model }>();
 
@@ -47,11 +59,11 @@ export function assistantAvatarStillModel(recipe: AssistantAvatarRecipe, eyeColo
     runtime.seek(0);
     for (let i = 0; i < 60; i++) runtime.advance(0.1);
     const frame = runtime.frame();
-    rest = { frame, cutout: modelFor(frame, { ink: [0, 0, 0], spot: [0, 0, 0], cutout: true }) };
+    rest = { frame, cutout: modelFor(frame, { ink: [0, 0, 0], spot: [0, 0, 0], cutout: true }, true) };
     restModels.set(recipe.shape, rest);
   }
   const theme = themeFor(recipe, eyeColor);
-  const model = theme.cutout ? rest.cutout : (rest.painted ??= modelFor(rest.frame, { ...theme, ink: [0, 0, 0] }));
+  const model = theme.cutout ? rest.cutout : (rest.painted ??= modelFor(rest.frame, { ...theme, ink: [0, 0, 0] }, true));
   return { ...model, inkPaint: assistantAvatarPigment(recipe.color), spotPaint: hex(theme.spot) };
 }
 

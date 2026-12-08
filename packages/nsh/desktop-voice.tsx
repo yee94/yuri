@@ -1,7 +1,13 @@
-import { cleanup, computed, effect, host, keymap, signal, Text, untracked, View } from 'nsh';
+import { cleanup, computed, createMotion, effect, host, keymap, reduceMotion, signal, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
-import { DESKTOP_BTN_TRANSITION, DESKTOP_SOLID_ACTIVE_STYLE, DesktopSpinner } from './desktop-motion';
-import { desktopPalette } from './desktop-theme';
+import {
+  DESKTOP_BTN_TRANSITION,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
+  DesktopSpinner,
+  desktopIconSpringHoverStyle,
+  desktopSpringTransition,
+} from './desktop-motion';
+import { desktopColorWithAlpha, desktopPalette } from './desktop-theme';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { native } from './runtime';
@@ -428,40 +434,75 @@ export function DesktopDictationButton(props: {
   const barHeight = (scale: number) =>
     Math.round(4 + Math.min(1, Math.max(0.12, props.dictation.level() * scale + 0.15)) * 10);
 
+  const pulse = createMotion({ initial: { scale: 1, opacity: 0 } });
+  effect(() => {
+    if (!isRecording() || reduceMotion()) {
+      pulse.stop();
+      pulse.reset();
+      return;
+    }
+    void pulse.play(
+      {
+        keyframes: [
+          { scale: 1, opacity: 0.42 },
+          { scale: 1.45, opacity: 0 },
+        ],
+      },
+      { duration: 1200, easing: 'easeOut', iterations: Infinity },
+    );
+  });
+  cleanup(() => pulse.stop());
+
   return (
     <View
       testID={props.testID ? `${props.testID}-group` : undefined}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}
     >
-      <Button
-        testID={props.testID ?? 'desktop-dictation-button'}
-        accessibilityLabel={label()}
-        selected={isRecording()}
-        busy={isLoading()}
-        disabled={isDisabled()}
-        style={{
-          width: 28,
-          height: 28,
-          borderRadius: 7,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: 'transparent',
-          overflow: 'visible',
-          ...DESKTOP_BTN_TRANSITION,
-        }}
-        hoverStyle={{ backgroundColor: p().hover }}
-        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-        onPressDown={props.dictation.onPressDown}
-        onPressUp={props.dictation.onPressUp}
-        onPress={props.dictation.onPress}
-      >
-        <If
-          when={isLoading()}
-          else={<NativeVoiceActivityIcon kind="mic" active={isRecording()} size={17} color={iconColor()} />}
-        >
-          <DesktopSpinner size={14} color={p().mutedForeground} />
+      <View style={{ position: 'relative', width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}>
+        <If when={isRecording()}>
+          <View
+            accessible={false}
+            style={{
+              ...pulse.style,
+              position: 'absolute',
+              width: 28,
+              height: 28,
+              borderRadius: 14,
+              backgroundColor: desktopColorWithAlpha(p().voiceActive, p().dark ? 0.30 : 0.22),
+              pointerEvents: 'none',
+            }}
+          />
         </If>
-      </Button>
+        <Button
+          testID={props.testID ?? 'desktop-dictation-button'}
+          accessibilityLabel={label()}
+          selected={isRecording()}
+          busy={isLoading()}
+          disabled={isDisabled()}
+          style={{
+            width: 28,
+            height: 28,
+            borderRadius: 7,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: isRecording() ? desktopColorWithAlpha(p().voiceActive, p().dark ? 0.16 : 0.12) : 'transparent',
+            overflow: 'visible',
+            ...desktopSpringTransition(),
+          }}
+          hoverStyle={desktopIconSpringHoverStyle()}
+          activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+          onPressDown={props.dictation.onPressDown}
+          onPressUp={props.dictation.onPressUp}
+          onPress={props.dictation.onPress}
+        >
+          <If
+            when={isLoading()}
+            else={<NativeVoiceActivityIcon kind="mic" active={isRecording()} size={17} color={iconColor()} />}
+          >
+            <DesktopSpinner size={14} color={p().mutedForeground} />
+          </If>
+        </Button>
+      </View>
 
       <If when={isRecording()}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
@@ -492,7 +533,7 @@ export function DesktopDictationButton(props: {
               ...DESKTOP_BTN_TRANSITION,
             }}
             hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
             onPress={() => props.dictation.cancel()}
           >
             <Icon name="close" size={11} color={p().mutedForeground} />

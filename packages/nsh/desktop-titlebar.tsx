@@ -45,7 +45,18 @@ import {
 import { onLocalCompatibilityPreferenceSaved } from './local-compatibility-preferences';
 import { list, record, text } from './model';
 import { native } from './runtime';
-import { app, switchConnection } from './state';
+import { app } from './state';
+import {
+  formatSshUpdateSummary,
+  getSshStatuses,
+  retrySshHostUpdate,
+  subscribeSshStatus,
+  type SshHostStatus,
+} from './desktop-ssh-core';
+import {
+  openNewDesktopWindow,
+  switchDesktopWindowConnection,
+} from './desktop-window-manager';
 import {
   desktopCurrentDirectory,
   desktopOpenAddConnection,
@@ -64,7 +75,13 @@ import {
   desktopWorkStatusFits,
   type DesktopContextUsage,
 } from './desktop-state';
-import { DESKTOP_BTN_TRANSITION, DesktopSpinner } from './desktop-motion';
+import {
+  DESKTOP_BTN_TRANSITION,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
+  DesktopSpinner,
+  desktopIconSpringHoverStyle,
+  desktopSpringTransition,
+} from './desktop-motion';
 import {
   DESKTOP_GEOMETRY,
   desktopGlassActiveFill,
@@ -316,19 +333,19 @@ export function desktopLeftControlsClearance(): number {
   return titleBarLeftInset() + (isWindows() ? 104 : 72);
 }
 
-export function DesktopWindowsWindowControls(props: { visible?: boolean }) {
+export function DesktopWindowsWindowControls(props: { visible?: boolean; height?: number; testID?: string }) {
   const p = () => desktopPalette();
   const [st, setSt] = createStore({ closeHovered: false });
   const btnStyle = () => ({
     width: 44,
-    height: DESKTOP_GEOMETRY.headerHeight,
+    height: props.height ?? DESKTOP_GEOMETRY.headerHeight,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     ...DESKTOP_BTN_TRANSITION,
   });
   return (
     <If when={isWindows() && props.visible !== false}>
-      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      <View testID={props.testID ?? 'desktop-windows-window-controls'} style={{ flexDirection: 'row', alignItems: 'center' }}>
         <View desktop={{ windowDrag: false, windowControl: 'minimize' }} style={btnStyle()} hoverStyle={{ backgroundColor: p().hover }}>
           <Icon name="subtract" size={14} color={p().foreground} />
         </View>
@@ -357,7 +374,7 @@ export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void 
     borderRadius: 6,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    ...DESKTOP_BTN_TRANSITION,
+    ...desktopSpringTransition(),
   });
   const controlsWidth = () => (isWindows() ? 108 : 74);
   const dockedRight = () => desktopState.sidebarOpen();
@@ -384,7 +401,8 @@ export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void 
           testID="desktop-app-menu-button"
           accessibilityLabel={t('header.actions.openAppMenuAria')}
           style={iconBtnStyle()}
-          hoverStyle={{ backgroundColor: p().hover }}
+          hoverStyle={desktopIconSpringHoverStyle()}
+          activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
           onPress={() => props.onOpenAppMenu?.()}
         >
           <Icon name="menu-2" size={17} color={p().mutedForeground} />
@@ -395,7 +413,8 @@ export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void 
         testID="desktop-global-search-button"
         accessibilityLabel={t('helpDialog.item.openCommandPalette')}
         style={iconBtnStyle()}
-        hoverStyle={{ backgroundColor: p().hover }}
+        hoverStyle={desktopIconSpringHoverStyle()}
+        activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
         onPress={() => desktopOpenCommandPalette(true)}
       >
         <Icon name="search" size={16} color={p().mutedForeground} />
@@ -405,7 +424,8 @@ export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void 
         testID="desktop-sidebar-toggle-button"
         accessibilityLabel={t('header.actions.openSessionsAria')}
         style={iconBtnStyle()}
-        hoverStyle={{ backgroundColor: p().hover }}
+        hoverStyle={desktopIconSpringHoverStyle()}
+        activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
         onPress={desktopToggleSidebar}
       >
         <Icon name="layout-left" size={16} color={p().mutedForeground} />
@@ -516,7 +536,7 @@ export function DesktopSidebarTopBar() {
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: Math.max(8, titleBarLeftInset() - 6),
+        paddingLeft: Math.max(8, titleBarLeftInset() - 5),
         paddingRight: isWindows() ? 114 : 80,
         overflow: 'hidden',
       }}
@@ -527,12 +547,12 @@ export function DesktopSidebarTopBar() {
             testID="desktop-sidebar-brand-button"
             accessibilityLabel={t('layout.brand.editName')}
             style={{
-              height: 28,
-              paddingHorizontal: 6,
-              borderRadius: 7,
+              height: 26,
+              paddingHorizontal: 5,
+              borderRadius: 6,
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 5,
+              gap: 4,
               minWidth: 0,
               maxWidth: '100%',
               flexShrink: 1,
@@ -544,7 +564,7 @@ export function DesktopSidebarTopBar() {
             onPress={() => desktopOpenSettings({ page: 'appearance', target: 'appearance.sidebar-brand' })}
           >
             <If when={brand().showPortrait}>
-              <YuriMark pixelSize={24} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />
+              <YuriMark pixelSize={18} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />
             </If>
             <Each of={brand().tokens} key={item => item.id}>
               {item => (
@@ -555,10 +575,10 @@ export function DesktopSidebarTopBar() {
                     return (
                       <Text
                         style={{
-                          fontSize: 17,
+                          fontSize: 14,
                           fontWeight: '700',
-                          letterSpacing: 1.36,
-                          lineHeight: 18,
+                          letterSpacing: 1.12,
+                          lineHeight: 15,
                           color: token.kind === 'text' && token.accent ? p().primary : p().sidebarInk,
                           flexShrink: 0,
                           numberOfLines: 1,
@@ -570,7 +590,7 @@ export function DesktopSidebarTopBar() {
                   }}
                 >
                   <YuriWordmark
-                    pixelWidth={32}
+                    pixelWidth={26}
                     decorative
                     testID="desktop-sidebar-brand-wordmark"
                     style={{ flexShrink: 0 }}
@@ -1103,7 +1123,7 @@ export function DesktopHeader(props: {
   const hostButtonIcon = computed(() =>
     desktopHostConnectionIcon({
       isLocal: isLocalHost(),
-      isSsh: false,
+      isSsh: activeConnection()?.transport === 'ssh',
       isRelay: activeConnection()?.transport === 'relay',
     }),
   );
@@ -1458,9 +1478,9 @@ export function DesktopHeader(props: {
           <Button
             testID="desktop-header-work-status-toggle"
             accessibilityLabel={t('header.workStatusPanel.toggleAria')}
-            style={{ ...iconBtnStyle(), opacity: workStatusSelected() ? 1 : 0.55 }}
-            hoverStyle={{ backgroundColor: p().hover, opacity: 1 }}
-            activeStyle={{ backgroundColor: p().selection }}
+            style={{ ...iconBtnStyle(), ...desktopSpringTransition(), opacity: workStatusSelected() ? 1 : 0.55 }}
+            hoverStyle={desktopIconSpringHoverStyle()}
+            activeStyle={{ backgroundColor: p().selection, ...DESKTOP_ICON_SPRING_ACTIVE_STYLE }}
             onPress={() => desktopToggleWorkStatus(workStatusFits())}
           >
             <Icon name="settings-2" size={16} color={workStatusSelected() ? p().foreground : p().mutedForeground} />
@@ -1537,9 +1557,9 @@ export function DesktopHeader(props: {
         <Button
           testID="desktop-header-right-panel-button"
           accessibilityLabel={t('contextPanel.actions.togglePanel')}
-          style={{ ...iconBtnStyle(desktopState.contextPanelOpen()), opacity: desktopState.contextPanelOpen() ? 1 : 0.78 }}
-          hoverStyle={{ backgroundColor: p().hover, opacity: 1 }}
-          activeStyle={{ backgroundColor: p().selection }}
+          style={{ ...iconBtnStyle(desktopState.contextPanelOpen()), ...desktopSpringTransition(), opacity: desktopState.contextPanelOpen() ? 1 : 0.78 }}
+          hoverStyle={desktopIconSpringHoverStyle()}
+          activeStyle={{ backgroundColor: p().selection, ...DESKTOP_ICON_SPRING_ACTIVE_STYLE }}
           onPress={desktopToggleContextPanel}
         >
           <Icon name="folder-3" size={16} color={desktopState.contextPanelOpen() ? p().foreground : p().mutedForeground} />
@@ -1728,6 +1748,27 @@ function DesktopServicesPopover(props: {
     ...DESKTOP_BTN_TRANSITION,
   });
 
+  const [sshStatuses, setSshStatuses] = createStore({
+    map: {} as Record<string, SshHostStatus>,
+  });
+  effect(() => {
+    const conn = app.connection();
+    if (conn?.transport !== 'ssh' && !app.connections().some(c => c.transport === 'ssh')) return;
+    untracked(() => {
+      void getSshStatuses()
+        .then(map => {
+          if (alive()) setSshStatuses('map', map);
+        })
+        .catch(() => {});
+    });
+  });
+  cleanup(
+    subscribeSshStatus(status => {
+      if (!alive()) return;
+      setSshStatuses('map', prev => ({ ...prev, [status.id]: status }));
+    }),
+  );
+
   return (
     <View style={{ gap: 10 }}>
       {/* Top Segmented Tab Strip matching Electron SortableTabsStrip active-pill */}
@@ -1787,66 +1828,125 @@ function DesktopServicesPopover(props: {
               <Each of={app.connections()} key={c => c.id}>
                 {conn => {
                   const selected = () => app.connection()?.id === conn().id;
+                  const sshHostId = () => conn().sshHostId ?? (conn().id.startsWith('ssh:') ? conn().id.slice(4) : undefined);
+                  const sshStatus = () => {
+                    const sid = sshHostId();
+                    return sid ? sshStatuses.map()[sid] : undefined;
+                  };
+                  const sshUpdateSummary = () => {
+                    const st = sshStatus();
+                    return st ? formatSshUpdateSummary(st) : '';
+                  };
                   const connIcon = () =>
                     desktopHostConnectionIcon({
-                      isLocal: conn().transport !== 'relay' && (conn().id === 'local' || isLoopbackHostUrl(conn().url)),
-                      isSsh: false,
+                      isLocal:
+                        conn().transport !== 'relay' &&
+                        conn().transport !== 'ssh' &&
+                        (conn().id === 'local' || isLoopbackHostUrl(conn().url)),
+                      isSsh: conn().transport === 'ssh',
                       isRelay: conn().transport === 'relay',
                     });
                   return (
-                    <Button
+                    <View
                       style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 8,
                         borderRadius: 10,
+                        backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
                         flexDirection: 'row',
                         alignItems: 'center',
-                        gap: 10,
-                        backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
-                        borderWidth: 0,
-                        ...DESKTOP_BTN_TRANSITION,
-                      }}
-                      hoverStyle={{ backgroundColor: selected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
-                      onPress={() => {
-                        desktopState.servicesMenuOpen.set(false);
-                        if (!selected()) {
-                          if (conn().id === 'local') {
-                            void native('desktop.localServer.ensure', { select: true })
-                              .then(() => switchConnection('local'))
-                              .catch(() => switchConnection(conn().id));
-                          } else {
-                            void switchConnection(conn().id);
-                          }
-                        } else {
-                          props.onRefresh?.();
-                        }
+                        gap: 4,
+                        paddingRight: 4,
                       }}
                     >
-                      <Icon
-                        name={connIcon()}
-                        size={18}
-                        color={selected() && app.online() ? p().foreground : p().mutedForeground}
-                      />
-                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <Text
+                      <Button
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          paddingHorizontal: 10,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 10,
+                          backgroundColor: 'transparent',
+                          borderWidth: 0,
+                          ...DESKTOP_BTN_TRANSITION,
+                        }}
+                        hoverStyle={{ backgroundColor: selected() ? 'transparent' : desktopGlassHoverFill() }}
+                        onPress={() => {
+                          desktopState.servicesMenuOpen.set(false);
+                          if (!selected()) {
+                            void switchDesktopWindowConnection(conn().id);
+                          } else {
+                            props.onRefresh?.();
+                          }
+                        }}
+                      >
+                        <Icon
+                          name={connIcon()}
+                          size={18}
+                          color={selected() && app.online() ? p().foreground : p().mutedForeground}
+                        />
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              fontWeight: '500',
+                              color: p().foreground,
+                              numberOfLines: 1,
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label}
+                          </Text>
+                          <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                            {sshUpdateSummary() || conn().url}
+                          </Text>
+                        </View>
+                        <If when={selected()}>
+                          <Icon name="check" size={14} color={p().primary} />
+                        </If>
+                      </Button>
+                      <If when={sshStatus()?.backgroundUpdate?.state === 'failed' && !!sshHostId()}>
+                        <Button
+                          testID={`desktop-services-ssh-retry-${conn().id}`}
+                          accessibilityLabel={t('desktopHostSwitcher.actions.retry')}
                           style={{
-                            fontSize: 13,
-                            fontWeight: '500',
-                            color: p().foreground,
-                            numberOfLines: 1,
-                            textOverflow: 'ellipsis',
+                            width: 26,
+                            height: 26,
+                            borderRadius: 6,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...DESKTOP_BTN_TRANSITION,
+                          }}
+                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                          onPress={() => {
+                            const sid = sshHostId();
+                            if (sid) void retrySshHostUpdate(sid).catch(() => {});
                           }}
                         >
-                          {conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label}
-                        </Text>
-                        <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                          {conn().url}
-                        </Text>
-                      </View>
-                      <If when={selected()}>
-                        <Icon name="check" size={14} color={p().primary} />
+                          <Icon name="refresh" size={13} color={p().error} />
+                        </Button>
                       </If>
-                    </Button>
+                      <Button
+                        testID={`desktop-services-open-window-${conn().id}`}
+                        accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
+                        style={{
+                          width: 26,
+                          height: 26,
+                          borderRadius: 6,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          ...DESKTOP_BTN_TRANSITION,
+                        }}
+                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        onPress={() => {
+                          desktopState.servicesMenuOpen.set(false);
+                          openNewDesktopWindow({ connectionId: conn().id });
+                        }}
+                      >
+                        <Icon name="external-link" size={13} color={p().mutedForeground} />
+                      </Button>
+                    </View>
                   );
                 }}
               </Each>

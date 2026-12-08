@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, platform, Scroll, Text, untracked, View, type InputRef } from 'nsh';
+import { cleanup, computed, createMotion, effect, platform, reduceMotion, Scroll, signal, Text, untracked, View, type InputRef } from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
@@ -11,9 +11,14 @@ import {
 } from '../ui/src/lib/worktrees/branchSearch';
 import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { localAttachmentURI } from './attachments';
+import { planGoalSubmission } from './chat-goal-model';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
-import { ChatModels } from './chat-models';
 import { compactVariantLabel, variantLabel } from './chat-models-helpers';
+import { createLazyComponent } from './lazy-component';
+
+const LazyChatModels = createLazyComponent<
+  Parameters<typeof import('./chat-models').ChatModels>[0]
+>(() => import('./chat-models').then(m => m.ChatModels));
 import { Icon } from './Icon';
 import { t } from './i18n';
 import {
@@ -59,9 +64,14 @@ import {
 } from './desktop-model-catalog';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_GLASS_PILL_ACTIVE_STYLE,
+  DESKTOP_SEND_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopSpinner,
   DesktopToastHost,
+  desktopSendButtonHoverStyle,
+  desktopSpringTransition,
+  desktopStarterHoverStyle,
 } from './desktop-motion';
 import { DesktopKbd, DesktopLeaderKeyHint, subscribeDesktopShortcutCommand } from './desktop-shortcuts';
 import {
@@ -495,6 +505,16 @@ function DesktopNewSessionWelcomeBody() {
     setText: next => setDraft('text', next),
     disabled: () => draft.submitting(),
     onError: msg => showActionToast(msg, 'error'),
+  });
+
+  // Consume initialPrompt handoff from Setup Tour Ready starter suggestions
+  effect(() => {
+    const incoming = desktopState.draftInitialPrompt();
+    if (!incoming) return;
+    untracked(() => {
+      setDraft('text', incoming);
+      desktopState.draftInitialPrompt.set('');
+    });
   });
 
   cleanup(() => {
@@ -1262,17 +1282,33 @@ function DesktopNewSessionWelcomeBody() {
           }
         }
 
-        const promptId = `desktop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        await req(
-          `${sessionPath(created.id, 'prompt')}?${query(created.directory)}`,
-          'POST',
-          {
-            id: promptId,
-            text: prompt,
-            delivery: 'send',
-            ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
-          },
-        );
+        const goalPlan = planGoalSubmission({
+          text: prompt,
+          armed: false,
+          ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
+        });
+        if (goalPlan.kind === 'invalid') {
+          throw new Error(t('chat.goal.toast.actionFailed'));
+        }
+        if (goalPlan.kind === 'command') {
+          await req(
+            `${sessionPath(created.id, 'command')}?${query(created.directory)}`,
+            'POST',
+            goalPlan.command,
+          );
+        } else {
+          const promptId = `desktop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          await req(
+            `${sessionPath(created.id, 'prompt')}?${query(created.directory)}`,
+            'POST',
+            {
+              id: promptId,
+              text: prompt,
+              delivery: 'send',
+              ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
+            },
+          );
+        }
         if (!isStillCurrent()) return;
         setDraft({
           text: '',
@@ -1635,6 +1671,27 @@ function DesktopNewSessionWelcomeBody() {
   }
 
   const canSend = () => (draft.text().trim().length > 0 || draft.attachments().length > 0) && !draft.submitting();
+  const sendHovered = signal(false);
+  const sendWake = createMotion();
+  let wasSendReady = false;
+  effect(() => {
+    const ready = canSend();
+    if (!ready) sendHovered.set(false);
+    const woke = ready && !wasSendReady;
+    wasSendReady = ready;
+    if (!woke || reduceMotion()) return;
+    void sendWake.play(
+      {
+        keyframes: [
+          { scale: 0.84 },
+          { scale: 1.09, offset: 0.55 },
+          { scale: 1 },
+        ],
+      },
+      { duration: 260, easing: 'easeOut' },
+    );
+  });
+  cleanup(() => sendWake.stop());
 
   const emptySendFill = () =>
     p().dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.10)';
@@ -2572,17 +2629,20 @@ function DesktopNewSessionWelcomeBody() {
                 }
               >
                 <View testID="desktop-new-session-agent-popover" style={{ width: '100%', flexDirection: 'column' }}>
-                  <ChatModels
-                    draft={draftPickerAdapter()}
-                    active={() => pickers.open() === 'agent'}
-                    initialTab="agent"
-                    embedded
-                    focusSearchRef={fn => {
-                      agentPickerFocusSearch = fn;
-                    }}
-                    onCycleAgent={cycleAgent}
-                    onDone={() => closePicker(true)}
-                  />
+                  <If when={pickers.open() === 'agent'}>
+                    <LazyChatModels
+                      draft={draftPickerAdapter()}
+                      active={() => pickers.open() === 'agent'}
+                      initialTab="agent"
+                      embedded
+                      focusSearchRef={fn => {
+                        agentPickerFocusSearch = fn;
+                        if (fn && untracked(pickers.open) === 'agent') fn();
+                      }}
+                      onCycleAgent={cycleAgent}
+                      onDone={() => closePicker(true)}
+                    />
+                  </If>
                 </View>
               </Popover>
 
@@ -2655,56 +2715,70 @@ function DesktopNewSessionWelcomeBody() {
                 }
               >
                 <View testID="desktop-new-session-model-picker-modal" style={{ flex: 1, flexDirection: 'column' }}>
-                  <ChatModels
-                    draft={draftPickerAdapter()}
-                    active={() => pickers.open() === 'model'}
-                    initialTab="model"
-                    embedded
-                    focusSearchRef={fn => {
-                      modelPickerFocusSearch = fn;
-                    }}
-                    onCycleAgent={cycleAgent}
-                    onDone={() => closePicker(true)}
-                  />
+                  <If when={pickers.open() === 'model'}>
+                    <LazyChatModels
+                      draft={draftPickerAdapter()}
+                      active={() => pickers.open() === 'model'}
+                      initialTab="model"
+                      embedded
+                      focusSearchRef={fn => {
+                        modelPickerFocusSearch = fn;
+                        if (fn && untracked(pickers.open) === 'model') fn();
+                      }}
+                      onCycleAgent={cycleAgent}
+                      onDone={() => closePicker(true)}
+                    />
+                  </If>
                 </View>
               </Popover>
 
-              <Button
-                testID="desktop-new-session-send-button"
-                accessibilityLabel={
-                  draft.submitting()
-                    ? t('chat.chatInput.actions.sendingMessageAria')
-                    : t('chat.chatInput.actions.sendMessageAria')
-                }
-                disabled={!canSend()}
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 14,
-                  backgroundColor:
-                    canSend() || draft.submitting() ? p().foreground : emptySendFill(),
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={canSend() ? { opacity: 0.88 } : undefined}
-                activeStyle={canSend() ? DESKTOP_SOLID_ACTIVE_STYLE : undefined}
-                onPress={() => { void submitPrompt(); }}
-              >
-                <If
-                  when={draft.submitting()}
-                  else={
-                    <Icon
-                      name="arrow-up"
-                      size={15}
-                      color={canSend() ? p().background : p().mutedForeground}
-                    />
+              <View style={{ ...sendWake.style, width: 28, height: 28, flexShrink: 0 }}>
+                <Button
+                  testID="desktop-new-session-send-button"
+                  accessibilityLabel={
+                    draft.submitting()
+                      ? t('chat.chatInput.actions.sendingMessageAria')
+                      : t('chat.chatInput.actions.sendMessageAria')
                   }
+                  disabled={!canSend()}
+                  onMouseEnter={() => { if (canSend()) sendHovered.set(true); }}
+                  onMouseLeave={() => sendHovered.set(false)}
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 14,
+                    backgroundColor:
+                      canSend() || draft.submitting() ? p().foreground : emptySendFill(),
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    ...desktopSpringTransition(440, 26),
+                  }}
+                  hoverStyle={canSend() ? desktopSendButtonHoverStyle() : undefined}
+                  activeStyle={canSend() ? DESKTOP_SEND_ACTIVE_STYLE : undefined}
+                  onPress={() => { void submitPrompt(); }}
                 >
-                  <DesktopSpinner size={14} color={p().background} />
-                </If>
-              </Button>
+                  <If
+                    when={draft.submitting()}
+                    else={
+                      <View
+                        style={{
+                          pointerEvents: 'none',
+                          transform: [{ translateY: sendHovered() && canSend() && !reduceMotion() ? -1.5 : 0 }],
+                          ...desktopSpringTransition(460, 24),
+                        }}
+                      >
+                        <Icon
+                          name="arrow-up"
+                          size={15}
+                          color={canSend() ? p().background : p().mutedForeground}
+                        />
+                      </View>
+                    }
+                  >
+                    <DesktopSpinner size={14} color={p().background} />
+                  </If>
+                </Button>
+              </View>
             </View>
           </View>
         </View>
@@ -2746,10 +2820,10 @@ function DesktopNewSessionWelcomeBody() {
                     flexDirection: 'row',
                     alignItems: 'center',
                     gap: 5,
-                    ...DESKTOP_BTN_TRANSITION,
+                    ...desktopSpringTransition(),
                   }}
-                  hoverStyle={{ backgroundColor: p().hover }}
-                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                  hoverStyle={desktopStarterHoverStyle()}
+                  activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                   onPress={() => { void submitPrompt(starter().submitText); }}
                 >
                   <Icon name={starter().icon} size={13} color={p().mutedForeground} opacity={0.7} />

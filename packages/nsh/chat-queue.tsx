@@ -32,7 +32,35 @@ const desktopBtnTransition = {
   transitionDuration: '150ms' as const,
   transitionTimingFunction: 'ease-out',
 } as const;
-const desktopPressActive: ViewStyle = { transform: [{ scale: 0.98 }] };
+const desktopSpringBtnTransition = (): ViewStyle =>
+  reduceMotion()
+    ? { transitionProperty: 'background-color, border-color, color, opacity', transitionDuration: '100ms', transitionTimingFunction: 'ease-out' }
+    : { transitionProperty: 'background-color, border-color, color, opacity, transform, box-shadow', transitionTimingFunction: 'spring(420, 26)' };
+const desktopPillHover = (prominent: boolean): ViewStyle => {
+  const dark = colorScheme() === 'dark';
+  return {
+    backgroundColor: prominent ? desktopGlassActiveFill() : desktopGlassHoverFill(),
+    ...(prominent
+      ? {
+          borderColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.12)',
+          boxShadow: dark
+            ? '0 2px 10px rgba(0, 0, 0, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.26)'
+            : '0 2px 8px rgba(15, 23, 42, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.90)',
+        }
+      : {
+          boxShadow: dark
+            ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.16)'
+            : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.80)',
+        }),
+    ...(reduceMotion() ? {} : { transform: [{ scale: 1.03 }] }),
+  };
+};
+const desktopIconHover = (): ViewStyle => ({
+  backgroundColor: desktopGlassHoverFill(),
+  ...(reduceMotion() ? {} : { transform: [{ scale: 1.07 }] }),
+});
+const desktopPressActive: ViewStyle = { transform: [{ scale: 0.94 }] };
+const desktopIconPressActive: ViewStyle = { transform: [{ scale: 0.90 }] };
 const statusText = { queuing: ['chat.queuedMessage.queuing', 'chat.queuedMessage.queuingAria'], compacting: ['chat.queuedMessage.waitingForCompaction', 'chat.queuedMessage.waitingForCompactionAria'], steering: ['chat.queuedMessage.sending', 'chat.queuedMessage.sendingAria'] } as const;
 
 function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; onSource: (view: ViewRef | null) => void }) {
@@ -75,7 +103,7 @@ function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; 
   </View>;
 }
 
-export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
+export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; docked?: boolean; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
   const { chat } = props, disabled = () => !!chat.queueBusy() || chat.sending() || !chat.active();
   const desktop = platform?.desktop === true;
   const items = computed(() => {
@@ -89,28 +117,68 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
 
   if (desktop) {
     const p = () => desktopPalette();
+    const docked = props.docked !== false;
+    const dockOverlap = 20;
     const curve = platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {};
     const steerBorder = () => colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.06)';
-    return <If when={hasQueue() || !!props.trailingVisible}>
-      <View
-        testID="chat-queue-shell"
-        style={{
+    const desktopTraySurface = (): ViewStyle => {
+      if (!docked) {
+        return {
           width: '100%',
           ...desktopGlassPillStyle(16),
           ...curve,
           paddingHorizontal: 6,
           paddingVertical: 5,
           overflow: 'hidden',
-        }}
-      >
-        <View style={{ gap: 2 }}>
+        };
+      }
+      const dark = colorScheme() === 'dark';
+      return platform.os === 'macos'
+        ? {
+            marginHorizontal: 14,
+            marginBottom: -dockOverlap,
+            zIndex: 0,
+            borderRadius: 16,
+            borderCurve: 'continuous',
+            borderWidth: 0,
+            backgroundColor: 'transparent',
+            glassEffect: 'regular',
+            backdropFilter: 'blur(22px) saturate(1.4)',
+            boxShadow: dark
+              ? '0 -1px 12px rgba(0, 0, 0, 0.14)'
+              : '0 -1px 10px rgba(15, 23, 42, 0.045)',
+            paddingHorizontal: 6,
+            paddingTop: 5,
+            overflow: 'hidden',
+          }
+        : {
+            marginHorizontal: 14,
+            marginBottom: -dockOverlap,
+            zIndex: 0,
+            borderTopLeftRadius: 14,
+            borderTopRightRadius: 14,
+            borderBottomLeftRadius: 0,
+            borderBottomRightRadius: 0,
+            borderWidth: 0.5,
+            borderBottomWidth: 0,
+            borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)',
+            backgroundColor: dark ? 'rgba(28, 28, 32, 0.78)' : 'rgba(248, 248, 250, 0.86)',
+            backdropFilter: 'blur(20px) saturate(1.35)',
+            paddingHorizontal: 6,
+            paddingTop: 5,
+            overflow: 'hidden',
+          };
+    };
+    return <If when={hasQueue() || !!props.trailingVisible}>
+      <View testID="chat-queue-shell" style={desktopTraySurface()}>
+        <View style={{ gap: 2, ...(docked ? { paddingBottom: 5 } : {}) }}>
           <If when={hasQueue()}><View testID="chat-queue" style={{ gap: 2 }}>
             <If when={!!chat.queueError()}>
-              <Text role="alert" style={{ paddingHorizontal: 10, paddingVertical: 4, fontSize: 12, lineHeight: 16, color: p().error }}>
+              <Text role="alert" style={{ paddingHorizontal: 8, paddingVertical: 4, fontSize: 12, lineHeight: 16, color: p().error }}>
                 {t('chat.chatInput.toast.queueOperationFailed')}
               </Text>
             </If>
-            <Scroll testID="chat-queue-list" ref={v => { listView = v; }} style={{ maxHeight: 168 }} keyboardShouldPersistTaps="always">
+            <Scroll testID="chat-queue-list" ref={v => { listView = v; }} style={{ maxHeight: 160 }} keyboardShouldPersistTaps="always">
               <View style={{ gap: 2 }}>
                 <Each of={items()} key={i => text(i.id)}>{item => {
                   const id = text(item().id), queuing = () => item() === chat.pendingInboxAdmission(), status = () => queuing() ? 'queuing' : chat.compactionBarrier() ? 'compacting' : item().delivery === 'steer' ? 'steering' : null, held = () => props.heldSource?.item.id === id;
@@ -120,11 +188,11 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
                     style={{
                       flexDirection: 'row',
                       minWidth: 0,
-                      minHeight: 32,
+                      minHeight: 30,
                       alignItems: 'center',
                       gap: 8,
-                      paddingHorizontal: 10,
-                      paddingVertical: 3,
+                      paddingHorizontal: 8,
+                      paddingVertical: 2,
                       borderRadius: 10,
                       ...desktopBtnTransition,
                       ...(held() ? { pointerEvents: 'none' as const } : {}),
@@ -143,9 +211,9 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
                       <Button
                         testID={`queue-remove-${text(item().id)}`}
                         class="disabled:opacity-40"
-                        style={{ width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', ...desktopBtnTransition }}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                        activeStyle={desktopPressActive}
+                        style={{ width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', ...desktopSpringBtnTransition() }}
+                        hoverStyle={desktopIconHover()}
+                        activeStyle={desktopIconPressActive}
                         disabled={queuing() || disabled()}
                         accessibilityLabel={t('chat.queuedMessage.removeAria')}
                         onPress={() => { void chat.cancelInbox(text(item().id)); }}
@@ -166,9 +234,9 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
                           alignItems: 'center',
                           gap: 4,
                           backgroundColor: 'transparent',
-                          ...desktopBtnTransition,
+                          ...desktopSpringBtnTransition(),
                         }}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        hoverStyle={desktopPillHover(false)}
                         activeStyle={desktopPressActive}
                         disabled={disabled()}
                         accessibilityLabel={t('chat.queuedMessage.edit')}
@@ -192,9 +260,9 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
                           alignItems: 'center',
                           gap: 4,
                           backgroundColor: desktopGlassInsetFill(),
-                          ...desktopBtnTransition,
+                          ...desktopSpringBtnTransition(),
                         }}
-                        hoverStyle={{ backgroundColor: desktopGlassActiveFill() }}
+                        hoverStyle={desktopPillHover(true)}
                         activeStyle={desktopPressActive}
                         disabled={disabled()}
                         accessibilityLabel={t('chat.queuedMessage.send')}
@@ -235,10 +303,13 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; onE
             </Scroll>
           </View></If>
           <If when={hasQueue() && props.trailingVisible}>
-            <View testID="chat-queue-goal-divider" style={{ height: 0.5, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 10, marginVertical: 4 }} />
+            <View testID="chat-queue-goal-divider" style={{ height: 0.5, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 8, marginVertical: 3 }} />
           </If>
           <If when={props.trailingVisible}>{props.trailing}</If>
         </View>
+        <If when={docked}>
+          <View testID="chat-queue-dock-overlap" accessible={false} style={{ height: dockOverlap, pointerEvents: 'none' }} />
+        </If>
       </View>
     </If>;
   }
@@ -307,13 +378,15 @@ export function NativeQueueEditRecovery(props: { chat: Chat; onEdited?: () => vo
               height: 26,
               paddingHorizontal: 10,
               borderRadius: 999,
+              borderWidth: 0.5,
+              borderColor: colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.06)',
               backgroundColor: desktopGlassInsetFill(),
               alignItems: 'center',
               justifyContent: 'center',
               flexShrink: 0,
-              ...desktopBtnTransition,
+              ...desktopSpringBtnTransition(),
             }}
-            hoverStyle={{ backgroundColor: desktopGlassActiveFill() }}
+            hoverStyle={desktopPillHover(true)}
             activeStyle={desktopPressActive}
             disabled={!!props.chat.queueBusy() || props.chat.sending() || !props.chat.active()}
             onPress={async () => { const edit = props.chat.queueEdit(); if (edit && await props.chat.editInbox(edit.id)) props.onEdited?.(); }}

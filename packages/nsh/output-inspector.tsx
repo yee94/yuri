@@ -7,6 +7,14 @@ import { t } from './i18n';
 import { createActive, createTimeout } from './kit';
 import { NativeSheet } from './native-sheet';
 import { desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme';
+import {
+  DESKTOP_CLOSE_ACTIVE_STYLE,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
+  DesktopConfirmPop,
+  desktopCloseButtonHoverStyle,
+  desktopIconSpringHoverStyle,
+  desktopSpringTransition,
+} from './desktop-motion';
 import type { IconName } from '../ui/src/components/icon/icons';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
@@ -79,8 +87,36 @@ export function InspectorSheet(props: {
                 <Each of={props.actions} key={i => i.id}>{item => <MenuItem testID={`${optionsID()}-${item().id}`} checked={item().checked} class={desktop ? 'min-h-8 flex-row items-center gap-2 rounded-lg px-2.5' : 'min-h-11 flex-row items-center gap-2 rounded-lg px-3 active:bg-accent'} hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} onSelect={() => selectAction(item().id)}><Text class={desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{item().label}</Text><If when={item().checked === true}><Icon name="check" size={desktop ? 13 : 14} /></If></MenuItem>}</Each>
               </Menu>}
         </If>
-        <Button testID={`${props.prefix}-copy-output`} class={desktopActionClass} hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} disabled={!props.current() || !props.hasOutput} accessibilityLabel={t(props.outputCopied ? 'chat.toolPart.copiedOutput' : 'chat.toolPart.copyOutput')} onPress={props.onCopyOutput}><Icon name={props.outputCopied ? 'check' : 'file-copy'} size={desktop ? 14 : 17} color={props.outputCopied ? inspectorPalette().success : token('muted-foreground')} /></Button>
-        <Button testID={`${props.prefix}-close`} class={desktopActionClass} hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={desktop ? 15 : 18} /></Button>
+        <Button
+          testID={`${props.prefix}-copy-output`}
+          class={desktopActionClass}
+          style={desktop ? desktopSpringTransition() : undefined}
+          hoverStyle={desktop ? desktopIconSpringHoverStyle(desktopGlassHoverFill()) : undefined}
+          activeStyle={desktop ? DESKTOP_ICON_SPRING_ACTIVE_STYLE : undefined}
+          disabled={!props.current() || !props.hasOutput}
+          accessibilityLabel={t(props.outputCopied ? 'chat.toolPart.copiedOutput' : 'chat.toolPart.copyOutput')}
+          onPress={props.onCopyOutput}
+        >
+          <If
+            when={desktop}
+            else={<Icon name={props.outputCopied ? 'check' : 'file-copy'} size={17} color={props.outputCopied ? inspectorPalette().success : token('muted-foreground')} />}
+          >
+            <DesktopConfirmPop active={() => !!props.outputCopied}>
+              <Icon name={props.outputCopied ? 'check' : 'file-copy'} size={14} color={props.outputCopied ? inspectorPalette().success : token('muted-foreground')} />
+            </DesktopConfirmPop>
+          </If>
+        </Button>
+        <Button
+          testID={`${props.prefix}-close`}
+          class={desktopActionClass}
+          style={desktop ? desktopSpringTransition(460, 26) : undefined}
+          hoverStyle={desktop ? desktopCloseButtonHoverStyle(true) : undefined}
+          activeStyle={desktop ? DESKTOP_CLOSE_ACTIVE_STYLE : undefined}
+          accessibilityLabel={t('mobile.surface.closeAria')}
+          onPress={() => props.onOpenChange(false)}
+        >
+          <Icon name="close" size={desktop ? 15 : 18} />
+        </Button>
       </View>
       <If when={props.open}>
         <Scroll testID={`${props.prefix}-scroll`} class="flex-1" contentClass="px-4 pt-1 gap-2.5" contentStyle={{ paddingBottom: 24 + safeArea().bottom }} keyboardShouldPersistTaps="handled">

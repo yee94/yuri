@@ -256,6 +256,12 @@ export const DESKTOP_SHORTCUT_ACTIONS: readonly DesktopShortcutAction[] = [
     customizable: true,
   },
   {
+    id: 'new_window',
+    defaultCombo: 'mod+shift+n',
+    label: 'New window',
+    customizable: true,
+  },
+  {
     id: 'new_chat',
     defaultCombo: 'mod+n',
     label: 'New session',

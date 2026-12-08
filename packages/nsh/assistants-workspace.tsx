@@ -1,5 +1,5 @@
 import { colorScheme, computed, Image, lifecycle, locale, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX } from 'nsh';
-import pattern from './assets/assistant-wallpaper/telegram-pattern.svg';
+import pattern from './assets/assistant-wallpaper/telegram-pattern.png';
 import { nativeAgentPaletteTokens, nativeChatTextStyle } from './appearance';
 import { assistantPanelColor } from './assistants-presentation';
 import { AssistantAvatar, StaticAssistantAvatar } from './assistants-avatar-live';
@@ -19,15 +19,34 @@ export const assistantPanelShadow = () => platform.os === 'android' || colorSche
 /** Viewport-only tiles: no scroll listener, network request or animation clock. */
 export function AssistantWallpaper() {
   const size = signal(windowSize());
+  const isDesktop = platform?.desktop === true;
   const tiles = computed(() => {
-    const cols = Math.ceil(size().width / 504) + 1, rows = Math.ceil(size().height / 1036);
-    return Array.from({ length: cols * rows }, (_, i) => ({ x: (size().width - cols * 504) / 2 + i % cols * 504, y: Math.floor(i / cols) * 1036 }));
+    const w = Math.max(1, size().width), h = Math.max(1, size().height);
+    const cols = isDesktop ? Math.max(1, Math.ceil(w / 504)) : Math.ceil(w / 504) + 1;
+    const rows = Math.max(1, Math.ceil(h / 1036));
+    return Array.from({ length: cols * rows }, (_, i) => ({ x: (w - cols * 504) / 2 + i % cols * 504, y: Math.floor(i / cols) * 1036 }));
   });
-  const layer = (color: string, mask: string) => <View class="absolute inset-0" style={{ maskImage: mask }}><Each of={tiles()}>{tile => <Image src={pattern} accessible={false} style={{ position: 'absolute', left: tile().x, top: tile().y, width: 504, height: 1036, objectFit: 'fill', tintColor: color }} />}</Each></View>;
+  const layer = (color: string, mask?: string) => (
+    <View class="absolute inset-0" style={mask ? { maskImage: mask } : undefined}>
+      <Each of={tiles()}>
+        {tile => (
+          <Image
+            src={pattern}
+            accessible={false}
+            style={{ position: 'absolute', left: tile().x, top: tile().y, width: 504, height: 1036, objectFit: 'fill', tintColor: color }}
+          />
+        )}
+      </Each>
+    </View>
+  );
   return <View testID="assistant-wallpaper" class="absolute inset-0" accessible={false} accessibilityElementsHidden style={{ overflow: 'hidden', pointerEvents: 'none', opacity: .06 }}
     onLayout={e => { const n = e.bounds.size; if (n.width > 0 && n.height > 0 && (n.width !== size().width || n.height !== size().height)) size.set(n); }}>
-    {layer(String(token('muted-foreground')), 'linear-gradient(155deg, #000000, #00000000)')}
-    {layer(nativeAgentPaletteTokens()['--primary-base'] || String(token('foreground')), 'linear-gradient(155deg, #00000000, #000000)')}
+    {isDesktop
+      ? layer(nativeAgentPaletteTokens()['--primary-base'] || String(token('muted-foreground')))
+      : <>
+          {layer(String(token('muted-foreground')), 'linear-gradient(155deg, #000000, #00000000)')}
+          {layer(nativeAgentPaletteTokens()['--primary-base'] || String(token('foreground')), 'linear-gradient(155deg, #00000000, #000000)')}
+        </>}
   </View>;
 }
 
@@ -65,8 +84,9 @@ export function AssistantConversationHeader(props: { bot: Row; active: boolean; 
   const layout = platform.os === 'android' ? androidChatHeaderLayout : chatHeaderLayout;
   const top = () => safeArea().top + assistantIdentityGap, side = () => Math.max(safeArea().left, safeArea().right) + layout.edge + layout.button + assistantIdentityGap;
   const scrimColor = () => String(token('background')).slice(0, 7), scrimHeight = () => safeArea().top + 160;
+  const supportsMaskImage = platform.os === 'ios' || platform.os === 'macos' || platform.os === 'web';
   return <View testID="assistant-conversation-header" class="absolute top-0 left-0 right-0" style={{ zIndex: 2, paddingTop: top(), paddingHorizontal: side(), pointerEvents: 'box-none' }}>
-    <View class="absolute top-0 left-0 right-0" accessible={false} accessibilityElementsHidden style={{ height: scrimHeight(), pointerEvents: 'none', ...(platform.os === 'android' ? { backgroundImage: `linear-gradient(to bottom, ${scrimColor()}f2, ${scrimColor()}cc 35%, ${scrimColor()}73 65%, ${scrimColor()}00)` } : { backgroundColor: String(token('background')), maskImage: 'linear-gradient(to bottom, #000000f2, #000000cc 35%, #00000073 65%, #00000000)' }) }} />
+    <View class="absolute top-0 left-0 right-0" accessible={false} accessibilityElementsHidden style={{ height: scrimHeight(), pointerEvents: 'none', ...(supportsMaskImage ? { backgroundColor: String(token('background')), maskImage: 'linear-gradient(to bottom, #000000f2, #000000cc 35%, #00000073 65%, #00000000)' } : { backgroundImage: `linear-gradient(to bottom, ${scrimColor()}f2, ${scrimColor()}cc 35%, ${scrimColor()}73 65%, ${scrimColor()}00)` }) }} />
     <If when={!props.nativeBack}><View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}><ChatHeaderBack onPress={props.onBack} /></View></If>
     <AssistantIdentity bot={props.bot} active={props.active} pauseAvatar={props.pauseAvatar} onPress={props.onOpenSettings} />
   </View>;

@@ -1,19 +1,65 @@
 import { locale, localeSettings, platform, signal } from "nsh";
 import { dict as en, type I18nKey } from "../ui/src/lib/i18n/messages/en";
-import { dict as zhCN } from "../ui/src/lib/i18n/messages/zh-CN";
-import { dict as zhTW } from "../ui/src/lib/i18n/messages/zh-TW";
-import { dict as ja } from "../ui/src/lib/i18n/messages/ja";
-import { dict as ko } from "../ui/src/lib/i18n/messages/ko";
-import { dict as fr } from "../ui/src/lib/i18n/messages/fr";
-import { dict as es } from "../ui/src/lib/i18n/messages/es";
-import { dict as pl } from "../ui/src/lib/i18n/messages/pl";
-import { dict as ptBR } from "../ui/src/lib/i18n/messages/pt-BR";
-import { dict as uk } from "../ui/src/lib/i18n/messages/uk";
+
+type Dictionary = Record<I18nKey, string>;
+type LocaleLoader = () => Promise<{ dict: Dictionary }>;
+
+const SUPPORTED_LOCALES = ["en", "zh-CN", "zh-TW", "ja", "ko", "fr", "es", "pl", "pt-BR", "uk"] as const;
+type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
+
+const dictionaryLoaders: Record<Exclude<SupportedLocale, "en">, LocaleLoader> = {
+  "zh-CN": () => import("../ui/src/lib/i18n/messages/zh-CN"),
+  "zh-TW": () => import("../ui/src/lib/i18n/messages/zh-TW"),
+  ja: () => import("../ui/src/lib/i18n/messages/ja"),
+  ko: () => import("../ui/src/lib/i18n/messages/ko"),
+  fr: () => import("../ui/src/lib/i18n/messages/fr"),
+  es: () => import("../ui/src/lib/i18n/messages/es"),
+  pl: () => import("../ui/src/lib/i18n/messages/pl"),
+  "pt-BR": () => import("../ui/src/lib/i18n/messages/pt-BR"),
+  uk: () => import("../ui/src/lib/i18n/messages/uk"),
+};
+
+const loadedDictionaries: Partial<Record<SupportedLocale, Dictionary>> = { en };
+const inflightLoads = new Map<SupportedLocale, Promise<void>>();
+const dictVersion = signal(0);
 
 export const language = signal("system");
-const dictionaries: Record<string, Record<I18nKey, string>> = {
-  en, "zh-CN": zhCN, "zh-TW": zhTW, ja, ko, fr, es, pl, "pt-BR": ptBR, uk,
-};
+
+function isSupportedLocale(value: string): value is SupportedLocale {
+  return value === "en" || Object.prototype.hasOwnProperty.call(dictionaryLoaders, value);
+}
+
+function loadLocale(loc: SupportedLocale): Promise<void> {
+  if (loadedDictionaries[loc]) return Promise.resolve();
+  if (loc === "en") return Promise.resolve();
+  const existing = inflightLoads.get(loc);
+  if (existing) return existing;
+  const promise = dictionaryLoaders[loc]()
+    .then(mod => {
+      loadedDictionaries[loc] = mod.dict;
+      dictVersion.set(dictVersion() + 1);
+    })
+    .catch(() => {
+      // Keep fallback resolution resilient if a chunk fails transiently.
+    })
+    .finally(() => {
+      inflightLoads.delete(loc);
+    });
+  inflightLoads.set(loc, promise);
+  return promise;
+}
+
+/** Ensures the active (or specified) locale dictionary chunk is loaded into memory. */
+export function ensureLocaleLoaded(target?: string): Promise<void> {
+  const normalized = target ? dictionaryLocale(target) : effectiveLocale();
+  const loc: SupportedLocale = isSupportedLocale(normalized) ? normalized : "en";
+  return loadLocale(loc);
+}
+
+/** Preloads every locale dictionary (intended for synchronous multi-locale unit tests). */
+export async function preloadAllLocales(): Promise<void> {
+  await Promise.all(SUPPORTED_LOCALES.map(loc => loadLocale(loc)));
+}
 
 // The current Web Chinese summaries use the total; the shared baseline still uses the hidden count.
 // Transient status captions follow WeChat's short "…中…" style (<=6 CJK chars); Web/desktop copy is unchanged.
@@ -53,7 +99,8 @@ function matchDictionaryLocale(value: string): string | null {
   if (base === "zh") return /^(tw|hk|mo|hant)$/.test(regionOrScript ?? "") ? "zh-TW" : "zh-CN";
   if (base === "pt") return "pt-BR";
   if (base === "ua") return "uk";
-  return Object.hasOwn(dictionaries, base) ? base : null;
+  if (base === "en") return "en";
+  return Object.hasOwn(dictionaryLoaders, base) ? base : null;
 }
 
 function dictionaryLocale(value: string): string {
@@ -88,11 +135,25 @@ export function effectiveLocale(): string {
 }
 
 export function t(key: I18nKey, params: Record<string, string | number> = {}): string {
+  // Subscribe to async chunk arrivals so views re-evaluate once a locale chunk finishes loading.
+  void dictVersion();
   const normalized = effectiveLocale();
-  const isDesktop = platform?.desktop === true;
-  const value =
-    (!isDesktop ? mobileOverrides[normalized]?.[key] : undefined) ??
-    dictionaries[normalized][key] ??
-    en[key];
+  const loc: SupportedLocale = isSupportedLocale(normalized) ? normalized : "en";
+  let isDesktop = false;
+  try {
+    isDesktop = platform?.desktop === true;
+  } catch {
+    isDesktop = false;
+  }
+  const activeDict = loadedDictionaries[loc];
+  if (!activeDict) void loadLocale(loc);
+  let value =
+    (!isDesktop ? mobileOverrides[loc]?.[key] : undefined) ??
+    activeDict?.[key] ??
+    loadedDictionaries.en?.[key];
+  if (value === undefined) {
+    if (loc !== "en" && !loadedDictionaries.en) void loadLocale("en");
+    value = key;
+  }
   return value.replace(/\{(\w+)\}/g, (whole, name: string) => String(params[name] ?? whole));
 }

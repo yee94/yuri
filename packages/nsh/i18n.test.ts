@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   locale: 'en-CN',
@@ -29,9 +29,12 @@ vi.mock('nsh', () => ({
   },
 }));
 
-import { language, resolveSystemLocale, t } from './i18n';
+import { language, preloadAllLocales, resolveSystemLocale, t } from './i18n';
 
 describe('NSH desktop i18n locale resolution & parity', () => {
+  beforeAll(async () => {
+    await preloadAllLocales();
+  });
   it('prefers OS preferredLanguages over region locale() when language is system', () => {
     language.set('system');
     state.locale = 'en-CN';

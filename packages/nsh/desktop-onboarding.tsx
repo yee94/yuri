@@ -1,5 +1,5 @@
-import { cleanup, Clipboard, effect, openUrl, platform, signal, Text, View } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { cleanup, Clipboard, effect, openUrl, platform, reduceMotion, signal, Text, View } from 'nsh';
+import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { YuriMark } from './branding';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
@@ -8,11 +8,30 @@ import { loadConnections, refresh } from './state';
 import { DesktopConnectionSurface } from './desktop-command-palette';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_GLASS_PILL_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
+  DesktopConfirmPop,
   desktopConfigureDisclosureLayout,
+  desktopGlassPillHoverStyle,
   DesktopSpinner,
+  desktopSpringTransition,
 } from './desktop-motion';
-import { DESKTOP_GEOMETRY, desktopPalette } from './desktop-theme';
+import {
+  DESKTOP_GEOMETRY,
+  desktopGlassActiveFill,
+  desktopGlassDividerColor,
+  desktopGlassInsetFill,
+  desktopGlassModalStyle,
+  desktopPalette,
+} from './desktop-theme';
+import { DesktopOpenCodeReadyCelebration } from './desktop-setup-tour';
+import {
+  DesktopTourEmblem,
+  DesktopTourRise,
+  DesktopTourStageCanvas,
+  desktopTourGlassCardStyle,
+  desktopTourPalette,
+} from './desktop-tour-stage';
 
 const INSTALL_COMMAND = 'curl -fsSL https://opencode.ai/v2/install | bash';
 const DOCS_URL = 'https://opencode.ai/docs';
@@ -311,19 +330,33 @@ export function DesktopOnboardingChooser(props: {
   const advancedOpen = signal(false);
   const binaryPath = signal('');
   const checkError = signal('');
+  const celebratingReady = signal(false);
 
   let alive = true;
   cleanup(() => { alive = false; });
   const pollTimer = createAutoTimeout();
   const copyTimer = createAutoTimeout();
+  const readyTimer = createAutoTimeout();
   let lastRetryAt = 0;
   let pollRun = 0;
+
+  function triggerLocalReady() {
+    if (celebratingReady()) return;
+    if (reduceMotion()) {
+      props.onLocalReady();
+      return;
+    }
+    celebratingReady.set(true);
+    readyTimer.schedule(() => {
+      if (alive) props.onLocalReady();
+    }, 1050);
+  }
 
   // Auto-poll local OpenCode readiness every 2.5s while on the Local tab (matches Electron ChooserScreen).
   effect(() => {
     pollTimer.clear();
     const runId = ++pollRun;
-    if (props.mode !== 'needs-opencode' || activeTab() !== 'local') return;
+    if (props.mode !== 'needs-opencode' || activeTab() !== 'local' || celebratingReady()) return;
     const isCurrent = () => alive && pollRun === runId;
     const tick = async () => {
       if (!isCurrent()) return;
@@ -336,7 +369,7 @@ export function DesktopOnboardingChooser(props: {
         });
         if (!isCurrent()) return;
         if (available) {
-          props.onLocalReady();
+          triggerLocalReady();
           return;
         }
       } catch {
@@ -365,7 +398,7 @@ export function DesktopOnboardingChooser(props: {
     try {
       const available = await probeLocalOpenCode(() => true);
       if (!alive) return;
-      if (available) props.onLocalReady();
+      if (available) triggerLocalReady();
       else checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
     } catch {
       if (alive) checkError.set(t('onboarding.localSetup.errors.detectionFailed'));
@@ -395,7 +428,7 @@ export function DesktopOnboardingChooser(props: {
         opencodeBinary: trimmed,
       })) as OpenCodeStatus | null;
       if (!alive) return;
-      if (isOpenCodeAvailable(res)) props.onLocalReady();
+      if (isOpenCodeAvailable(res)) triggerLocalReady();
       else checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
     } catch (err) {
       if (alive) checkError.set(err instanceof Error ? err.message : String(err));
@@ -408,6 +441,7 @@ export function DesktopOnboardingChooser(props: {
     platform.os === 'windows'
       ? '%USERPROFILE%\\.opencode\\bin\\opencode.exe'
       : '~/.opencode/bin/opencode';
+  const tp = () => desktopTourPalette();
 
   return (
     <View
@@ -419,376 +453,435 @@ export function DesktopOnboardingChooser(props: {
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: p().background,
-        padding: 32,
+        padding: 28,
+        position: 'relative',
+        overflow: 'hidden',
       }}
     >
-      <View style={{ width: 460, maxWidth: '94%', gap: 24 }}>
-        {/* Header */}
-        <View style={{ alignItems: 'center', gap: 6 }}>
-          <Text style={{ fontSize: 22, fontWeight: '600', color: p().foreground, textAlign: 'center' }}>
-            {t('onboarding.chooser.title')}
-          </Text>
-          <Text style={{ fontSize: 13, color: p().mutedForeground, textAlign: 'center' }}>
-            {t('onboarding.chooser.description')}
-          </Text>
-        </View>
+      {/* Hidden-titlebar drag strip */}
+      <View
+        desktop={{ windowDrag: true }}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: DESKTOP_GEOMETRY.headerHeight,
+          zIndex: 4,
+        }}
+      />
 
-        {/* Two-Tab Chooser (Local Install vs Connect Remote — matches Electron ChooserScreen) */}
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {(
-            [
-              ['local', t('onboarding.chooser.tabs.localInstall')],
-              ['remote', t('onboarding.chooser.tabs.connectRemote')],
-            ] as const
-          ).map(([id, label]) => {
-            const active = () => activeTab() === id;
-            return (
-              <Button
-                testID={`desktop-onboarding-tab-${id}`}
-                style={{
-                  flex: 1,
-                  height: 36,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: active() ? p().foreground : p().border,
-                  backgroundColor: active() ? p().selection : 'transparent',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  paddingHorizontal: 12,
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: p().hover }}
-                onPress={() => activeTab.set(id)}
-              >
-                <Text
-                  style={{
-                    fontSize: 13,
-                    fontWeight: active() ? '500' : '400',
-                    color: active() ? p().foreground : p().mutedForeground,
-                  }}
-                >
-                  {label}
-                </Text>
-              </Button>
-            );
-          })}
-        </View>
+      {/* Full-Stage Aurora Glow, Optical Fiber Ribbons & Ambient Stardust */}
+      <If when={!celebratingReady()}>
+        <DesktopTourStageCanvas active={() => !celebratingReady()} />
+      </If>
 
-        {/* Tab 1: Local OpenCode Setup or Local Server Error */}
-        <If when={activeTab() === 'local'}>
-          <If
-            when={props.mode === 'needs-opencode'}
-            else={() => (
-              <View
-                style={{
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: p().border,
-                  backgroundColor: p().card,
-                  padding: 16,
-                  gap: 12,
-                }}
-              >
-                <Text style={{ fontSize: 14, fontWeight: '600', color: p().foreground }}>
-                  {t('startup.initRecovery.title')}
-                </Text>
-                <If when={!!props.errorMessage}>
-                  <Text style={{ fontSize: 12, color: p().error, lineHeight: 18 }}>
-                    {props.errorMessage}
-                  </Text>
-                </If>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <Button
-                    testID="desktop-onboarding-retry-server"
-                    style={{
-                      flex: 1,
-                      height: 36,
-                      borderRadius: 8,
-                      backgroundColor: p().buttonSolid,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      ...DESKTOP_BTN_TRANSITION,
-                    }}
-                    hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                    activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                    onPress={props.onRetryLocalServer}
-                  >
-                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
-                      {t('onboarding.desktopRecovery.localUnavailable.retry')}
-                    </Text>
-                  </Button>
-                  <Button
-                    style={{
-                      flex: 1,
-                      height: 36,
-                      borderRadius: 8,
-                      borderWidth: 1,
-                      borderColor: p().border,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      ...DESKTOP_BTN_TRANSITION,
-                    }}
-                    hoverStyle={{ backgroundColor: p().hover }}
-                    onPress={() => activeTab.set('remote')}
-                  >
-                    <Text style={{ fontSize: 13, color: p().foreground }}>
-                      {t('onboarding.chooser.tabs.connectRemote')}
-                    </Text>
-                  </Button>
-                </View>
-              </View>
-            )}
+      {/* OpenCode Ready Celebration Transition */}
+      <If
+        when={celebratingReady()}
+        else={() => (
+          <DesktopTourRise
+            delay={40}
+            style={{
+              ...desktopGlassModalStyle(24),
+              width: 540,
+              maxWidth: '94%',
+              padding: 28,
+              gap: 20,
+              zIndex: 2,
+              overflow: 'hidden',
+            }}
           >
-            <View style={{ gap: 14 }}>
-              <Text style={{ fontSize: 13, color: p().mutedForeground, textAlign: 'center', lineHeight: 20 }}>
-                {t('onboarding.localSetup.intro')}
-              </Text>
-
-              {/* Syntax-highlighted install command box (matching Electron ChooserScreen) */}
-              <View
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: p().border,
-                  backgroundColor: p().card,
-                  paddingHorizontal: 14,
-                  paddingVertical: 12,
-                }}
-              >
-                <If
-                  when={copied()}
-                  else={
-                    <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
-                      <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: p().primary }}>curl</Text>
-                      <Text style={{ fontSize: 12, fontFamily: 'monospace', color: p().mutedForeground }}>-fsSL</Text>
-                      <Text style={{ fontSize: 12, fontFamily: 'monospace', color: p().foreground }}>https://opencode.ai/v2/install</Text>
-                      <Text style={{ fontSize: 12, fontFamily: 'monospace', color: p().mutedForeground }}>|</Text>
-                      <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: p().primary }}>bash</Text>
-                    </View>
-                  }
-                >
-                  <Text style={{ flex: 1, fontSize: 12, fontFamily: 'monospace', color: p().success }}>
-                    {t('onboarding.common.status.copiedToClipboard')}
-                  </Text>
-                </If>
-                <Button
-                  accessibilityLabel={t('onboarding.common.copyToClipboard')}
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 6,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: p().hover }}
-                  onPress={() => { void handleCopyInstall(); }}
-                >
-                  <Icon
-                    name={copied() ? 'check' : 'file-copy'}
-                    size={15}
-                    color={copied() ? p().success : p().mutedForeground}
-                  />
-                </Button>
+            {/* Header with Compact Orbiting Emblem */}
+            <View style={{ alignItems: 'center', gap: 10 }}>
+              <DesktopTourEmblem size={64} orbit active={() => !celebratingReady()} />
+              <View style={{ alignItems: 'center', gap: 5 }}>
+                <Text style={{ fontSize: 22, fontWeight: '600', color: tp().fg, textAlign: 'center', letterSpacing: -0.4 }}>
+                  {t('onboarding.chooser.title')}
+                </Text>
+                <Text style={{ fontSize: 13, color: tp().fgMuted, textAlign: 'center', lineHeight: 19 }}>
+                  {t('onboarding.chooser.description')}
+                </Text>
               </View>
+            </View>
 
-              {/* Electron primary-tinted Watching status card */}
-              <View
-                style={{
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: p().border,
-                  backgroundColor: p().card,
-                  paddingHorizontal: 14,
-                  paddingVertical: 11,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                }}
-              >
-                <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                  <DesktopSpinner size={14} color={p().primary} />
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                      {t('onboarding.localSetup.status.watching')}
+            {/* Two-Tab Liquid Glass Segmented Chooser (Local Install vs Connect Remote — matches Electron ChooserScreen) */}
+            <Tabs
+              orientation="horizontal"
+              class="flex-row w-full"
+              style={{
+                width: '100%',
+                flexDirection: 'row',
+                backgroundColor: desktopGlassInsetFill(),
+                borderRadius: 12,
+                borderWidth: 0.5,
+                borderColor: desktopGlassDividerColor(),
+                padding: 3,
+                gap: 3,
+              }}
+              indicatorClass="inset-y-[3px]"
+              indicatorStyle={{
+                borderRadius: 9,
+                backgroundColor: desktopGlassActiveFill(),
+              }}
+            >
+              {(
+                [
+                  ['local', 'onboarding.chooser.tabs.localInstall'],
+                  ['remote', 'onboarding.chooser.tabs.connectRemote'],
+                ] as const
+              ).map(([id, labelKey]) => {
+                const active = () => activeTab() === id;
+                return (
+                  <Tab
+                    testID={`desktop-onboarding-tab-${id}`}
+                    selected={active()}
+                    class="flex-1"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      height: 32,
+                      borderRadius: 9,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      paddingHorizontal: 12,
+                      backgroundColor: 'transparent',
+                      ...desktopSpringTransition(),
+                    }}
+                    onPress={() => activeTab.set(id)}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: active() ? '600' : '500',
+                        color: active() ? tp().fg : tp().fgMuted,
+                      }}
+                    >
+                      {t(labelKey)}
                     </Text>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                      {t('onboarding.localSetup.status.autoContinue')}
-                    </Text>
-                  </View>
-                </View>
-                <Button
-                  testID="desktop-onboarding-check-now"
-                  disabled={checking()}
-                  style={{
-                    borderRadius: 6,
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    backgroundColor: p().buttonSolid,
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                  onPress={() => { void handleManualCheck(); }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                    {checking()
-                      ? t('onboarding.localSetup.actions.checking')
-                      : t('onboarding.localSetup.actions.checkNow')}
-                  </Text>
-                </Button>
-              </View>
+                  </Tab>
+                );
+              })}
+            </Tabs>
 
-              {/* Docs link + Troubleshoot disclosure */}
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <Button
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2, ...DESKTOP_BTN_TRANSITION }}
-                  hoverStyle={{ backgroundColor: p().hover }}
-                  onPress={() => { void openUrl(DOCS_URL).catch(() => {}); }}
-                >
-                  <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                    {t('onboarding.localSetup.docs.default')}
-                  </Text>
-                  <Icon name="external-link" size={12} color={p().mutedForeground} />
-                </Button>
-                <Button
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2, ...DESKTOP_BTN_TRANSITION }}
-                  hoverStyle={{ backgroundColor: p().hover }}
-                  onPress={() => {
-                    desktopConfigureDisclosureLayout(200);
-                    advancedOpen.set(!advancedOpen());
-                  }}
-                >
+            {/* Tab 1: Local OpenCode Setup or Local Server Error */}
+            <If when={activeTab() === 'local'}>
+              <If
+                when={props.mode === 'needs-opencode'}
+                else={() => (
                   <View
                     style={{
-                      flexShrink: 0,
-                      transform: [{ rotate: advancedOpen() ? '90deg' : '0deg' }],
-                      transitionProperty: 'transform',
-                      transitionDuration: '180ms',
-                      transitionTimingFunction: 'ease-out',
+                      ...desktopTourGlassCardStyle({ radius: 16 }),
+                      padding: 16,
+                      gap: 12,
                     }}
                   >
-                    <Icon
-                      name="arrow-right-s"
-                      size={13}
-                      color={p().mutedForeground}
-                    />
+                    <Text style={{ fontSize: 14, fontWeight: '600', color: tp().fg }}>
+                      {t('startup.initRecovery.title')}
+                    </Text>
+                    <If when={!!props.errorMessage}>
+                      <Text style={{ fontSize: 12, color: tp().rose, lineHeight: 18 }}>
+                        {props.errorMessage}
+                      </Text>
+                    </If>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Button
+                        testID="desktop-onboarding-retry-server"
+                        style={{
+                          flex: 1,
+                          height: 36,
+                          borderRadius: 999,
+                          backgroundColor: tp().ctaBg,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          ...desktopSpringTransition(440, 26),
+                        }}
+                        hoverStyle={{ backgroundColor: tp().ctaHoverBg, ...(reduceMotion() ? {} : { transform: [{ scale: 1.02 }] }) }}
+                        activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                        onPress={props.onRetryLocalServer}
+                      >
+                        <Text style={{ fontSize: 13, fontWeight: '600', color: tp().ctaFg }}>
+                          {t('onboarding.desktopRecovery.localUnavailable.retry')}
+                        </Text>
+                      </Button>
+                      <Button
+                        style={{
+                          flex: 1,
+                          height: 36,
+                          borderRadius: 999,
+                          borderWidth: 0.75,
+                          borderColor: desktopGlassDividerColor(),
+                          backgroundColor: desktopGlassInsetFill(),
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          ...desktopSpringTransition(420, 26),
+                        }}
+                        hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                        activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                        onPress={() => activeTab.set('remote')}
+                      >
+                        <Text style={{ fontSize: 13, color: tp().fg }}>
+                          {t('onboarding.chooser.tabs.connectRemote')}
+                        </Text>
+                      </Button>
+                    </View>
                   </View>
-                  <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                    {t('onboarding.localSetup.troubleshoot.title')}
+                )}
+              >
+                <View style={{ gap: 14 }}>
+                  <Text style={{ fontSize: 13, color: tp().fgMuted, textAlign: 'center', lineHeight: 20 }}>
+                    {t('onboarding.localSetup.intro')}
                   </Text>
-                </Button>
-              </View>
 
-              <If when={!!checkError()}>
-                <Text style={{ fontSize: 12, color: p().error, textAlign: 'center' }}>
-                  {checkError()}
-                </Text>
-              </If>
-
-              {/* Expandable Troubleshoot & Custom Binary Path */}
-              <If when={advancedOpen()}>
-                <View
-                  style={{
-                    gap: 10,
-                    borderRadius: 10,
-                    borderWidth: 1,
-                    borderColor: p().border,
-                    backgroundColor: p().card,
-                    padding: 12,
-                  }}
-                >
-                  <View style={{ gap: 4 }}>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground, lineHeight: 16 }}>
-                      • {t('onboarding.localSetup.hint.ensurePath')}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground, lineHeight: 16 }}>
-                      • {t('onboarding.localSetup.hint.setEnv')}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground, lineHeight: 16 }}>
-                      • {t('onboarding.localSetup.hint.missingRuntime')}
-                    </Text>
-                  </View>
-                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                    {t('onboarding.localSetup.advanced.title')}
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 6 }}>
-                    <Input
-                      value={binaryPath()}
-                      onChange={e => binaryPath.set(e.value)}
-                      placeholder={binaryPlaceholder}
-                      style={{
-                        flex: 1,
-                        height: 34,
-                        paddingHorizontal: 10,
-                        borderRadius: 8,
-                        borderWidth: 1,
-                        borderColor: p().border,
-                        backgroundColor: p().background,
-                        color: p().foreground,
-                        fontSize: 12,
-                      }}
-                    />
+                  {/* Syntax-highlighted Liquid Glass install command box (matching Electron ChooserScreen) */}
+                  <View
+                    style={{
+                      ...desktopTourGlassCardStyle({ radius: 14 }),
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      paddingHorizontal: 14,
+                      paddingVertical: 12,
+                    }}
+                  >
+                    <If
+                      when={copied()}
+                      else={
+                        <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                          <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: tp().cyan }}>curl</Text>
+                          <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fgMuted }}>-fsSL</Text>
+                          <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fg }}>https://opencode.ai/v2/install</Text>
+                          <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fgMuted }}>|</Text>
+                          <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: tp().cyan }}>bash</Text>
+                        </View>
+                      }
+                    >
+                      <Text style={{ flex: 1, fontSize: 12, fontFamily: 'monospace', color: tp().emerald }}>
+                        {t('onboarding.common.status.copiedToClipboard')}
+                      </Text>
+                    </If>
                     <Button
+                      testID="desktop-onboarding-copy-cmd"
+                      accessibilityLabel={t('onboarding.common.copyToClipboard')}
                       style={{
-                        height: 34,
-                        paddingHorizontal: 12,
-                        borderRadius: 8,
-                        borderWidth: 1,
-                        borderColor: p().border,
+                        width: 28,
+                        height: 28,
+                        borderRadius: 14,
+                        backgroundColor: desktopGlassInsetFill(),
                         alignItems: 'center',
                         justifyContent: 'center',
-                        ...DESKTOP_BTN_TRANSITION,
+                        ...desktopSpringTransition(440, 26),
                       }}
-                      hoverStyle={{ backgroundColor: p().hover }}
-                      onPress={() => { void handleBrowseBinary(); }}
+                      hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                      activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                      onPress={() => { void handleCopyInstall(); }}
                     >
-                      <Text style={{ fontSize: 12, color: p().foreground }}>
-                        {t('onboarding.localSetup.actions.browse')}
+                      <DesktopConfirmPop active={() => copied()}>
+                        <Icon
+                          name={copied() ? 'check' : 'file-copy'}
+                          size={14}
+                          color={copied() ? tp().emerald : tp().fgMuted}
+                        />
+                      </DesktopConfirmPop>
+                    </Button>
+                  </View>
+
+                  {/* Liquid Glass Watching status card */}
+                  <View
+                    style={{
+                      ...desktopTourGlassCardStyle({ radius: 14, accent: 'cyan' }),
+                      paddingHorizontal: 14,
+                      paddingVertical: 11,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <DesktopSpinner size={14} color={tp().cyan} />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
+                          {t('onboarding.localSetup.status.watching')}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: tp().fgMuted }}>
+                          {t('onboarding.localSetup.status.autoContinue')}
+                        </Text>
+                      </View>
+                    </View>
+                    <Button
+                      testID="desktop-onboarding-check-now"
+                      disabled={checking()}
+                      style={{
+                        borderRadius: 999,
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                        backgroundColor: desktopGlassInsetFill(),
+                        borderWidth: 0.5,
+                        borderColor: desktopGlassDividerColor(),
+                        ...desktopSpringTransition(440, 26),
+                      }}
+                      hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                      activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                      onPress={() => { void handleManualCheck(); }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
+                        {checking()
+                          ? t('onboarding.localSetup.actions.checking')
+                          : t('onboarding.localSetup.actions.checkNow')}
                       </Text>
                     </Button>
                   </View>
-                  <Button
-                    disabled={applying() || !binaryPath().trim()}
-                    style={{
-                      height: 34,
-                      borderRadius: 8,
-                      backgroundColor: p().buttonSolid,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      opacity: applying() || !binaryPath().trim() ? 0.5 : 1,
-                      ...DESKTOP_BTN_TRANSITION,
-                    }}
-                    hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                    activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                    onPress={() => { void handleApplyBinary(); }}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                      {applying() ? t('common.loading') : t('onboarding.localSetup.actions.apply')}
+
+                  {/* Docs link + Troubleshoot disclosure */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Button
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4, ...desktopSpringTransition() }}
+                      hoverStyle={desktopGlassPillHoverStyle()}
+                      onPress={() => { void openUrl(DOCS_URL).catch(() => {}); }}
+                    >
+                      <Text style={{ fontSize: 12, color: tp().cyan }}>
+                        {t('onboarding.localSetup.docs.default')}
+                      </Text>
+                      <Icon name="external-link" size={12} color={tp().cyan} />
+                    </Button>
+                    <Button
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4, ...desktopSpringTransition() }}
+                      hoverStyle={desktopGlassPillHoverStyle()}
+                      onPress={() => {
+                        desktopConfigureDisclosureLayout(200);
+                        advancedOpen.set(!advancedOpen());
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexShrink: 0,
+                          transform: [{ rotate: advancedOpen() ? '90deg' : '0deg' }],
+                          transitionProperty: 'transform',
+                          transitionDuration: '180ms',
+                          transitionTimingFunction: 'ease-out',
+                        }}
+                      >
+                        <Icon
+                          name="arrow-right-s"
+                          size={13}
+                          color={tp().fgMuted}
+                        />
+                      </View>
+                      <Text style={{ fontSize: 12, color: tp().fgMuted }}>
+                        {t('onboarding.localSetup.troubleshoot.title')}
+                      </Text>
+                    </Button>
+                  </View>
+
+                  <If when={!!checkError()}>
+                    <Text style={{ fontSize: 12, color: tp().rose, textAlign: 'center' }}>
+                      {checkError()}
                     </Text>
-                  </Button>
+                  </If>
+
+                  {/* Expandable Troubleshoot & Custom Binary Path */}
+                  <If when={advancedOpen()}>
+                    <View
+                      style={{
+                        ...desktopTourGlassCardStyle({ radius: 14 }),
+                        gap: 10,
+                        padding: 13,
+                      }}
+                    >
+                      <View style={{ gap: 4 }}>
+                        <Text style={{ fontSize: 11, color: tp().fgMuted, lineHeight: 16 }}>
+                          • {t('onboarding.localSetup.hint.ensurePath')}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: tp().fgMuted, lineHeight: 16 }}>
+                          • {t('onboarding.localSetup.hint.setEnv')}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: tp().fgMuted, lineHeight: 16 }}>
+                          • {t('onboarding.localSetup.hint.missingRuntime')}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: tp().fg }}>
+                        {t('onboarding.localSetup.advanced.title')}
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <Input
+                          value={binaryPath()}
+                          onChange={e => binaryPath.set(e.value)}
+                          placeholder={binaryPlaceholder}
+                          style={{
+                            flex: 1,
+                            height: 34,
+                            paddingHorizontal: 10,
+                            borderRadius: 10,
+                            borderWidth: 0.5,
+                            borderColor: desktopGlassDividerColor(),
+                            backgroundColor: desktopGlassInsetFill(),
+                            color: tp().fg,
+                            fontSize: 12,
+                          }}
+                        />
+                        <Button
+                          style={{
+                            height: 34,
+                            paddingHorizontal: 12,
+                            borderRadius: 10,
+                            borderWidth: 0.5,
+                            borderColor: desktopGlassDividerColor(),
+                            backgroundColor: desktopGlassInsetFill(),
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...desktopSpringTransition(420, 26),
+                          }}
+                          hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                          activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                          onPress={() => { void handleBrowseBinary(); }}
+                        >
+                          <Text style={{ fontSize: 12, color: tp().fg }}>
+                            {t('onboarding.localSetup.actions.browse')}
+                          </Text>
+                        </Button>
+                      </View>
+                      <Button
+                        disabled={applying() || !binaryPath().trim()}
+                        style={{
+                          height: 34,
+                          borderRadius: 999,
+                          backgroundColor: tp().ctaBg,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          opacity: applying() || !binaryPath().trim() ? 0.5 : 1,
+                          ...desktopSpringTransition(440, 26),
+                        }}
+                        hoverStyle={applying() || !binaryPath().trim() ? undefined : { backgroundColor: tp().ctaHoverBg }}
+                        activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                        onPress={() => { void handleApplyBinary(); }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: tp().ctaFg }}>
+                          {applying() ? t('common.loading') : t('onboarding.localSetup.actions.apply')}
+                        </Text>
+                      </Button>
+                    </View>
+                  </If>
                 </View>
               </If>
-            </View>
-          </If>
-        </If>
+            </If>
 
-        {/* Tab 2: Connect to Remote Host */}
-        <If when={activeTab() === 'remote'}>
-          <DesktopConnectionSurface
-            embedded
-            onClose={() => {
-              void loadConnections({ forceReconnect: true }).then(() => refresh());
-              props.onLocalReady();
-            }}
-          />
-        </If>
-      </View>
+            {/* Tab 2: Connect to Remote Host */}
+            <If when={activeTab() === 'remote'}>
+              <DesktopConnectionSurface
+                embedded
+                onClose={() => {
+                  void loadConnections({ forceReconnect: true }).then(() => refresh());
+                  props.onLocalReady();
+                }}
+              />
+            </If>
+          </DesktopTourRise>
+        )}
+      >
+        <DesktopOpenCodeReadyCelebration active={() => celebratingReady()} />
+      </If>
     </View>
   );
 }

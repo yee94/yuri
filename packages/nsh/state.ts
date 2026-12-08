@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, host, lifecycle, locale, platform, signal, Storage, untracked, type Signal } from 'nsh';
+import { batch, cleanup, effect, host, lifecycle, locale, platform, signal, Storage, untracked, type Accessor, type Signal } from 'nsh';
 import { createStore } from './kit/store';
 const isDesktopLifecycle = () => {
   if (host?.params?.desktop === true) return true;
@@ -98,19 +98,103 @@ export type NotificationCatalogScope = Readonly<{ hostID: string; generation: nu
 type CatalogAuthorityScope = NotificationCatalogScope & Readonly<{ authorizationID: string | null; runtimeScope: RuntimeScope | null }>;
 export type NotificationCatalogState = Readonly<{ scope: CatalogAuthorityScope | null; refreshGeneration: number; complete: boolean; domains: Readonly<Record<Domain, DomainStatus>>; error: string | null; sessionIssues?: SessionCatalogIssues }>;
 
+export type CapturedHostOperation = Readonly<{
+  scope: RuntimeScope | null;
+  generation: number;
+  current: () => boolean;
+  request: (path: string, method?: string, body?: unknown) => Promise<unknown>;
+}>;
+export type SessionWorkSnapshot = typeof emptySessionWork;
+export type ActiveHostRuntime = Readonly<{
+  connectionId: string;
+  connection: Accessor<Connection | null>;
+  runtimeScope: Accessor<RuntimeScope | null>;
+  online: Accessor<boolean>;
+  loading: Accessor<boolean>;
+  authExpired: Accessor<boolean>;
+  relayAuthFailed: Accessor<boolean>;
+  everConnectedForHost: Accessor<boolean>;
+  projects: Accessor<Project[]>;
+  activeProjectId: Accessor<string | null>;
+  sessions: Accessor<Session[]>;
+  bots: Accessor<Row[]>;
+  botsEnabled: Accessor<boolean>;
+  tasks: Accessor<Row[]>;
+  sessionWork: Accessor<SessionWorkSnapshot>;
+  sessionIndexCheckouts: Accessor<ReadonlyMap<string, SessionCheckout>>;
+  sessionIndexPins: Accessor<readonly string[]>;
+  sessionIndexSupportsTaskSettle: Accessor<boolean>;
+  notificationCatalog: Accessor<NotificationCatalogState>;
+  epoch: () => number;
+  ready?: () => boolean;
+  captureHostOperation: (remote?: RemoteRuntimeTarget) => CapturedHostOperation;
+  captureHostRequest: () => (path: string, method?: string, body?: unknown) => Promise<unknown>;
+  refresh: () => Promise<void>;
+  createSession?: (project: Project) => Promise<ChatTarget>;
+  subscribeEvents: (handler: (event: RuntimeEvent, payload: Row) => void) => () => void;
+}>;
+
+let activeHostRuntimeResolver: (() => ActiveHostRuntime | null) | null = null;
+export function registerActiveHostRuntimeResolver(
+  resolver: (() => ActiveHostRuntime | null) | null,
+): () => void {
+  activeHostRuntimeResolver = resolver;
+  return () => {
+    if (activeHostRuntimeResolver === resolver) activeHostRuntimeResolver = null;
+  };
+}
+export function resolveActiveHostRuntime(): ActiveHostRuntime | null {
+  return activeHostRuntimeResolver ? activeHostRuntimeResolver() : null;
+}
+
+function isWritableSignal<T>(v: Accessor<T> | Signal<T>): v is Signal<T> {
+  return typeof (v as Signal<T>).set === 'function';
+}
+function routedSignal<T>(
+  fallback: Signal<T>,
+  pick: (rt: ActiveHostRuntime) => Accessor<T> | Signal<T>,
+): Signal<T> {
+  const read = (() => {
+    const rt = resolveActiveHostRuntime();
+    return rt ? pick(rt)() : fallback();
+  }) as Signal<T>;
+  read.set = (next: T) => {
+    const rt = resolveActiveHostRuntime();
+    if (rt) {
+      const target = pick(rt);
+      if (isWritableSignal(target)) { target.set(next); return; }
+    }
+    fallback.set(next);
+  };
+  read.update = (fn: (prev: T) => T) => {
+    const rt = resolveActiveHostRuntime();
+    if (rt) {
+      const target = pick(rt);
+      if (isWritableSignal(target)) { target.update(fn); return; }
+    }
+    fallback.update(fn);
+  };
+  return read;
+}
+
 const domains: Domain[] = ['projects', 'sessions', 'bots', 'tasks'];
 const unknownDomains = (): Record<Domain, DomainStatus> => ({ projects: 'unknown', sessions: 'unknown', bots: 'unknown', tasks: 'unknown' });
 const notificationCatalogAuthority = signal<NotificationCatalogState>({ scope: null, refreshGeneration: 0, complete: false, domains: unknownDomains(), error: null });
 const catalogSources: { projects?: readonly Project[]; sessions?: readonly Session[]; bots?: readonly Row[]; tasks?: readonly Row[] } = {};
 
-function notificationCatalogState(): NotificationCatalogState {
+function singletonNotificationCatalogState(): NotificationCatalogState {
   const receipt = notificationCatalogAuthority();
   if (!receipt.complete) return receipt;
-  const stale = domains.filter(d => catalogSources[d] !== app[d]());
+  const stale = domains.filter(d => catalogSources[d] !== singletonApp[d]());
   if (!stale.length) return receipt;
   const status = { ...receipt.domains };
   for (const d of stale) status[d] = 'unknown';
   return { ...receipt, domains: status, complete: false };
+}
+
+function notificationCatalogState(): NotificationCatalogState {
+  const rt = resolveActiveHostRuntime();
+  return rt ? rt.notificationCatalog() : singletonNotificationCatalogState();
 }
 
 const [rawApp, setApp] = createStore({
@@ -120,15 +204,40 @@ const [rawApp, setApp] = createStore({
   tab: 0, error: '', loading: false, online: false, connectionsReady: false,
   authExpired: false, relayAuthFailed: false, everConnectedForHost: false,
 });
-export const app = { ...(rawApp as unknown as SignalStore<ReturnType<typeof setApp.peek>>), notificationCatalog: notificationCatalogState };
+const singletonApp = rawApp as unknown as SignalStore<ReturnType<typeof setApp.peek>>;
+export const app: SignalStore<ReturnType<typeof setApp.peek>> & { notificationCatalog: () => NotificationCatalogState } = {
+  connections: singletonApp.connections,
+  connectionsReady: singletonApp.connectionsReady,
+  hostDisplayRevision: singletonApp.hostDisplayRevision,
+  tab: singletonApp.tab,
+  error: singletonApp.error,
+  connection: routedSignal(singletonApp.connection, rt => rt.connection),
+  runtimeScope: routedSignal(singletonApp.runtimeScope, rt => rt.runtimeScope),
+  online: routedSignal(singletonApp.online, rt => rt.online),
+  loading: routedSignal(singletonApp.loading, rt => rt.loading),
+  authExpired: routedSignal(singletonApp.authExpired, rt => rt.authExpired),
+  relayAuthFailed: routedSignal(singletonApp.relayAuthFailed, rt => rt.relayAuthFailed),
+  everConnectedForHost: routedSignal(singletonApp.everConnectedForHost, rt => rt.everConnectedForHost),
+  projects: routedSignal(singletonApp.projects, rt => rt.projects),
+  activeProjectId: routedSignal(singletonApp.activeProjectId, rt => rt.activeProjectId),
+  sessions: routedSignal(singletonApp.sessions, rt => rt.sessions),
+  bots: routedSignal(singletonApp.bots, rt => rt.bots),
+  botsEnabled: routedSignal(singletonApp.botsEnabled, rt => rt.botsEnabled),
+  tasks: routedSignal(singletonApp.tasks, rt => rt.tasks),
+  notificationCatalog: notificationCatalogState,
+};
 
 let generation = 0, connectionRead = 0, reconnectPending = false, switching = false, pendingRetirement: 'suspend' | 'host' | undefined;
 const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>(), chatOperationResumptions = new Set<() => boolean>();
 const runtimeReady = signal(false);
-export const sessionWork = signal(emptySessionWork);
-export const sessionIndexCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
-export const sessionIndexPins = signal<readonly string[]>([]);
-export const sessionIndexSupportsTaskSettle = signal(false);
+const singletonSessionWork = signal(emptySessionWork);
+const singletonSessionIndexCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+const singletonSessionIndexPins = signal<readonly string[]>([]);
+const singletonSessionIndexSupportsTaskSettle = signal(false);
+export const sessionWork = routedSignal(singletonSessionWork, rt => rt.sessionWork);
+export const sessionIndexCheckouts = routedSignal(singletonSessionIndexCheckouts, rt => rt.sessionIndexCheckouts);
+export const sessionIndexPins = routedSignal(singletonSessionIndexPins, rt => rt.sessionIndexPins);
+export const sessionIndexSupportsTaskSettle = routedSignal(singletonSessionIndexSupportsTaskSettle, rt => rt.sessionIndexSupportsTaskSettle);
 let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0;
 const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 }, dirtyDomains = new Set<Domain>();
 
@@ -155,7 +264,7 @@ function deliverRuntimeEvents(events: readonly RuntimeEvent[], envelope: Row) {
 }
 
 /** Single-parse runtime event dispatcher shared across root observer, lifecycle, and active chats. */
-export function subscribeRuntimeEvents(handler: RuntimeEventSubscriber): () => void {
+export function subscribeRawRuntimeEvents(handler: RuntimeEventSubscriber): () => void {
   runtimeEventSubscribers.add(handler);
   if (runtimeEventSubscribers.size === 1) {
     stopRuntimeEventListener = host.on('runtime.event', payload => {
@@ -194,17 +303,37 @@ export function subscribeRuntimeEvents(handler: RuntimeEventSubscriber): () => v
     }
   };
 }
-export const epoch = () => generation;
-export const isCurrentHostScope = (captured: number, hostID: string) => !switching && captured === generation && app.connection()?.id === hostID;
-export const captureHostRequest = () => bindRequest(app.runtimeScope());
+export function subscribeRuntimeEvents(handler: RuntimeEventSubscriber): () => void {
+  const rt = resolveActiveHostRuntime();
+  return rt ? rt.subscribeEvents(handler) : subscribeRawRuntimeEvents(handler);
+}
+export const epoch = () => {
+  const rt = typeof resolveActiveHostRuntime === 'function' ? resolveActiveHostRuntime() : null;
+  return rt ? rt.epoch() : generation;
+};
+export const isCurrentHostScope = (captured: number, hostID: string) => {
+  const rt = typeof resolveActiveHostRuntime === 'function' ? resolveActiveHostRuntime() : null;
+  if (rt) return (rt.ready ? rt.ready() : Boolean(rt.runtimeScope())) && captured === rt.epoch() && rt.connection()?.id === hostID;
+  const targetApp = typeof singletonApp !== 'undefined' ? singletonApp : app;
+  return !switching && captured === generation && targetApp.connection()?.id === hostID;
+};
+export const captureHostRequest = () => {
+  const rt = typeof resolveActiveHostRuntime === 'function' ? resolveActiveHostRuntime() : null;
+  const targetApp = typeof singletonApp !== 'undefined' ? singletonApp : app;
+  return rt ? rt.captureHostRequest() : bindRequest(targetApp.runtimeScope());
+};
 
 /** Replace only a page's operation object after confirmed foreground adoption. */
-export function captureHostOperation(remote?: RemoteRuntimeTarget) {
-  const scope = runtimeScopeFrom(app.runtimeScope()), captured = generation, connection = app.connection();
+export function captureHostOperation(remote?: RemoteRuntimeTarget): CapturedHostOperation {
+  const rt = typeof resolveActiveHostRuntime === 'function' ? resolveActiveHostRuntime() : null;
+  if (rt) return rt.captureHostOperation(remote);
+  const targetApp = typeof singletonApp !== 'undefined' ? singletonApp : app;
+  const isFg = () => (typeof runtimeForeground === 'function' ? runtimeForeground() : lifecycle() === 'active');
+  const scope = runtimeScopeFrom(targetApp.runtimeScope()), captured = generation, connection = targetApp.connection();
   const hostID = connection?.id, origin = connection?.url, authorizationID = connection?.authorizationID;
-  const admitted = runtimeReady() && !switching && runtimeForeground() && !!connection;
-  const current = () => admitted && runtimeReady() && !switching && runtimeForeground() && captured === generation
-    && hostID === app.connection()?.id && origin === app.connection()?.url && authorizationID === app.connection()?.authorizationID && sameRuntimeScope(scope, app.runtimeScope());
+  const admitted = runtimeReady() && !switching && isFg() && !!connection;
+  const current = () => admitted && runtimeReady() && !switching && isFg() && captured === generation
+    && hostID === targetApp.connection()?.id && origin === targetApp.connection()?.url && authorizationID === targetApp.connection()?.authorizationID && sameRuntimeScope(scope, targetApp.runtimeScope());
   const send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
   return Object.freeze({
     scope, generation: captured, current,
@@ -218,8 +347,8 @@ export function captureHostOperation(remote?: RemoteRuntimeTarget) {
 }
 
 const currentCatalogScope = (): CatalogAuthorityScope | null => {
-  const c = app.connection();
-  return c ? { hostID: c.id, generation, authorizationID: typeof c.authorizationID === 'string' ? c.authorizationID : null, runtimeScope: app.runtimeScope() } : null;
+  const c = singletonApp.connection();
+  return c ? { hostID: c.id, generation, authorizationID: typeof c.authorizationID === 'string' ? c.authorizationID : null, runtimeScope: singletonApp.runtimeScope() } : null;
 };
 const sameCatalogScope = (a: CatalogAuthorityScope | null, b: CatalogAuthorityScope | null) =>
   !!a && !!b && a.hostID === b.hostID && a.generation === b.generation && a.authorizationID === b.authorizationID && sameRuntimeScope(a.runtimeScope, b.runtimeScope);
@@ -233,7 +362,7 @@ function retireCatalog() {
 }
 function invalidateCatalog(changed: readonly Domain[]) {
   if (!changed.length) return;
-  const previous = app.notificationCatalog(), next = { ...previous.domains };
+  const previous = singletonNotificationCatalogState(), next = { ...previous.domains };
   for (const d of changed) { catalogDomainRevisions[d]++; next[d] = 'unknown'; }
   notificationCatalogAuthority.set({ ...previous, domains: next, complete: false });
 }
@@ -245,25 +374,34 @@ export async function awaitNotificationCatalogReady(scope: NotificationCatalogSc
     && expected.hostID === captured.hostID && expected.generation === captured.generation && sameCatalogScope(captured, currentCatalogScope());
   if (!valid()) throw new Error('notification_catalog_stale');
   if (!captured!.runtimeScope || !captured!.authorizationID || !/^[a-zA-Z0-9_-]{1,128}$/.test(captured!.authorizationID) || captured!.authorizationID === 'legacy') throw new Error('notification_catalog_unsupported');
-  const pending = refreshFlight ?? (isCatalogSettled(app.notificationCatalog(), captured!) ? undefined : refresh());
+  const pending = refreshFlight ?? (isCatalogSettled(singletonNotificationCatalogState(), captured!) ? undefined : refresh());
   if (pending) { try { await pending; } catch { /* The receipt below distinguishes failure from successful empty authority. */ } }
   if (!valid()) throw new Error('notification_catalog_stale');
-  const receipt = app.notificationCatalog();
+  const receipt = singletonNotificationCatalogState();
   if (!isCatalogSettled(receipt, captured!) || domains.some(d => receipt.domains[d] !== 'complete')) throw new Error('notification_catalog_incomplete');
 }
 
 /** Root calls after adopting the foreground snapshot; does not remount Chat/UI/drafts. */
 export function resumeChatOperations() { let n = 0; for (const resume of chatOperationResumptions) if (resume()) n++; return n; }
 export const rootErrorFeedback = signal<ErrorFeedback | null>(null);
-export const rootErrorActions = createErrorFeedback({ read: rootErrorFeedback, write: v => { rootErrorFeedback.set(v); app.error.set(v?.message ?? ''); } });
+export const rootErrorActions = createErrorFeedback({ read: rootErrorFeedback, write: v => { rootErrorFeedback.set(v); singletonApp.error.set(v?.message ?? ''); } });
 let captureFeedbackPage: (() => () => boolean) | undefined;
 export function registerFeedbackPageOwner(capture: () => () => boolean) { captureFeedbackPage = capture; return () => { if (captureFeedbackPage === capture) captureFeedbackPage = undefined; }; }
-const feedbackOwner = () => { const g = generation, s = app.runtimeScope(), c = app.connection(); return () => g === generation && sameRuntimeScope(s, app.runtimeScope()) && c === app.connection() && runtimeForeground(); };
+const feedbackOwner = () => {
+  const rt = resolveActiveHostRuntime();
+  if (rt) {
+    const g = rt.epoch(), s = rt.runtimeScope(), c = rt.connection();
+    return () => g === rt.epoch() && sameRuntimeScope(s, rt.runtimeScope()) && c === rt.connection() && runtimeForeground();
+  }
+  const g = generation, s = singletonApp.runtimeScope(), c = singletonApp.connection();
+  return () => g === generation && sameRuntimeScope(s, singletonApp.runtimeScope()) && c === singletonApp.connection() && runtimeForeground();
+};
 export const report = (error: unknown, options: { current?: () => boolean; retry?: () => Promise<unknown> } = {}) => rootErrorActions.publish(t(feedbackErrorKey(error)), options.current ?? feedbackOwner(), options.retry);
 /** Cleanup survives its page; admission still belongs to the original native lease and exact retirement owner. */
 export function reportOwnedError(error: unknown, owner: Readonly<{ scope: RuntimeScope | null; current: () => boolean; retry?: () => Promise<unknown> }>, messageKey?: I18nKey) {
   const scope = runtimeScopeFrom(owner.scope);
-  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), () => !!scope && sameRuntimeScope(scope, app.runtimeScope()) && runtimeForeground() && owner.current(), owner.retry);
+  const rt = resolveActiveHostRuntime();
+  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), () => !!scope && sameRuntimeScope(scope, rt ? rt.runtimeScope() : singletonApp.runtimeScope()) && runtimeForeground() && owner.current(), owner.retry);
 }
 export async function run(work: () => Promise<unknown>, options: { retry?: () => Promise<unknown>; current?: () => boolean } = {}) {
   const owner = feedbackOwner(), page = options.current ?? captureFeedbackPage?.() ?? (() => true), current = () => owner() && page(), previous = rootErrorFeedback();
@@ -280,7 +418,7 @@ export async function loadConnections(options: { forceReconnect?: boolean } = {}
   if (read !== connectionRead || !runtimeForeground()) return;
   adoptConnections(saved);
 }
-const resetHostDisplay = () => { sessionWork.set(emptySessionWork); app.hostDisplayRevision.set(app.hostDisplayRevision() + 1); };
+const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); singletonApp.hostDisplayRevision.set(singletonApp.hostDisplayRevision() + 1); };
 
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
@@ -289,14 +427,14 @@ function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
-    if (reason === 'host') resetHostDisplay(); else if (sessionWork().authoritative) sessionWork.set({ ...sessionWork(), authoritative: false });
+    if (reason === 'host') resetHostDisplay(); else if (singletonSessionWork().authoritative) singletonSessionWork.set({ ...singletonSessionWork(), authoritative: false });
   });
 }
 
 function adoptConnections(saved: ConnectionSnapshot) {
-  const next = saved.connections.find(c => c.id === saved.selected) ?? null, previous = app.connection();
+  const next = saved.connections.find(c => c.id === saved.selected) ?? null, previous = singletonApp.connection();
   const changed = previous?.id !== next?.id || previous?.url !== next?.url, authorizationChanged = previous?.authorizationID !== next?.authorizationID;
-  const authorityChanged = changed || authorizationChanged || !sameRuntimeScope(saved.runtimeScope, app.runtimeScope());
+  const authorityChanged = changed || authorizationChanged || !sameRuntimeScope(saved.runtimeScope, singletonApp.runtimeScope());
   const sameHostResume = reconnectPending && pendingRetirement === 'suspend' && !changed && !authorizationChanged;
   batch(() => {
     if (authorityChanged) {
@@ -310,16 +448,16 @@ function adoptConnections(saved: ConnectionSnapshot) {
       else if (changed || authorizationChanged) chatAuthorityRetirements.forEach(retire => retire('host'));
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
       if (changed || authorizationChanged) {
-        app.projects.set([]); app.activeProjectId.set(null); app.sessions.set([]); app.bots.set([]); app.botsEnabled.set(false); app.tasks.set([]);
-        sessionIndexCheckouts.set(new Map()); sessionIndexPins.set([]); sessionIndexSupportsTaskSettle.set(false);
-        app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
+        singletonApp.projects.set([]); singletonApp.activeProjectId.set(null); singletonApp.sessions.set([]); singletonApp.bots.set([]); singletonApp.botsEnabled.set(false); singletonApp.tasks.set([]);
+        singletonSessionIndexCheckouts.set(new Map()); singletonSessionIndexPins.set([]); singletonSessionIndexSupportsTaskSettle.set(false);
+        singletonApp.authExpired.set(false); singletonApp.relayAuthFailed.set(false); singletonApp.everConnectedForHost.set(false);
       }
-      app.online.set(false); app.loading.set(false);
+      singletonApp.online.set(false); singletonApp.loading.set(false);
     }
-    app.connections.set(saved.connections);
-    if (!sameRuntimeScope(saved.runtimeScope, app.runtimeScope())) app.runtimeScope.set(saved.runtimeScope);
-    if (!sameHostResume && (changed || authorityChanged || reconnectPending)) app.connection.set(next ? { ...next } : null);
-    app.connectionsReady.set(true); reconnectPending = false; pendingRetirement = undefined; runtimeReady.set(true);
+    singletonApp.connections.set(saved.connections);
+    if (!sameRuntimeScope(saved.runtimeScope, singletonApp.runtimeScope())) singletonApp.runtimeScope.set(saved.runtimeScope);
+    if (!sameHostResume && (changed || authorityChanged || reconnectPending)) singletonApp.connection.set(next ? { ...next } : null);
+    singletonApp.connectionsReady.set(true); reconnectPending = false; pendingRetirement = undefined; runtimeReady.set(true);
   });
   void hydratePersistedCatalog(next);
 }
@@ -337,7 +475,7 @@ async function runConnectionChange(call: () => Promise<unknown>, after?: () => P
 }
 export async function switchConnection(connectionID: string) {
   // Native select stops every stream, including when selecting the same id.
-  if (!switching && app.connection()?.id === connectionID) return;
+  if (!switching && singletonApp.connection()?.id === connectionID) return;
   // Native selection is atomic; failed selection preserves the previous view.
   await runConnectionChange(() => native('connection.select', { id: connectionID }), refresh, async read => {
     // Native selection can stop streams before rejecting an invalid saved id.
@@ -350,12 +488,14 @@ export async function switchConnection(connectionID: string) {
 export const disconnectConnection = () => runConnectionChange(() => native('connection.disconnect'));
 
 export async function refresh() {
-  if (!runtimeReady() || !runtimeForeground() || !app.connection()) return;
+  const activeRuntime = resolveActiveHostRuntime();
+  if (activeRuntime) return activeRuntime.refresh();
+  if (!runtimeReady() || !runtimeForeground() || !singletonApp.connection()) return;
   if (refreshFlight) return refreshFlight;
-  const started = generation, request = captureHostRequest(), scope = currentCatalogScope(), turn = ++catalogRefreshGeneration, connectivityAtStart = connectivityRevision;
+  const started = generation, request = bindRequest(singletonApp.runtimeScope()), scope = currentCatalogScope(), turn = ++catalogRefreshGeneration, connectivityAtStart = connectivityRevision;
   const selected = dirtyDomains.size ? [...dirtyDomains] : domains;
   dirtyDomains.clear();
-  const prev = app.notificationCatalog(), samePrev = sameCatalogScope(scope, prev.scope);
+  const prev = singletonNotificationCatalogState(), samePrev = sameCatalogScope(scope, prev.scope);
   const status: Record<Domain, DomainStatus> = samePrev ? { ...prev.domains } : unknownDomains(), revisions = { ...catalogDomainRevisions };
   let sessionIssues = samePrev ? prev.sessionIssues : undefined;
   selected.forEach(d => { status[d] = 'pending'; });
@@ -363,7 +503,7 @@ export async function refresh() {
   const aliveScope = () => started === generation && !switching;
   const catalogCurrent = () => aliveScope() && runtimeReady() && turn === catalogRefreshGeneration && sameCatalogScope(scope, currentCatalogScope());
   const connectivityCurrent = () => catalogCurrent() && connectivityAtStart === connectivityRevision && !globalDisconnected;
-  app.loading.set(true);
+  singletonApp.loading.set(true);
 
   const domainLoaders: Record<Domain, () => Promise<boolean | void>> = {
     projects: async () => {
@@ -376,21 +516,21 @@ export async function refresh() {
     sessions: async () => {
       const raw = await request('/api/yuri/session-index');
       if (!catalogCurrent()) return;
-      const value = sessionCatalogFrom(raw, app.sessions());
+      const value = sessionCatalogFrom(raw, singletonApp.sessions());
       const indexRecord = record(raw);
-      sessionIndexCheckouts.set(
+      singletonSessionIndexCheckouts.set(
         indexSessionCheckouts(
           list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
-          sessionIndexCheckouts(),
+          singletonSessionIndexCheckouts(),
         ),
       );
       if (Array.isArray(indexRecord.pinnedSessionIds)) {
-        sessionIndexPins.set(indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
+        singletonSessionIndexPins.set(indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
       }
       if (typeof indexRecord.supportsTaskSettle === 'boolean') {
-        sessionIndexSupportsTaskSettle.set(indexRecord.supportsTaskSettle);
+        singletonSessionIndexSupportsTaskSettle.set(indexRecord.supportsTaskSettle);
       }
-      app.sessions.set(value.sessions); catalogSources.sessions = value.sessions; sessionIssues = value.issues;
+      singletonApp.sessions.set(value.sessions); catalogSources.sessions = value.sessions; sessionIssues = value.issues;
       return value.complete;
     },
     bots: async () => {
@@ -404,9 +544,9 @@ export async function refresh() {
       assertCompleteList(value, 'tasks', i => !!text(i.projectId) && !!text(record(i.task).id), 'Invalid scheduled tasks snapshot');
       if (!aliveScope()) return;
       const failed = new Set(Array.isArray(value.failedProjectIds) ? value.failedProjectIds : []);
-      app.tasks.set([...list(value.tasks), ...app.tasks().filter(i => failed.has(i.projectId))]);
+      singletonApp.tasks.set([...list(value.tasks), ...singletonApp.tasks().filter(i => failed.has(i.projectId))]);
       if (failed.size) throw new Error('部分项目的定时任务未能加载');
-      catalogSources.tasks = app.tasks();
+      catalogSources.tasks = singletonApp.tasks();
     },
   };
   const loadDomain = async (domain: Domain) => {
@@ -426,7 +566,7 @@ export async function refresh() {
       const settings = results[selected.indexOf('projects')], settingsStatus = settings?.status === 'rejected' ? (settings.reason as { status?: unknown } | null)?.status : undefined;
       batch(() => {
         if (settingsStatus === 401 || settingsStatus === 403) setApp({ authExpired: true, relayAuthFailed: false });
-        const online = results.some(r => r.status === 'fulfilled') && !app.authExpired() && !app.relayAuthFailed();
+        const online = results.some(r => r.status === 'fulfilled') && !singletonApp.authExpired() && !singletonApp.relayAuthFailed();
         setApp({ ...(online ? { everConnectedForHost: true } : {}), online });
       });
     }
@@ -435,11 +575,20 @@ export async function refresh() {
 
   refreshFlight = flight;
   try { await flight; }
-  finally { if (started === generation) { refreshFlight = undefined; app.loading.set(false); if (dirtyDomains.size) void run(refresh, { retry: refresh, current: () => true }); } }
+  finally { if (started === generation) { refreshFlight = undefined; singletonApp.loading.set(false); if (dirtyDomains.size) void run(refresh, { retry: refresh, current: () => true }); } }
 }
 
 export async function createSession(project: Project): Promise<ChatTarget> {
-  const started = generation, value = record(unwrap(await captureHostRequest()('/api/session', 'POST', { location: { directory: project.path } })));
+  const activeRuntime = resolveActiveHostRuntime();
+  if (activeRuntime) {
+    if (activeRuntime.createSession) return activeRuntime.createSession(project);
+    const started = activeRuntime.epoch();
+    const value = record(unwrap(await activeRuntime.captureHostRequest()('/api/session', 'POST', { location: { directory: project.path } })));
+    if (started !== activeRuntime.epoch()) throw new Error('Connection changed');
+    if (!text(value.id)) throw new Error('Server returned no session ID');
+    return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
+  }
+  const started = generation, value = record(unwrap(await bindRequest(singletonApp.runtimeScope())('/api/session', 'POST', { location: { directory: project.path } })));
   if (started !== generation) throw new Error('Connection changed');
   if (!text(value.id)) throw new Error('Server returned no session ID');
   return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
@@ -510,25 +659,25 @@ export function runtimeLifecycle() {
   // becomes ready again, regardless of which load adopted the connection.
   effect(() => { if (runtimeReady() && runtimeForeground()) untracked(() => { resumeChatOperations(); }); });
   effect(() => {
-    const active = runtimeForeground(), connection = app.connection(), ready = runtimeReady(), scope = app.runtimeScope();
+    const active = runtimeForeground(), connection = singletonApp.connection(), ready = runtimeReady(), scope = singletonApp.runtimeScope();
     if (!active || !ready || !connection) return;
     const captured = generation;
     let alive = true, transportOpened = false;
-    const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && !switching && runtimeForeground();
-    const work = createSessionWork({ current, request: bindRequest(scope), publish: v => sessionWork.set(v), previous: untracked(sessionWork) });
-    effect(() => { const sessions = app.sessions(); untracked(() => work.setCatalog(sessions)); });
+    const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, singletonApp.runtimeScope()) && !switching && runtimeForeground();
+    const work = createSessionWork({ current, request: bindRequest(scope), publish: v => singletonSessionWork.set(v), previous: untracked(singletonSessionWork) });
+    effect(() => { const sessions = singletonApp.sessions(); untracked(() => work.setCatalog(sessions)); });
     void work.refresh();
     // A mounted home can keep displaying its snapshot while the stream opens.
     // Keep an HTTP fallback in case the event endpoint is slow or unavailable.
     const readCatalog = () => { if (current()) void run(refresh, { retry: refresh, current }); }, catalogFallback = createTimer();
-    if (untracked(app.everConnectedForHost)) catalogFallback.schedule(readCatalog, 250); else untracked(readCatalog);
+    if (untracked(singletonApp.everConnectedForHost)) catalogFallback.schedule(readCatalog, 250); else untracked(readCatalog);
     const disconnected = host.on('runtime.disconnected', payload => {
       const f = record(payload);
       if (!current() || f.key !== 'global' || !acceptsRootStream(payload, scope)) return;
       transportOpened = false; connectivityRevision++; globalDisconnected = true;
       setApp({ online: false, ...(f.reason === 'unauthorized' || f.reason === 'relay_auth' ? { authExpired: f.reason === 'unauthorized', relayAuthFailed: f.reason === 'relay_auth' } : {}) });
     });
-    const reconnected = subscribeRuntimeEvents((event, payload) => {
+    const reconnected = subscribeRawRuntimeEvents((event, payload) => {
       if (!current() || !acceptsRootStream(payload, scope)) return;
       if (event.key !== 'global') return;
       if (event.type === 'yuri:session-work') { work.enableLiveEvents(); work.event(sessionWorkLifecycleEvent(event)); return; }
@@ -548,11 +697,11 @@ export function runtimeLifecycle() {
     void streamRetry.attempt(current);
     return () => {
       alive = false; catalogFallback.clear(); streamRetry.clear(); work.dispose(); disconnected(); reconnected();
-      connectivityRevision++; app.online.set(false);
+      connectivityRevision++; singletonApp.online.set(false);
       void native('runtime.stop', { key: 'global', ...(scope ? { expectedHost: scope } : {}) }).catch(() => {});
     };
   });
-  cleanup(() => sessionWork.set(emptySessionWork));
+  cleanup(() => singletonSessionWork.set(emptySessionWork));
 }
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };
@@ -620,7 +769,18 @@ export function createChat(target: ChatTarget, dependencies: {
     if (target.kind !== 'session' || ![remote.hubId, remote.hostId, remote.instanceId, ...(remote.scopeGeneration === undefined ? [] : [remote.scopeGeneration])].every(v => typeof v === 'string' && !!v.trim() && v.trim() === v)) throw new Error('remote_chat_scope_required');
     target = Object.freeze({ ...target, remote });
   }
-  const connectionAtOpen = app.connection(), connectionID = connectionAtOpen?.id ?? `unconnected:${generation}`;
+  const boundRuntime = resolveActiveHostRuntime();
+  const chatConnection = () => (boundRuntime ? boundRuntime.connection() : singletonApp.connection());
+  const chatRuntimeScope = () => (boundRuntime ? boundRuntime.runtimeScope() : singletonApp.runtimeScope());
+  const chatEpoch = () => (boundRuntime ? boundRuntime.epoch() : generation);
+  const chatRuntimeReady = () => (boundRuntime ? (boundRuntime.ready ? boundRuntime.ready() : Boolean(boundRuntime.runtimeScope())) : runtimeReady());
+  const chatSwitching = () => (boundRuntime ? false : switching);
+  const chatOnline = () => (boundRuntime ? boundRuntime.online() : singletonApp.online());
+  const chatSessionWork = () => (boundRuntime ? boundRuntime.sessionWork() : singletonSessionWork());
+  const chatSubscribeEvents = (handler: RuntimeEventSubscriber) => (boundRuntime ? boundRuntime.subscribeEvents(handler) : subscribeRawRuntimeEvents(handler));
+  const isTopChatOwner = () => (boundRuntime ? true : chatOwners().at(-1) === owner);
+
+  const connectionAtOpen = chatConnection(), connectionID = connectionAtOpen?.id ?? `unconnected:${chatEpoch()}`;
   const draftHost = remote ? sessionDraftHost(connectionAtOpen, connectionID, remote) : connectionID;
   const scoped = (suffix: string) => `${sessionPath(target.id, suffix)}?${query(target.directory)}`;
   const inboxPath = (itemID: string) => scoped(`inbox/${encodeURIComponent(itemID)}`);
@@ -631,10 +791,10 @@ export function createChat(target: ChatTarget, dependencies: {
 
   type OperationLane = Readonly<{ scope: RuntimeScope | null; generation: number; request: ReturnType<typeof bindRequest>; releaseRequest: ReturnType<typeof bindRequest>; history: ReturnType<typeof openNativeHistoryLane> }>;
   const makeOperationLane = (): OperationLane => {
-    const scope = runtimeScopeFrom(app.runtimeScope()), send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
-    const historyKey = JSON.stringify([generation, scope?.lease ?? null, target.kind, target.directory, target.id, ...(remote ? [draftHost] : [])]);
+    const scope = runtimeScopeFrom(chatRuntimeScope()), gen = chatEpoch(), send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
+    const historyKey = JSON.stringify([gen, scope?.lease ?? null, target.kind, target.directory, target.id, ...(remote ? [draftHost] : [])]);
     const lane: OperationLane = Object.freeze({
-      scope, generation, history: openNativeHistoryLane(historyKey), releaseRequest: send,
+      scope, generation: gen, history: openNativeHistoryLane(historyKey), releaseRequest: send,
       request: remote ? gatedRequest(() => laneCurrent(lane) && runtimeForeground(), 'remote_chat_scope_stale', async (p, m, b) => {
         try { return await send(p, m, b); } catch (f) { if (laneCurrent(lane) && REMOTE_RETIRE_CODES.has(text(record(f).code))) { fail(f); retireAuthority(); } throw f; }
       }) : send,
@@ -645,7 +805,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const initialOperationLane = operationLane;
 
   // A seeded running turn opens in its running presentation; the live root stream already knows it runs.
-  const knownRunning = untracked(() => isSession && !remote && sessionWork().authoritative && sessionWork().running.has(target.id));
+  const knownRunning = untracked(() => isSession && !remote && chatSessionWork().authoritative && chatSessionWork().running.has(target.id));
   const emptyStreamingIDs: ReadonlySet<string> = new Set<string>();
   const [rawPub, setPub] = createStore({
     title: target.title, historySeedShown: false, compactReceipt: null as NativeCompactReceipt | null, compactionBarrier: false,
@@ -672,8 +832,8 @@ export function createChat(target: ChatTarget, dependencies: {
     titleClock = clock; if (live) titleEventRevision++; if (previous !== value) pub.title.set(value);
   }
 
-  const cacheKey = nativeHistoryCacheKey(app.connection(), target);
-  const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(app.connection(), target) && !switching && runtimeReady();
+  const cacheKey = nativeHistoryCacheKey(chatConnection(), target);
+  const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(chatConnection(), target) && !chatSwitching() && chatRuntimeReady();
   const historySWR = createReadSWR(() => operationLane), historyMetadataSWR = createReadSWR(() => operationLane);
   let historyMetadataRevision = 0, historyValidatedAt: number | undefined, historyValidationRevision = 0;
   const invalidateHistoryMetadata = () => { historyMetadataRevision++; historyMetadataSWR.invalidate(); };
@@ -815,7 +975,7 @@ export function createChat(target: ChatTarget, dependencies: {
     const validation = !provisional.length && historyValidatedAt !== undefined ? { generation: writeGeneration, at: historyValidatedAt } : undefined;
     if (unchanged) { historyCache.markValidated(cacheKey, snapshot, validation); return; }
     rememberedRows = rows; rememberedCursor = cursor; rememberedRevert = priv.revertSource();
-    void historyCache.write(cacheKey, snapshot, () => cacheCurrent() && generation === writeGeneration, validation).catch(() => {});
+    void historyCache.write(cacheKey, snapshot, () => cacheCurrent() && chatEpoch() === writeGeneration, validation).catch(() => {});
   }
 
   const olderCursors = new Set<string>();
@@ -828,20 +988,20 @@ export function createChat(target: ChatTarget, dependencies: {
   const seenEvents = new Set<string>(), namelessToolRecoveries = new Set<string>(), inboxTerminals = new Map<string, 'delivered' | 'cancelled'>();
   let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
 
-  const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && runtimeReady() && !switching && lane.generation === generation && sameRuntimeScope(lane.scope, app.runtimeScope());
+  const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && chatRuntimeReady() && !chatSwitching() && lane.generation === chatEpoch() && sameRuntimeScope(lane.scope, chatRuntimeScope());
   const current = () => laneCurrent(operationLane);
-  const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && chatOwners().at(-1) === owner;
+  const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && isTopChatOwner();
   const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
-  const localRelaySession = () => isSession && !remote && app.connection()?.transport === 'relay';
+  const localRelaySession = () => isSession && !remote && chatConnection()?.transport === 'relay';
   const firstSendCurrent = () => firstSendLease?.current() === true && runtimeForeground();
-  const referenceCurrent = () => current() && app.connection()?.id === connectionID;
+  const referenceCurrent = () => current() && chatConnection()?.id === connectionID;
   const subagentPromptAdmission = () => !priv.parentAuthority().parentID ? 'allowed' : dependencies.deviceChatPreferences?.()?.allowPromptingSubagentSessions === true ? 'allowed' : dependencies.deviceChatPreferences?.() == null ? 'subagent-preference-unknown' : 'subagent-prompting-disabled';
   const subagentPromptReadOnly = () => subagentPromptAdmission() !== 'allowed';
   const resolveSendAdmission = (retained = false) => !current() || (!pub.active() && !retained) || !runtimeForeground() ? 'inactive' : !isSession ? 'allowed' : !priv.parentAuthority().fresh ? 'session-authority-unknown' : subagentPromptAdmission();
   const sendAdmission = () => resolveSendAdmission(), canSend = () => sendAdmission() === 'allowed';
   const checkSendAdmission = (retained = false) => { const a = resolveSendAdmission(retained); if (a === 'allowed') return true; pub.error.set(a); return false; };
   const admitNewInput = async (lane = operationLane, retained = false) => { if (isSession && !priv.parentAuthority().fresh) await refreshHistory(() => laneCurrent(lane), lane); return checkSendAdmission(retained); };
-  const historyActionStorageKey = app.connection() ? nativeSessionActionStorageKey(app.connection(), target) : null;
+  const historyActionStorageKey = chatConnection() ? nativeSessionActionStorageKey(chatConnection(), target) : null;
   const compactJournalKey = historyActionStorageKey ? `nsh:compact:v1:${historyActionStorageKey}` : null;
   const compactAction = createNativeCompactAction({
     sessionID: target.id, directory: target.directory,
@@ -1021,7 +1181,7 @@ export function createChat(target: ChatTarget, dependencies: {
   };
   const refreshGoalIfObserved = () => { if (isSession && goalObservers) { goalCore.invalidateRead(); schedule(['goal']); } };
 
-  const messagesResolved = () => { app.connection(); return current() && priv.resolvedAuthority(); };
+  const messagesResolved = () => { chatConnection(); return current() && priv.resolvedAuthority(); };
   const streamingMessageIDs = (): ReadonlySet<string> => foreground() ? priv.streamingIDs() : emptyStreamingIDs;
   let retiredAuthority = false, suspendedOperations = false;
   const clearHostAuthority = () => { historyPresentationListener = undefined; messageCommitListeners.clear(); goalCore.retire(); setInt({ parentAuthority: { parentID: null, fresh: false }, taskSnapshot: [] }); };
@@ -1038,7 +1198,7 @@ export function createChat(target: ChatTarget, dependencies: {
     }
   };
   function rebuildOperationLane() {
-    if (!alive || !suspendedOperations || !runtimeReady() || switching || !runtimeForeground() || app.connection()?.id !== connectionID) return false;
+    if (!alive || !suspendedOperations || !chatRuntimeReady() || chatSwitching() || !runtimeForeground() || chatConnection()?.id !== connectionID) return false;
     const next = makeOperationLane();
     if (next.scope && next.scope.hostID !== connectionID) return false;
     batch(() => {
@@ -1927,9 +2087,10 @@ export function createChat(target: ChatTarget, dependencies: {
   function acceptsStream(payload: unknown) {
     const env = record(payload);
     try { const received = runtimeScopeFrom(env.expectedHost); if (!received || !sameRuntimeScope(received, operationLane.scope)) return false; } catch { return false; }
-    return env.key === 'global' || !remote && env.key === 'chat' && isSession && !!streamOwnerID && env.ownerID === streamOwnerID;
+    const isGlobalKey = env.key === 'global' || (typeof env.key === 'string' && env.key.startsWith('global:'));
+    return isGlobalKey || !remote && env.key === 'chat' && isSession && !!streamOwnerID && env.ownerID === streamOwnerID;
   }
-  const unsubscribe = remote || detached ? () => {} : subscribeRuntimeEvents((event, payload) => { if (foreground() && acceptsStream(payload)) receiveEvent(event); });
+  const unsubscribe = remote || detached ? () => {} : chatSubscribeEvents((event, payload) => { if (foreground() && acceptsStream(payload)) receiveEvent(event); });
   function receiveEvent(event: RuntimeEvent) {
     if (event.type === 'reconnected') {
       if (assistantQueue && event.key === 'global') resetAssistantQueue();
@@ -2056,7 +2217,11 @@ export function createChat(target: ChatTarget, dependencies: {
   }
 
   const disconnected = remote ? () => {} : host.on('runtime.disconnected', payload => {
-    if (!foreground() || !acceptsStream(payload) || record(payload).key !== (isSession ? 'chat' : 'global')) return;
+    const disconnectedKey = record(payload).key;
+    const matchesKey = isSession
+      ? disconnectedKey === 'chat'
+      : disconnectedKey === 'global' || (typeof disconnectedKey === 'string' && disconnectedKey.startsWith('global:'));
+    if (!foreground() || !acceptsStream(payload) || !matchesKey) return;
     streamDisconnected = true; nativeStreamReady = false; idleConfirmed = false;
     invalidateHistoryMetadata(); invalidateSessionValidation(); resetAssistantQueue(); pub.streamState.set('disconnected');
     // Preserve last-known activity, but an older in-flight snapshot cannot settle it.
@@ -2096,7 +2261,7 @@ export function createChat(target: ChatTarget, dependencies: {
   if (!detached) effect(() => {
     priv.laneRevision();
     // Only the most recently mounted chat owns foreground safety polling.
-    const visible = runtimeReady() && priv.syncDemand() && runtimeForeground() && chatOwners().at(-1) === owner, connection = app.connection(), mode = messageStreamMode();
+    const visible = chatRuntimeReady() && priv.syncDemand() && runtimeForeground() && isTopChatOwner(), connection = chatConnection(), mode = messageStreamMode();
     // Leaving keeps the latest displayed window, including rows that arrived over the live stream.
     if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); cancelTransientWork(); void durable.flush().catch(() => {}); return; }
     activation++;
@@ -2132,7 +2297,7 @@ export function createChat(target: ChatTarget, dependencies: {
     retryFailedActivity();
     const interval = setInterval(() => {
       if (!laneForeground(lane)) return;
-      if (remote ? nativeStreamReady : app.online() || nativeStreamReady) retryFailedActivity();
+      if (remote ? nativeStreamReady : chatOnline() || nativeStreamReady) retryFailedActivity();
       if (flight || olderFlight || refreshTimer.active()) return;
       // Live deltas own running text. Safety polls keep status/blocking authority without
       // racing token contents; disconnected/idle reads still recover missed output.

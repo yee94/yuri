@@ -1,0 +1,447 @@
+import { signal, untracked } from 'nsh';
+import { isAvailable as isDesktopAvailable, Window, type WindowPlacement, type WindowRef } from 'nsh/desktop';
+import type { ChatTarget, Connection } from './model';
+import { native } from './runtime';
+import { app, loadConnections } from './state';
+import {
+  collectOpenDesktopWindowSessionEntries,
+  createDesktopWindowState,
+  disposeDesktopWindowState,
+  freezeDesktopWindowSessionForQuit,
+  getDesktopWindowState,
+  getFocusedDesktopWindowId,
+  listDesktopWindowIds,
+  persistDesktopWindowSession,
+  planDesktopWindowRestore,
+  readPersistedDesktopWindowSession,
+  setDesktopWindowSessionRestoring,
+  setFocusedDesktopWindowId,
+  unfreezeDesktopWindowSession,
+  useDesktopWindowState,
+  type DesktopMainTab,
+  type PersistedDesktopWindowEntry,
+  type PlannedDesktopWindowRestore,
+} from './desktop-state';
+import { desktopHostPool, type HostPoolConnectionSnapshot } from './desktop-host-pool';
+import { connectSshHost, listSshHosts } from './desktop-ssh-core';
+
+const MAIN_WINDOW_ID = 'main';
+
+const secondaryWindowIdsSignal = signal<string[]>([]);
+let nextWindowSequence = 2;
+
+const windowRefs = new Map<string, WindowRef>();
+const miniChatOwners = new Map<string, string>(); // miniChatWindowId -> connectionId
+
+export const secondaryDesktopWindowIds = secondaryWindowIdsSignal;
+
+export function allocateDesktopWindowId(): string {
+  const existing = new Set<string>([
+    MAIN_WINDOW_ID,
+    ...untracked(secondaryWindowIdsSignal),
+    ...listDesktopWindowIds(),
+  ]);
+  while (existing.has(`main-${nextWindowSequence}`)) {
+    nextWindowSequence++;
+  }
+  const id = `main-${nextWindowSequence}`;
+  nextWindowSequence++;
+  return id;
+}
+
+export function registerDesktopWindowRef(windowId: string, ref: WindowRef | null): void {
+  if (!ref) {
+    windowRefs.delete(windowId);
+    return;
+  }
+  windowRefs.set(windowId, ref);
+}
+
+export function getDesktopWindowRef(windowId: string): WindowRef | null {
+  return windowRefs.get(windowId) ?? (isDesktopAvailable ? Window.get(windowId) : null);
+}
+
+export function syncDesktopWindowPlacement(windowId: string, ref?: WindowRef | null): void {
+  const winState = getDesktopWindowState(windowId);
+  if (!winState) return;
+  const targetRef = ref ?? getDesktopWindowRef(windowId);
+  const placement = targetRef?.state()?.placement;
+  if (placement) {
+    winState.placement.set(placement);
+  }
+}
+
+export function captureAllWindowPlacements(): void {
+  for (const windowId of listDesktopWindowIds()) {
+    syncDesktopWindowPlacement(windowId);
+  }
+}
+
+export function registerMiniChatWindowOwner(winId: string, connectionId: string): void {
+  miniChatOwners.set(winId, connectionId);
+}
+
+export function unregisterMiniChatWindowOwner(winId: string): void {
+  miniChatOwners.delete(winId);
+}
+
+export function listMiniChatWindowOwners(): ReadonlyMap<string, string> {
+  return miniChatOwners;
+}
+
+export function closeMiniChatWindowsForConnection(connectionId: string): string[] {
+  const closed: string[] = [];
+  for (const [winId, ownerConnId] of [...miniChatOwners.entries()]) {
+    if (ownerConnId !== connectionId) continue;
+    miniChatOwners.delete(winId);
+    closed.push(winId);
+    if (isDesktopAvailable) {
+      try {
+        Window.get(winId)?.close();
+      } catch {
+        // Window may already be closed.
+      }
+    }
+  }
+  return closed;
+}
+
+export async function syncHostPoolFromNative(): Promise<HostPoolConnectionSnapshot | null> {
+  try {
+    const raw = (await native('connection.list')) as HostPoolConnectionSnapshot | null;
+    if (!raw || !Array.isArray(raw.connections)) return null;
+    const prevIds = new Set(desktopHostPool.activeConnectionIds());
+    desktopHostPool.syncConnections(raw);
+    const nextIds = new Set(raw.connections.map((c: Connection) => c.id));
+    for (const id of prevIds) {
+      if (!nextIds.has(id)) {
+        closeMiniChatWindowsForConnection(id);
+      }
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export type OpenDesktopWindowOptions = {
+  windowId?: string;
+  connectionId?: string | null;
+  mainTab?: DesktopMainTab;
+  activeChat?: ChatTarget | null;
+  placement?: unknown;
+  persist?: boolean;
+};
+
+export function openNewDesktopWindow(options: OpenDesktopWindowOptions = {}): string {
+  const currentWin = (() => {
+    try {
+      return useDesktopWindowState();
+    } catch {
+      return getDesktopWindowState(getFocusedDesktopWindowId() ?? MAIN_WINDOW_ID);
+    }
+  })();
+
+  const windowId = options.windowId?.trim() || allocateDesktopWindowId();
+  const fallbackConnId =
+    (currentWin ? untracked(currentWin.boundConnectionId) : null) ||
+    untracked(app.connection)?.id ||
+    'local';
+  const targetConnectionId =
+    options.connectionId !== undefined ? options.connectionId : fallbackConnId;
+
+  const winState = createDesktopWindowState(windowId, {
+    initialConnectionId: targetConnectionId,
+    ...(options.placement !== undefined ? { placement: options.placement } : {}),
+  });
+  if (targetConnectionId !== null && untracked(winState.boundConnectionId) !== targetConnectionId) {
+    winState.boundConnectionId.set(targetConnectionId);
+  }
+  if (options.mainTab) {
+    winState.setState('activeMainTab', options.mainTab);
+  }
+  if (options.activeChat !== undefined) {
+    winState.setState({
+      activeChat: options.activeChat,
+      newSessionDraftOpen: options.activeChat === null,
+    });
+  }
+
+  if (windowId !== MAIN_WINDOW_ID) {
+    const currentList = untracked(secondaryWindowIdsSignal);
+    if (!currentList.includes(windowId)) {
+      secondaryWindowIdsSignal.set([...currentList, windowId]);
+    } else if (isDesktopAvailable) {
+      Window.get(windowId)?.focus();
+    }
+  } else if (isDesktopAvailable) {
+    Window.get(MAIN_WINDOW_ID)?.focus();
+  }
+
+  setFocusedDesktopWindowId(windowId);
+  if (options.persist !== false) {
+    void persistDesktopWindowSession();
+  }
+  return windowId;
+}
+
+export function closeDesktopMainWindow(windowId: string): void {
+  if (windowId === MAIN_WINDOW_ID) return;
+  windowRefs.delete(windowId);
+  const current = untracked(secondaryWindowIdsSignal);
+  if (current.includes(windowId)) {
+    secondaryWindowIdsSignal.set(current.filter(id => id !== windowId));
+  }
+  disposeDesktopWindowState(windowId);
+  void persistDesktopWindowSession();
+}
+
+export async function switchDesktopWindowConnection(
+  connectionId: string,
+  targetWindowId?: string,
+): Promise<void> {
+  const id = connectionId.trim();
+  if (!id) return;
+
+  const resolvedWindowId =
+    targetWindowId?.trim() ||
+    (() => {
+      try {
+        return useDesktopWindowState().windowId;
+      } catch {
+        return getFocusedDesktopWindowId() ?? MAIN_WINDOW_ID;
+      }
+    })();
+
+  const winState = createDesktopWindowState(resolvedWindowId);
+  const prevConnId = untracked(winState.boundConnectionId);
+
+  if (id === 'local') {
+    await native('desktop.localServer.ensure', {
+      select: resolvedWindowId === MAIN_WINDOW_ID,
+    }).catch(() => {});
+  } else if (id.startsWith('ssh:')) {
+    const known = untracked(app.connections).some(c => c.id === id);
+    if (!known) {
+      const sshHostId = id.slice('ssh:'.length).trim();
+      if (sshHostId) {
+        await connectSshHost(sshHostId, { select: false });
+      }
+    }
+  }
+
+  let snapshot: HostPoolConnectionSnapshot | null = null;
+  try {
+    const activated = (await native('connection.activate', { id })) as {
+      snapshot?: HostPoolConnectionSnapshot;
+    } | null;
+    if (activated?.snapshot) {
+      snapshot = activated.snapshot;
+    }
+  } catch {
+    // Legacy host without connection.activate falls back to connection.select.
+    if (resolvedWindowId === MAIN_WINDOW_ID) {
+      await native('connection.select', { id }).catch(() => {});
+    }
+  }
+
+  if (snapshot) {
+    desktopHostPool.syncConnections(snapshot);
+  } else {
+    await syncHostPoolFromNative();
+  }
+
+  // Keep global connection list fresh without forcing other windows off their bound hosts.
+  await loadConnections().catch(() => {});
+
+  if (prevConnId !== id) {
+    winState.boundConnectionId.set(id);
+  }
+  const rt = desktopHostPool.getOrCreate(id);
+  void rt.refresh().catch(() => {});
+  await persistDesktopWindowSession();
+}
+
+export async function handleDesktopQuitFreeze(): Promise<PersistedDesktopWindowEntry[]> {
+  captureAllWindowPlacements();
+  const entries = collectOpenDesktopWindowSessionEntries();
+  await freezeDesktopWindowSessionForQuit(entries);
+  return entries;
+}
+
+export function focusAnyOpenDesktopWindow(): void {
+  if (!isDesktopAvailable) return;
+  const preferredId = getFocusedDesktopWindowId() ?? MAIN_WINDOW_ID;
+  const target = getDesktopWindowRef(preferredId) ?? Window.get(MAIN_WINDOW_ID);
+  if (target) {
+    target.show();
+    target.focus();
+    return;
+  }
+  const openIds = listDesktopWindowIds();
+  for (const id of openIds) {
+    const ref = getDesktopWindowRef(id);
+    if (ref) {
+      ref.show();
+      ref.focus();
+      return;
+    }
+  }
+}
+
+export type DesktopRestoreExecutionResult = {
+  plan: PlannedDesktopWindowRestore[];
+  sshReconnectErrors: Record<string, string>;
+};
+
+/**
+ * Restores all persisted main windows and their bound connections after a full Quit + relaunch.
+ * - Normal saved connections (`local` / `direct` / `relay`) activate concurrently.
+ * - Persisted `ssh:<hostId>` bindings automatically rebuild their SSH tunnel (with non-blocking remote
+ *   version check & auto-upgrade handled by the Rust SSH manager) without blocking other windows.
+ */
+export async function restoreDesktopWindowSessionOnStartup(options: {
+  ensureLocalReady: (forceSelect: boolean) => Promise<void>;
+  connectRemotePrimary?: (conn: Connection) => Promise<void>;
+}): Promise<DesktopRestoreExecutionResult> {
+  unfreezeDesktopWindowSession();
+  setDesktopWindowSessionRestoring(true);
+  const sshReconnectErrors: Record<string, string> = {};
+
+  try {
+    const [savedEntries, rawSnapshot, sshListResult] = await Promise.all([
+      readPersistedDesktopWindowSession(),
+      syncHostPoolFromNative(),
+      listSshHosts().catch(() => ({ hosts: [], statuses: {} })),
+    ]);
+
+    const availableConnectionIds = new Set<string>(
+      (rawSnapshot?.connections ?? untracked(app.connections)).map(c => c.id),
+    );
+    const savedSshHostIds = sshListResult.hosts.map(h => h.id);
+
+    // If there is no prior multi-window session yet, preserve legacy single-window startup semantics.
+    if (savedEntries.length === 0) {
+      const mainWin = createDesktopWindowState(MAIN_WINDOW_ID);
+      const currentConn = untracked(app.connection);
+      if (currentConn && currentConn.id !== 'local') {
+        mainWin.boundConnectionId.set(currentConn.id);
+        await options.connectRemotePrimary?.(currentConn);
+      } else {
+        await options.ensureLocalReady(!currentConn);
+        const resolvedId = untracked(app.connection)?.id ?? 'local';
+        mainWin.boundConnectionId.set(resolvedId);
+      }
+      return {
+        plan: [
+          {
+            windowId: MAIN_WINDOW_ID,
+            connectionId: untracked(mainWin.boundConnectionId) ?? 'local',
+            needsSshConnect: false,
+            fallbackApplied: false,
+          },
+        ],
+        sshReconnectErrors,
+      };
+    }
+
+    const plan = planDesktopWindowRestore(savedEntries, availableConnectionIds, savedSshHostIds);
+    const needsLocal = plan.some(item => item.connectionId === 'local');
+    const sshItems = plan.filter(item => item.needsSshConnect && item.sshHostId);
+    const uniqueSshHostIds = [...new Set(sshItems.map(item => item.sshHostId!))];
+
+    // 1. Apply window states and open all restored windows immediately (so each window binds its host cleanly).
+    const secondaryIds: string[] = [];
+    for (const item of plan) {
+      const winState = createDesktopWindowState(item.windowId, {
+        initialConnectionId: item.connectionId,
+        ...(item.placement !== undefined ? { placement: item.placement } : {}),
+      });
+      winState.boundConnectionId.set(item.connectionId);
+      if (item.mainTab) {
+        winState.setState('activeMainTab', item.mainTab);
+      }
+      if (item.activeChat !== undefined) {
+        winState.setState({
+          activeChat: item.activeChat as ChatTarget | null,
+          newSessionDraftOpen: item.activeChat === null,
+        });
+      }
+      if (item.windowId === MAIN_WINDOW_ID) {
+        if (isDesktopAvailable && item.placement) {
+          try {
+            Window.get(MAIN_WINDOW_ID)?.setPlacement(item.placement as WindowPlacement);
+          } catch {
+            // Placement may be stale on changed display topology.
+          }
+        }
+      } else {
+        secondaryIds.push(item.windowId);
+      }
+    }
+    secondaryWindowIdsSignal.set(secondaryIds);
+
+    // 2. Boot local server (if needed) and rebuild SSH tunnels in parallel without blocking unrelated windows.
+    const tasks: Array<Promise<unknown>> = [];
+    if (needsLocal) {
+      const mainIsLocal = plan[0]?.connectionId === 'local';
+      tasks.push(options.ensureLocalReady(mainIsLocal));
+    }
+
+    for (const sshHostId of uniqueSshHostIds) {
+      tasks.push(
+        connectSshHost(sshHostId, { select: false })
+          .then(res => {
+            if (res.snapshot) {
+              desktopHostPool.syncConnections(res.snapshot as HostPoolConnectionSnapshot);
+            }
+          })
+          .catch(err => {
+            sshReconnectErrors[sshHostId] = err instanceof Error ? err.message : String(err);
+          }),
+      );
+    }
+
+    // Activate any already-saved non-local, non-ssh connections concurrently.
+    const directOrRelayIds = [
+      ...new Set(
+        plan
+          .map(item => item.connectionId)
+          .filter(id => id !== 'local' && !id.startsWith('ssh:') && availableConnectionIds.has(id)),
+      ),
+    ];
+    for (const connId of directOrRelayIds) {
+      tasks.push(
+        native('connection.activate', { id: connId })
+          .then(res => {
+            const snap = (res as { snapshot?: HostPoolConnectionSnapshot } | null)?.snapshot;
+            if (snap) desktopHostPool.syncConnections(snap);
+          })
+          .catch(() => {}),
+      );
+    }
+
+    await Promise.allSettled(tasks);
+    await syncHostPoolFromNative();
+    await loadConnections().catch(() => {});
+
+    // Trigger initial refresh on all restored bound hosts.
+    const uniqueBoundIds = [...new Set(plan.map(item => item.connectionId))];
+    for (const connId of uniqueBoundIds) {
+      const rt = desktopHostPool.getOrCreate(connId);
+      void rt.refresh().catch(() => {});
+    }
+
+    return { plan, sshReconnectErrors };
+  } finally {
+    setDesktopWindowSessionRestoring(false);
+    void persistDesktopWindowSession();
+  }
+}
+
+export function resetDesktopWindowManagerForTest(): void {
+  secondaryWindowIdsSignal.set([]);
+  nextWindowSequence = 2;
+  windowRefs.clear();
+  miniChatOwners.clear();
+}

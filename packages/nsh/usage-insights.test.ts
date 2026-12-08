@@ -126,7 +126,7 @@ function makeAnalytics(costUsd = 14.25): UsageAnalyticsResponse {
 
 describe('NSH usage-insights core & Settings entry', () => {
   it('places usage-insights directly below instances (切换实例) in SETTINGS_ENTRIES', () => {
-    const source = readFileSync(path.join(root, 'settings.tsx'), 'utf8');
+    const source = readFileSync(path.join(root, 'settings-entries.ts'), 'utf8');
     const entriesBlock = source.match(/(?:const ENTRY_SPECS|export const SETTINGS_ENTRIES)[\s\S]*?\];/)?.[0] ?? '';
     const pages = [...entriesBlock.matchAll(/(?:page:\s*|\[)'([^']+)'/g)].map((m) => m[1]);
     expect(pages[0]).toBe('instances');

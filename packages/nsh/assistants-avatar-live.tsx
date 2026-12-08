@@ -306,15 +306,34 @@ export function AssistantAvatar(props: {
       });
     });
   });
-  let greetingFrames: { seed: string; player: ReturnType<typeof createNativeAssistantFrames>; prev: number } | null = null;
-  const greetingOn = () => !!props.greeting && lifecycle() === 'active' && !reduceMotion() && captured === epoch() && resolveAssistantAvatar(seed()).animate;
+  let greetingFrames: { seed: string; player: ReturnType<typeof createNativeAssistantFrames>; prev: number; elapsed: number; resting: boolean } | null = null;
+  const greetingDone = signal(false);
+  const greetingOn = () => !!props.greeting && !greetingDone() && lifecycle() === 'active' && !reduceMotion() && captured === epoch() && resolveAssistantAvatar(seed()).animate;
+  effect(() => {
+    props.greeting;
+    seed();
+    untracked(() => greetingDone.set(false));
+  });
   createInterval(() => {
     const value = seed(), now = performance.now();
-    if (!greetingFrames || greetingFrames.seed !== value) greetingFrames = { seed: value, player: createNativeAssistantFrames(value, 'idle'), prev: now };
-    interactiveOwnedFrame = false;
-    frame.set(greetingFrames.player.sample(Math.min(0.1, Math.max(0, (now - greetingFrames.prev) / 1000))));
+    if (!greetingFrames || greetingFrames.seed !== value) {
+      greetingFrames = { seed: value, player: createNativeAssistantFrames(value, 'idle'), prev: now, elapsed: 0, resting: false };
+    }
+    const dt = Math.min(0.1, Math.max(0, (now - greetingFrames.prev) / 1000));
     greetingFrames.prev = now;
-  }, () => greetingOn() ? 1000 / 30 : false);
+    greetingFrames.elapsed += dt;
+    if (!greetingFrames.resting && greetingFrames.elapsed >= 1.6) {
+      greetingFrames.resting = true;
+      greetingFrames.player.setResting(true);
+    }
+    interactiveOwnedFrame = false;
+    frame.set(greetingFrames.player.sample(dt));
+    if (greetingFrames.resting && (greetingFrames.player.settled() || greetingFrames.elapsed >= 3.0)) {
+      greetingFrames = null;
+      greetingDone.set(true);
+      frame.set('');
+    }
+  }, () => greetingOn() ? 1000 / 24 : false);
   effect(() => { if (!greetingOn()) { greetingFrames = null; untracked(() => { if (!lease && !interactiveOwnedFrame) frame.set(''); }); } });
 
   if (isDesktop) {

@@ -1,11 +1,13 @@
 import { cleanup, computed, effect, keymap, platform, Scroll, Text, untracked, View, type ScrollRef } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createScopeLane, createStore } from './kit';
 import { native, bindRemoteRequest } from './runtime';
-import { SETTINGS_ENTRIES } from './settings';
-import { app, loadConnections, refresh, switchConnection } from './state';
+import { SETTINGS_ENTRIES } from './settings-entries';
+import { app, loadConnections, refresh } from './state';
+import { DesktopSshPanel } from './desktop-ssh-panel';
+import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import { nameOf, record, text, unwrap, type Project } from './model';
 import { createProjectDirectoryController, projectDirectoryLocation } from './projects-directory';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
@@ -17,6 +19,7 @@ import {
   desktopOpenRightSidebar,
   desktopOpenSession,
   desktopOpenSettings,
+  desktopOpenSetupTour,
   desktopOpenShortcutsHelp,
   desktopResetZoom,
   desktopState,
@@ -28,9 +31,14 @@ import {
 } from './desktop-state';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_CLOSE_ACTIVE_STYLE,
+  DESKTOP_GLASS_PILL_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopModalOverlay,
   DesktopSpinner,
+  desktopCloseButtonHoverStyle,
+  desktopGlassPillHoverStyle,
+  desktopSpringTransition,
 } from './desktop-motion';
 import {
   cycleDesktopTheme,
@@ -147,6 +155,15 @@ export function DesktopCommandPalette() {
         run: () => desktopOpenNewSession(),
       },
       {
+        id: 'cmd:new-window',
+        category: 'commands',
+        title: t('desktopHostSwitcher.actions.openInNewWindow'),
+        subtitle: t('settings.page.commands.title'),
+        shortcut: shortcutLabelFor('new_window'),
+        icon: 'external-link',
+        run: () => openNewDesktopWindow(),
+      },
+      {
         id: 'cmd:toggle-sidebar',
         category: 'commands',
         title: t('commandPalette.item.toggleSidebar'),
@@ -224,6 +241,14 @@ export function DesktopCommandPalette() {
         shortcut: shortcutLabelFor('cycle_theme'),
         icon: 'palette',
         run: () => cycleDesktopTheme(),
+      },
+      {
+        id: 'cmd:open-setup-tour',
+        category: 'commands',
+        title: t('tour.open'),
+        subtitle: t('settings.page.commands.title'),
+        icon: 'sparkling',
+        run: () => desktopOpenSetupTour(true),
       },
       {
         id: 'cmd:zoom-in',
@@ -1066,12 +1091,13 @@ export function DesktopShortcutsHelpDialog() {
             style={{
               width: 26,
               height: 26,
-              borderRadius: 6,
+              borderRadius: 7,
               alignItems: 'center',
               justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
+              ...desktopSpringTransition(460, 26),
             }}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+            hoverStyle={desktopCloseButtonHoverStyle(true)}
+            activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
             onPress={() => desktopState.shortcutsHelpOpen.set(false)}
           >
             <Icon name="close" size={14} color={p().mutedForeground} />
@@ -1902,13 +1928,14 @@ export function DesktopAddProjectDialog() {
                 gap: 5,
                 backgroundColor: ctrl()?.workspace() ? desktopGlassActiveFill() : 'transparent',
                 opacity: isBusy() ? 0.5 : 1,
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(),
               }}
-              hoverStyle={{
+              hoverStyle={desktopGlassPillHoverStyle({
                 backgroundColor: ctrl()?.workspace()
                   ? desktopGlassActiveFill()
                   : desktopGlassHoverFill(),
-              }}
+              })}
+              activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
               onPress={() => {
                 const c = ctrl();
                 if (!c || isBusy()) return;
@@ -1971,9 +1998,10 @@ export function DesktopAddProjectDialog() {
                   alignItems: 'center',
                   gap: 5,
                   opacity: isBusy() ? 0.5 : 1,
-                  ...DESKTOP_BTN_TRANSITION,
+                  ...desktopSpringTransition(),
                 }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                hoverStyle={desktopGlassPillHoverStyle()}
+                activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                 onPress={() => {
                   setState({
                     identityMenuOpen: false,
@@ -2003,13 +2031,14 @@ export function DesktopAddProjectDialog() {
               style={{
                 width: 26,
                 height: 26,
-                borderRadius: 6,
+                borderRadius: 7,
                 alignItems: 'center',
                 justifyContent: 'center',
                 opacity: isBusy() ? 0.4 : 1,
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(460, 26),
               }}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              hoverStyle={desktopCloseButtonHoverStyle(true)}
+              activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
               onPress={closeDialog}
             >
               <Icon name="close" size={14} color={p().mutedForeground} />
@@ -2429,9 +2458,10 @@ export function DesktopAddProjectDialog() {
                         borderRadius: 4,
                         alignItems: 'center',
                         justifyContent: 'center',
-                        ...DESKTOP_BTN_TRANSITION,
+                        ...desktopSpringTransition(460, 26),
                       }}
-                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                      hoverStyle={desktopCloseButtonHoverStyle(true)}
+                      activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
                       onPress={() => {
                         ctrl()?.toggleWorkspacePath(stagedPath());
                       }}
@@ -2897,9 +2927,10 @@ export function DesktopAddProjectDialog() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   opacity: isBusy() ? 0.5 : 1,
-                  ...DESKTOP_BTN_TRANSITION,
+                  ...desktopSpringTransition(),
                 }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                hoverStyle={desktopGlassPillHoverStyle()}
+                activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                 onPress={() => {
                   void handleOpenInFinder();
                 }}
@@ -2923,9 +2954,10 @@ export function DesktopAddProjectDialog() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   opacity: isBusy() ? 0.5 : 1,
-                  ...DESKTOP_BTN_TRANSITION,
+                  ...desktopSpringTransition(),
                 }}
-                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                hoverStyle={desktopGlassPillHoverStyle()}
+                activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                 onPress={toggleCloneMode}
               >
                 <Text style={{ fontSize: 11, color: p().mutedForeground }}>
@@ -2949,10 +2981,14 @@ export function DesktopAddProjectDialog() {
                 justifyContent: 'center',
                 gap: 6,
                 opacity: canSubmitPrimary() ? 1 : 0.45,
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(420, 26),
               }}
-              hoverStyle={canSubmitPrimary() ? { backgroundColor: p().buttonSolidHover } : undefined}
-              activeStyle={canSubmitPrimary() ? DESKTOP_SOLID_ACTIVE_STYLE : undefined}
+              hoverStyle={
+                canSubmitPrimary()
+                  ? desktopGlassPillHoverStyle({ backgroundColor: p().buttonSolidHover, prominent: true })
+                  : undefined
+              }
+              activeStyle={canSubmitPrimary() ? DESKTOP_GLASS_PILL_ACTIVE_STYLE : undefined}
               onPress={() => {
                 if (ctrl()?.workspace()) {
                   void submitWorkspace();
@@ -2979,7 +3015,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   const [form, setForm] = createStore({
-    mode: 'direct' as 'direct' | 'pairing',
+    mode: 'direct' as 'direct' | 'pairing' | 'ssh',
     url: 'http://127.0.0.1:3456',
     password: '',
     label: '',
@@ -3019,6 +3055,11 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
         });
       }
       await loadConnections({ forceReconnect: true });
+      const snap = await syncHostPoolFromNative();
+      const targetId = snap?.selected ?? untracked(app.connection)?.id;
+      if (targetId) {
+        await switchDesktopWindowConnection(targetId).catch(() => {});
+      }
       void refresh();
       if (alive()) props.onClose?.();
     } catch (err) {
@@ -3077,12 +3118,13 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
             style={{
               width: 28,
               height: 28,
-              borderRadius: 6,
+              borderRadius: 7,
               alignItems: 'center',
               justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
+              ...desktopSpringTransition(460, 26),
             }}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+            hoverStyle={desktopCloseButtonHoverStyle(true)}
+            activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
             onPress={() => props.onClose?.()}
           >
             <Icon name="close" size={16} color={p().mutedForeground} />
@@ -3151,7 +3193,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
                   }}
                   hoverStyle={{ backgroundColor: isActive() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
                   onPress={() => {
-                    void switchConnection(c().id).catch(err => {
+                    void switchDesktopWindowConnection(c().id).catch(err => {
                       if (alive()) setForm('error', err instanceof Error ? err.message : String(err));
                     });
                   }}
@@ -3168,40 +3210,56 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
         </View>
       </If>
 
-      <View
+      <Tabs
+        orientation="horizontal"
+        class="flex-row w-full"
         style={{
+          width: '100%',
           flexDirection: 'row',
           backgroundColor: desktopGlassInsetFill(),
           borderRadius: 10,
           padding: 3,
           gap: 3,
         }}
+        indicatorClass="inset-y-[3px]"
+        indicatorStyle={{
+          borderRadius: 7,
+          backgroundColor: desktopGlassActiveFill(),
+        }}
       >
         {(
           [
             ['direct', t('onboarding.remoteConnection.field.serverAddress')],
             ['pairing', t('mobile.connect.link.label')],
+            ['ssh', 'SSH'],
           ] as const
-        ).map(([id, textLabel]) => (
-          <Button
-            style={{
-              flex: 1,
-              height: 28,
-              borderRadius: 7,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: form.mode() === id ? desktopGlassActiveFill() : 'transparent',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: form.mode() === id ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
-            onPress={() => setForm('mode', id)}
-          >
-            <Text style={{ fontSize: 12, fontWeight: form.mode() === id ? '500' : '400', color: p().foreground }}>
-              {textLabel}
-            </Text>
-          </Button>
-        ))}
-      </View>
+        ).map(([id, textLabel]) => {
+          const active = () => form.mode() === id;
+          return (
+            <Tab
+              selected={active()}
+              class="flex-1"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 28,
+                borderRadius: 7,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: 'transparent',
+                ...desktopSpringTransition(),
+              }}
+              hoverStyle={{ backgroundColor: active() ? 'transparent' : desktopGlassHoverFill() }}
+              activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+              onPress={() => setForm('mode', id)}
+            >
+              <Text style={{ fontSize: 12, fontWeight: active() ? '500' : '400', color: p().foreground }}>
+                {textLabel}
+              </Text>
+            </Tab>
+          );
+        })}
+      </Tabs>
 
       <If when={form.mode() === 'direct'}>
         <View style={{ gap: 8 }}>
@@ -3278,35 +3336,55 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
         />
       </If>
 
-      <If when={!!form.error()}>
+      <If when={form.mode() === 'ssh'}>
+        <Scroll style={{ maxHeight: 380 }}>
+          <DesktopSshPanel
+            compact
+            onConnected={({ connectionId, openInNewWindow }) => {
+              void syncHostPoolFromNative().then(() => {
+                if (openInNewWindow) {
+                  openNewDesktopWindow({ connectionId });
+                } else {
+                  void switchDesktopWindowConnection(connectionId);
+                }
+                if (alive()) props.onClose?.();
+              });
+            }}
+          />
+        </Scroll>
+      </If>
+
+      <If when={form.mode() !== 'ssh' && !!form.error()}>
         <Text style={{ fontSize: 12, color: p().error }}>{form.error()}</Text>
       </If>
 
-      <Button
-        testID="desktop-connect-submit"
-        disabled={form.busy()}
-        style={{
-          height: 38,
-          borderRadius: 10,
-          backgroundColor: p().foreground,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 8,
-          opacity: form.busy() ? 0.65 : 1,
-          ...DESKTOP_BTN_TRANSITION,
-        }}
-        hoverStyle={{ opacity: 0.9 }}
-        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-        onPress={() => { void submitConnect(); }}
-      >
-        <If when={form.busy()}>
-          <DesktopSpinner size={14} color={p().background} />
-        </If>
-        <Text style={{ fontSize: 13, fontWeight: '500', color: p().background }}>
-          {form.busy() ? t('mobile.connect.connecting') : t('mobile.connect.connectButton')}
-        </Text>
-      </Button>
+      <If when={form.mode() !== 'ssh'}>
+        <Button
+          testID="desktop-connect-submit"
+          disabled={form.busy()}
+          style={{
+            height: 38,
+            borderRadius: 10,
+            backgroundColor: p().foreground,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            opacity: form.busy() ? 0.65 : 1,
+            ...desktopSpringTransition(420, 26),
+          }}
+          hoverStyle={form.busy() ? undefined : { opacity: 0.92 }}
+          activeStyle={form.busy() ? undefined : DESKTOP_SOLID_ACTIVE_STYLE}
+          onPress={() => { void submitConnect(); }}
+        >
+          <If when={form.busy()}>
+            <DesktopSpinner size={14} color={p().background} />
+          </If>
+          <Text style={{ fontSize: 13, fontWeight: '500', color: p().background }}>
+            {form.busy() ? t('mobile.connect.connecting') : t('mobile.connect.connectButton')}
+          </Text>
+        </Button>
+      </If>
     </View>
   );
 

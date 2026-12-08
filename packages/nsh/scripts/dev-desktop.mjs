@@ -1,9 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isProcessAlive, readSharedServiceRegistration } from '../../web/server/lib/opencode/shared-service.js';
-import { resolveNshExecutable } from './nsh-toolchain.mjs';
+import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -18,7 +19,25 @@ if (!noBuild) {
   });
 }
 
-const nshBin = await resolveNshExecutable();
+async function resolveDesktopNshBin() {
+  if (process.platform !== 'win32') {
+    return resolveNshExecutable();
+  }
+  const explicit = process.env.NSH_BIN?.trim();
+  if (explicit && existsSync(explicit)) return path.resolve(explicit);
+  const bundled = path.join(packageRoot, `.nsh/toolchain/nightly-${nshRevision.slice(0, 7)}/bin/nsh.exe`);
+  if (existsSync(bundled)) return bundled;
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const name of ['nsh.exe', 'nsh']) {
+      const candidate = path.join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  throw new Error('Cannot find nsh.exe on PATH; set NSH_BIN');
+}
+
+const nshBin = await resolveDesktopNshBin();
 const exeName = process.platform === 'win32' ? 'yuri-nsh-desktop.exe' : 'yuri-nsh-desktop';
 const hostBin = path.join(packageRoot, 'desktop', 'target', 'debug', exeName);
 

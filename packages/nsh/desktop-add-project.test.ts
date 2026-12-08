@@ -144,6 +144,9 @@ beforeAll(() => {
       formatDesktopShortcutDisplay: () => '',
       getEffectiveDesktopShortcutCombo: () => '',
     },
+    './settings-entries': {
+      SETTINGS_ENTRIES: [],
+    },
   };
 
   vm.runInNewContext(compiled, {

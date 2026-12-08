@@ -793,6 +793,175 @@ pub fn guess_mime(path: &Path) -> &'static str {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_tz_id_to_iana(windows_id: &str) -> Option<&'static str> {
+    let trimmed = windows_id.trim().trim_end_matches("_dstoff");
+    // Canonical CLDR Windows-to-IANA territory="001" mappings.
+    match trimmed {
+        "Dateline Standard Time" => Some("Etc/GMT+12"),
+        "UTC-11" => Some("Etc/GMT+11"),
+        "Aleutian Standard Time" => Some("America/Adak"),
+        "Hawaiian Standard Time" => Some("Pacific/Honolulu"),
+        "Marquesas Standard Time" => Some("Pacific/Marquesas"),
+        "Alaskan Standard Time" => Some("America/Anchorage"),
+        "UTC-09" => Some("Etc/GMT+9"),
+        "Pacific Standard Time (Mexico)" => Some("America/Tijuana"),
+        "UTC-08" => Some("Etc/GMT+8"),
+        "Pacific Standard Time" => Some("America/Los_Angeles"),
+        "US Mountain Standard Time" => Some("America/Phoenix"),
+        "Mountain Standard Time (Mexico)" => Some("America/Mazatlan"),
+        "Mountain Standard Time" => Some("America/Denver"),
+        "Yukon Standard Time" => Some("America/Whitehorse"),
+        "Central America Standard Time" => Some("America/Guatemala"),
+        "Central Standard Time" => Some("America/Chicago"),
+        "Easter Island Standard Time" => Some("Pacific/Easter"),
+        "Central Standard Time (Mexico)" => Some("America/Mexico_City"),
+        "Canada Central Standard Time" => Some("America/Regina"),
+        "SA Pacific Standard Time" => Some("America/Bogota"),
+        "Eastern Standard Time (Mexico)" => Some("America/Cancun"),
+        "Eastern Standard Time" => Some("America/New_York"),
+        "Haiti Standard Time" => Some("America/Port-au-Prince"),
+        "Cuba Standard Time" => Some("America/Havana"),
+        "US Eastern Standard Time" => Some("America/Indianapolis"),
+        "Turks And Caicos Standard Time" => Some("America/Grand_Turk"),
+        "Paraguay Standard Time" => Some("America/Asuncion"),
+        "Atlantic Standard Time" => Some("America/Halifax"),
+        "Venezuela Standard Time" => Some("America/Caracas"),
+        "Central Brazilian Standard Time" => Some("America/Cuiaba"),
+        "SA Western Standard Time" => Some("America/La_Paz"),
+        "Pacific SA Standard Time" => Some("America/Santiago"),
+        "Newfoundland Standard Time" => Some("America/St_Johns"),
+        "Tocantins Standard Time" => Some("America/Araguaina"),
+        "E. South America Standard Time" => Some("America/Sao_Paulo"),
+        "SA Eastern Standard Time" => Some("America/Cayenne"),
+        "Argentina Standard Time" => Some("America/Buenos_Aires"),
+        "Greenland Standard Time" => Some("America/Godthab"),
+        "Montevideo Standard Time" => Some("America/Montevideo"),
+        "Magallanes Standard Time" => Some("America/Punta_Arenas"),
+        "Saint Pierre Standard Time" => Some("America/Miquelon"),
+        "Bahia Standard Time" => Some("America/Bahia"),
+        "UTC-02" => Some("Etc/GMT+2"),
+        "Azores Standard Time" => Some("Atlantic/Azores"),
+        "Cape Verde Standard Time" => Some("Atlantic/Cape_Verde"),
+        "UTC" => Some("Etc/UTC"),
+        "GMT Standard Time" => Some("Europe/London"),
+        "Greenwich Standard Time" => Some("Atlantic/Reykjavik"),
+        "Sao Tome Standard Time" => Some("Africa/Sao_Tome"),
+        "Morocco Standard Time" => Some("Africa/Casablanca"),
+        "W. Europe Standard Time" => Some("Europe/Berlin"),
+        "Central Europe Standard Time" => Some("Europe/Budapest"),
+        "Romance Standard Time" => Some("Europe/Paris"),
+        "Central European Standard Time" => Some("Europe/Warsaw"),
+        "W. Central Africa Standard Time" => Some("Africa/Lagos"),
+        "Jordan Standard Time" => Some("Asia/Amman"),
+        "GTB Standard Time" => Some("Europe/Bucharest"),
+        "Middle East Standard Time" => Some("Asia/Beirut"),
+        "Egypt Standard Time" => Some("Africa/Cairo"),
+        "E. Europe Standard Time" => Some("Europe/Chisinau"),
+        "Syria Standard Time" => Some("Asia/Damascus"),
+        "West Bank Standard Time" => Some("Asia/Hebron"),
+        "South Africa Standard Time" => Some("Africa/Johannesburg"),
+        "FLE Standard Time" => Some("Europe/Kiev"),
+        "Israel Standard Time" => Some("Asia/Jerusalem"),
+        "South Sudan Standard Time" => Some("Africa/Juba"),
+        "Kaliningrad Standard Time" => Some("Europe/Kaliningrad"),
+        "Sudan Standard Time" => Some("Africa/Khartoum"),
+        "Libya Standard Time" => Some("Africa/Tripoli"),
+        "Namibia Standard Time" => Some("Africa/Windhoek"),
+        "Arabic Standard Time" => Some("Asia/Baghdad"),
+        "Turkey Standard Time" => Some("Europe/Istanbul"),
+        "Arab Standard Time" => Some("Asia/Riyadh"),
+        "Belarus Standard Time" => Some("Europe/Minsk"),
+        "Russian Standard Time" => Some("Europe/Moscow"),
+        "E. Africa Standard Time" => Some("Africa/Nairobi"),
+        "Volgograd Standard Time" => Some("Europe/Volgograd"),
+        "Iran Standard Time" => Some("Asia/Tehran"),
+        "Arabian Standard Time" => Some("Asia/Dubai"),
+        "Astrakhan Standard Time" => Some("Europe/Astrakhan"),
+        "Azerbaijan Standard Time" => Some("Asia/Baku"),
+        "Russia Time Zone 3" => Some("Europe/Samara"),
+        "Mauritius Standard Time" => Some("Indian/Mauritius"),
+        "Saratov Standard Time" => Some("Europe/Saratov"),
+        "Georgian Standard Time" => Some("Asia/Tbilisi"),
+        "Caucasus Standard Time" => Some("Asia/Yerevan"),
+        "Afghanistan Standard Time" => Some("Asia/Kabul"),
+        "West Asia Standard Time" => Some("Asia/Tashkent"),
+        "Ekaterinburg Standard Time" => Some("Asia/Yekaterinburg"),
+        "Pakistan Standard Time" => Some("Asia/Karachi"),
+        "Qyzylorda Standard Time" => Some("Asia/Qyzylorda"),
+        "India Standard Time" => Some("Asia/Calcutta"),
+        "Sri Lanka Standard Time" => Some("Asia/Colombo"),
+        "Nepal Standard Time" => Some("Asia/Katmandu"),
+        "Central Asia Standard Time" => Some("Asia/Almaty"),
+        "Bangladesh Standard Time" => Some("Asia/Dhaka"),
+        "Omsk Standard Time" => Some("Asia/Omsk"),
+        "Myanmar Standard Time" => Some("Asia/Rangoon"),
+        "SE Asia Standard Time" => Some("Asia/Bangkok"),
+        "Altai Standard Time" => Some("Asia/Barnaul"),
+        "W. Mongolia Standard Time" => Some("Asia/Hovd"),
+        "North Asia Standard Time" => Some("Asia/Krasnoyarsk"),
+        "N. Central Asia Standard Time" => Some("Asia/Novosibirsk"),
+        "Tomsk Standard Time" => Some("Asia/Tomsk"),
+        "China Standard Time" => Some("Asia/Shanghai"),
+        "North Asia East Standard Time" => Some("Asia/Irkutsk"),
+        "Singapore Standard Time" => Some("Asia/Singapore"),
+        "W. Australia Standard Time" => Some("Australia/Perth"),
+        "Taipei Standard Time" => Some("Asia/Taipei"),
+        "Ulaanbaatar Standard Time" => Some("Asia/Ulaanbaatar"),
+        "Aus Central W. Standard Time" => Some("Australia/Eucla"),
+        "Transbaikal Standard Time" => Some("Asia/Chita"),
+        "Tokyo Standard Time" => Some("Asia/Tokyo"),
+        "North Korea Standard Time" => Some("Asia/Pyongyang"),
+        "Korea Standard Time" => Some("Asia/Seoul"),
+        "Yakutsk Standard Time" => Some("Asia/Yakutsk"),
+        "Cen. Australia Standard Time" => Some("Australia/Adelaide"),
+        "AUS Central Standard Time" => Some("Australia/Darwin"),
+        "E. Australia Standard Time" => Some("Australia/Brisbane"),
+        "AUS Eastern Standard Time" => Some("Australia/Sydney"),
+        "West Pacific Standard Time" => Some("Pacific/Port_Moresby"),
+        "Tasmania Standard Time" => Some("Australia/Hobart"),
+        "Vladivostok Standard Time" => Some("Asia/Vladivostok"),
+        "Lord Howe Standard Time" => Some("Australia/Lord_Howe"),
+        "Bougainville Standard Time" => Some("Pacific/Bougainville"),
+        "Russia Time Zone 10" => Some("Asia/Srednekolymsk"),
+        "Magadan Standard Time" => Some("Asia/Magadan"),
+        "Norfolk Standard Time" => Some("Pacific/Norfolk"),
+        "Sakhalin Standard Time" => Some("Asia/Sakhalin"),
+        "Central Pacific Standard Time" => Some("Pacific/Guadalcanal"),
+        "Russia Time Zone 11" => Some("Asia/Kamchatka"),
+        "New Zealand Standard Time" => Some("Pacific/Auckland"),
+        "UTC+12" => Some("Etc/GMT-12"),
+        "Fiji Standard Time" => Some("Pacific/Fiji"),
+        "Chatham Islands Standard Time" => Some("Pacific/Chatham"),
+        "UTC+13" => Some("Etc/GMT-13"),
+        "Tonga Standard Time" => Some("Pacific/Tongatapu"),
+        "Samoa Standard Time" => Some("Pacific/Apia"),
+        "Line Islands Standard Time" => Some("Pacific/Kiritimati"),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn offset_seconds_to_etc_iana(offset_secs: i32) -> Option<String> {
+    if offset_secs == 0 {
+        return Some("Etc/UTC".to_owned());
+    }
+    if offset_secs % 3600 != 0 {
+        return None;
+    }
+    let hours = offset_secs / 3600;
+    if (-12..=14).contains(&hours) {
+        // POSIX/IANA Etc/GMT signs are inverted relative to UTC offsets (UTC+8 => Etc/GMT-8).
+        if hours > 0 {
+            Some(format!("Etc/GMT-{hours}"))
+        } else {
+            Some(format!("Etc/GMT+{}", -hours))
+        }
+    } else {
+        None
+    }
+}
+
 pub fn local_timezone_name() -> String {
     if let Ok(tz) = std::env::var("TZ")
         && !tz.trim().is_empty()
@@ -810,5 +979,50 @@ pub fn local_timezone_name() -> String {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(output) = Command::new("tzutil")
+            .arg("/g")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && output.status.success()
+        {
+            let win_id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if let Some(iana) = windows_tz_id_to_iana(&win_id) {
+                return iana.to_owned();
+            }
+        }
+        let offset = chrono::Local::now().offset().local_minus_utc();
+        if let Some(etc) = offset_seconds_to_etc_iana(offset) {
+            return etc;
+        }
+    }
+
     "UTC".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{offset_seconds_to_etc_iana, windows_tz_id_to_iana};
+
+    #[test]
+    fn maps_common_windows_timezone_ids_to_iana() {
+        assert_eq!(windows_tz_id_to_iana("China Standard Time"), Some("Asia/Shanghai"));
+        assert_eq!(windows_tz_id_to_iana("Pacific Standard Time"), Some("America/Los_Angeles"));
+        assert_eq!(windows_tz_id_to_iana("Eastern Standard Time_dstoff"), Some("America/New_York"));
+        assert_eq!(windows_tz_id_to_iana("Tokyo Standard Time"), Some("Asia/Tokyo"));
+        assert_eq!(windows_tz_id_to_iana("GMT Standard Time"), Some("Europe/London"));
+        assert_eq!(windows_tz_id_to_iana("India Standard Time"), Some("Asia/Calcutta"));
+        assert_eq!(windows_tz_id_to_iana("Unknown Custom Zone"), None);
+    }
+
+    #[test]
+    fn converts_whole_hour_offsets_to_etc_gmt_iana() {
+        assert_eq!(offset_seconds_to_etc_iana(0).as_deref(), Some("Etc/UTC"));
+        assert_eq!(offset_seconds_to_etc_iana(8 * 3600).as_deref(), Some("Etc/GMT-8"));
+        assert_eq!(offset_seconds_to_etc_iana(-5 * 3600).as_deref(), Some("Etc/GMT+5"));
+        assert_eq!(offset_seconds_to_etc_iana(5 * 3600 + 1800), None);
+    }
 }

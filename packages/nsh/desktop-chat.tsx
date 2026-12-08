@@ -31,7 +31,14 @@ import {
   type ContextTokenRecord,
 } from '../ui/src/sync/context-token-baseline';
 import { nativeAppearance } from './appearance';
-import { AssistantAvatar } from './assistants-avatar-live';
+import { createLazyComponent } from './lazy-component';
+
+const LazyAssistantAvatar = createLazyComponent<
+  Parameters<typeof import('./assistants-avatar-live').AssistantAvatar>[0]
+>(() => import('./assistants-avatar-live').then(m => m.AssistantAvatar));
+const LazyChatModels = createLazyComponent<
+  Parameters<typeof import('./chat-models').ChatModels>[0]
+>(() => import('./chat-models').then(m => m.ChatModels));
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
 import { AssistantProcessing, AssistantTranscriptRow } from './assistants-workspace';
 import {
@@ -41,8 +48,13 @@ import {
 } from './attachment-presentation';
 import { BlockingRequests } from './blocking';
 import { HistoricalDiffUnavailable, type ChangesSource } from './chat-changes-model';
+import {
+  DesktopGoalPanelCard,
+  NativeGoalChip,
+  NativeGoalObjectiveCounter,
+  NativeGoalRow,
+} from './chat-goal';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
-import { ChatModels } from './chat-models';
 import { compactVariantLabel, variantLabel } from './chat-models-helpers';
 import { NativeChatQueue, NativeQueueEditRecovery } from './chat-queue';
 import {
@@ -54,11 +66,20 @@ import {
 } from './desktop-model-catalog';
 import {
   DESKTOP_BTN_TRANSITION,
+  DESKTOP_CLOSE_ACTIVE_STYLE,
+  DESKTOP_ICON_SPRING_ACTIVE_STYLE,
+  DESKTOP_SEND_ACTIVE_STYLE,
   DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopFadeSlide,
   DesktopModalOverlay,
   DesktopSpinner,
   DesktopToastHost,
+  DesktopTraySlide,
+  desktopCloseButtonHoverStyle,
+  desktopFloatingPillHoverStyle,
+  desktopIconSpringHoverStyle,
+  desktopSendButtonHoverStyle,
+  desktopSpringTransition,
 } from './desktop-motion';
 import { createDesktopScrollController } from './desktop-scroll-controller';
 import { DesktopLeaderKeyHint, subscribeDesktopShortcutCommand } from './desktop-shortcuts';
@@ -402,6 +423,7 @@ function DesktopContactCard(props: {
 
 export type DesktopChatProps = {
   target: ChatTarget;
+  active?: () => boolean;
   assistantSurface?: boolean;
   contactBot?: () => Row | null;
   onTitleChange?: (title: string) => void;
@@ -443,13 +465,16 @@ export function DesktopChat(props: DesktopChatProps) {
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
     followUpBehavior: () => nativeAppearance.current()?.followUpBehavior ?? null,
+    onGoalError: () => showActionToast(t('chat.goal.toast.actionFailed'), 'error'),
     beforeOlderHistoryCommit: () => holdReadingPositionRef?.(),
     ...(session ? { loadLatestUser: true } : {}),
   });
   cleanup(() => { chat.active.set(false); });
 
+  const viewActive = () => props.active?.() ?? true;
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
-  const statusCurrent = createActive(() => current() && chat.active());
+  const statusCurrent = createActive(() => current() && chat.active() && viewActive());
+  const goalEnabled = () => !remote && session && nativeAppearance.current()?.sessionGoalEnabled === true;
 
   function estimateInitialColumnWidth(): number | undefined {
     const winW = untracked(() => windowSize().width);
@@ -477,6 +502,7 @@ export function DesktopChat(props: DesktopChatProps) {
     slashSelectedIndex: 0,
     slashDismissed: false,
     pickerOpen: null as 'model' | 'agent' | null,
+    goalPanelOpen: false,
     forkStage: null as NativeForkStage | null,
     assistantPreview: null as DesktopAssistantPreviewState | null,
     actionToast: null as { title: string; kind?: 'error' | 'info' | 'success' } | null,
@@ -594,15 +620,28 @@ export function DesktopChat(props: DesktopChatProps) {
     });
   }
 
-  // Real NSH transcript row grouping + virtualized list projection
+  // Real NSH transcript row grouping + virtualized list projection.
+  // For large transcripts (> 28 messages), project only the bottom tail initially and expand
+  // upward on demand via onLoadMoreAtStart / Load Older while preserving exact reading position.
+  const INITIAL_TAIL_MESSAGES = 10;
+  const TAIL_WINDOW_STEP = 16;
+  const visibleTailCount = signal(INITIAL_TAIL_MESSAGES);
   const projectHistoryRows = createNativeHistoryRows(
     !session ? props.target.id : undefined,
     session ? props.target.directory : undefined,
   );
   const rawMessages = computed(() => chat.presentedMessages?.() ?? chat.visibleMessages?.() ?? chat.messages());
+  const hasLocalPrefix = computed(() => rawMessages().length > visibleTailCount());
+  const canLoadOlder = computed(() => hasLocalPrefix() || chat.more());
+  const windowedMessages = computed(() => {
+    const all = rawMessages();
+    const limit = visibleTailCount();
+    if (all.length <= limit) return all;
+    return all.slice(all.length - limit);
+  });
   const bodyRows = computed(() =>
     projectHistoryRows(
-      rawMessages(),
+      windowedMessages(),
       workspaceDirectories(),
       nativeAppearance.current()?.showTurnChangedFiles !== false,
     ),
@@ -623,6 +662,30 @@ export function DesktopChat(props: DesktopChatProps) {
   holdReadingPositionRef = () => scroll.holdReadingPosition();
   cleanup(scroll.dispose);
 
+  let expandingLocalPrefix = false;
+  async function loadOlderMessages() {
+    if (untracked(hasLocalPrefix)) {
+      if (expandingLocalPrefix) return;
+      expandingLocalPrefix = true;
+      try {
+        const release = await scroll.holdReadingPosition();
+        try {
+          if (mounted()) {
+            visibleTailCount.set(untracked(visibleTailCount) + TAIL_WINDOW_STEP);
+          }
+        } finally {
+          release();
+        }
+      } finally {
+        expandingLocalPrefix = false;
+      }
+      return;
+    }
+    if (chat.more() && !chat.olderLoading()) {
+      await chat.loadOlder();
+    }
+  }
+
   const asrSupported = () => desktopDictationAvailable();
   let composerInputRef: InputRef | null = null;
 
@@ -641,6 +704,11 @@ export function DesktopChat(props: DesktopChatProps) {
     owns: () => true,
     bottomInset: ui.composerHeight,
     reveal: id => {
+      const all = untracked(rawMessages);
+      const rawIdx = all.findIndex(m => m.id === id);
+      if (rawIdx >= 0 && all.length - rawIdx > untracked(visibleTailCount)) {
+        visibleTailCount.set(all.length - rawIdx + 8);
+      }
       const row = coldOpeningRows().find(entry => entry.messages.some(message => message.id === id));
       const idx = row ? historyList.indexOf(row.key) : historyList.keys().findIndex(k => k.includes(id));
       if (idx !== undefined && idx >= 0) {
@@ -685,8 +753,18 @@ export function DesktopChat(props: DesktopChatProps) {
 
   lane.onRetire(() => {
     setUi('forkStage', null);
+    setUi('goalPanelOpen', false);
     closeAssistantPreview();
     dictation.cancel();
+  });
+
+  effect(() => {
+    if (!goalEnabled() || readOnlyPrompt()) {
+      setUi('goalPanelOpen', false);
+      chat.goal.controller.setArmed(false);
+      return;
+    }
+    if (statusCurrent()) return chat.goal.observe();
   });
 
   const openingHistory = computed(() => {
@@ -1117,7 +1195,7 @@ export function DesktopChat(props: DesktopChatProps) {
   function focusComposerNow() {
     if (!mounted() || assistantSurface() || !chat.active() || readOnlyPrompt()) return;
     if (desktopState.activeMainTab() !== 'chat') return;
-    if (untracked(ui.pickerOpen) !== null || desktopHasOpenModal()) return;
+    if (untracked(ui.pickerOpen) !== null || untracked(ui.goalPanelOpen) || desktopHasOpenModal()) return;
     composerInputRef?.focus();
   }
 
@@ -1540,6 +1618,12 @@ export function DesktopChat(props: DesktopChatProps) {
     trigger: JSX.Element;
   }) {
     let focusSearch: (() => void) | null = null;
+    const mountedPicker = signal(false);
+    effect(() => {
+      if (ui.pickerOpen() === pProps.kind && !untracked(mountedPicker)) {
+        mountedPicker.set(true);
+      }
+    });
     return (
       <Popover
         open={ui.pickerOpen() === pProps.kind}
@@ -1578,26 +1662,30 @@ export function DesktopChat(props: DesktopChatProps) {
           testID={pProps.contentTestID}
           style={pProps.kind === 'model' ? { flex: 1, flexDirection: 'column' } : { width: '100%', flexDirection: 'column' }}
         >
-          <ChatModels
-            target={props.target}
-            active={() => ui.pickerOpen() === pProps.kind}
-            initialTab={pProps.kind}
-            embedded
-            focusSearchRef={fn => {
-              focusSearch = fn;
-            }}
-            onCycleAgent={dir => cycleAgent(dir)}
-            onDone={() => {
-              closePicker(true);
-              refreshSessionMeta();
-            }}
-          />
+          <If when={mountedPicker()}>
+            <LazyChatModels
+              target={props.target}
+              active={() => ui.pickerOpen() === pProps.kind}
+              initialTab={pProps.kind}
+              embedded
+              focusSearchRef={fn => {
+                focusSearch = fn;
+                if (fn && untracked(ui.pickerOpen) === pProps.kind) fn();
+              }}
+              onCycleAgent={dir => cycleAgent(dir)}
+              onDone={() => {
+                closePicker(true);
+                refreshSessionMeta();
+              }}
+            />
+          </If>
         </View>
       </Popover>
     );
   }
 
-  function DesktopComposerStopButton(bProps: { size: number; marginBottom?: number; showSpinnerWhenSending?: boolean }) {
+  function DesktopComposerStopButton(bProps: { size: number; marginBottom?: number; secondary?: boolean }) {
+    const isSecondary = () => bProps.secondary === true;
     return (
       <Button
         testID="desktop-composer-stop"
@@ -1606,22 +1694,24 @@ export function DesktopChat(props: DesktopChatProps) {
           width: bProps.size,
           height: bProps.size,
           borderRadius: bProps.size / 2,
+          flexShrink: 0,
           ...(bProps.marginBottom ? { marginBottom: bProps.marginBottom } : {}),
-          backgroundColor: p().foreground,
+          backgroundColor: isSecondary() ? desktopGlassInsetFill() : p().foreground,
+          borderWidth: isSecondary() ? 0.5 : 0,
+          borderColor: p().dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.08)',
           alignItems: 'center',
           justifyContent: 'center',
-          ...DESKTOP_BTN_TRANSITION,
+          ...desktopSpringTransition(440, 26),
         }}
-        hoverStyle={{ opacity: 0.88 }}
-        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+        hoverStyle={
+          isSecondary()
+            ? desktopIconSpringHoverStyle(desktopGlassActiveFill(), 1.06)
+            : desktopSendButtonHoverStyle()
+        }
+        activeStyle={DESKTOP_SEND_ACTIVE_STYLE}
         onPress={() => { void chat.stop(); }}
       >
-        <If
-          when={bProps.showSpinnerWhenSending === true && chat.sending()}
-          else={<View style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: p().background }} />}
-        >
-          <DesktopSpinner size={14} color={p().background} />
-        </If>
+        <View style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: isSecondary() ? p().foreground : p().background }} />
       </Button>
     );
   }
@@ -1633,33 +1723,75 @@ export function DesktopChat(props: DesktopChatProps) {
     dimWhenDisabled?: boolean;
     marginBottom?: number;
   }) {
+    const hovered = signal(false);
+    const wake = createMotion();
+    let wasReady = untracked(canSendNow);
+    effect(() => {
+      const ready = canSendNow();
+      if (!ready) hovered.set(false);
+      const woke = ready && !wasReady;
+      wasReady = ready;
+      if (!woke || reduceMotion()) return;
+      void wake.play(
+        {
+          keyframes: [
+            { scale: 0.84 },
+            { scale: 1.09, offset: 0.55 },
+            { scale: 1 },
+          ],
+        },
+        { duration: 260, easing: 'easeOut' },
+      );
+    });
+    cleanup(() => wake.stop());
     return (
-      <Button
-        testID="desktop-composer-send"
-        accessibilityLabel={bProps.label}
-        disabled={!canSendNow()}
+      <View
         style={{
+          ...wake.style,
           width: bProps.size,
           height: bProps.size,
-          borderRadius: bProps.size / 2,
+          flexShrink: 0,
           ...(bProps.marginBottom ? { marginBottom: bProps.marginBottom } : {}),
-          backgroundColor: canSendNow() || chat.sending() ? p().foreground : bProps.emptyBg(),
-          alignItems: 'center',
-          justifyContent: 'center',
-          ...(bProps.dimWhenDisabled ? { opacity: canSendNow() || chat.sending() ? 1 : 0.45 } : {}),
-          ...DESKTOP_BTN_TRANSITION,
         }}
-        hoverStyle={canSendNow() ? { opacity: 0.88 } : undefined}
-        activeStyle={canSendNow() ? DESKTOP_SOLID_ACTIVE_STYLE : undefined}
-        onPress={() => { void handleSubmit(); }}
       >
-        <If
-          when={chat.sending()}
-          else={<Icon name="arrow-up" size={15} color={canSendNow() ? p().background : p().mutedForeground} />}
+        <Button
+          testID="desktop-composer-send"
+          accessibilityLabel={bProps.label}
+          disabled={!canSendNow()}
+          onMouseEnter={() => { if (canSendNow()) hovered.set(true); }}
+          onMouseLeave={() => hovered.set(false)}
+          style={{
+            width: bProps.size,
+            height: bProps.size,
+            borderRadius: bProps.size / 2,
+            backgroundColor: canSendNow() || chat.sending() ? p().foreground : bProps.emptyBg(),
+            alignItems: 'center',
+            justifyContent: 'center',
+            ...(bProps.dimWhenDisabled ? { opacity: canSendNow() || chat.sending() ? 1 : 0.45 } : {}),
+            ...desktopSpringTransition(440, 26),
+          }}
+          hoverStyle={canSendNow() ? desktopSendButtonHoverStyle() : undefined}
+          activeStyle={canSendNow() ? DESKTOP_SEND_ACTIVE_STYLE : undefined}
+          onPress={() => { void handleSubmit(); }}
         >
-          <DesktopSpinner size={14} color={p().background} />
-        </If>
-      </Button>
+          <If
+            when={chat.sending()}
+            else={
+              <View
+                style={{
+                  pointerEvents: 'none',
+                  transform: [{ translateY: hovered() && canSendNow() && !reduceMotion() ? -1.5 : 0 }],
+                  ...desktopSpringTransition(460, 24),
+                }}
+              >
+                <Icon name="arrow-up" size={15} color={canSendNow() ? p().background : p().mutedForeground} />
+              </View>
+            }
+          >
+            <DesktopSpinner size={14} color={p().background} />
+          </If>
+        </Button>
+      </View>
     );
   }
 
@@ -1796,8 +1928,8 @@ export function DesktopChat(props: DesktopChatProps) {
                   onMomentumEnd={scroll.onMomentumEnd}
                   onScrollEnd={scroll.onScrollEnd}
                   onLoadMoreAtStart={() => {
-                    if (!openingHistory() && ui.listRevealed() && chat.more() && !chat.olderLoading()) {
-                      void chat.loadOlder();
+                    if (!openingHistory() && ui.listRevealed() && canLoadOlder()) {
+                      void loadOlderMessages();
                     }
                   }}
                   each={historyList.keys()}
@@ -1811,7 +1943,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       }}
                     >
                       <View style={{ width: '100%', maxWidth: chatMaxWidth() }}>
-                        <If when={chat.more()}>
+                        <If when={canLoadOlder()}>
                           <View style={{ alignItems: 'center', paddingBottom: 12 }}>
                             <Button
                               style={{
@@ -1825,12 +1957,12 @@ export function DesktopChat(props: DesktopChatProps) {
                               }}
                               hoverStyle={{ backgroundColor: p().buttonSolidHover }}
                               activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                              disabled={chat.olderLoading()}
-                              onPress={() => { void chat.loadOlder(); }}
+                              disabled={!hasLocalPrefix() && chat.olderLoading()}
+                              onPress={() => { void loadOlderMessages(); }}
                             >
                               <NativeShimmerText
-                                active={chat.olderLoading()}
-                                text={chat.olderLoading() ? t('chat.history.loadingMore') : t('chat.history.loadOlder')}
+                                active={!hasLocalPrefix() && chat.olderLoading()}
+                                text={!hasLocalPrefix() && chat.olderLoading() ? t('chat.history.loadingMore') : t('chat.history.loadOlder')}
                                 shimmerBaseColor={p().mutedForeground}
                                 highlightColor={p().foreground}
                                 style={{ fontSize: 12, color: p().foreground, flexShrink: 0 }}
@@ -2269,11 +2401,13 @@ export function DesktopChat(props: DesktopChatProps) {
                     : { boxShadow: p().dark ? 'none' : '0 3px 10px rgba(33, 33, 33, 0.14)' }),
                 }}
               >
-                <AssistantAvatar
+                <LazyAssistantAvatar
                   bot={resolvedContactBot()}
                   size={48}
-                  greeting
-                  active={chat.active()}
+                  blinkOnMount={2}
+                  interactive
+                  followPointer
+                  active={chat.active() && viewActive()}
                   testID="desktop-assistant-empty-avatar"
                 />
                 <Text style={{ fontSize: 15, fontWeight: '600', color: p().foreground, textAlign: 'center' }}>
@@ -2317,10 +2451,10 @@ export function DesktopChat(props: DesktopChatProps) {
                 height: 32,
                 alignItems: 'center',
                 justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
+                ...desktopSpringTransition(440, 26),
               }}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              hoverStyle={desktopFloatingPillHoverStyle()}
+              activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
               onPress={() => { scroll.resumeFollowing({ animated: true }); }}
             >
               <Icon name="arrow-down" size={16} color={p().foreground} />
@@ -2348,7 +2482,6 @@ export function DesktopChat(props: DesktopChatProps) {
 
           {/* Background shells/subagents and Todos live in the right-side DesktopWorkStatusPanel on PC (matching Electron). */}
 
-          <NativeChatQueue chat={chat} visible={chat.active()} onEdited={focusComposerNow} />
           <NativeQueueEditRecovery chat={chat} onEdited={focusComposerNow} />
 
           <If when={chat.attachments().length > 0}>
@@ -2454,10 +2587,40 @@ export function DesktopChat(props: DesktopChatProps) {
           <If
             when={assistantSurface()}
             else={() => (
-              <View style={{ position: 'relative', width: '100%' }}>
-                <DesktopLeaderKeyHint />
-                <View
-                  testID="desktop-composer-card"
+              <View style={{ width: '100%', flexDirection: 'column', gap: 0 }}>
+                <DesktopTraySlide
+                  open={() =>
+                    chat.inbox().length > 0 ||
+                    !!chat.pendingInboxAdmission() ||
+                    !!chat.queueError() ||
+                    (goalEnabled() && !!chat.goal.state().goal)
+                  }
+                >
+                  <NativeChatQueue
+                    chat={chat}
+                    visible={chat.active()}
+                    docked
+                    onEdited={focusComposerNow}
+                    trailingVisible={goalEnabled() && !!chat.goal.state().goal}
+                    trailing={
+                      <NativeGoalRow
+                        owner={chat.goal}
+                        enabled={goalEnabled()}
+                        active={chat.active()}
+                        open={ui.goalPanelOpen()}
+                        renderPanel={false}
+                        onOpenChange={open => {
+                          if (open) setUi('pickerOpen', null);
+                          setUi('goalPanelOpen', open);
+                        }}
+                      />
+                    }
+                  />
+                </DesktopTraySlide>
+                <View style={{ position: 'relative', width: '100%', zIndex: 1 }}>
+                  <DesktopLeaderKeyHint />
+                  <View
+                    testID="desktop-composer-card"
                   style={{
                     borderRadius: 20,
                     borderWidth: 0,
@@ -2550,10 +2713,10 @@ export function DesktopChat(props: DesktopChatProps) {
                           borderRadius: 7,
                           alignItems: 'center',
                           justifyContent: 'center',
-                          ...DESKTOP_BTN_TRANSITION,
+                          ...desktopSpringTransition(),
                         }}
-                        hoverStyle={{ backgroundColor: p().hover }}
-                        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                        hoverStyle={desktopIconSpringHoverStyle()}
+                        activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
                         onPress={() => { void handlePickAttachment(); }}
                       >
                         <Icon name="attachment-2" size={16} color={p().mutedForeground} />
@@ -2566,27 +2729,8 @@ export function DesktopChat(props: DesktopChatProps) {
                         />
                       </If>
                       <If when={session}>
-                        <Button
-                          testID="desktop-composer-changes"
-                          accessibilityLabel={t('layout.rightSidebar.git')}
-                          style={{
-                            width: 28,
-                            height: 28,
-                            borderRadius: 7,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            opacity: 0.72,
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={{ backgroundColor: p().hover, opacity: 1 }}
-                          activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                          onPress={() => {
-                            if (props.onOpenDiff) props.onOpenDiff(props.target.directory);
-                            else desktopOpenRightSidebar('git');
-                          }}
-                        >
-                          <Icon name="git-branch" size={15} color={p().mutedForeground} />
-                        </Button>
+                        <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
+                        <NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} />
                       </If>
                     </View>
 
@@ -2672,7 +2816,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       </If>
 
                       <If when={chat.busy()}>
-                        <DesktopComposerStopButton size={28} showSpinnerWhenSending />
+                        <DesktopComposerStopButton size={28} secondary={canSendNow() || chat.sending()} />
                       </If>
                       <If when={!chat.busy() || canSendNow() || chat.sending()}>
                         <DesktopComposerSendButton
@@ -2684,12 +2828,15 @@ export function DesktopChat(props: DesktopChatProps) {
                     </View>
                   </View>
                 </View>
+                </View>
               </View>
             )}
           >
-            {/* WebView-matched Floating Single-Line Pill Composer for Assistant Contact Mode */}
-            <View
-              testID="desktop-composer-card"
+            <View style={{ width: '100%', gap: 8 }}>
+              <NativeChatQueue chat={chat} visible={chat.active()} docked={false} onEdited={focusComposerNow} />
+              {/* WebView-matched Floating Single-Line Pill Composer for Assistant Contact Mode */}
+              <View
+                testID="desktop-composer-card"
               style={{
                 ...desktopGlassPillStyle(24),
                 minHeight: 44,
@@ -2774,6 +2921,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 <DesktopComposerStopButton size={30} marginBottom={1} />
               </If>
             </View>
+            </View>
           </If>
         </View>
       </View>
@@ -2856,9 +3004,10 @@ export function DesktopChat(props: DesktopChatProps) {
                       borderWidth: 0,
                       alignItems: 'center',
                       justifyContent: 'center',
-                      ...DESKTOP_BTN_TRANSITION,
+                      ...desktopSpringTransition(460, 26),
                     }}
-                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                    hoverStyle={desktopCloseButtonHoverStyle(true)}
+                    activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
                     onPress={closeAssistantPreview}
                   >
                     <Icon name="close" size={16} color={p().mutedForeground} />
@@ -2905,6 +3054,20 @@ export function DesktopChat(props: DesktopChatProps) {
             </View>
           );
         }}
+      </DesktopModalOverlay>
+
+      {/* Centered Liquid Glass Goal Management Modal */}
+      <DesktopModalOverlay
+        open={() => ui.goalPanelOpen() && goalEnabled() && chat.active()}
+        onClose={() => setUi('goalPanelOpen', false)}
+        testID="desktop-goal-modal"
+      >
+        {() => (
+          <DesktopGoalPanelCard
+            owner={chat.goal}
+            onClose={() => setUi('goalPanelOpen', false)}
+          />
+        )}
       </DesktopModalOverlay>
 
       <If when={session && !assistantSurface()}>
