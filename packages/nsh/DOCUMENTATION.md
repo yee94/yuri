@@ -13,7 +13,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `App.tsx` | 挂载原生应用 |
 | `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。会话目标与朗读的读取、操作失败统一按移动 WebView 样式显示为安全区顶部居中的玻璃 Toast，3.5 秒后收起，浮层不改变页面布局 |
 | `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；桌面宿主（`host.params.desktop === true` 或 `nsh/desktop` 可用的 macOS/Windows/Linux）挂载 `YuriDesktopApp`，移动端继续挂载 `YuriNativeApp`；后续失败保持页面并提供显式重试 |
-| `desktop-application.tsx` / `desktop-state.ts` / `desktop-host-pool.ts` / `desktop-window-manager.ts` / `desktop-theme.ts` | PC 桌面端多主窗口与多活实例 Composition Root、窗口级隔离状态（`DesktopWindowStateProvider`）、引用计数多活连接池（`HostRuntimeProvider` / `desktopHostPool`，同 Host 多窗复用 SSE 与 SWR、跨 Host 并发互不干扰）、启动加载设备级聊天偏好（含 `persistChatDraft`）、Quit 冻结快照与失焦/关窗/退出统一刷盘活跃草稿、冷启动多窗口连接恢复（含自动重建 SSH 隧道）、Electron 主题/几何常量（`carbonfox-light` / `cursor-dark`）、原生应用菜单（含 `Mod+Shift+N` 新建窗口）与窗口作用域快捷键映射 |
+| `desktop-application.tsx` / `desktop-state.ts` / `desktop-host-pool.ts` / `desktop-window-manager.ts` / `desktop-theme.ts` | PC 桌面端多主窗口与多活实例 Composition Root、窗口级隔离状态（`DesktopWindowStateProvider`）、引用计数多活连接池（`HostRuntimeProvider` / `desktopHostPool`，同 Host 多窗复用 SSE 与 SWR、跨 Host 并发互不干扰）、启动加载设备级聊天偏好（含 `persistChatDraft`）、Quit 冻结快照与失焦/关窗/退出统一刷盘活跃草稿、冷启动多窗口连接恢复（含自动重建 SSH 隧道）、Electron 主题/几何常量（`carbonfox-light` / `cursor-dark`）、原生应用菜单（含 `Mod+Shift+N` 新建窗口）与窗口作用域快捷键映射。主窗口无可用绑定时启动托管本机服务，远程连接失败页也可主动切换本机。原生连接列表在本机注册或 SSH 恢复后重新包含原绑定时，窗口自动获取新的运行时。 |
 | `desktop-ssh-core.ts` / `desktop-ssh-panel.tsx` | PC 桌面端 SSH 远端主机管理与直连隧道 UI（`~/.ssh/config` 导入、主机增删改、当前窗/新窗口连接、远端版本检查与自动升级进度/重试、脱敏日志；强制直连本地端口转发，严禁未配对走 relay） |
 | `desktop-device-pairing-core.ts` / `desktop-device-pairing.tsx` | PC 桌面端「其他设备连接到此服务器」已配对设备列表（待配对取消、在线/离线与平台标签、重命名、撤销与清除已撤销）及对齐 Web/Electron 设计的「添加设备」配对弹窗（三步引导、服务器名称、三列连接来源单选、在家直连优先/外出中继回退开关、可折叠 Relay 高级设置与二维码生成及扫码完成自动关闭） |
 | `desktop-shortcut-registry.ts` / `desktop-shortcuts.tsx` / `desktop-abort-escape.ts` / `desktop-quit-shortcut.ts` / `desktop-quit-shortcut-hint.tsx` | PC 桌面端快捷键注册表（与 `packages/ui/src/lib/shortcuts.ts` 同构，含 `new_window` `Mod+Shift+N` 以及焦点会话排序 `move_session_up` / `move_session_down` `Mod+Shift+Up/Down`，支持 `/api/config/settings` `shortcutOverrides` 双向同步、上下文冲突检测、NSH `keymap` 转换）、共享胶囊键帽组件（`DesktopKbd`/`DesktopShortcutKbd`/`DesktopShortcutComboList`）、命令总线、`Ctrl+X` 前导键 HUD、长按主修饰键槽位提示、对齐 Electron 的双击 Esc 3000ms 中止确认与输入框防失焦（首按显示「再按一次 Esc 中止」`chat.statusRow.abortPrompt`，无弹层时消费 Esc 避免 `NSTextView.cancelOperation:` 导致失焦，且局部 Popover/Sheet 打开时通过 `bindDesktopEscapeBlocker` 自动退让），以及 macOS `modifiers.rs` 原生消费纯 `Cmd+Q` 驱动的 2000ms 双击退出确认与顶层居中玻璃提示浮层（`DesktopQuitShortcutHint` / `desktop.quitShortcutHint`，按其他键、切窗、失焦或超时取消，菜单栏/Dock 退出与无可见窗口直退） |
@@ -53,6 +53,8 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `session-catalog.ts` | 根 session-index 的逐目录展示采用、失败/待处理保留和完整性判定；不拥有 transport 或通知授权 |
 | `assistants*.ts*` | Bot 联系人、真实设置集合、详情、渠道配置与清空历史确认 |
 | `assistants-workspace.tsx` / `assistants-bubble.tsx` / `assistants-presentation.ts` | Bot 目录/对话的静态线稿壁纸、主题面板、头像名称入口、联系人正文和卡片共用的气泡轮廓及正文时间；不拥有传输、排序或滚动 |
+| `desktop-views.tsx` | 桌面助理目录随桌面入口加载，只有打开助理标签页才挂载。联系人正文与普通对话复用同一个按需加载的聊天组件。 |
+| `desktop/src/store.rs` | 持久化本机连接的身份与选择。每次启动由托管服务就绪后重新注册本机连接并发放租约，窗口恢复可以在注册前保留本机工作区绑定。 |
 | `schedules*.ts*` | 计划目录、详情、opaque 游标历史、按项目隔离的写入与部分失败恢复 |
 | `settings*.ts*` | 设置目录及各自拥有的表单/集合；导航由 application 装配 |
 | `settings-basics.tsx` 已保存连接 | 列表沿用移动 WebView 的实例图标和连接状态，地址在编辑页查看。新增区直接提供扫码和连接链接，沿用 Welcome 的扫码和链接浮层。原生选择提交后返回，失败且选择未变时在目标行提示。 |

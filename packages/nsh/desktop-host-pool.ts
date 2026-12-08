@@ -295,8 +295,26 @@ function createDesktopHostPool() {
   const entries = new Map<string, InternalHostEntry>();
   const latestConnections = new Map<string, Connection>();
   const latestLeases = new Map<string, RuntimeScope>();
+  const connectionVersions = new Map<string, Signal<number>>();
+  const disposedIds = new Set<string>();
   let latestSelected: string | null = null;
   let latestSelectedScope: RuntimeScope | null = null;
+
+  function versionSignal(connectionId: string): Signal<number> {
+    let sig = connectionVersions.get(connectionId);
+    if (!sig) {
+      sig = signal(0);
+      connectionVersions.set(connectionId, sig);
+    }
+    return sig;
+  }
+
+  function bumpConnectionVersion(connectionId: string): void {
+    const sig = connectionVersions.get(connectionId);
+    if (sig) {
+      sig.set(untracked(sig) + 1);
+    }
+  }
 
   let stopEventListener: (() => void) | undefined;
   let stopEventsListener: (() => void) | undefined;
@@ -405,11 +423,31 @@ function createDesktopHostPool() {
       if (!nextConn) {
         entry.dispose();
         entries.delete(id);
+        disposedIds.add(id);
       } else {
         const nextLease = latestLeases.get(id) ?? (latestSelected === id ? latestSelectedScope : null);
         entry.syncFromPool(nextConn, nextLease);
       }
     }
+
+    // If a connection whose runtime was previously disposed appears in the pool (for example,
+    // `local` after local server boot or `ssh:<hostId>` after tunnel reconnect during startup restore),
+    // notify reactive subscribers so windows re-bind to a fresh live HostRuntimeInstance.
+    const revivedIds: string[] = [];
+    for (const conn of parsed.connections) {
+      if (disposedIds.has(conn.id)) {
+        disposedIds.delete(conn.id);
+        revivedIds.push(conn.id);
+      }
+    }
+    if (revivedIds.length > 0) {
+      batch(() => {
+        for (const id of revivedIds) {
+          bumpConnectionVersion(id);
+        }
+      });
+    }
+
     maybeTeardownHostListeners();
   }
 
@@ -884,6 +922,7 @@ function createDesktopHostPool() {
 
       try {
         const res = record(await native<Record<string, unknown>>('connection.activate', { id: connectionId }));
+        if (disposed || refCount <= 0 || token !== activationSeq) return;
         if (res.snapshot) {
           applyPoolSnapshot(res.snapshot);
         }
@@ -906,6 +945,7 @@ function createDesktopHostPool() {
         if (!resolvedScope || !resolvedConn) {
           try {
             const snap = await native<unknown>('connection.list');
+            if (disposed || refCount <= 0 || token !== activationSeq) return;
             applyPoolSnapshot(snap);
             resolvedConn = latestConnections.get(connectionId) ?? resolvedConn;
             resolvedScope =
@@ -1244,6 +1284,9 @@ function createDesktopHostPool() {
       applyPoolSnapshot(snapshot);
     },
     getOrCreate(connectionId: string): HostRuntimeInstance {
+      // Subscribe reactive callers (e.g. DesktopWindowRoot's hostRuntime computed) so that
+      // if a disposed host runtime is later revived in syncConnections, the caller re-binds.
+      versionSignal(connectionId)();
       const existing = entries.get(connectionId);
       if (existing && !existing.instance.disposed()) {
         return existing.instance;
@@ -1270,6 +1313,7 @@ function createDesktopHostPool() {
       const existing = entries.get(connectionId);
       if (!existing) return;
       entries.delete(connectionId);
+      disposedIds.add(connectionId);
       existing.dispose();
       maybeTeardownHostListeners();
     },
@@ -1280,6 +1324,8 @@ function createDesktopHostPool() {
       entries.clear();
       latestConnections.clear();
       latestLeases.clear();
+      disposedIds.clear();
+      connectionVersions.clear();
       latestSelected = null;
       latestSelectedScope = null;
       maybeTeardownHostListeners();

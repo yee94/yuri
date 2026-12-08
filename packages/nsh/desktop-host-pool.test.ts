@@ -1109,4 +1109,60 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
 
     releaseCold();
   });
+
+  it('re-binds reactive hostRuntime subscribers when a pending or disposed connection appears in syncConnections', async () => {
+    const mock = createMultiHostMock();
+    let localRegistered = false;
+    hoisted.setCallHandler(async (name, body) => {
+      if (!localRegistered && name === 'connection.activate' && body.id === 'local') {
+        throw new Error('connection not found');
+      }
+      if (!localRegistered && name === 'connection.list') {
+        return { connections: [], selected: null, runtimeScope: null, leases: {} };
+      }
+      return mock.handler(name, body);
+    });
+
+    const boundId = hoisted.rt.signal<string | null>('local');
+    const hostRuntime = hoisted.rt.computed(() => {
+      const id = boundId();
+      return id ? desktopHostPool.getOrCreate(id) : null;
+    });
+    const observed: Array<ReturnType<typeof desktopHostPool.getOrCreate>> = [];
+    hoisted.rt.effect(() => {
+      const rt = hostRuntime();
+      if (!rt) return;
+      observed.push(rt);
+      const release = rt.acquire();
+      hoisted.rt.cleanup(() => release());
+    });
+
+    await flushMicrotasks(24);
+    const initialRt = observed[0];
+    expect(initialRt).toBeDefined();
+    // Pending runtime was disposed after initial empty connection.list fallback.
+    expect(initialRt!.disposed()).toBe(true);
+    expect(initialRt!.connection()).toBeNull();
+    // No infinite recreation loop while `local` is still absent.
+    expect(observed).toHaveLength(1);
+
+    // Local server finishes booting and registers `local` in native store.
+    localRegistered = true;
+    desktopHostPool.syncConnections({
+      connections: [localConn],
+      selected: 'local',
+      runtimeScope: { hostID: 'local', lease: 'lease-local-1' },
+      leases: { local: { hostID: 'local', lease: 'lease-local-1' } },
+    });
+    await flushMicrotasks(24);
+
+    const revivedRt = hostRuntime();
+    expect(revivedRt).not.toBeNull();
+    expect(revivedRt).not.toBe(initialRt);
+    expect(revivedRt!.disposed()).toBe(false);
+    expect(revivedRt!.connection()?.id).toBe('local');
+    expect(revivedRt!.online()).toBe(true);
+    expect(revivedRt!.projects().map(p => p.id)).toEqual(['proj-local']);
+    expect(observed).toHaveLength(2);
+  });
 });

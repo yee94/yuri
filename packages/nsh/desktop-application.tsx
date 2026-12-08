@@ -92,6 +92,7 @@ import {
 import { hasNativeConfirmation, NativeConfirmDialogHost } from './confirm-dialog';
 import { DesktopStarPrompt } from './desktop-star-prompt';
 import type { DesktopChatProps } from './desktop-chat';
+import { DesktopAssistantsView } from './desktop-views';
 import type { DesktopNewSessionWelcomeProps } from './desktop-new-session';
 import {
   DesktopGuiPluginCatalogProbe,
@@ -196,12 +197,8 @@ const LazyDesktopNewSessionWelcome = createLazyComponent<DesktopNewSessionWelcom
 const LazyDesktopUsageView = createLazyComponent(() =>
   import('./desktop-usage').then(m => m.DesktopUsageView),
 );
-const LazyDesktopAssistantsView = createLazyComponent<{
-  active?: () => boolean;
-  onOpenMiniChat?: (assistantId: string) => void;
-}>(() => import('./desktop-views').then(m => m.DesktopAssistantsView));
 const LazyDesktopSchedulesView = createLazyComponent(() =>
-  import('./desktop-views').then(m => m.DesktopSchedulesView),
+  import('./desktop-schedules').then(m => m.DesktopSchedulesView),
 );
 const LazyDesktopSettingsWindow = createLazyComponent(() =>
   import('./desktop-settings-window').then(m => m.DesktopSettingsWindow),
@@ -776,6 +773,9 @@ function YuriDesktopShell(props: {
     remoteLabel: '',
   });
   let bootAttempt = 0;
+  let localServerUnavailable = false;
+  let manualServerPicker = false;
+  let localFallbackAttempted = false;
   let activeHostLane: ScopeLaneController | null = null;
   cleanup(() => {
     bootAttempt++;
@@ -853,18 +853,26 @@ function YuriDesktopShell(props: {
 
   async function ensureLocalServerReady(forceSelect = false) {
     if (!untracked(isAlive)) return;
+    manualServerPicker = false;
     const attempt = ++bootAttempt;
     setBoot({ remoteLabel: '', error: '', phase: 'starting-local' });
     try {
       const result = (await native('desktop.localServer.ensure', {
-        select: forceSelect || !app.connection(),
+        select: forceSelect,
       })) as {
         status?: { openCodeReady?: boolean; openCodeRunning?: boolean; error?: string };
       } | null;
       if (!isBootCurrent(attempt)) return;
       await loadConnections({ forceReconnect: true });
-      await syncHostPoolFromNative();
+      const snapshot = await syncHostPoolFromNative();
       if (!isBootCurrent(attempt)) return;
+      if (!snapshot?.connections.some(c => c.id === 'local')) {
+        throw new Error('local_connection_unavailable');
+      }
+      localServerUnavailable = false;
+      if (forceSelect || !untracked(winState.boundConnectionId)) {
+        winState.boundConnectionId.set('local');
+      }
       let initialRefresh: Promise<unknown> = refresh().catch(() => {});
 
       let openCodeReady = Boolean(
@@ -923,6 +931,7 @@ function YuriDesktopShell(props: {
         msg.includes('not registered') ||
         msg.includes('not found')
       ) {
+        localServerUnavailable = true;
         setBoot('phase', 'ready');
         return;
       }
@@ -974,6 +983,10 @@ function YuriDesktopShell(props: {
       const boundConn = untracked(app.connections).find(c => c.id === mainPlan.connectionId);
       if (boundConn) {
         await connectRemoteStartup(boundConn);
+        return;
+      }
+      if (!localServerUnavailable) {
+        await ensureLocalServerReady(true);
         return;
       }
     }
@@ -1361,8 +1374,8 @@ function YuriDesktopShell(props: {
     }
 
     // Session navigation (aligned with Web: Mod+Shift+[ / Mod+ArrowUp & Mod+Shift+] / Mod+ArrowDown)
-    bindAction('previous_session', () => stepVisibleSession(-1));
-    bindAction('next_session', () => stepVisibleSession(1));
+    bindAction('previous_session', () => stepVisibleSession(-1), { when: 'always', repeat: true });
+    bindAction('next_session', () => stepVisibleSession(1), { when: 'always', repeat: true });
 
     // Default double-Escape abort (with 3000ms prompt + input focus guard) is owned by `DesktopChat`.
     // Custom non-Escape `abort_run` overrides still bind globally to trigger an immediate abort.
@@ -1558,6 +1571,18 @@ function YuriDesktopShell(props: {
   const needsReauth = () => app.authExpired() || app.relayAuthFailed();
   const isExclusive = () => desktopState.activeMainTab() !== 'chat';
 
+  effect(() => {
+    if (!props.isPrimaryWindow || boot.phase() !== 'ready') return;
+    if (isConnected()) {
+      manualServerPicker = false;
+      localFallbackAttempted = false;
+      return;
+    }
+    if (localServerUnavailable || manualServerPicker || localFallbackAttempted) return;
+    localFallbackAttempted = true;
+    untracked(() => { void ensureLocalServerReady(true); });
+  });
+
   const sidebarPanel = createDesktopPanelMotion({
     axis: 'horizontal',
     open: () => desktopState.sidebarOpen(),
@@ -1664,11 +1689,14 @@ function YuriDesktopShell(props: {
       testID: 'desktop-startup-choose-other',
       label: t('onboarding.remoteConnection.actions.chooseDifferentServer'),
       onPress: () => {
-        bootAttempt++;
+        manualServerPicker = true;
+        const attempt = ++bootAttempt;
         void disconnectConnection()
           .catch(() => {})
           .finally(() => {
-            if (untracked(isAlive)) setBoot('phase', 'ready');
+            if (!isBootCurrent(attempt)) return;
+            winState.boundConnectionId.set(null);
+            setBoot('phase', 'ready');
           });
       },
     },
@@ -1880,7 +1908,8 @@ function YuriDesktopShell(props: {
                 {/* Assistants view mounts only while active; selected bot, editor state, and drafts live in desktopState/state so switching tabs stays lossless without keeping dead views/avatars alive */}
                 <If when={desktopState.activeMainTab() === 'assistant'}>
                   <View style={{ flex: 1, minHeight: 0 }}>
-                    <LazyDesktopAssistantsView
+                    <DesktopAssistantsView
+                      Chat={LazyDesktopChat}
                       active={() => desktopState.activeMainTab() === 'assistant'}
                       onOpenMiniChat={openAssistantMiniChatWindow}
                     />

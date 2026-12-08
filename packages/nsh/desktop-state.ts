@@ -1143,7 +1143,7 @@ export function planDesktopWindowRestore(
       continue;
     }
 
-    if (availableSet.has(entry.connectionId)) {
+    if (entry.connectionId === 'local' || availableSet.has(entry.connectionId)) {
       planned.push({
         windowId: entry.windowId,
         connectionId: entry.connectionId,

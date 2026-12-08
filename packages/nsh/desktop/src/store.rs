@@ -155,6 +155,7 @@ pub struct ConnectionStore {
     path: PathBuf,
     state: StoreFile,
     leases: HashMap<String, String>,
+    local_registered: bool,
 }
 
 pub const LOCAL_CONNECTION_ID: &str = "local";
@@ -178,6 +179,7 @@ impl ConnectionStore {
             .unwrap_or_default();
         let mut leases = HashMap::new();
         if let Some(selected_id) = state.selected.as_deref()
+            && selected_id != LOCAL_CONNECTION_ID
             && state
                 .connections
                 .iter()
@@ -189,6 +191,7 @@ impl ConnectionStore {
             path,
             state,
             leases,
+            local_registered: false,
         }
     }
 
@@ -237,6 +240,9 @@ impl ConnectionStore {
     }
 
     pub fn runtime_scope_for(&self, id: &str) -> Option<Value> {
+        if !self.is_registered(id) {
+            return None;
+        }
         let conn = self.get(id)?;
         conn.validate_security().ok()?;
         let lease = self.leases.get(id)?;
@@ -266,7 +272,9 @@ impl ConnectionStore {
                 return Err("host_scope_stale".to_owned());
             };
             conn.validate_security()?;
-            if self.leases.get(host_id).map(String::as_str) != Some(lease) {
+            if !self.is_registered(host_id)
+                || self.leases.get(host_id).map(String::as_str) != Some(lease)
+            {
                 return Err("host_scope_stale".to_owned());
             }
             return Ok(conn.clone());
@@ -276,6 +284,7 @@ impl ConnectionStore {
         }
         let selected = self
             .selected()
+            .filter(|conn| self.is_registered(&conn.id))
             .cloned()
             .ok_or_else(|| "host_unavailable".to_owned())?;
         selected.validate_security()?;
@@ -284,6 +293,7 @@ impl ConnectionStore {
 
     pub fn snapshot(&self) -> Value {
         let mut sorted = self.state.connections.clone();
+        sorted.retain(|conn| self.is_registered(&conn.id));
         sorted.sort_by(|a, b| {
             b.last_used_at
                 .partial_cmp(&a.last_used_at)
@@ -297,7 +307,7 @@ impl ConnectionStore {
         }
         json!({
             "connections": sorted.iter().map(SavedConnection::public_value).collect::<Vec<_>>(),
-            "selected": self.state.selected,
+            "selected": self.state.selected.as_deref().filter(|id| self.is_registered(id)),
             "runtimeScope": self.runtime_scope(),
             "leases": leases_map,
             "authorizationCleanup": {
@@ -305,6 +315,12 @@ impl ConnectionStore {
                 "failed": 0,
             }
         })
+    }
+
+    // The saved Local record retains its identity across launches. Only the
+    // current process's managed server can register it for requests.
+    fn is_registered(&self, id: &str) -> bool {
+        id != LOCAL_CONNECTION_ID || self.local_registered
     }
 
     pub fn editor(&self, id: &str) -> Result<Value, String> {
@@ -487,6 +503,7 @@ impl ConnectionStore {
             self.ensure_lease_for(LOCAL_CONNECTION_ID);
         }
         self.persist()?;
+        self.local_registered = true;
         Ok(credentials_changed)
     }
 
@@ -674,6 +691,9 @@ impl ConnectionStore {
     }
 
     pub fn activate(&mut self, id: &str) -> Result<(SavedConnection, Value), String> {
+        if !self.is_registered(id) {
+            return Err("host_unavailable".to_owned());
+        }
         let now_ms = now_millis();
         let item = self
             .state
@@ -694,6 +714,9 @@ impl ConnectionStore {
     }
 
     pub fn select(&mut self, id: &str) -> Result<bool, String> {
+        if !self.is_registered(id) {
+            return Err("host_unavailable".to_owned());
+        }
         let now_ms = now_millis();
         let item = self
             .state
@@ -940,6 +963,38 @@ mod tests {
             server_id: "srv-1".to_owned(),
             host_enc_pub_jwk: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn saved_local_connection_waits_for_managed_server_registration() {
+        let (mut store, dir) = temp_store();
+        let url = "http://127.0.0.1:3456";
+        store
+            .upsert_local(url.to_owned(), "test-token".to_owned(), true)
+            .unwrap();
+        let identity = store
+            .get(LOCAL_CONNECTION_ID)
+            .unwrap()
+            .authorization_id
+            .clone();
+        let mut restarted = ConnectionStore::load_from_path(dir.join("connections.json"));
+
+        assert_eq!(restarted.snapshot()["connections"], json!([]));
+        assert!(restarted.snapshot()["selected"].is_null());
+        assert!(restarted.activate(LOCAL_CONNECTION_ID).is_err());
+        assert!(restarted.select(LOCAL_CONNECTION_ID).is_err());
+        assert!(restarted.verify_scope(None, false).is_err());
+
+        restarted
+            .upsert_local(url.to_owned(), "test-token".to_owned(), false)
+            .unwrap();
+        assert_eq!(restarted.snapshot()["selected"], LOCAL_CONNECTION_ID);
+        assert_eq!(
+            restarted.verify_scope(None, false).unwrap().authorization_id,
+            identity,
+        );
+        assert!(restarted.runtime_scope().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

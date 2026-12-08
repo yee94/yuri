@@ -1,4 +1,4 @@
-import { cleanup, computed, platform, Scroll, Text, untracked, View, windowSize } from 'nsh';
+import { cleanup, computed, platform, Scroll, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { Button } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import {
@@ -26,9 +26,7 @@ import { createActive, createKeySet, createScopeLane, createStore } from './kit'
 import { record, text, type Row } from './model';
 import { DesktopNavPageProvider } from './navigation-page';
 import { app, refresh, run } from './state';
-export { DesktopSchedulesView } from './desktop-schedules';
-export { DesktopUsageView } from './desktop-usage';
-import { DesktopChat } from './desktop-chat';
+import type { DesktopChatProps } from './desktop-chat';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_SOLID_ACTIVE_STYLE,
@@ -56,21 +54,21 @@ const desktopConnectionScopeKey = () => {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
 };
 
-export function DesktopAssistantsView(props?: {
+type DesktopAssistantsViewProps = {
+  Chat: (props: DesktopChatProps) => JSX.Element;
   active?: () => boolean;
   onOpenMiniChat?: (assistantId: string) => void;
-}) {
+};
+
+export function DesktopAssistantsView(props: DesktopAssistantsViewProps) {
   return (
     <Each of={[desktopConnectionScopeKey()]} key={k => k}>
-      {() => <DesktopAssistantsViewBody active={props?.active} onOpenMiniChat={props?.onOpenMiniChat} />}
+      {() => <DesktopAssistantsViewBody Chat={props.Chat} active={props.active} onOpenMiniChat={props.onOpenMiniChat} />}
     </Each>
   );
 }
 
-function DesktopAssistantsViewBody(props: {
-  active?: () => boolean;
-  onOpenMiniChat?: (assistantId: string) => void;
-}) {
+function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
   const viewActive = () => props.active?.() ?? true;
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
@@ -701,7 +699,7 @@ function DesktopAssistantsViewBody(props: {
               {bot => {
                 const animateEntrance = shouldAnimateAssistantEntrance(text(bot().id));
                 return (
-                  <DesktopChat
+                  <props.Chat
                     assistantSurface
                     active={viewActive}
                     animateEntrance={animateEntrance}

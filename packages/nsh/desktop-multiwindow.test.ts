@@ -426,6 +426,13 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
     });
   });
 
+  it('keeps the saved local workspace while the managed server starts', () => {
+    const activeChat = { kind: 'session' as const, id: 'ses-local', title: 'Local chat', directory: '/workspace/local' };
+    expect(planDesktopWindowRestore([{ windowId: 'main', connectionId: 'local', activeChat }], ['relay-alive'])).toEqual([
+      { windowId: 'main', connectionId: 'local', activeChat, needsSshConnect: false, fallbackApplied: false },
+    ]);
+  });
+
   it('deduplicates windowIds, promotes main to first slot, and safely falls back deleted connections', () => {
     const plan = planDesktopWindowRestore(
       [
