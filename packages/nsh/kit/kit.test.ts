@@ -341,4 +341,99 @@ describe('nsh/kit Solid-style primitives', () => {
     form.acceptBaseline();
     expect(form.dirty()).toBe(false);
   });
+
+  it('createQuery does not join a retired lane flight or let an older flight overwrite refetch(true)', async () => {
+    const client = createQueryClient({ now: () => Date.now() });
+    const deferreds: Array<{ resolve: (v: unknown) => void }> = [];
+    hoisted.requestImpl.mockImplementation(() => new Promise(resolve => { deferreds.push({ resolve }); }));
+
+    const active1 = hoisted.rt!.signal(true);
+    const lane1 = createScopeLane({ active: active1 });
+    const q1 = createQuery<{ model: string }>({
+      key: () => ['desktop-session-meta', 'ses_1', '/repo'],
+      lane: lane1,
+      staleTime: 0,
+      client,
+      queryFn: ({ request }) => request('/api/session/ses_1') as Promise<{ model: string }>,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deferreds).toHaveLength(1);
+
+    // Retire lane1 while its flight is still pending, then mount q2 on the same key.
+    active1.set(false);
+    const lane2 = createScopeLane();
+    const q2 = createQuery<{ model: string }>({
+      key: () => ['desktop-session-meta', 'ses_1', '/repo'],
+      lane: lane2,
+      staleTime: 0,
+      client,
+      queryFn: ({ request }) => request('/api/session/ses_1') as Promise<{ model: string }>,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deferreds).toHaveLength(2);
+
+    // Force a post-mutation refetch while flight #2 is still pending.
+    const forced = q2.refetch(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deferreds).toHaveLength(3);
+
+    // Resolving the retired lane's aborted flight must never populate the cache.
+    deferreds[0]!.resolve({ model: 'aborted-stale' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q1.data()).toBeUndefined();
+    expect(q2.data()).toBeUndefined();
+
+    // Resolve newest flight (#3) first, then resolve older flight (#2).
+    deferreds[2]!.resolve({ model: 'gemini-4-neon' });
+    await forced;
+    expect(q2.data()).toEqual({ model: 'gemini-4-neon' });
+
+    deferreds[1]!.resolve({ model: 'older-stale' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(q1.data()).toEqual({ model: 'gemini-4-neon' });
+    expect(q2.data()).toEqual({ model: 'gemini-4-neon' });
+  });
+
+  it('createQuery supports match-only invalidateOn subscriptions', async () => {
+    const client = createQueryClient({ now: () => Date.now() });
+    let calls = 0;
+    hoisted.requestImpl.mockImplementation(async () => ({ model: `m${++calls}` }));
+
+    const q = createQuery<{ model: string }>({
+      key: () => ['desktop-session-meta', 'ses_evt', '/repo'],
+      staleTime: 0,
+      client,
+      invalidateOn: {
+        key: 'any',
+        debounceMs: 60,
+        match: ev => ev.type === 'session.updated' && (ev.body.info as { id?: string } | undefined)?.id === 'ses_evt',
+      },
+      queryFn: ({ request }) => request('/api/session/ses_evt') as Promise<{ model: string }>,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.data()).toEqual({ model: 'm1' });
+
+    // Unrelated session update should not refetch.
+    hoisted.rt!.host.emit('runtime.event', {
+      expectedHost: { hostID: 'host-1', lease: 'lease-1' },
+      key: 'global',
+      data: JSON.stringify({ type: 'session.updated', properties: { info: { id: 'ses_other' } } }),
+    });
+    await vi.advanceTimersByTimeAsync(80);
+    expect(calls).toBe(1);
+
+    // Matching session update refreshes data.
+    hoisted.rt!.host.emit('runtime.event', {
+      expectedHost: { hostID: 'host-1', lease: 'lease-1' },
+      key: 'global',
+      data: JSON.stringify({ type: 'session.updated', properties: { info: { id: 'ses_evt' } } }),
+    });
+    await vi.advanceTimersByTimeAsync(80);
+    expect(calls).toBe(2);
+    expect(q.data()).toEqual({ model: 'm2' });
+  });
 });

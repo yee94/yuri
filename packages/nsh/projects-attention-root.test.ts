@@ -41,6 +41,8 @@ function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; genera
   Object.assign(context, {
     createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention: attention, sessionWork: () => ({ identities: new Map() }),
     effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), lifecycle: () => active ? 'active' : 'background',
+    runtimeForeground: () => active,
+    subscribeRuntimeEvents: (handler: (ev: RuntimeEvent, payload: Record<string, unknown>) => void) => host.on('runtime.event', payload => { const parsed = runtimeEventFrom(payload); if (parsed) handler(parsed, record(payload)); }),
     host, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
     setTimeout, clearTimeout, dirtyDomains: new Set(), onChange, onEvent,
   });

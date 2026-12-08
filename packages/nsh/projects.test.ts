@@ -71,6 +71,7 @@ beforeEach(() => {
       './projects-order-touch': orderTouch,
        './projects-presentation': presentation,
         './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
+        './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], cueFor: () => null, consumeCue: () => false, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: () => null },
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,
       '../ui/src/lib/time-format-core': timeCore,

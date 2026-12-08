@@ -182,6 +182,13 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
       } else if (event.type === 'session.created' || event.type === 'session.updated') {
         const row = record(event.body.info ?? event.body.session ?? event.body), rowID = text(row.id) || text(row.sessionID), prev = identity(rowID);
         if (event.type === 'session.created' || text(row.parentID) || prev || executing.has(rowID)) remember({ ...prev, ...row, id: rowID }, event.directory || text(record(row.location).directory));
+      } else if (event.type === 'session.moved') {
+        const movedID = id || text(event.body.sessionID) || text(event.body.sessionId) || text(event.body.id);
+        const targetDir = text(record(event.body.location).directory) || text(event.body.directory) || event.directory;
+        if (movedID && targetDir) {
+          const prev = identity(movedID);
+          remember({ ...prev, id: movedID, directory: targetDir }, targetDir);
+        }
       } else if (event.type === 'shell.created') {
         const s = shellFrom(event.body.info, event.directory || text(record(event.body.info).directory));
         if (!s || ended.has(s.id)) return;

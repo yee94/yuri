@@ -16,10 +16,11 @@ function snapshotFrom(value: unknown): UnreadSnapshot {
 }
 
 /** One foreground Host lease, using the same revisioned unread resource as WebView. */
-export function createProjectsUnread(input: { request: (path: string, method?: string, body?: unknown) => Promise<unknown>; current: () => boolean; viewed: () => string | null; publish: (counts: Readonly<Record<string, number>>) => void; onWriteFailure?: (error: unknown) => void }) {
-  let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false, pendingOpen: string | null = null, counts: Readonly<Record<string, number>> = {}, flight: Promise<void> | undefined, refreshAgain = false;
+export function createProjectsUnread(input: { request: (path: string, method?: string, body?: unknown) => Promise<unknown>; current: () => boolean; viewed: () => string | null; isViewed?: (id: string) => boolean; publish: (counts: Readonly<Record<string, number>>) => void; onWriteFailure?: (error: unknown) => void }) {
+  let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false, counts: Readonly<Record<string, number>> = {}, flight: Promise<void> | undefined, refreshAgain = false;
   let expiry: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined;
-  const bridge = new Map<string, { count: number; revision: number; expiresAt: number }>(), clearing = new Map<string, number>(), writes = new Map<string, Promise<void>>();
+  const pendingOpens = new Set<string>(), bridge = new Map<string, { count: number; revision: number; expiresAt: number }>(), clearing = new Map<string, number>(), writes = new Map<string, Promise<void>>();
+  const isViewed = (id: string) => input.isViewed ? input.isViewed(id) : input.viewed() === id;
   const current = () => !disposed && input.current(), count = (id: string) => { const r = snapshot?.sessions.get(id); return Math.max(r && clearing.get(id) !== r.revision ? r.unreadCount : 0, bridge.get(id)?.count ?? 0); };
   const project = () => { const next = Object.fromEntries([...new Set([...(snapshot?.sessions.keys() ?? []), ...bridge.keys()])].map(id => [id, count(id)] as const).filter(([, v]) => v > 0)); if (Object.keys(next).length !== Object.keys(counts).length || Object.entries(next).some(([id, v]) => counts[id] !== v)) input.publish(counts = next); };
   const projectSession = (id: string) => { const next = count(id); if ((counts[id] ?? 0) === next) return; const p = { ...counts, [id]: next }; if (!next) delete p[id]; input.publish(counts = p); };
@@ -33,9 +34,16 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
     if (!current() || (snapshot && next.revision < snapshot.revision)) return;
     snapshot = next; legacy = false; updateBridge();
     for (const [id, ver] of clearing) if (next.sessions.get(id)?.revision !== ver) clearing.delete(id);
-    const viewed = input.viewed(), viewedRow = viewed ? next.sessions.get(viewed) : undefined, opened = viewed !== null && pendingOpen === viewed;
-    if (!opened || viewedRow) pendingOpen = null;
-    if (viewed && viewedRow?.unreadCount && (opened || !viewedRow.manual)) void write(viewed, false, viewedRow.revision);
+    for (const id of [...pendingOpens]) {
+      if (!isViewed(id)) { pendingOpens.delete(id); continue; }
+      const row = next.sessions.get(id);
+      if (!row) continue;
+      pendingOpens.delete(id);
+      if (row.unreadCount) void write(id, false, row.revision);
+    }
+    for (const [id, row] of next.sessions) {
+      if (row.unreadCount && !row.manual && isViewed(id)) void write(id, false, row.revision);
+    }
     project();
   }
   function refresh(attempt = 0): Promise<void> {
@@ -59,7 +67,7 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
     if (expectedRevision !== undefined) clearing.set(id, expectedRevision);
     const pending = Promise.resolve().then(async () => {
       try { if (current()) adopt(snapshotFrom(await input.request(`${endpoint}/${encodeURIComponent(id)}`, 'PUT', unread ? { unread } : { unread, expectedRevision }))); }
-      catch (error) { if (!current()) return; if (expectedRevision !== undefined && clearing.get(id) === expectedRevision) clearing.delete(id); project(); if (unread || input.viewed() !== id) input.onWriteFailure?.(error); }
+      catch (error) { if (!current()) return; if (expectedRevision !== undefined && clearing.get(id) === expectedRevision) clearing.delete(id); project(); if (unread || !isViewed(id)) input.onWriteFailure?.(error); }
       finally { writes.delete(key); }
     });
     writes.set(key, pending); return pending;
@@ -67,7 +75,7 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
   const complete = (id: string) => { bridge.set(id, { count: (bridge.get(id)?.count ?? 0) + 1, revision: snapshot?.sessions.get(id)?.revision ?? 0, expiresAt: Date.now() + bridgeMs }); if (expiry === undefined) updateBridge(); projectSession(id); };
   return {
     refresh, complete, dispose() { disposed = true; clearTimeout(expiry); clearTimeout(retry); },
-    read(id: string) { if (!current()) return; bridge.delete(id); const r = snapshot?.sessions.get(id); if (!r && !legacy && input.viewed() === id) pendingOpen = id; if (r?.unreadCount) void write(id, false, r.revision); projectSession(id); },
-    async markUnread(id: string) { if (!current()) return; if (!snapshot && !legacy) await (flight ?? refresh()); if (!current()) return; if (legacy) { if (!count(id)) complete(id); return; } if (snapshot) { pendingOpen = null; await write(id, true); } else input.onWriteFailure?.(new Error('Session unread state unavailable')); },
+    read(id: string) { if (!current()) return; bridge.delete(id); const r = snapshot?.sessions.get(id); if (!r && !legacy && isViewed(id)) pendingOpens.add(id); if (r?.unreadCount) void write(id, false, r.revision); projectSession(id); },
+    async markUnread(id: string) { if (!current()) return; if (!snapshot && !legacy) await (flight ?? refresh()); if (!current()) return; if (legacy) { if (!count(id)) complete(id); return; } if (snapshot) { pendingOpens.delete(id); if (clearing.delete(id)) project(); await write(id, true); } else input.onWriteFailure?.(new Error('Session unread state unavailable')); },
   };
 }

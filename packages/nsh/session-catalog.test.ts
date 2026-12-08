@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sessionCatalogFrom } from './session-catalog';
+import { applySessionMove, sessionCatalogFrom } from './session-catalog';
 import type { Session } from './model';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
 import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
@@ -64,6 +64,39 @@ describe('per-directory session-index display adoption', () => {
     const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [] }, { directory: '/done', sessions: [] }], { active: false, completed: 1, total: 2, completedDirectories: ['/done'] }), [prior('keep'), prior('clear', '/done')]);
     expect(value.sessions.map(row => row.id)).toEqual(['keep']);
     expect(value.complete).toBe(false);
+  });
+  it('evicts a moved session from stale prior buckets when another directory reports it', () => {
+    const value = sessionCatalogFrom(
+      snapshot(
+        [
+          { directory: '/repo-main', sessions: [], hasMore: true },
+          { directory: '/worktrees/feat', sessions: [row('moved', 50)] },
+        ],
+        { active: true, pendingDirectories: ['/repo-main'], completedDirectories: ['/worktrees/feat'] },
+      ),
+      [prior('moved', '/repo-main', 10), prior('stay', '/repo-main', 5)],
+    );
+    expect(value.sessions.filter(item => item.id === 'moved')).toEqual([
+      expect.objectContaining({ id: 'moved', directory: '/worktrees/feat', updated: 50 }),
+    ]);
+    expect(value.sessions.some(item => item.id === 'stay' && item.directory === '/repo-main')).toBe(true);
+  });
+  it('applySessionMove updates directory and strips stale worktree metadata pointing at the old path', () => {
+    const original: Session[] = [
+      {
+        id: 'ses_1',
+        title: 'Glass',
+        directory: '/repo-main',
+        updated: 100,
+        metadata: { yuri: { worktree: { path: '/repo-main', branch: 'main' }, keep: true } },
+      },
+    ];
+    const moved = applySessionMove(original, 'ses_1', '/worktrees/feat/', { projectID: 'proj_1' });
+    expect(moved).not.toBe(original);
+    expect(moved[0]).toMatchObject({ id: 'ses_1', directory: '/worktrees/feat', projectID: 'proj_1' });
+    expect((moved[0]?.metadata as { yuri?: Record<string, unknown> })?.yuri?.worktree).toBeUndefined();
+    expect((moved[0]?.metadata as { yuri?: Record<string, unknown> })?.yuri?.keep).toBe(true);
+    expect(applySessionMove(moved, 'ses_1', '/worktrees/feat', { projectID: 'proj_1' })).toBe(moved);
   });
   it('localizes the partial-display notice for all shipped languages without English placeholders', () => {
     for (const dictionary of [zhCN, zhTW, ja, ko, fr, es, pl, ptBR, uk]) {

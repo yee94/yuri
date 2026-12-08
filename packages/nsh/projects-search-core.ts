@@ -58,7 +58,7 @@ export function projectSearchGroups(input: { query: string; commands: ProjectSea
   const query = input.query.trim(), hasQuery = !!query, byGroup = (g: 'commands' | 'settings') => scoreByFuzzyQuery(input.commands.filter(r => r.group === g), query, r => `${r.title} ${r.keywords ?? ''}`, { limit: 7, noFuzzy: true });
   const commands = byGroup('commands'), settings = hasQuery ? byGroup('settings') : [];
   const projects = hasQuery ? scoreByFuzzyQuery(input.projects, query, r => `${r.name} ${r.path}`, { limit: 7, threshold: 0.4 }) : [];
-  const files = hasQuery ? scoreByFuzzyQuery(input.files, query, r => nameOf(r.path), { limit: 10, threshold: 0.4 }) : [];
+  const files = hasQuery ? scoreByFuzzyQuery(input.files, query, r => `${nameOf(r.path)} ${r.path}`, { limit: 10, threshold: 0.4 }) : [];
   const scores = { commands, settings, projects, files };
   const order: SearchGroup[] = hasQuery ? ['sessions', ...(['commands', 'settings', 'files', 'projects'] as const).slice().sort((a, b) => (scores[a][0]?.score ?? Infinity) - (scores[b][0]?.score ?? Infinity))] : ['sessions', 'commands'];
   return { order, commands: commands.map(r => r.item), settings: settings.map(r => r.item), projects: projects.map(r => r.item), files: files.map(r => r.item), sessions: mergeSearchConversations(input.sessions, input.messages) };

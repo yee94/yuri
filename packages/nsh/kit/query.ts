@@ -17,7 +17,7 @@ export function queryKeyMatches(target: QueryKey, prefix: QueryKey): boolean {
 }
 
 type CacheEvent = 'data' | 'invalidate' | 'remove';
-type CacheEntry = { key: QueryKey; serialized: string; data: unknown; hasData: boolean; updatedAt: number; bytes: number; revision: number; invalidation: number; flight?: { revision: number; promise: Promise<unknown> }; listeners: Set<(event: CacheEvent) => void> };
+type CacheEntry = { key: QueryKey; serialized: string; data: unknown; hasData: boolean; updatedAt: number; bytes: number; revision: number; invalidation: number; fetchSeq: number; flight?: { revision: number; seq: number; signal?: AbortSignal; promise: Promise<unknown> }; listeners: Set<(event: CacheEvent) => void> };
 export type QueryClientOptions = { maxEntries?: number; maxBytes?: number; now?: () => number };
 
 /** Signal-native TanStack-Query-style cache & invalidation engine. */
@@ -32,7 +32,7 @@ export function createQueryClient(options: QueryClientOptions = {}) {
   const entryFor = (key: QueryKey): CacheEntry => {
     const serialized = serializeQueryKey(key);
     let entry = entries.get(serialized);
-    if (!entry) { entry = { key, serialized, data: undefined, hasData: false, updatedAt: 0, bytes: 0, revision: 0, invalidation: 0, listeners: new Set() }; entries.set(serialized, entry); }
+    if (!entry) { entry = { key, serialized, data: undefined, hasData: false, updatedAt: 0, bytes: 0, revision: 0, invalidation: 0, fetchSeq: 0, listeners: new Set() }; entries.set(serialized, entry); }
     else touch(entry);
     return entry;
   };
@@ -76,20 +76,22 @@ export function createQueryClient(options: QueryClientOptions = {}) {
     }
   }
 
-  function fetch<T>(key: QueryKey, loader: (previous: T | undefined) => Promise<T>, opts: { force?: boolean; staleTime?: number; accept?: (next: T, prev: T | undefined) => boolean } = {}): Promise<T> {
+  function fetch<T>(key: QueryKey, loader: (previous: T | undefined) => Promise<T>, opts: { force?: boolean; staleTime?: number; signal?: AbortSignal; accept?: (next: T, prev: T | undefined) => boolean } = {}): Promise<T> {
     const e = entryFor(key), staleTime = opts.staleTime ?? 10_000;
     if (!opts.force && isFresh(key, staleTime)) return Promise.resolve(e.data as T);
-    if (e.flight && e.flight.revision === e.invalidation) return e.flight.promise as Promise<T>;
-    const startInv = e.invalidation, startRev = e.revision, prev = e.hasData ? (e.data as T) : undefined;
+    if (!opts.force && e.flight && e.flight.revision === e.invalidation && !e.flight.signal?.aborted) return e.flight.promise as Promise<T>;
+    const startInv = e.invalidation, startRev = e.revision, startSeq = ++e.fetchSeq, prev = e.hasData ? (e.data as T) : undefined;
     const promise = Promise.resolve().then(() => loader(prev)).then(res => {
       if (entries.get(e.serialized) !== e) return res;
+      if (opts.signal?.aborted) return res;
+      if (e.fetchSeq !== startSeq) return (e.hasData ? e.data : res) as T;
       if (e.revision !== startRev) return e.data as T;
       if (opts.accept && !opts.accept(res, e.hasData ? (e.data as T) : undefined)) return (e.hasData ? e.data : res) as T;
       e.data = res; e.hasData = true; e.bytes = estimateBytes(res); e.updatedAt = e.invalidation === startInv ? now() : 0;
       touch(e); trim(); notify(e, 'data');
       return res;
     });
-    const flight = { revision: startInv, promise };
+    const flight = { revision: startInv, seq: startSeq, signal: opts.signal, promise };
     e.flight = flight;
     void promise.finally(() => { if (e.flight === flight) e.flight = undefined; trim(); }).catch(() => {});
     return promise;
@@ -118,7 +120,7 @@ export type CreateQueryOptions<T> = {
   initialData?: T;
   keepPreviousData?: boolean;
   accept?: (next: T, prev: T | undefined) => boolean;
-  invalidateOn?: { events: readonly string[]; debounceMs?: number; key?: 'global' | 'chat' | 'any'; match?: (event: RuntimeEvent) => boolean };
+  invalidateOn?: { events?: readonly string[]; debounceMs?: number; key?: 'global' | 'chat' | 'any'; match?: (event: RuntimeEvent) => boolean };
   refetchInterval?: number | Accessor<number | false | null | undefined>;
   client?: QueryClient;
 };
@@ -160,7 +162,7 @@ export function createQuery<T>(options: CreateQueryOptions<T>): QueryResult<T> {
     const attempt = ++sequence, valid = () => attempt === sequence && curLane.current() && !curLane.signal.aborted;
     setSt({ isFetching: true, error: '', ...(untracked(st.isReady) ? {} : { status: 'loading' as const }) });
     try {
-      const result = await client.fetch<T>(key, previous => options.queryFn({ request: curLane.request, signal: curLane.signal, scope: curLane.scope, current: valid, previous }), { force, staleTime, accept: options.accept });
+      const result = await client.fetch<T>(key, previous => options.queryFn({ request: curLane.request, signal: curLane.signal, scope: curLane.scope, current: valid, previous }), { force, staleTime, signal: curLane.signal, accept: options.accept });
       if (!valid()) return undefined;
       setSt({ data: result, isReady: true, error: '', status: 'success' });
       return result;

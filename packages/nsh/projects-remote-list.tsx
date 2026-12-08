@@ -34,6 +34,7 @@ import { ProjectWorkspaceFields } from './settings-projects-workspace';
 import { listWorkspaceDirectory, sameWorkspacePaths } from './settings-projects-workspace-core';
 import { app, epoch } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
+import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { createDebouncedCallback, createRuntimeEvent, createScopeLane, createStore, createTimeout } from './kit';
 
 const dimensions = computed(() => projectHomeDensityGeometry(nativeAppearance.current()?.padding, platform.os));
@@ -44,8 +45,8 @@ const cancelAction = () => ({ id: 'cancel', label: t('gitView.common.cancel'), r
 const showSheet = (title: string, actions: Array<{ id: string; label: string; role?: 'destructive' | 'cancel' }>) => AlertDialog.show({ title, presentation: 'actionSheet', actions: [...actions, cancelAction()] });
 const confirmAction = (title: string, description: string, id: string, label: string) => showNativeConfirm({ title, description, actions: [cancelAction(), { id, label, role: 'destructive' }] });
 
-export function createRemoteProjectsList(active: () => boolean, archived = () => false) {
-  const lane = createScopeLane({ active }), revision = signal(0), layoutError = signal<ToastMessage | null>(null);
+export function createRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }) {
+  const lane = createScopeLane({ active, ...(options?.requireLifecycleActive !== undefined ? { requireLifecycleActive: options.requireLifecycleActive } : {}) }), revision = signal(0), layoutError = signal<ToastMessage | null>(null);
   let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, observedLane: ReturnType<typeof lane.lane> = null, observedHub: string | undefined;
   const projectStates = new Map<string, ReturnType<ReturnType<typeof createRemoteProjectCatalog>['projectState']>>();
   const collapsedSignals = new Map<string, Signal<boolean | undefined>>(), optimisticCollapsed = new Map<string, { value: boolean; seq: number }>();
@@ -245,6 +246,15 @@ export function RemoteProjectCard(props: {
   });
 
   const geometry: ProjectsSessionGeometry = new Map();
+  const treeMotion = createSessionListMotion({
+    items: treeRows,
+    keyOf: n => n.key,
+    resetKey: () => `${props.entry.key}\0${ui.visibleLimit()}\0${epoch()}`,
+    disabled: () => !expanded() || !!ui.draggedKey(),
+    rowStep: () => dimensions().rowHeight,
+    exitMode: 'layout',
+    canExitItem: n => !!n.row,
+  });
   const draggedTitle = computed(() => treeRows().find(n => n.key === ui.draggedKey())?.row?.title || t('mobile.sessions.untitled'));
   const dragRows = computed(() => treeRows().filter(n => !!n.row)), dragIDs = computed(() => dragRows().map(n => n.key)), dragPos = computed(() => new Map(dragIDs().map((k, i) => [k, i])));
   const dragRuns = computed(() => { let run = 0, prev: ReturnType<typeof treeRows>[number] | undefined; const runs = new Map<string, number>(); for (const n of treeRows()) { if (!prev?.row || !n.row || n.directory !== prev.directory || n.folderID !== prev.folderID) run++; if (n.row) runs.set(n.key, run); prev = n; } return runs; });
@@ -252,7 +262,7 @@ export function RemoteProjectCard(props: {
   const drag = props.scroll && createProjectsSessionDrag({
     ids: dragIDs, geometry, scroll: props.scroll.drag, generation: epoch, current: () => dragCurrent() && !!dragTarget && sameTarget(props.entry.target, dragTarget),
     changed: v => { const runs = v && dragRuns(); setUi({ overlay: v, draggedKey: v?.id, shifts: v && runs && runs.get(v.id) === runs.get(v.over) ? v.shifts : undefined }); },
-    commit: (a, o) => { void reorder(a, o); },
+    commit: (a, o) => { treeMotion.suppressNext(); void reorder(a, o); },
   });
   const unregisterDrag = drag && props.scroll?.register(drag.cancel);
   if (drag) effect(() => {
@@ -436,11 +446,13 @@ export function RemoteProjectCard(props: {
       </View></If>
       <ProjectsCollapsible expanded={() => (expanded() || !!ui.selection()) && (treeRows().length > 0 || (state().online && (state().complete || state().hasMore)))} animateToken={toggleSeq} radius={projectHomeGeometry.radius} style={() => ({ paddingHorizontal: dimensions().groupsInset, paddingTop: dimensions().groupsTop, paddingBottom: dimensions().groupsBottom })}>
         {() => <View style={{ borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), dark()), borderRadius: dimensions().groupRadius, overflow: 'hidden' }}>
-            <Each of={treeRows()} key={n => n.key}>{(node, idx) => {
+            <Each of={treeMotion.entries()} key={e => e.key}>{(animated, idx) => {
+              const node = () => animated().item;
               const row = () => node().row!, title = () => row().title.trim() || t('mobile.sessions.untitled'), folder = () => node().folder!;
               const branch = computed(() => { state(); const w = props.list.worktree(props.entry.key, node().directory); return w ? formatWorktreeFooterLabel({ ...w, label: '' }) : null; });
               const collapsed = () => state().summary?.folders?.collapsedFolderIds.includes(folder().id) === true, inset = () => dimensions().headerInset + 12 * Math.min(6, node().depth);
-              return <If when={!!node().folder} else={<View>
+              return <SessionListAnimatedRow controller={treeMotion} itemKey={() => animated().key} exiting={() => animated().exiting}>
+              <If when={!!node().folder} else={<View>
                 <View ref={ref => geometry.set(node().key, ref)} class="flex-row items-center" style={{ opacity: ui.draggedKey() === node().key ? .3 : 1, transform: [{ translateY: ui.shifts()?.get(node().key) ?? 0 }], transitionProperty: 'transform', transitionDuration: ui.draggedKey() ? 200 : android ? 1 : 0 }}>
                   <View class="min-w-0 flex-1" {...sessionDragHandlers(drag, node().key, () => { dragTarget = props.entry.target; })}>
                     <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : isCurrentSession(row()) }} accessibilityLabel={title()} disabled={!state().online} activeStyle={rowPress()} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) toggleSelected(row()); } else openSession(row()); }} style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth) }}>
@@ -456,14 +468,15 @@ export function RemoteProjectCard(props: {
                   <If when={!ui.selection()}><Button class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button></If>
                 </View>
                 <If when={!ui.selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} /></If>
-                <If when={idx() < treeRows().length - 1 || showFewer() || showMore()}><View style={{ height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
+                <If when={idx() < treeMotion.entries().length - 1 || showFewer() || showMore()}><View style={{ height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
               </View>}>
                 <View class="flex-row items-center" style={{ minHeight: dimensions().rowHeight, paddingLeft: inset(), paddingRight: dimensions().headerInset }}>
-                  <Button class="flex-1 flex-row items-center gap-2" accessibilityState={{ expanded: !collapsed() }} disabled={!state().online || ui.pending()} onPress={() => { const d = props.list.draft(props.entry.key, node().directory), fid = folder().id; if (d) void changeFolders(d.remote, p => { p.collapsedFolderIds = p.collapsedFolderIds.includes(fid) ? p.collapsedFolderIds.filter(i => i !== fid) : [...p.collapsedFolderIds, fid]; }); }}><Icon name={collapsed() ? 'arrow-right-s' : 'arrow-down-s'} size={15} color={muted()} /><Text class="text-foreground" style={{ numberOfLines: 1 }}>{folder().name}</Text></Button>
+                  <Button class="flex-1 flex-row items-center gap-2" accessibilityState={{ expanded: !collapsed() }} disabled={!state().online || ui.pending()} onPress={() => { treeMotion.suppressNext(); const d = props.list.draft(props.entry.key, node().directory), fid = folder().id; if (d) void changeFolders(d.remote, p => { p.collapsedFolderIds = p.collapsedFolderIds.includes(fid) ? p.collapsedFolderIds.filter(i => i !== fid) : [...p.collapsedFolderIds, fid]; }); }}><Icon name={collapsed() ? 'arrow-right-s' : 'arrow-down-s'} size={15} color={muted()} /><Text class="text-foreground" style={{ numberOfLines: 1 }}>{folder().name}</Text></Button>
                   <If when={!!props.onNewRemoteSession}><Button class="size-8 items-center justify-center" disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.folderItem.newSessionAria', { folderName: folder().name })} onPress={() => { const d = props.list.draft(props.entry.key, node().directory); if (d) props.onNewRemoteSession?.({ ...d, folderId: folder().id }); }}><Icon name="add" size={15} color={muted()} /></Button></If>
                   <Button class="size-8 items-center justify-center" disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} onPress={() => { void openFolderMenu(node().directory, folder()); }}><Icon name="more-2" size={15} color={muted()} /></Button>
                 </View>
-              </If>;
+              </If>
+              </SessionListAnimatedRow>;
             }}</Each>
             <ProjectsPagination showFewer={state().online && showFewer()} showMore={state().online && showMore()} fewerTestID={`projects-remote-fewer-${project().id}`} moreTestID={`projects-remote-more-${project().id}`} onFewer={() => setUi('visibleLimit', defaultVisible)} onMore={showNextPage} style={dimensions().pagination} activeStyle={rowPress()} loading={state().loading} />
             <If when={state().online && state().complete && treeRows().length === 0}><Text class="px-3 py-3 text-muted-foreground" style={projectHomeGeometry.meta}>{t('mobile.sessions.empty.noSessionsTitle')}</Text></If>

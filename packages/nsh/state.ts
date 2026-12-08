@@ -30,13 +30,14 @@ import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
 import { createReadSWR } from './read-swr';
-import { sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
+import { applySessionMove, sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
 import type { NativeHistoryPresentation } from './history-presentation';
 import { hasEnoughInitialContext, isAuthoredUser } from './history-context';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
 import { createGoalController, createGoalTransport, planGoalSubmission, type GoalArmSnapshot, type GoalCommandResult } from './chat-goal-model';
 import { createTasksProjection, type NativeTask } from './chat-tasks-model';
 import { createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
+import { createProjectsUnread } from './projects-unread';
 import { createSessionWork, emptySessionWork } from './session-work';
 import { indexSessionCheckouts, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { language, t } from './i18n';
@@ -617,9 +618,23 @@ function catalogDomains(event: RuntimeEvent): Domain[] {
     event.type === 'yuri:contact-turn-end' ||
     event.type === 'contact-turn-end'
   ) return ['bots'];
-  if (event.type === 'yuri:session-index-changed') return ['sessions'];
+  if (event.type === 'yuri:session-index-changed' || event.type === 'session.moved') return ['sessions'];
+  if (event.type === 'yuri:session-work' && sessionWorkLifecycleEvent(event).type === 'session.moved') return ['sessions'];
   if (event.type === 'yuri:project-order-changed' || event.type === 'yuri:worktree-topology-changed') return ['projects'];
   return [];
+}
+
+function applyOptimisticSessionMoveEvent(event: RuntimeEvent) {
+  if (event.type !== 'session.moved') return;
+  const info = record(event.body.info);
+  const sessionID =
+    text(event.body.sessionID) || text(event.body.sessionId) || text(info.sessionID) || text(info.id) || text(event.body.id);
+  const directory = text(record(event.body.location).directory) || text(event.body.directory) || text(info.directory) || event.directory;
+  if (!sessionID || !directory) return;
+  const projectID = text(event.body.projectID) || text(info.projectID) || undefined;
+  const prev = untracked(singletonApp.sessions);
+  const next = applySessionMove(prev, sessionID, directory, { projectID });
+  if (next !== prev) singletonApp.sessions.set([...next]);
 }
 
 /** Root observer: catalog scheduling excludes token/status traffic; attention has a separate cheap gate. */
@@ -693,7 +708,13 @@ export function runtimeLifecycle() {
     const reconnected = subscribeRawRuntimeEvents((event, payload) => {
       if (!current() || !acceptsRootStream(payload, scope)) return;
       if (event.key !== 'global') return;
-      if (event.type === 'yuri:session-work') { work.enableLiveEvents(); work.event(sessionWorkLifecycleEvent(event)); return; }
+      if (event.type === 'yuri:session-work') {
+        work.enableLiveEvents();
+        const lifecycleEvent = sessionWorkLifecycleEvent(event);
+        work.event(lifecycleEvent);
+        applyOptimisticSessionMoveEvent(lifecycleEvent);
+        return;
+      }
       if (event.type === 'yuri:event-stream-ready') {
         if (event.body.sessionWork === true) work.enableLiveEvents();
         // Native emits transport open immediately before this product ready frame.
@@ -701,7 +722,11 @@ export function runtimeLifecycle() {
         return;
       }
       if (event.type === 'yuri:session-work-ready') { work.enableLiveEvents(); void work.refresh(); return; }
-      if (event.type !== 'reconnected') { work.event(event); return; }
+      if (event.type !== 'reconnected') {
+        work.event(event);
+        applyOptimisticSessionMoveEvent(event);
+        return;
+      }
       catalogFallback.clear(); transportOpened = true; void work.refresh(); connectivityRevision++; globalDisconnected = false;
       batch(() => { setApp({ authExpired: false, relayAuthFailed: false, online: false }); invalidateCatalog(domains); });
       domains.forEach(d => dirtyDomains.add(d)); readCatalog();
@@ -776,7 +801,7 @@ export function createChat(target: ChatTarget, dependencies: {
   messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null;
   deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null;
   beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined;
-  canMarkAssistantRead?: () => boolean; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void;
+  canMarkAssistantRead?: () => boolean; canMarkRemoteViewed?: () => boolean; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void;
   pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void;
   onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void;
   loadLatestUser?: boolean; disableInitialContextFill?: boolean; detachedFirstSend?: boolean;
@@ -2325,6 +2350,20 @@ export function createChat(target: ChatTarget, dependencies: {
   const messageStreamMode = signal<NativeMessageStreamTransport | null>(readMessageStreamTransport ? null : 'sse');
   if (!detached && !remote && readMessageStreamTransport) effect(() => { const req = readMessageStreamTransport(); untracked(() => { if (messageStreamMode() !== req) messageStreamMode.set(req); }); });
 
+  let activeRemoteUnread: ReturnType<typeof createProjectsUnread> | undefined;
+  let wasRemoteViewed = false;
+  const remoteViewedNow = () => runtimeForeground() && (dependencies.canMarkRemoteViewed ? dependencies.canMarkRemoteViewed() : pub.active());
+  if (!detached && remote) effect(() => {
+    const viewedNow = remoteViewedNow();
+    untracked(() => {
+      if (viewedNow && !wasRemoteViewed && activeRemoteUnread) {
+        activeRemoteUnread.read(target.id);
+        void activeRemoteUnread.refresh();
+      }
+      wasRemoteViewed = viewedNow;
+    });
+  });
+
   if (!detached) effect(() => {
     priv.laneRevision();
     // Only the most recently mounted chat owns foreground safety polling.
@@ -2346,6 +2385,20 @@ export function createChat(target: ChatTarget, dependencies: {
       // A snapshot dispatched after the first ready needs no second fetch for an initial gap.
       startRelayOpening = loadOpening; relayOpeningTimer.schedule(loadOpening, 100);
     } else loadOpening();
+    const remoteViewed = () => laneForeground(lane) && untracked(remoteViewedNow);
+    const remoteUnread = remote ? createProjectsUnread({
+      request: lane.request,
+      current: () => laneForeground(lane),
+      viewed: () => remoteViewed() ? target.id : null,
+      publish: () => {},
+    }) : undefined;
+    activeRemoteUnread = remoteUnread;
+    if (remoteUnread) {
+      const viewedAtStart = remoteViewed();
+      wasRemoteViewed = viewedAtStart;
+      if (viewedAtStart) remoteUnread.read(target.id);
+      void remoteUnread.refresh();
+    }
     const remoteLease = remote ? createRemoteChatStream(target, lane.releaseRequest, {
       current: () => laneForeground(lane), receive: receiveEvent,
       failed: f => { fail(f); if (remoteLease?.isRevoked()) retireAuthority(); },
@@ -2354,7 +2407,21 @@ export function createChat(target: ChatTarget, dependencies: {
         if (nativeStreamReady) { publishStream(); schedule(); retryFailedActivity(); } else { liveRevision++; blockingRevision++; }
       }),
     }) : undefined;
-    const stopRemoteObservation = remote && lane.scope && remoteLease ? observeRemoteEvents(lane.scope, remote, { onEvent: remoteLease.receive, onConnected: remoteLease.recover, onDisconnected: remoteLease.disconnect, onHostStatus: remoteLease.hostStatus }) : undefined;
+    const stopRemoteObservation = remote && lane.scope && remoteLease ? observeRemoteEvents(lane.scope, remote, {
+      onEvent: raw => {
+        const remoteType = text(raw.payload.type).replace(/\.\d+$/, '');
+        if (remoteUnread && (remoteType === 'yuri:session-unread-changed' || remoteType === 'session-unread-changed' || remoteType === 'session.idle' || remoteType.startsWith('session.execution.'))) {
+          void remoteUnread.refresh();
+        }
+        remoteLease.receive(raw);
+      },
+      onConnected: () => {
+        if (remoteUnread && remoteViewed()) void remoteUnread.refresh();
+        remoteLease.recover();
+      },
+      onDisconnected: remoteLease.disconnect,
+      onHostStatus: remoteLease.hostStatus,
+    }) : undefined;
     const chatStreamGuard = () => useChatStream && laneCurrent(lane) && streamOwnerID === ownerID;
     const chatStreamRetry = createBackoffRetry(1000, 30_000, async () => {
       try { await native('runtime.stream', { path: `/api/event?${query(target.directory)}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }); }
@@ -2373,7 +2440,8 @@ export function createChat(target: ChatTarget, dependencies: {
     return () => {
       relayOpeningTimer.clear(); chatStreamRetry.clear(); initialHistoryTimer.clear();
       if (startRelayOpening === loadOpening) startRelayOpening = undefined;
-      remoteLease?.close(); stopRemoteObservation?.();
+      if (activeRemoteUnread === remoteUnread) activeRemoteUnread = undefined;
+      remoteUnread?.dispose(); remoteLease?.close(); stopRemoteObservation?.();
       if (streamOwnerID === ownerID) streamOwnerID = undefined;
       nativeStreamReady = false; resetAssistantQueue();
       void durable.flush().catch(() => {}); activation++; pub.streamState.set('inactive');

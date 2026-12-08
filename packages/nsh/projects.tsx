@@ -41,6 +41,7 @@ import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
 import { ProjectsPagination, ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
 import { createRemoteProjectsList, RemoteProjectCard, type RemoteList, type RemoteProjectNavigation } from './projects-remote-list';
+import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { createDebouncedCallback, createKeySet, createPullToRefresh, createRuntimeEvent, createScopeLane, createStore, createTimeout, type ScopeLane, type ScopeLaneRequest } from './kit';
 
 export interface ProjectsNavigation {
@@ -653,13 +654,24 @@ function ProjectsSessionGroup(props: { controller: Controller; scope: string; pr
   const overlay = signal<ProjectsSessionDragProjection | null>(null), draggedID = signal<string | null>(null), shifts = signal<ReadonlyMap<string, number>>(new Map());
   const draggedTitle = computed(() => props.rows().find(r => r.id === draggedID())?.title ?? ''), firstID = computed(() => props.rows()[0]?.id), lastID = computed(() => props.rows().at(-1)?.id), ids = () => props.rows().map(r => r.id);
   const current = () => props.scope === capScope && props.projectID === capProjectID && props.controller.current() && !props.controller.pending().includes(`order:${capScope}`);
-  const drag = createProjectsSessionDrag({ ids, geometry, scroll: props.scroll.drag, generation: epoch, current, changed(v) { overlay.set(v); if (draggedID() !== (v?.id ?? null)) draggedID.set(v?.id ?? null); if (shifts() !== v?.shifts) shifts.set(v?.shifts ?? new Map()); }, commit: (a, o, vis) => { if (capProjectID) void props.controller.reorder(capScope, a, o, vis, capProjectID); else void props.controller.reorder(capScope, a, o, vis); } });
+  const rowMotion = createSessionListMotion({
+    items: props.rows,
+    keyOf: r => r.id,
+    resetKey: () => `${props.scope}\0${props.projectID ?? ''}\0${epoch()}`,
+    disabled: () => draggedID() !== null,
+    rowStep: () => (props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight),
+    exitMode: 'layout',
+  });
+  const drag = createProjectsSessionDrag({ ids, geometry, scroll: props.scroll.drag, generation: epoch, current, changed(v) { overlay.set(v); if (draggedID() !== (v?.id ?? null)) draggedID.set(v?.id ?? null); if (shifts() !== v?.shifts) shifts.set(v?.shifts ?? new Map()); }, commit: (a, o, vis) => { rowMotion.suppressNext(); if (capProjectID) void props.controller.reorder(capScope, a, o, vis, capProjectID); else void props.controller.reorder(capScope, a, o, vis); } });
   const unregister = props.scroll.register(drag.cancel);
   effect(() => { const members = ids(), admitted = current(); epoch(); untracked(() => { const keep = new Set(members); for (const id of geometry.keys()) if (!keep.has(id)) geometry.delete(id); if (!admitted) drag.cancel(); else drag.reconcile(members); }); });
   cleanup(() => { unregister(); drag.dispose(); geometry.clear(); });
   return <View>
     <View testID={`projects-session-group-${props.scope}`} class={props.home ? 'gap-0' : 'gap-1'} style={props.home ? undefined : nativeDensity().forms.rowGap}>
-      <Each of={props.rows()} key={r => r.id}>{row => <View ref={ref => geometry.set(row().id, ref)} style={{ opacity: draggedID() === row().id ? .3 : 1, transform: [{ translateY: shifts().get(row().id) ?? 0 }], transitionProperty: 'transform', transitionDuration: draggedID() ? 200 : 0 }}><SessionRow row={row()} controller={props.controller} onOpen={props.onOpen} subtitle={props.subtitle?.(row())} branch={props.branch?.(row())} showRowOptions={props.showRowOptions} drag={drag} dragScope={props.scope} dragActive={() => draggedID() === row().id} home={props.home} scroll={props.home ? props.scroll : undefined} first={row().id === firstID()} divider={props.pagination || row().id !== lastID()} /></View>}</Each>
+      <Each of={rowMotion.entries()} key={e => e.key}>{entry => {
+        const row = () => entry().item;
+        return <SessionListAnimatedRow controller={rowMotion} itemKey={() => entry().key} exiting={() => entry().exiting} slotRef={ref => { if (ref) geometry.set(entry().key, ref); else geometry.delete(entry().key); }} style={() => ({ opacity: draggedID() === entry().key ? .3 : 1, transform: [{ translateY: shifts().get(entry().key) ?? 0 }], transitionProperty: 'transform', transitionDuration: draggedID() ? 200 : 0 })}><SessionRow row={row()} controller={props.controller} onOpen={props.onOpen} subtitle={props.subtitle?.(row())} branch={props.branch?.(row())} showRowOptions={props.showRowOptions} drag={drag} dragScope={props.scope} dragActive={() => draggedID() === entry().key} home={props.home} scroll={props.home ? props.scroll : undefined} first={row().id === firstID()} divider={props.pagination || row().id !== lastID()} /></SessionListAnimatedRow>;
+      }}</Each>
     </View>
     <If when={overlay() !== null}><Overlay testID={`projects-session-drag-overlay-${props.scope}`} onCancel={drag.cancel} style={{ position: 'absolute', top: overlay()?.y ?? 0, left: overlay()?.x ?? 0, width: overlay()?.width ?? 0, height: overlay()?.height ?? 0, pointerEvents: 'none' }}><View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3"><Icon name="chat-thread" size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{draggedTitle()}</Text></View></Overlay></If>
   </View>;
@@ -949,13 +961,26 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
   const renameRow = () => { const target = st.renaming(); return target ? targetRow(target) : undefined; }, renameBusy = () => controller.pending().includes(renameRow()?.id ?? '');
   const shelfReady = () => controller.indexReady() && !controller.loading() && !controller.error() && !app.notificationCatalog().sessionIssues;
   const allDone = computed(() => props.active && props.filter === 'active' && shelfReady() && rows().every(r => pins().has(r.id)));
+  const taskMotion = createSessionListMotion({
+    items: display,
+    keyOf: i => i.key,
+    resetKey: () => `${props.filter}\0${epoch()}`,
+    disabled: () => !props.active,
+    rowStep: 78,
+    exitMode: 'layout',
+  });
   return <View testID="projects-task-view" class="flex-col" style={{ gap: 8 }}>
     <If when={controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0}><ProjectsMutationRecovery controller={controller} /></If>
     <If when={props.onFilter}><View class="flex-row items-center" accessibilityLabel={t('mobile.tasks.status.aria')}><Each of={taskFilters}>{(opt, index) => <Button testID={`projects-task-filter-${opt().id}`} class="relative flex-1 flex-row items-center justify-center gap-1 active:bg-accent" style={{ height: 36 }} selected={props.filter === opt().id} accessibilityLabel={t(opt().label)} onPress={() => { setSt('revealed', null); props.onFilter?.(opt().id); }}><If when={index() > 0}><View class="absolute left-0 bg-foreground" style={{ width: 1, height: 12, top: 12, opacity: .14, pointerEvents: 'none' }} /></If><Icon name={opt().icon} size={14} color={String(token(props.filter === opt().id ? 'foreground' : 'muted-foreground'))} /><Text class={props.filter === opt().id ? 'text-foreground font-medium' : 'text-muted-foreground'} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{t(opt().label)}</Text></Button>}</Each></View></If>
-    <View class="flex-col" style={{ marginHorizontal: -(props.inset ?? geometry.pageInset) }}><Each of={display()} key={i => i.key}>{item => {
-      if (item().remote && props.remote && props.onOpenRemoteSession) return <RemoteProjectCard entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} onOpenRemoteSession={props.onOpenRemoteSession} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} selected={target => props.selected?.({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }) === true} />;
-      const row = () => item().local!, d = () => metadata().get(taskArchiveKey(row())), actions = computed(() => taskActions(row())), target = () => ({ kind: 'session' as const, id: row().id, title: row().title, directory: row().directory });
-      return <ProjectsTaskCard id={row().id} identity={`${props.filter}:${taskArchiveKey(row())}:${row().archived}`} title={row().title || t('mobile.sessions.untitled')} project={d()?.project} projectIcon={d()?.projectIcon} projectColor={d()?.projectColor} projectMark={d()?.projectMark} branch={d()?.branch} branchState={d()?.branchState} pathLabel={d()?.pathLabel} multiPath={d()?.multiPath} activity={relative(row().activity ?? row().updated)} startedAt={taskStartedAt(row())} observedRunningAt={controller.taskRunObservedAt().get(row().id)} indicator={resolveMobileSessionIndicator({ ...blocking(row()), running: live().has(row().id), unread: isUnread(row()) })} unread={isUnread(row())} pinned={pins().has(row().id)} actions={actions()} current={current()} selected={props.selected?.(target())} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} onMenu={() => openMenu(row())} onAction={id => runTaskAction(row(), id)} onSelect={() => { if (!current()) return; if (!row().archived) controller.markViewed(row().id); props.onOpen(target()); }} />;
+    <View class="flex-col" style={{ marginHorizontal: -(props.inset ?? geometry.pageInset) }}><Each of={taskMotion.entries()} key={e => e.key}>{entry => {
+      const item = () => entry().item;
+      const content = item().remote && props.remote && props.onOpenRemoteSession
+        ? <RemoteProjectCard entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} onOpenRemoteSession={props.onOpenRemoteSession} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} selected={target => props.selected?.({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }) === true} />
+        : (() => {
+            const row = () => item().local!, d = () => metadata().get(taskArchiveKey(row())), actions = computed(() => taskActions(row())), target = () => ({ kind: 'session' as const, id: row().id, title: row().title, directory: row().directory });
+            return <ProjectsTaskCard id={row().id} identity={`${props.filter}:${taskArchiveKey(row())}:${row().archived}`} title={row().title || t('mobile.sessions.untitled')} project={d()?.project} projectIcon={d()?.projectIcon} projectColor={d()?.projectColor} projectMark={d()?.projectMark} branch={d()?.branch} branchState={d()?.branchState} pathLabel={d()?.pathLabel} multiPath={d()?.multiPath} activity={relative(row().activity ?? row().updated)} startedAt={taskStartedAt(row())} observedRunningAt={controller.taskRunObservedAt().get(row().id)} indicator={resolveMobileSessionIndicator({ ...blocking(row()), running: live().has(row().id), unread: isUnread(row()) })} unread={isUnread(row())} pinned={pins().has(row().id)} actions={actions()} current={current()} selected={props.selected?.(target())} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} onMenu={() => openMenu(row())} onAction={id => runTaskAction(row(), id)} onSelect={() => { if (!current()) return; if (!row().archived) controller.markViewed(row().id); props.onOpen(target()); }} />;
+          })();
+      return <SessionListAnimatedRow controller={taskMotion} itemKey={() => entry().key} exiting={() => entry().exiting}>{content}</SessionListAnimatedRow>;
     }}</Each></View>
     <ProjectsRowMenu open={st.menuOpen()} title={st.menu()?.row.title || t('mobile.sessions.untitled')} contentHeight={st.menuHeight()} items={menuItems()} onDismiss={closeMenu} onClose={() => { const run = picked; picked = undefined; setSt('menu', null); run?.(); }} onPick={item => { if (st.menuOpen() && !item.disabled) { picked = item.onClick; setSt('menuOpen', false); } }} />
     <Sheet open={!!st.renaming()} onOpenChange={e => { if (!e.open && !renameBusy()) setSt('renaming', null); }} closeOnSwipe={!renameBusy()} closeOnBackdropPress={!renameBusy()} closeOnEscape={!renameBusy()} popupClass="bg-background p-5 gap-3">

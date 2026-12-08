@@ -148,3 +148,24 @@ test('known work recovers a lost completion without polling idle or expired Host
     expect(readActive).toHaveBeenCalledTimes(3);
   } finally { vi.useRealTimers(); }
 });
+
+test('updates session work identity directory when session.moved arrives', async () => {
+  vi.useFakeTimers();
+  try {
+    let state = emptySessionWork;
+    const owner = createSessionWork({
+      current: () => true,
+      request: vi.fn(async () => ({ data: [] })),
+      publish: next => { state = next; },
+    });
+    owner.setCatalog([{ id: 'ses_move', title: 'Move me', directory: '/repo/main' }]);
+    owner.event({
+      key: 'global',
+      type: 'session.moved',
+      directory: '/repo/main',
+      body: { sessionID: 'ses_move', location: { directory: '/worktrees/feat' } },
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(state.identities.get('ses_move')).toMatchObject({ id: 'ses_move', title: 'Move me', directory: '/worktrees/feat' });
+  } finally { vi.useRealTimers(); }
+});

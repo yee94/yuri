@@ -33,6 +33,16 @@ function mount(scope: string) {
     PanResponder: { create: (handlers: unknown) => ({ panHandlers: handlers }) },
     t: (key: string) => key, quiet: '', action: '', field: '', relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}),
     sessionWork: () => ({ running: new Set() }),
+    createSessionListMotion: (opts: { items: () => unknown[]; keyOf: (item: unknown) => string }) => ({
+      entries: () => opts.items().map(item => ({ key: opts.keyOf(item), item, exiting: false })),
+      cueFor: () => null,
+      consumeCue: () => false,
+      suppressNext: () => {},
+      reset: () => {},
+      exitMode: 'layout',
+    }),
+    SessionListAnimatedRow: (props: { slotRef?: (node: unknown) => void; style?: () => Record<string, unknown>; children: unknown }) =>
+      context.React.createElement('View', { ref: props.slotRef, style: props.style?.() }, props.children),
     AlertDialog: { show: vi.fn(async () => ({ action: 'cancel' })) },
     nativeDensity: () => nativeLayoutDensity(),
     setTimeout, clearTimeout, Promise,

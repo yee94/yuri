@@ -10,7 +10,7 @@ import type { RemoteRuntimeTarget } from './runtime-scope';
 
 type Target = RemoteRuntimeTarget & Readonly<{ scopeGeneration?: string }>;
 export type { RemoteProjectDraftTarget };
-export type RemoteProjectSessionTarget = Target & Readonly<{ projectId: string; remoteProjectId: string; projectDirectory: string; projectPaths: readonly string[]; sessionId: string; directory: string; title: string }>;
+export type RemoteProjectSessionTarget = Target & Readonly<{ projectId: string; remoteProjectId: string; projectDirectory: string; projectPaths: readonly string[]; sessionId: string; directory: string; title: string; updated?: number }>;
 export type RemoteProjectEntry = { project: RemoteProject; host?: RemoteHost; target?: Target; online: boolean; key: string };
 type RemoteSession = { id: string; title: string; directory: string; updated: number; activity: number; created: number; workspaceId: string | null; archived: boolean; archivedAt: number; hasChildren?: boolean };
 type DirectoryPage = { rows: RemoteSession[]; cursor: string | null };
@@ -82,7 +82,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   const dirsOf = (e: RemoteProjectEntry, t: Target) => dedupePaths([...roots(e), ...roots(e).flatMap(r => worktrees.get(dKey(t, r))?.trees.map(w => w.directory) ?? [])]);
   const activeEntry = (key: string) => { const e = entries.find(i => i.key === key), t = e?.target; return admitted && lane?.current() && e?.online && t && readable(t) ? { entry: e, target: t } : undefined; };
   const clearCatalog = () => { entries = []; observationHub = undefined; layout = null; sortOrder = undefined; buckets.clear(); worktrees.clear(); summaries.clear(); };
-  const sessionTarget = (e: RemoteProjectEntry, r: RemoteSession): RemoteProjectSessionTarget => ({ ...e.target!, projectId: e.project.id, remoteProjectId: e.project.remoteProjectId, projectDirectory: e.project.path, projectPaths: roots(e), sessionId: r.id, directory: r.directory, title: r.title });
+  const sessionTarget = (e: RemoteProjectEntry, r: RemoteSession): RemoteProjectSessionTarget => ({ ...e.target!, projectId: e.project.id, remoteProjectId: e.project.remoteProjectId, projectDirectory: e.project.path, projectPaths: roots(e), sessionId: r.id, directory: r.directory, title: r.title, updated: r.updated });
   const revoke = (t: Target) => { const id = tKey(t); blocked.add(id); summaries.delete(id); for (const m of [buckets, worktrees]) for (const k of m.keys()) if (JSON.parse(k)[0] === id) m.delete(k); };
   const usableEntries = () => entries.filter((e): e is RemoteProjectEntry & { target: Target } => !!e.target && e.host?.state !== 'unauthorized' && e.project.remoteState !== 'remote-removed');
 

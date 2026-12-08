@@ -248,6 +248,89 @@ it('rejects malformed remote chat identity without falling back to local request
   expect(h.call.mock.calls).toHaveLength(before);
 });
 
+it('acknowledges remote session unread on open and on live unread-changed tips only while viewed', async () => {
+  const state = await import('./state');
+  await state.loadConnections();
+  await ticks();
+  const remoteA = { hubId: 'hub', hostId: 'remote-a', instanceId: 'inst-a', scopeGeneration: 'scope-a' };
+  const prevHandler = handler;
+  handler = (path, method, body) =>
+    path === '/api/hosts'
+      ? { supported: true, hubId: 'hub', hosts: [{ id: 'remote-a', instanceId: 'inst-a', state: 'connected', available: true, generation: 'wire-a', scopeGeneration: 'scope-a' }], projects: [] }
+      : prevHandler(path, method, body);
+
+  let unreadSnap = {
+    revision: 1,
+    sessions: {
+      [target.id]: { directory: target.directory, unreadCount: 1, manual: true, hasError: false, revision: 1 },
+    },
+  };
+  const remotePuts: Array<{ path: string; body: unknown }> = [];
+  remoteHandler = ({ path, method, body }) => {
+    if (path === '/subscriptions') return { id: 'lease-a', channelId: 'channel-a' };
+    if (path.startsWith('/subscriptions/')) return null;
+    if (path.startsWith('/api/sessions/s/delivery?')) return { compactionRunning: false, data: [] };
+    if (path.startsWith('/api/session/s/message?')) return { data: [{ id: 'm1', type: 'user', text: 'hi' }], cursor: { next: null } };
+    if (path === '/api/yuri/session-unread' && method === 'GET') return unreadSnap;
+    if (path === `/api/yuri/session-unread/${target.id}` && method === 'PUT') {
+      remotePuts.push({ path, body });
+      const nextRev = unreadSnap.revision + 1;
+      unreadSnap = {
+        revision: nextRev,
+        sessions: {
+          [target.id]: { directory: target.directory, unreadCount: 0, manual: false, hasError: false, revision: nextRev },
+        },
+      };
+      return unreadSnap;
+    }
+    return handler(path, method, body);
+  };
+
+  const { signal } = await import('nsh');
+  const focusSig = signal(true);
+  const chat = state.createChat({ ...target, remote: remoteA }, { canMarkRemoteViewed: () => focusSig() });
+  await chat.draftReady;
+  await ticks();
+
+  // Opening a viewed remote session acknowledges its initial unread revision (even if manual).
+  expect(remotePuts).toEqual([{ path: `/api/yuri/session-unread/${target.id}`, body: { unread: false, expectedRevision: 1 } }]);
+
+  const streamCall = h.call.mock.calls.findLast(([name, input]) => name === 'runtime.stream' && input.path === '/api/global/event');
+  expect(streamCall).toBeDefined();
+  const emit = (data: Record<string, unknown>) => {
+    for (const listener of h.listeners.get('runtime.event') ?? []) listener(data);
+  };
+  emit({ key: streamCall![1].key, expectedHost: streamCall![1].expectedHost, type: 'reconnected' });
+  await ticks();
+
+  // While unfocused, a new completion unread on the remote host is NOT cleared.
+  focusSig.set(false);
+  unreadSnap = {
+    revision: 3,
+    sessions: {
+      [target.id]: { directory: target.directory, unreadCount: 1, manual: false, hasError: false, revision: 3 },
+    },
+  };
+  emit({
+    key: streamCall![1].key,
+    expectedHost: streamCall![1].expectedHost,
+    data: JSON.stringify({
+      type: 'yuri:host-event',
+      properties: { hubId: 'hub', hostId: 'remote-a', generation: 'wire-a', directory: 'global', payload: { type: 'yuri:session-unread-changed', properties: { revision: 3, occurredAt: 100 } } },
+    }),
+  });
+  await ticks();
+  expect(remotePuts).toHaveLength(1);
+
+  // Refocusing immediately acknowledges revision 3 on the remote host.
+  focusSig.set(true);
+  await ticks();
+  expect(remotePuts).toEqual([
+    { path: `/api/yuri/session-unread/${target.id}`, body: { unread: false, expectedRevision: 1 } },
+    { path: `/api/yuri/session-unread/${target.id}`, body: { unread: false, expectedRevision: 3 } },
+  ]);
+});
+
 it('rejects events from a retired global lease after A→B→A', async () => {
   const { state } = await open();
   const old = state.app.runtimeScope();

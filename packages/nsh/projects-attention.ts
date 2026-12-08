@@ -14,18 +14,20 @@ export const isProjectsAttentionEvent = (e: RuntimeEvent) => e.key === 'global' 
 
 /** Root owner must set the actually viewed Chat, including cover/background/back. */
 export function createProjectsAttention() {
-  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; acceptStatus: ReturnType<typeof createSessionStatusEventFence>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread> };
+  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; acceptStatus: ReturnType<typeof createSessionStatusEventFence>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread>; viewedBySlot: Map<string, string> };
   let activeKey: string | null = null;
   const scopes = new Map<string, Scope>(), notify = (v: Scope, p: Partial<ProjectsAttentionSnapshot>) => { v.snapshot = { ...v.snapshot, ...p }; v.listeners.forEach(fn => fn()); };
+  const isSessionViewed = (v: Scope, id: string) => { for (const viewed of v.viewedBySlot.values()) if (viewed === id) return true; return false; };
+  const currentViewedID = (v: Scope) => v.viewedBySlot.get('default') ?? [...v.viewedBySlot.values()].at(-1) ?? null;
   const scope = (key: string) => scopes.get(key) ?? (() => {
     const blocking = createProjectsBlocking(blockingByDirectory => { const live = scopes.get(key); if (live && !live.retired) notify(live, { blockingByDirectory }); });
-    const v: Scope = { snapshot: emptySnapshot, settled: new Set(), events: new Set(), acceptStatus: createSessionStatusEventFence(), listeners: new Set(), retired: false, blocking };
+    const v: Scope = { snapshot: emptySnapshot, settled: new Set(), events: new Set(), acceptStatus: createSessionStatusEventFence(), listeners: new Set(), retired: false, blocking, viewedBySlot: new Map() };
     scopes.set(key, v); return v;
   })();
   const retire = (key: string) => {
     if (activeKey === key) activeKey = null;
     const v = scopes.get(key); if (!v || v.retired) return;
-    v.unread?.dispose(); v.unread = undefined; v.retired = true; v.blocking.dispose(); v.settled.clear(); v.events.clear();
+    v.unread?.dispose(); v.unread = undefined; v.retired = true; v.blocking.dispose(); v.settled.clear(); v.events.clear(); v.viewedBySlot.clear();
     notify(v, emptySnapshot); if (!v.listeners.size) scopes.delete(key);
   };
   const markSessionViewed = (key: string, id: string) => {
@@ -39,7 +41,15 @@ export function createProjectsAttention() {
     activate(key: string) { if (activeKey !== key) { if (activeKey) retire(activeKey); activeKey = key; scope(key).retired = false; } },
     retire, markSessionViewed,
     markSessionUnread(key: string, id: string) { if (activeKey !== key || !id) return; const v = scope(key); if (v.unread) { void v.unread.markUnread(id); return; } if (!v.snapshot.unseenBySession[id]) notify(v, { unseenBySession: { ...v.snapshot.unseenBySession, [id]: 1 } }); },
-    setViewedSession(key: string, id: string | null) { if (activeKey !== key) return; const v = scope(key); if (v.snapshot.currentSessionID !== id) { notify(v, { currentSessionID: id }); if (id) markSessionViewed(key, id); } },
+    setViewedSession(key: string, id: string | null, viewer = 'default') {
+      if (activeKey !== key) return;
+      const v = scope(key), prev = v.viewedBySlot.get(viewer) ?? null;
+      if (prev === id) return;
+      if (id) v.viewedBySlot.set(viewer, id); else v.viewedBySlot.delete(viewer);
+      const nextCurrent = currentViewedID(v);
+      if (v.snapshot.currentSessionID !== nextCurrent) notify(v, { currentSessionID: nextCurrent });
+      if (id) markSessionViewed(key, id);
+    },
     ingest(key: string, event: RuntimeEvent, session: Pick<Session, 'id' | 'parentID'> | undefined) {
       if (activeKey !== key || !isProjectsAttentionEvent(event) || !session || session.parentID || eventSessionID(event) !== session.id) return;
       const v = scope(key), id = session.id, busy = eventBusy(event); if (busy === undefined) return;
@@ -47,11 +57,11 @@ export function createProjectsAttention() {
       if (!v.acceptStatus(id, event)) return;
       if (busy && event.type !== 'session.execution.interrupted') { v.settled.delete(id); return; }
       if (!terminalEvents.has(event.type) || v.settled.has(id)) return;
-      v.settled.add(id); if (v.snapshot.currentSessionID === id) return;
+      v.settled.add(id); if (isSessionViewed(v, id)) return;
       if (v.unread) return v.unread.complete(id);
       notify(v, { unseenBySession: { ...v.snapshot.unseenBySession, [id]: (v.snapshot.unseenBySession[id] ?? 0) + 1 } });
     },
-    refreshUnread(key: string, request: UnreadRequest, current: () => boolean, onWriteFailure?: (e: unknown) => void) { if (activeKey !== key) return; const v = scope(key); v.unread ??= createProjectsUnread({ request, current, onWriteFailure, viewed: () => v.snapshot.currentSessionID, publish: unseenBySession => notify(v, { unseenBySession }) }); void v.unread.refresh(); },
+    refreshUnread(key: string, request: UnreadRequest, current: () => boolean, onWriteFailure?: (e: unknown) => void) { if (activeKey !== key) return; const v = scope(key); v.unread ??= createProjectsUnread({ request, current, onWriteFailure, viewed: () => v.snapshot.currentSessionID, isViewed: id => isSessionViewed(v, id), publish: unseenBySession => notify(v, { unseenBySession }) }); void v.unread.refresh(); },
     ingestBlocking(key: string, event: RuntimeEvent, directory?: string) { if (activeKey === key) scopes.get(key)?.blocking.accept(event, directory); },
     refreshBlocking(key: string, send: ProjectsAttentionRequest, current: () => boolean) { const v = activeKey === key ? scopes.get(key) : undefined; return v?.blocking.refresh(send, () => activeKey === key && scopes.get(key) === v && !v.retired && current()) ?? Promise.resolve(); },
     pauseBlocking: (key: string) => scopes.get(key)?.blocking.pause(), retainedScopeCount: () => scopes.size,
