@@ -1,9 +1,11 @@
 import { cleanup, colorScheme, computed, effect, host, lifecycle, platform, setColorScheme, signal, token, untracked, type TextStyle, type ViewStyle } from 'nsh';
 import type { SemanticTypographyKey } from '../ui/src/lib/typography';
-import { app, captureHostRequest, epoch } from './state';
+import * as stateModule from './state';
+import { app, captureHostRequest, epoch, type ActiveHostRuntime } from './state';
 import { bindRequest, native } from './runtime';
 import { runtimeEventFrom } from './model';
-import { createNativeAppearanceSync, appearanceFromSettings, nativeAppearanceModePatch, nativeTypographyStyle, nativeFullThemeCSS, type AppliedNativeAppearance, type NativeAppearanceMode, type NativeTimeFormatPreference } from './appearance-core';
+import { createNativeAppearanceSync, appearanceFromSettings, defaultNativeToolThemeTokens, nativeAppearanceModePatch, nativeCssVarsForVariant, nativeTypographyStyle, nativeFullThemeCSS, resolveBuiltInNativeTheme, type AppliedNativeAppearance, type NativeAppearanceMode, type NativeTimeFormatPreference } from './appearance-core';
+export { resolveBuiltInNativeTheme };
 import type { Theme } from '../ui/src/types/theme';
 import { settingsObject } from './settings-protocol';
 import { t } from './i18n';
@@ -14,7 +16,25 @@ import { sameRuntimeScope } from './runtime-scope';
 import { adoptNativeFontEvent, nativeFontEvent, type NativeFontEvent } from './native-font-projection';
 
 export const nativeAppearance = { current: signal<AppliedNativeAppearance | null>(null), showReasoningTraces: signal(false), error: signal(''), saving: signal(false) };
-const isAppearanceForeground = () => (platform?.desktop === true ? lifecycle() !== 'background' : lifecycle() === 'active');
+const isDesktopPlatform = (): boolean => {
+  try {
+    return platform?.desktop === true;
+  } catch {
+    return false;
+  }
+};
+const isAppearanceForeground = () => (isDesktopPlatform() ? lifecycle() !== 'background' : lifecycle() === 'active');
+function tryResolveActiveHostRuntime(): ActiveHostRuntime | null {
+  try {
+    const fn = (stateModule as { resolveActiveHostRuntime?: () => ActiveHostRuntime | null }).resolveActiveHostRuntime;
+    return typeof fn === 'function' ? fn() : null;
+  } catch {
+    return null;
+  }
+}
+const readRuntimeConnId = (rt: ActiveHostRuntime | null) => (rt ? rt.connection()?.id : app.connection()?.id);
+const readRuntimeScope = (rt: ActiveHostRuntime | null) => (rt ? rt.runtimeScope() : app.runtimeScope());
+const readRuntimeEpoch = (rt: ActiveHostRuntime | null) => (rt ? rt.epoch() : epoch());
 let refreshAppearance: ((afterCurrent?: () => boolean) => Promise<void>) | undefined, activeSync: ReturnType<typeof createNativeAppearanceSync> | undefined;
 let writeRevision = 0, mounted = false, reconcileFontProjection: (() => void) | undefined;
 
@@ -35,7 +55,12 @@ export async function retryNativeAppearanceFonts(): Promise<void> {
 export const nativeTimeFormat = (): NativeTimeFormatPreference | null => nativeAppearance.current()?.timeFormatPreference ?? null;
 /** Read-only JS palette from the same Host snapshot; deliberately not part of the Swift override schema. */
 export const nativeAgentPaletteTokens = (): Readonly<Record<string, string>> => nativeAppearance.current()?.agentAvatarTokens[colorScheme()] ?? {};
-export const nativeToolPaletteTokens = () => nativeAppearance.current()?.toolTokens[colorScheme()];
+export const nativeToolPaletteTokens = () => {
+  const v = nativeAppearance.current(), s = colorScheme();
+  const matched = !v?.webTheme?.[s] || v.webTheme[s].metadata?.variant === s;
+  if (v && matched) return v.toolTokens[s];
+  return isDesktopPlatform() ? defaultNativeToolThemeTokens(s) : v?.toolTokens[s];
+};
 /** Web's indent rail beside expanded Activity/tool rows (`--tools-border` at 40%); falls back to the plain border before a Host snapshot. */
 export const nativeToolRailStyle = () => ({ borderLeftColor: nativeToolPaletteTokens()?.rail ?? String(token('border')) });
 /** Same root snapshot and Host fence as typography; no independent settings read. */
@@ -43,11 +68,15 @@ export const nativeDensity = computed(() => nativeLayoutDensity(nativeAppearance
 /** Pure read of the already applied canonical appearance; no preview GET or Host write. */
 export const nativeGuiThemeCSS = (generate: (theme: Theme) => string): string => nativeFullThemeCSS(nativeAppearance.current(), colorScheme(), generate);
 
-/** User-triggered canonical Host mutation; legacy local Storage `appearance` is deliberately not an input. */
-export async function saveNativeAppearanceMode(mode: NativeAppearanceMode, isCurrent: () => boolean, request?: ReturnType<typeof captureHostRequest>): Promise<void> {
+async function saveNativeAppearanceModeWithRuntime(
+  mode: NativeAppearanceMode,
+  isCurrent: () => boolean,
+  request: ReturnType<typeof captureHostRequest> | undefined,
+  boundRuntime: ActiveHostRuntime | null,
+): Promise<void> {
   if (!['light', 'dark', 'system'].includes(mode) || nativeAppearance.saving() || !request) throw new Error(t('chat.chatInput.toast.reloadFailed'));
-  const conn = app.connection()?.id, cap = epoch(), sync = activeSync, op = ++writeRevision;
-  const current = () => op === writeRevision && isCurrent() && cap === epoch() && conn === app.connection()?.id && lifecycle() === 'active';
+  const conn = readRuntimeConnId(boundRuntime), cap = readRuntimeEpoch(boundRuntime), sync = activeSync, op = ++writeRevision;
+  const current = () => op === writeRevision && isCurrent() && cap === readRuntimeEpoch(boundRuntime) && conn === readRuntimeConnId(boundRuntime) && isAppearanceForeground();
   if (!current()) throw new Error(t('chat.chatInput.toast.reloadFailed'));
   nativeAppearance.saving.set(true); let failed = false;
   try {
@@ -67,6 +96,136 @@ export async function saveNativeAppearanceMode(mode: NativeAppearanceMode, isCur
   if (failed || (current() && !!nativeAppearance.error())) throw new Error(t('chat.chatInput.toast.reloadFailed'));
 }
 
+/** User-triggered canonical Host mutation; legacy local Storage `appearance` is deliberately not an input. */
+export async function saveNativeAppearanceMode(mode: NativeAppearanceMode, isCurrent: () => boolean, request?: ReturnType<typeof captureHostRequest>): Promise<void> {
+  return saveNativeAppearanceModeWithRuntime(mode, isCurrent, request, tryResolveActiveHostRuntime());
+}
+
+type PendingDesktopAppearanceWrite = {
+  mode: NativeAppearanceMode;
+  connId: string;
+  capEpoch: number;
+  boundRuntime: ActiveHostRuntime | null;
+  request: ReturnType<typeof captureHostRequest>;
+  onSettled?: (committed: boolean) => void;
+  retries: number;
+};
+
+let queuedDesktopMode: PendingDesktopAppearanceWrite | null = null;
+let desktopModeTimer: ReturnType<typeof setTimeout> | undefined;
+let desktopModeDraining = false;
+
+function clearPendingDesktopAppearanceWrite() {
+  if (desktopModeTimer !== undefined) {
+    clearTimeout(desktopModeTimer);
+    desktopModeTimer = undefined;
+  }
+  const prev = queuedDesktopMode;
+  queuedDesktopMode = null;
+  prev?.onSettled?.(false);
+}
+
+async function drainDesktopAppearanceModeWrites(): Promise<void> {
+  if (desktopModeDraining) return;
+  desktopModeDraining = true;
+  const peekQueued = (): PendingDesktopAppearanceWrite | null => queuedDesktopMode;
+  try {
+    while (peekQueued()) {
+      const target = peekQueued()!;
+      const isTargetCurrent = () =>
+        target.connId === readRuntimeConnId(target.boundRuntime) &&
+        target.capEpoch === readRuntimeEpoch(target.boundRuntime);
+      if (!isTargetCurrent()) {
+        queuedDesktopMode = null;
+        target.onSettled?.(false);
+        continue;
+      }
+      if (nativeAppearance.saving()) {
+        if (target.retries >= 20) {
+          queuedDesktopMode = null;
+          target.onSettled?.(false);
+          continue;
+        }
+        target.retries++;
+        desktopModeTimer = setTimeout(() => {
+          desktopModeTimer = undefined;
+          void drainDesktopAppearanceModeWrites();
+        }, 50);
+        return;
+      }
+      queuedDesktopMode = null;
+      setColorScheme(target.mode);
+      let committed = false;
+      try {
+        await saveNativeAppearanceModeWithRuntime(
+          target.mode,
+          isTargetCurrent,
+          target.request,
+          target.boundRuntime,
+        );
+        committed = true;
+      } catch {
+        if (!peekQueued() && isTargetCurrent()) {
+          setColorScheme(nativeAppearance.current()?.mode ?? 'system');
+        }
+      }
+      const followUp = peekQueued();
+      if (followUp) {
+        setColorScheme(followUp.mode);
+      } else {
+        target.onSettled?.(committed);
+      }
+    }
+  } finally {
+    desktopModeDraining = false;
+    if (peekQueued() && desktopModeTimer === undefined) {
+      void drainDesktopAppearanceModeWrites();
+    }
+  }
+}
+
+/** Coalesces rapid desktop theme-cycle shortcuts (Cmd+/) into canonical Host settings writes. */
+export function persistDesktopAppearanceMode(
+  mode: NativeAppearanceMode,
+  onSettled?: (committed: boolean) => void,
+): boolean {
+  if (!['light', 'dark', 'system'].includes(mode)) return false;
+  const boundRuntime = tryResolveActiveHostRuntime();
+  const connId = readRuntimeConnId(boundRuntime);
+  const scope = readRuntimeScope(boundRuntime);
+  if (!connId || !scope) return false;
+  let request: ReturnType<typeof captureHostRequest>;
+  try {
+    request = boundRuntime ? boundRuntime.captureHostRequest() : captureHostRequest();
+  } catch {
+    return false;
+  }
+  const superseded = queuedDesktopMode;
+  queuedDesktopMode = {
+    mode,
+    connId,
+    capEpoch: readRuntimeEpoch(boundRuntime),
+    boundRuntime,
+    request,
+    onSettled,
+    retries: 0,
+  };
+  if (superseded && superseded.onSettled !== onSettled) {
+    superseded.onSettled?.(false);
+  }
+  if (desktopModeTimer !== undefined) {
+    clearTimeout(desktopModeTimer);
+    desktopModeTimer = undefined;
+  }
+  if (!desktopModeDraining) {
+    desktopModeTimer = setTimeout(() => {
+      desktopModeTimer = undefined;
+      void drainDesktopAppearanceModeWrites();
+    }, 80);
+  }
+  return true;
+}
+
 /** Mount exactly once at the application root; never under chat or token consumers. */
 export function NativeAppearanceSync() {
   if (mounted) throw new Error('NativeAppearanceSync already mounted');
@@ -84,7 +243,7 @@ export function NativeAppearanceSync() {
       if (!value) pendingFonts = undefined;
       const prevMode = nativeAppearance.current()?.mode ?? 'system', mode = value?.mode ?? 'system';
       nativeAppearance.current.set(next);
-      if (mode !== prevMode) setColorScheme(mode);
+      if (mode !== prevMode && !queuedDesktopMode) setColorScheme(mode);
     },
     reasoningChanged: enabled => nativeAppearance.showReasoningTraces.set(enabled),
     failed: msg => nativeAppearance.error.set(msg),
@@ -110,7 +269,7 @@ export function NativeAppearanceSync() {
     const scope = conn ? { hostID: conn.id, url: conn.url, generation: gen } : null, admitted = active && !!scope && receipt?.hostID === scope.hostID;
     untracked(() => {
       const nextKey = JSON.stringify(conn ? [conn.id, conn.url, conn.authorizationID, conn.transportID] : null);
-      if (scopeKey !== nextKey) { scopeKey = nextKey; readerKey = undefined; activeSync?.setScope(null); activeSync = undefined; }
+      if (scopeKey !== nextKey) { scopeKey = nextKey; readerKey = undefined; clearPendingDesktopAppearanceWrite(); activeSync?.setScope(null); activeSync = undefined; }
       const nextReaderKey = admitted ? JSON.stringify([receipt, gen]) : undefined;
       if (!admitted || !scope || !receipt) { readerKey = undefined; writeRevision++; nativeAppearance.saving.set(false); activeSync?.pause(); return; }
       if (!activeSync || readerKey !== nextReaderKey) {
@@ -133,22 +292,22 @@ export function NativeAppearanceSync() {
     const stop = host.on('runtime.event', payload => { const e = runtimeEventFrom(payload); if (currentReader() && e?.key === 'global' && e.type === 'reconnected') void sync.refresh(); });
     return () => { clearInterval(timer); stop(); };
   });
-  cleanup(() => { writeRevision++; nativeAppearance.saving.set(false); mounted = false; refreshAppearance = undefined; reconcileFontProjection = undefined; stopErrors(); stopFonts(); activeSync?.setScope(null); activeSync = undefined; });
+  cleanup(() => { writeRevision++; nativeAppearance.saving.set(false); clearPendingDesktopAppearanceWrite(); mounted = false; refreshAppearance = undefined; reconcileFontProjection = undefined; stopErrors(); stopFonts(); activeSync?.setScope(null); activeSync = undefined; });
   return null;
 }
 
 /** Pass as `style={nativeChatTextStyle('markdown')}`; NSH tracks the signal read. */
 export function nativeChatTextStyle(role: SemanticTypographyKey | 'user' | 'assistant' | 'composer' = 'markdown'): Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } {
-  const v = nativeAppearance.current();
-  const style: Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } = nativeTypographyStyle(v, role === 'user' || role === 'assistant' || role === 'composer' ? 'markdown' : role);
+  const v = nativeAppearance.current(), desktop = isDesktopPlatform();
+  const style: Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } = nativeTypographyStyle(v, role === 'user' || role === 'assistant' || role === 'composer' ? 'markdown' : role, { desktop });
   if (role === 'assistant' && v) style.fontFamily = v.assistantFontFamilies[colorScheme()];
   // mobile.css's iOS input zoom floor wins over semantic percentages for composer input.
-  if (role === 'composer' && platform?.desktop !== true) { style.fontSize = 16; style.lineHeight = 24; }
-  if (v && (role === 'user' || role === 'assistant')) style.color = v.cssVars[colorScheme()][`chat-${role}-foreground`];
+  if (role === 'composer' && !desktop) { style.fontSize = 16; style.lineHeight = 24; }
+  if (v && (role === 'user' || role === 'assistant')) style.color = nativeCssVarsForVariant(v, colorScheme())[`chat-${role}-foreground`];
   return style;
 }
 
-export const nativeChatSurfaceStyle = (role: 'user' | 'assistant'): ViewStyle => { const v = nativeAppearance.current(); return v ? { backgroundColor: v.cssVars[colorScheme()][`chat-${role}`] } : {}; };
+export const nativeChatSurfaceStyle = (role: 'user' | 'assistant'): ViewStyle => { const v = nativeAppearance.current(); return v ? { backgroundColor: nativeCssVarsForVariant(v, colorScheme())[`chat-${role}`] } : {}; };
 
 /** Code parts only: the caller retains its body typography, colors and metadata. */
 export function nativeCodeTextViewStyles(): TextViewStyles {

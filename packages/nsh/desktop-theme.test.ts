@@ -5,8 +5,10 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, test } from 'vitest';
 import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
+import { getThemeById, themes } from '../ui/src/lib/theme/themes';
 import cursorDarkRaw from '../ui/src/lib/theme/themes/cursor-dark.json';
 import carbonfoxLightRaw from '../ui/src/lib/theme/themes/carbonfox-light.json';
+import vitesseDarkRaw from '../ui/src/lib/theme/themes/vitesse-dark-dark.json';
 import type { Theme } from '../ui/src/types/theme';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -24,10 +26,30 @@ const compiledSource = ts.transpileModule(
 function loadDesktopTheme(options: {
   scheme?: 'light' | 'dark';
   os?: 'macos' | 'windows';
+  systemScheme?: 'light' | 'dark';
+  mode?: 'light' | 'dark' | 'system';
+  themeIDs?: { light: string; dark: string };
   webTheme?: { light?: Theme; dark?: Theme } | null;
+  persistMode?: (
+    mode: 'light' | 'dark' | 'system',
+    onSettled?: (committed: boolean) => void,
+  ) => boolean;
 }) {
   let currentScheme: 'light' | 'dark' = options.scheme ?? 'dark';
-  let currentAppearance = options.webTheme ? { webTheme: options.webTheme } : null;
+  const systemScheme: 'light' | 'dark' = options.systemScheme ?? currentScheme;
+  const appliedSchemes: Array<'light' | 'dark' | 'system'> = [];
+  let currentAppearance: {
+    mode?: 'light' | 'dark' | 'system';
+    themeIDs?: { light: string; dark: string };
+    webTheme?: { light?: Theme; dark?: Theme };
+  } | null =
+    options.webTheme || options.mode || options.themeIDs
+      ? {
+          ...(options.mode ? { mode: options.mode } : {}),
+          ...(options.themeIDs ? { themeIDs: options.themeIDs } : {}),
+          ...(options.webTheme ? { webTheme: options.webTheme } : {}),
+        }
+      : null;
 
   const mod = { exports: {} as Record<string, any> };
   const stubs: Record<string, unknown> = {
@@ -36,7 +58,8 @@ function loadDesktopTheme(options: {
       computed: <T,>(fn: () => T) => fn,
       platform: { os: options.os ?? 'macos', desktop: true },
       setColorScheme: (next: 'light' | 'dark' | 'system') => {
-        if (next === 'light' || next === 'dark') currentScheme = next;
+        appliedSchemes.push(next);
+        currentScheme = next === 'system' ? systemScheme : next;
       },
       token: () => '',
     },
@@ -44,6 +67,11 @@ function loadDesktopTheme(options: {
     './appearance': {
       nativeAgentPaletteTokens: () => ({}),
       nativeAppearance: { current: () => currentAppearance },
+      resolveBuiltInNativeTheme: (id: string | undefined, variant: 'light' | 'dark') => {
+        const theme = id ? getThemeById(id) : undefined;
+        return theme && theme.metadata.variant === variant ? theme : undefined;
+      },
+      ...(options.persistMode ? { persistDesktopAppearanceMode: options.persistMode } : {}),
     },
   };
 
@@ -58,8 +86,19 @@ function loadDesktopTheme(options: {
   vm.runInNewContext(compiledSource, sandbox, { filename: 'desktop-theme.ts' });
   return {
     api: mod.exports,
+    appliedSchemes,
+    getScheme: () => currentScheme,
     setScheme: (next: 'light' | 'dark') => {
       currentScheme = next;
+    },
+    setAppearance: (
+      next: {
+        mode?: 'light' | 'dark' | 'system';
+        themeIDs?: { light: string; dark: string };
+        webTheme?: { light?: Theme; dark?: Theme };
+      } | null,
+    ) => {
+      currentAppearance = next;
     },
     setWebTheme: (next: { light?: Theme; dark?: Theme } | null) => {
       currentAppearance = next ? { webTheme: next } : null;
@@ -202,6 +241,169 @@ describe('desktop-theme Electron theme projection', () => {
       borderRadius: 20,
       borderWidth: 0.5,
     });
+    expect(macDark.desktopGlassSidebarStyle()).toMatchObject({
+      borderRadius: 16,
+      borderCurve: 'continuous',
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+    });
+    expect(macDark.desktopGlassToolbarCapsuleStyle()).toMatchObject({
+      borderRadius: 999,
+      borderCurve: 'continuous',
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+    });
+    expect(macDark.desktopGlassComposerStyle()).toMatchObject({
+      borderRadius: 24,
+      borderCurve: 'continuous',
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+    });
+    expect(macDark.desktopElevatedPaneStyle()).toMatchObject({
+      borderRadius: 16,
+      borderCurve: 'continuous',
+      borderWidth: 0,
+    });
+    expect(winLight.desktopGlassComposerStyle()).toMatchObject({
+      borderRadius: 24,
+      borderWidth: 0,
+    });
     expect(macDark.DESKTOP_GEOMETRY.scheduleInspectorWidth).toBe(460);
+  });
+
+  test('does not lock desktopPalette to dark/light when fixed-mode Host webTheme repeats one variant', () => {
+    const cursorDark = cursorDarkRaw as unknown as Theme;
+    const carbonfoxLight = carbonfoxLightRaw as unknown as Theme;
+    // Mirrors appearance-core fixed dark mode where webTheme.light === webTheme.dark === cursorDark.
+    const { api, setScheme } = loadDesktopTheme({
+      scheme: 'dark',
+      mode: 'dark',
+      themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' },
+      webTheme: { light: cursorDark, dark: cursorDark },
+    });
+
+    expect(api.desktopPalette().dark).toBe(true);
+    expect(api.desktopPalette().background).toBe('#1a1a1a');
+
+    // Immediately after Cmd+/ flips colorScheme to light, palette must switch to light instead of staying dark.
+    setScheme('light');
+    expect(api.desktopPalette().dark).toBe(false);
+    expect(api.desktopPalette().background).toBe('#FFFFFF');
+
+    // Mirror fixed light mode where webTheme.dark === carbonfoxLight.
+    const lightFixed = loadDesktopTheme({
+      scheme: 'light',
+      mode: 'light',
+      themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' },
+      webTheme: { light: carbonfoxLight, dark: carbonfoxLight },
+    });
+    lightFixed.setScheme('dark');
+    expect(lightFixed.api.desktopPalette().dark).toBe(true);
+    expect(lightFixed.api.desktopPalette().background).toBe('#1a1a1a');
+  });
+
+  test('cycles light → dark → system from authoritative Host mode like Electron and persists cleanly', () => {
+    const persisted: Array<{ mode: 'light' | 'dark' | 'system'; settle: (ok: boolean) => void }> = [];
+    const { api, appliedSchemes, setAppearance } = loadDesktopTheme({
+      scheme: 'dark',
+      systemScheme: 'dark',
+      mode: 'system',
+      themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' },
+      webTheme: {
+        light: carbonfoxLightRaw as unknown as Theme,
+        dark: cursorDarkRaw as unknown as Theme,
+      },
+      persistMode: (mode, onSettled) => {
+        persisted.push({ mode, settle: ok => onSettled?.(ok) });
+        return true;
+      },
+    });
+
+    // When Host mode is 'system' on a dark OS, first Cmd+/ must cycle to 'light' (not a no-op 'system').
+    expect(api.cycleDesktopTheme()).toBe('light');
+    expect(appliedSchemes).toEqual(['light']);
+    expect(api.desktopPalette().dark).toBe(false);
+
+    // Rapid second Cmd+/ before first persistence settles advances from pending 'light' to 'dark'.
+    expect(api.cycleDesktopTheme()).toBe('dark');
+    expect(appliedSchemes).toEqual(['light', 'dark']);
+    expect(api.desktopPalette().dark).toBe(true);
+
+    // Superseded callback must not clobber the newer pending mode ('dark' → 'system' if cycled now).
+    persisted[0]!.settle(false);
+
+    // Confirm latest Host write and simulate external Settings update to 'light'.
+    setAppearance({ mode: 'dark', themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' } });
+    persisted[1]!.settle(true);
+    setAppearance({ mode: 'light', themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' } });
+
+    // Next Cmd+/ follows updated authoritative Settings mode ('light' → 'dark').
+    expect(api.cycleDesktopTheme()).toBe('dark');
+    expect(api.cycleDesktopTheme()).toBe('system');
+    expect(api.cycleDesktopTheme()).toBe('light');
+  });
+
+  test('cycles locally light → dark → system when disconnected from a Host', () => {
+    const { api, appliedSchemes } = loadDesktopTheme({
+      scheme: 'dark',
+      systemScheme: 'dark',
+      persistMode: () => false,
+    });
+
+    expect(api.cycleDesktopTheme()).toBe('light');
+    expect(api.cycleDesktopTheme()).toBe('dark');
+    expect(api.cycleDesktopTheme()).toBe('system');
+    expect(api.cycleDesktopTheme()).toBe('light');
+    expect(appliedSchemes).toEqual(['light', 'dark', 'system', 'light']);
+  });
+
+  test('floors dark selectionForeground and composites translucent sidebarMutedForeground (e.g. Vitesse Dark)', () => {
+    const { api, setScheme } = loadDesktopTheme({
+      scheme: 'dark',
+      webTheme: {
+        light: carbonfoxLightRaw as unknown as Theme,
+        dark: vitesseDarkRaw as unknown as Theme,
+      },
+    });
+
+    const darkPalette = api.desktopPalette();
+    expect(darkPalette.foreground).toBe('#DEDEDE');
+    expect(darkPalette.sidebarInk).toBe('#F1F1F1');
+    // Translucent #dbd7caee must not stay dimmer/warmer than floored foreground.
+    expect(darkPalette.selectionForeground).toBe('#DEDEDE');
+    // Translucent #c0beb99c composites over sidebar #171717 before the 70% white lift.
+    expect(darkPalette.sidebarMutedForeground).toBe('#A5A4A2');
+
+    setScheme('light');
+    const lightPalette = api.desktopPalette();
+    expect(lightPalette.selectionForeground).toBe(lightPalette.foreground);
+
+    // Verify no built-in theme produces a selectionForeground dimmer than foreground in dark mode
+    // or diverges from foreground in light mode.
+    const toLum = (hex: string): number => {
+      const m = /^#([\da-f]{6})$/i.exec(hex);
+      if (!m) throw new Error(`Expected opaque 6-digit hex, got ${hex}`);
+      const [r, g, b] = [0, 2, 4].map(i => Number.parseInt(m[1]!.slice(i, i + 2), 16) / 255);
+      const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * lin(r!) + 0.7152 * lin(g!) + 0.0722 * lin(b!);
+    };
+    for (const theme of themes) {
+      const variant = theme.metadata.variant;
+      const { api: themeApi } = loadDesktopTheme({
+        scheme: variant,
+        webTheme: variant === 'dark' ? { dark: theme } : { light: theme },
+      });
+      const pal = themeApi.desktopPalette();
+      if (variant === 'light') {
+        expect(pal.selectionForeground, theme.metadata.id).toBe(pal.foreground);
+      } else {
+        expect(toLum(pal.selectionForeground), theme.metadata.id).toBeGreaterThanOrEqual(
+          toLum(pal.foreground) - 1e-6,
+        );
+      }
+    }
   });
 });

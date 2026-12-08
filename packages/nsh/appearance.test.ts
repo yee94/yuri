@@ -7,6 +7,12 @@ const harness = vi.hoisted(() => ({
   epoch: 1, effects: [] as Array<() => void | (() => void)>, effectStops: [] as Array<() => void>,
   cleanups: [] as Array<() => void>, listeners: new Map<string, Set<(payload: unknown) => void>>(),
   request: vi.fn(), native: vi.fn(), setColorScheme: vi.fn(), scheme: 'dark',
+  activeHostRuntime: null as null | {
+    connection: () => { id: string; url: string } | null;
+    runtimeScope: () => { hostID: string; lease: string } | null;
+    epoch: () => number;
+    captureHostRequest: () => typeof harness.request;
+  },
   readers: [] as Array<{ scope: { hostID: string; lease: string }; send: (path: string, method?: string, body?: unknown) => Promise<unknown> }>,
 }));
 vi.mock('nsh', () => {
@@ -61,7 +67,7 @@ vi.mock('./runtime', () => ({ request: harness.request, native: harness.native, 
   harness.readers.push({ scope, send });
   return send;
 } }));
-vi.mock('./state', () => ({ app: { connection: () => harness.connection, runtimeScope: () => harness.connection ? { hostID: harness.connection.id, lease: `lease-${harness.epoch}` } : null }, epoch: () => harness.epoch, captureHostRequest: () => harness.request }));
+vi.mock('./state', () => ({ app: { connection: () => harness.connection, runtimeScope: () => harness.connection ? { hostID: harness.connection.id, lease: `lease-${harness.epoch}` } : null }, epoch: () => harness.epoch, captureHostRequest: () => harness.request, resolveActiveHostRuntime: () => harness.activeHostRuntime }));
 vi.mock('nsh/base', () => ({ Button: () => null }));
 vi.mock('./i18n', () => ({ t: (key: string) => key }));
 const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
@@ -75,7 +81,7 @@ function rerun() {
 }
 beforeEach(() => {
   vi.resetModules(); vi.useFakeTimers();
-  harness.lifecycle = 'active'; harness.connection = { id: 'one', url: 'https://one.example' }; harness.epoch = 1;
+  harness.lifecycle = 'active'; harness.connection = { id: 'one', url: 'https://one.example' }; harness.epoch = 1; harness.activeHostRuntime = null;
   harness.effects = []; harness.effectStops = []; harness.cleanups = []; harness.listeners.clear();
   harness.readers = [];
   harness.request.mockReset().mockResolvedValue({ themeId: 'jetbrains-dark', themeVariant: 'dark', uiFont: 'system', monoFont: 'system-mono', fontSize: 125, timeFormatPreference: '24h' });
@@ -322,5 +328,129 @@ describe('NativeAppearanceSync root integration', () => {
     read.resolve({ themeId: 'jetbrains-dark', themeVariant: 'dark' }); await pending;
     expect(harness.request.mock.calls.filter(([, method]) => method === 'PUT')).toHaveLength(0);
     expect(appearance.nativeAppearance.saving()).toBe(false);
+  });
+  it('coalesces rapid desktop theme-cycle writes into one canonical Host PUT and refreshes authoritative mode', async () => {
+    let settings: Record<string, unknown> = { themeId: 'cursor-dark', themeVariant: 'dark', useSystemTheme: false, lightThemeId: 'carbonfox-light', darkThemeId: 'cursor-dark' };
+    harness.request.mockImplementation(async (_path, method, body) => {
+      if (method === 'PUT') settings = { ...settings, ...(body as Record<string, unknown>) };
+      return settings;
+    });
+    const appearance = await import('./appearance'); appearance.NativeAppearanceSync(); await flush();
+    harness.request.mockClear(); harness.setColorScheme.mockClear();
+
+    const settled: boolean[] = [];
+    expect(appearance.persistDesktopAppearanceMode('system', ok => settled.push(ok))).toBe(true);
+    expect(appearance.persistDesktopAppearanceMode('light', ok => settled.push(ok))).toBe(true);
+
+    // Rapid presses coalesce under the 80ms debounce so only the final target is written.
+    await vi.advanceTimersByTimeAsync(90); await flush();
+    const puts = harness.request.mock.calls.filter(([, method]) => method === 'PUT');
+    expect(puts).toEqual([
+      ['/api/config/settings', 'PUT', { useSystemTheme: false, themeVariant: 'light', themeId: 'carbonfox-light', lightThemeId: 'carbonfox-light', darkThemeId: 'cursor-dark' }],
+    ]);
+    expect(appearance.nativeAppearance.current()?.mode).toBe('light');
+    expect(settled).toEqual([false, true]);
+  });
+  it('follows up without flashing stale colorScheme when another desktop cycle arrives mid-PUT', async () => {
+    let settings: Record<string, unknown> = { themeId: 'cursor-dark', themeVariant: 'dark', useSystemTheme: false, lightThemeId: 'carbonfox-light', darkThemeId: 'cursor-dark' };
+    const firstPut = deferred<unknown>();
+    let putCount = 0;
+    harness.request.mockImplementation(async (_path, method, body) => {
+      if (method === 'PUT') {
+        putCount++;
+        settings = { ...settings, ...(body as Record<string, unknown>) };
+        if (putCount === 1) return firstPut.promise;
+      }
+      return settings;
+    });
+    const appearance = await import('./appearance'); appearance.NativeAppearanceSync(); await flush();
+    harness.request.mockClear(); harness.setColorScheme.mockClear();
+
+    const firstSettled = vi.fn();
+    const secondSettled = vi.fn();
+    appearance.persistDesktopAppearanceMode('light', firstSettled);
+    await vi.advanceTimersByTimeAsync(90); await flush();
+    expect(putCount).toBe(1);
+
+    // User presses Cmd+/ again while the 'light' PUT is still in-flight.
+    appearance.persistDesktopAppearanceMode('system', secondSettled);
+    harness.setColorScheme.mockClear();
+
+    firstPut.resolve(settings);
+    await flush();
+    await vi.advanceTimersByTimeAsync(90); await flush();
+
+    // First refresh must not flash colorScheme back to 'light' while 'system' is queued.
+    expect(harness.setColorScheme.mock.calls.map(([mode]) => mode)).not.toContain('light');
+    expect(appearance.nativeAppearance.current()?.mode).toBe('system');
+    expect(secondSettled).toHaveBeenCalledWith(true);
+  });
+  it('rolls back colorScheme to authoritative Host mode when desktop persistence fails', async () => {
+    harness.request.mockImplementation(async (_path, method) => {
+      if (method === 'PUT') throw new Error('network failed');
+      return { themeId: 'cursor-dark', themeVariant: 'dark', useSystemTheme: false, lightThemeId: 'carbonfox-light', darkThemeId: 'cursor-dark' };
+    });
+    const appearance = await import('./appearance'); appearance.NativeAppearanceSync(); await flush();
+    harness.setColorScheme.mockClear();
+
+    const settled = vi.fn();
+    expect(appearance.persistDesktopAppearanceMode('light', settled)).toBe(true);
+    await vi.advanceTimersByTimeAsync(90); await flush();
+
+    expect(harness.setColorScheme).toHaveBeenLastCalledWith('dark');
+    expect(settled).toHaveBeenCalledWith(false);
+    expect(appearance.nativeAppearance.current()?.mode).toBe('dark');
+  });
+  it('returns false without network activity when desktop persistence runs disconnected', async () => {
+    harness.connection = null;
+    const appearance = await import('./appearance'); appearance.NativeAppearanceSync(); await flush();
+    harness.request.mockClear();
+    expect(appearance.persistDesktopAppearanceMode('light')).toBe(false);
+    expect(harness.request).not.toHaveBeenCalled();
+  });
+  it('retains the captured HostRuntime epoch after runWithHostRuntime exits before the 80ms debounce fires', async () => {
+    let settings: Record<string, unknown> = { themeId: 'cursor-dark', themeVariant: 'dark', useSystemTheme: false, lightThemeId: 'carbonfox-light', darkThemeId: 'cursor-dark' };
+    const runtimeRequest = vi.fn(async (_path: string, method?: string, body?: unknown) => {
+      if (method === 'PUT') settings = { ...settings, ...(body as Record<string, unknown>) };
+      return settings;
+    });
+    harness.request.mockImplementation(async (_path, method, body) => {
+      if (method === 'PUT') settings = { ...settings, ...(body as Record<string, unknown>) };
+      return settings;
+    });
+    const appearance = await import('./appearance'); appearance.NativeAppearanceSync(); await flush();
+
+    // Simulate desktopHostPool HostRuntimeInstance whose epoch (5) differs from singleton epoch (1).
+    const poolRuntime = {
+      connection: () => ({ id: 'one', url: 'https://one.example' }),
+      runtimeScope: () => ({ hostID: 'one', lease: 'lease-5' }),
+      epoch: () => 5,
+      captureHostRequest: () => runtimeRequest as unknown as typeof harness.request,
+    };
+    const settled = vi.fn();
+    harness.activeHostRuntime = poolRuntime;
+    expect(appearance.persistDesktopAppearanceMode('light', settled)).toBe(true);
+    // runWithHostRuntime pops immediately after synchronous dispatch, well before the 80ms timer.
+    harness.activeHostRuntime = null;
+
+    await vi.advanceTimersByTimeAsync(90); await flush();
+    expect(runtimeRequest.mock.calls.filter(([, method]) => method === 'PUT')).toEqual([
+      ['/api/config/settings', 'PUT', { useSystemTheme: false, themeVariant: 'light', themeId: 'carbonfox-light', lightThemeId: 'carbonfox-light', darkThemeId: 'cursor-dark' }],
+    ]);
+    expect(settled).toHaveBeenCalledWith(true);
+    expect(appearance.nativeAppearance.current()?.mode).toBe('light');
+  });
+  it('never paints dark-mode gray text on light colorScheme while a fixed-dark snapshot is still loaded', async () => {
+    harness.scheme = 'dark';
+    harness.request.mockResolvedValue({ themeId: 'cursor-dark', themeVariant: 'dark', useSystemTheme: false, lightThemeId: 'carbonfox-light', darkThemeId: 'cursor-dark' });
+    const appearance = await import('./appearance'); appearance.NativeAppearanceSync(); await flush();
+    expect(appearance.nativeAppearance.current()?.mode).toBe('dark');
+    expect(appearance.nativeChatTextStyle('assistant').color?.toLowerCase()).toBe('#dedede');
+
+    // Immediately after Cmd+/ flips colorScheme to 'light' (before Host refresh settles):
+    harness.scheme = 'light';
+    expect(appearance.nativeChatTextStyle('assistant').color?.toLowerCase()).toBe('#212121');
+    expect(appearance.nativeChatTextStyle('user').color?.toLowerCase()).toBe('#212121');
+    expect(appearance.nativeChatSurfaceStyle('assistant').backgroundColor?.toLowerCase()).toBe('#ffffff');
   });
 });

@@ -3,7 +3,7 @@ import { getDefaultTheme, getThemeById } from '../ui/src/lib/theme/themes';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
 import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import { UI_FONT_OPTIONS, CODE_FONT_OPTIONS, DEFAULT_UI_FONT, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
-import { MOBILE_SEMANTIC_TYPOGRAPHY, getTypographyVariable, type SemanticTypographyKey } from '../ui/src/lib/typography';
+import { MOBILE_SEMANTIC_TYPOGRAPHY, SEMANTIC_TYPOGRAPHY, getTypographyVariable, type SemanticTypographyKey } from '../ui/src/lib/typography';
 import { agentAvatarThemeTokens } from '../ui/src/lib/agentAvatarPalette';
 import { DEFAULT_FOLLOW_UP_BEHAVIOR, isFollowUpBehavior, normalizeFollowUpBehavior, type FollowUpBehavior } from '../ui/src/lib/followUpBehavior';
 import { contextUsageThemeTokens, type ContextUsagePalette } from './context-usage-palette';
@@ -53,6 +53,28 @@ export function nativeAppearanceModeFromSettings(value: unknown): NativeAppearan
   return s.useSystemTheme === true ? 'system' : s.themeVariant === 'light' || s.themeVariant === 'dark' ? s.themeVariant : getThemeById(nonempty(s.themeId) ?? '')?.metadata.variant ?? 'system';
 }
 
+/** Resolves a built-in theme by id only when its variant matches the requested appearance. */
+export function resolveBuiltInNativeTheme(id: string | undefined, variant: 'light' | 'dark'): Theme | undefined {
+  const theme = id ? getThemeById(id) : undefined;
+  return theme && theme.metadata.variant === variant ? theme : undefined;
+}
+
+const fallbackCssVarsCache = new Map<string, Record<string, string>>();
+
+/** Returns CSS vars matching `variant`, falling back to the variant's configured/default theme when a fixed-mode snapshot carries the opposite variant. */
+export function nativeCssVarsForVariant(appearance: NativeAppearance, variant: 'light' | 'dark'): Record<string, string> {
+  const webTheme = appearance.webTheme?.[variant];
+  if (!webTheme || webTheme.metadata?.variant === variant) return appearance.cssVars[variant];
+  const theme = resolveBuiltInNativeTheme(appearance.themeIDs[variant], variant) ?? getDefaultTheme(variant === 'dark');
+  const cacheKey = `${variant}:${theme.metadata.id}`;
+  let cached = fallbackCssVarsCache.get(cacheKey);
+  if (!cached) {
+    cached = nativeThemeTokens(withBaseTextFloor(theme));
+    fallbackCssVarsCache.set(cacheKey, cached);
+  }
+  return cached;
+}
+
 /** Same explicit preference fields written by Web ThemeSystemProvider; never PUT an entire settings snapshot. */
 export function nativeAppearanceModePatch(appearance: NativeAppearance, mode: NativeAppearanceMode, systemVariant: 'light' | 'dark') {
   const variant = mode === 'system' ? systemVariant : mode;
@@ -89,7 +111,20 @@ export function nativeToolThemeTokens(theme: Theme) {
   // cssGenerator `--tools-border`, then Web's `opacity-40` on the indent rail (a bar cannot take opacity here: it is a container's border).
   const border = tools?.border || hex(rgba(interactive.border).slice(0, 3).concat(0.3 * 255)), [r, g, b, a] = rgba(border);
   rgba(icon); rgba(description);
-  return { icon, title: mixed, description, error: status.error, border, rail: hex([r, g, b, a * 255 * 0.4]), mutedForeground: s.mutedForeground };
+  return { icon, title: mixed, description, error: status.error, border, rail: hex([r, g, b, a * 255 * 0.4]), mutedForeground: s.mutedForeground, foreground: s.foreground };
+}
+
+let defaultToolTokensCache: { light: ReturnType<typeof nativeToolThemeTokens>; dark: ReturnType<typeof nativeToolThemeTokens> } | undefined;
+
+/** Built-in default theme tool tokens (cursor-dark / carbonfox-light) before a Host snapshot arrives. */
+export function defaultNativeToolThemeTokens(variant: 'light' | 'dark'): ReturnType<typeof nativeToolThemeTokens> {
+  if (!defaultToolTokensCache) {
+    defaultToolTokensCache = {
+      light: nativeToolThemeTokens(withBaseTextFloor(getDefaultTheme(false))),
+      dark: nativeToolThemeTokens(withBaseTextFloor(getDefaultTheme(true))),
+    };
+  }
+  return defaultToolTokensCache[variant];
 }
 
 /** Only a successful Host snapshot may choose defaults; missing themes remain a failure. */
@@ -170,9 +205,10 @@ export function nativeFullThemeCSS(appearance: NativeAppearance | null, variant:
   return `:root {\n${generate(appearance.webTheme[mode])}\n--font-sans: ${uiStack};\n--font-heading: ${uiStack};\n--font-family-sans: ${uiStack};\n--font-mono: ${monoStack};\n--font-family-mono: ${monoStack};\n--ui-regular-font-weight: 400;\n${typography}\n}\nbody { font-family: var(--font-sans); }`;
 }
 
-export function nativeTypographyStyle(appearance: AppliedNativeAppearance | null, role: SemanticTypographyKey) {
+export function nativeTypographyStyle(appearance: AppliedNativeAppearance | null, role: SemanticTypographyKey, options?: { desktop?: boolean }) {
   const scale = (role === 'code' ? appearance?.codeFontSize ?? 100 : appearance?.fontSize ?? 100) / 100;
-  const style = { fontFamily: role === 'code' ? appearance?.monoFontFamily ?? 'monospace' : appearance?.uiFontFamily ?? 'system-ui', fontSize: parseFloat(MOBILE_SEMANTIC_TYPOGRAPHY[role]) * 16 * scale };
+  const table = options?.desktop ? SEMANTIC_TYPOGRAPHY : MOBILE_SEMANTIC_TYPOGRAPHY;
+  const style = { fontFamily: role === 'code' ? appearance?.monoFontFamily ?? 'monospace' : appearance?.uiFontFamily ?? 'system-ui', fontSize: parseFloat(table[role]) * 16 * scale };
   // Same leading-relaxed body contract as shared CSSVariableGenerator, in native points.
   return role === 'markdown' ? { ...style, lineHeight: style.fontSize * 1.625 } : style;
 }

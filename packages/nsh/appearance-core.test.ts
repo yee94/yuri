@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { appearanceFromSettings, createNativeAppearanceSync, nativeThemeTokens, nativeToolThemeTokens, nativeTypographyStyle, type AppliedNativeAppearance, type NativeAppearance } from './appearance-core';
+import { appearanceFromSettings, createNativeAppearanceSync, defaultNativeToolThemeTokens, nativeThemeTokens, nativeToolThemeTokens, nativeTypographyStyle, type AppliedNativeAppearance, type NativeAppearance } from './appearance-core';
 import { getThemeById, themes } from '../ui/src/lib/theme/themes';
 import { agentAvatarThemeTokens } from '../ui/src/lib/agentAvatarPalette';
 import { nativeAssistantTps, nativeReasoningPresentation } from './chat-preferences-core';
@@ -325,5 +325,15 @@ describe('one root appearance synchronization lane', () => {
     h.apply.mockRejectedValueOnce(new Error('native rejected')); await h.sync.refresh();
     expect(h.error()).toBe('native rejected'); expect(h.current()).toBeNull();
     await h.sync.refresh(); expect(h.current()).not.toBeNull(); expect(h.error()).toBe('');
+  });
+  it('resolves desktop SEMANTIC_TYPOGRAPHY when desktop is enabled and exposes theme foreground in tool tokens', () => {
+    expect(nativeTypographyStyle(null, 'uiHeader', { desktop: true })).toEqual({ fontFamily: 'system-ui', fontSize: 15 });
+    expect(nativeTypographyStyle(null, 'meta', { desktop: true })).toEqual({ fontFamily: 'system-ui', fontSize: 14 });
+    expect(nativeTypographyStyle(null, 'markdown', { desktop: true })).toEqual({ fontFamily: 'system-ui', fontSize: 14, lineHeight: 22.75 });
+    expect(nativeTypographyStyle(null, 'code', { desktop: true })).toEqual({ fontFamily: 'monospace', fontSize: 12 });
+    const dark = defaultNativeToolThemeTokens('dark');
+    expect(dark).toMatchObject({ foreground: '#DEDEDE', mutedForeground: '#848484', icon: '#848484', title: '#b1b1b1ff', description: '#848484cc' });
+    const light = defaultNativeToolThemeTokens('light');
+    expect(light).toMatchObject({ foreground: '#212121', mutedForeground: '#868585', icon: '#525252' });
   });
 });

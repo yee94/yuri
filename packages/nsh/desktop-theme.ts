@@ -1,6 +1,7 @@
 import { colorScheme, computed, platform, setColorScheme, token, type ViewStyle } from 'nsh';
 import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import type { Theme } from '../ui/src/types/theme';
+import * as appearanceModule from './appearance';
 import { nativeAgentPaletteTokens, nativeAppearance } from './appearance';
 
 export type DesktopPalette = Readonly<{
@@ -119,6 +120,31 @@ function mixDesktopColor(colorA: string, colorB: string, weightA: number): strin
   return `#${toHex(r)}${toHex(g)}${toHex(bl)}`.toUpperCase();
 }
 
+/** Flattens translucent theme ink over its opaque backdrop so lifts and alpha helpers match CSS compositing. */
+function compositeOverOpaque(color: string, backdrop: string): string {
+  const fg = parseColorRgba(color);
+  if (!fg || fg[3] >= 0.999) return color;
+  const bg = parseColorRgba(backdrop);
+  if (!bg) return color;
+  const a = fg[3];
+  const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  const r = fg[0] * a + bg[0] * (1 - a);
+  const g = fg[1] * a + bg[1] * (1 - a);
+  const b = fg[2] * a + bg[2] * (1 - a);
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+}
+
+function relativeLuminance(color: string, backdrop?: string): number | null {
+  const resolved = backdrop ? compositeOverOpaque(color, backdrop) : color;
+  const rgba = parseColorRgba(resolved);
+  if (!rgba) return null;
+  const toLinear = (channel: number) => {
+    const v = channel / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * toLinear(rgba[0]) + 0.7152 * toLinear(rgba[1]) + 0.0722 * toLinear(rgba[2]);
+}
+
 /** Exact Electron defaults: `carbonfox-light` and `cursor-dark`. */
 export const ELECTRON_LIGHT_PALETTE: DesktopPalette = Object.freeze({
   dark: false,
@@ -216,10 +242,11 @@ function resolveDesktopPaletteFromTheme(
   const subtle = normalizeDesktopColor(surface.subtle, elevated);
   // Mirror Electron `.dark .yuri-session-sidebar`: lift ink toward white so labels
   // stay crisp over dark charcoal / macOS vibrancy while preserving custom theme hues.
+  const opaqueSidebarMutedBase = compositeOverOpaque(mutedForeground, sidebar);
   const sidebarInk = dark ? mixDesktopColor(foreground, '#FFFFFF', 0.42) : foreground;
   const sidebarMutedForeground = dark
-    ? mixDesktopColor(mutedForeground, '#FFFFFF', 0.70)
-    : mutedForeground;
+    ? mixDesktopColor(opaqueSidebarMutedBase, '#FFFFFF', 0.70)
+    : opaqueSidebarMutedBase;
 
   const border = normalizeDesktopColor(interactive.border, base.border);
   const divider = desktopColorWithAlpha(
@@ -234,10 +261,19 @@ function resolveDesktopPaletteFromTheme(
     interactive.selection,
     desktopColorWithAlpha(foreground, dark ? 0.11 : 0.075),
   );
-  const selectionForeground = normalizeDesktopColor(
+  const rawSelectionForeground = normalizeDesktopColor(
     interactive.selectionForeground,
     dark ? '#FFFFFF' : foreground,
   );
+  const fgLuminance = dark ? relativeLuminance(foreground, background) : null;
+  const selectionLuminance = dark ? relativeLuminance(rawSelectionForeground, background) : null;
+  // Mirror Electron cssGenerator light selection foreground and keep dark selection
+  // ink at least as bright as the floored primary foreground (e.g. Vitesse Dark #dbd7caee).
+  const selectionForeground = !dark
+    ? foreground
+    : fgLuminance !== null && selectionLuminance !== null && selectionLuminance + 1e-9 < fgLuminance
+      ? foreground
+      : rawSelectionForeground;
   const cardSurface =
     elevated.toLowerCase() === sidebar.toLowerCase()
       ? mixDesktopColor(background, foreground, dark ? 0.96 : 0.97)
@@ -295,10 +331,19 @@ function resolveDesktopPaletteFromTheme(
 
 const memoizedDesktopPalette = computed<DesktopPalette>(() => {
   const dark = colorScheme() === 'dark';
+  const expectedVariant = dark ? 'dark' : 'light';
   const base = dark ? ELECTRON_DARK_PALETTE : ELECTRON_LIGHT_PALETTE;
-  const webTheme = nativeAppearance.current()?.webTheme?.[dark ? 'dark' : 'light'];
-  if (webTheme) {
+  const appearance = nativeAppearance.current();
+  const webTheme = appearance?.webTheme?.[expectedVariant];
+  if (webTheme && webTheme.metadata?.variant === expectedVariant) {
     return resolveDesktopPaletteFromTheme(webTheme, base);
+  }
+  const builtInTheme = tryResolveBuiltInNativeTheme(
+    appearance?.themeIDs?.[expectedVariant],
+    expectedVariant,
+  );
+  if (builtInTheme) {
+    return resolveDesktopPaletteFromTheme(builtInTheme, base);
   }
   const hostBg = token('background');
   const hostFg = token('foreground');
@@ -352,9 +397,24 @@ export function stripDesktopSurfaceClasses(value?: string | null): string | unde
 }
 
 /**
+ * Primary desktop stage canvas surface.
+ * Keeps a single unified canvas color (`p.background`) across both the sidebar outer margin
+ * and the main stage (matching Apple Notes on macOS 26, never splitting left/right backdrops).
+ */
+export function desktopStageSurfaceColor(): string {
+  return desktopPalette().background;
+}
+
+/** Opaque base color matching `desktopStageSurfaceColor()` for smooth top/bottom gradient scrims. */
+export function desktopStageOpaqueColor(): string {
+  return desktopPalette().background;
+}
+
+/**
  * Native macOS 26 Liquid Glass (`NSGlassEffectView`) floating popover surface,
  * with graceful frosted vibrancy fallback on older macOS and Windows.
- * Deliberately omits opaque 1px wireframe borders so the native refracted rim shines.
+ * Dark mode uses borderless `regular` glass; Light mode matches Apple Notes' pure luminous white
+ * `clear` glass with a whisper-thin rim and clean ambient lift (avoiding muddy grey scrims).
  */
 export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
   const dark = colorScheme() === 'dark';
@@ -363,13 +423,16 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
     : isMacDesktop()
       ? {
           borderRadius: radius,
-          borderWidth: 0,
+          borderCurve: 'continuous' as const,
+          borderWidth: dark ? 0 : 0.5,
+          ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.06)' } : {}),
           backgroundColor: 'transparent',
-          glassEffect: 'regular',
+          glassEffect: dark ? 'regular' : 'clear',
+          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.92)' } : {}),
           backdropFilter: 'blur(28px) saturate(1.5)',
           boxShadow: dark
             ? '0 18px 44px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.18)'
-            : '0 14px 36px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.05)',
+            : '0 12px 32px rgba(0, 0, 0, 0.085), 0 1px 4px rgba(0, 0, 0, 0.045)',
         }
       : {
           borderRadius: radius,
@@ -394,13 +457,16 @@ export function desktopGlassModalStyle(radius = 20): ViewStyle {
     : isMacDesktop()
       ? {
           borderRadius: radius,
-          borderWidth: 0,
+          borderCurve: 'continuous' as const,
+          borderWidth: dark ? 0 : 0.5,
+          ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.065)' } : {}),
           backgroundColor: 'transparent',
-          glassEffect: 'regular',
+          glassEffect: dark ? 'regular' : 'clear',
+          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.94)' } : {}),
           backdropFilter: 'blur(36px) saturate(1.5)',
           boxShadow: dark
             ? '0 26px 68px rgba(0, 0, 0, 0.44), 0 4px 16px rgba(0, 0, 0, 0.22)'
-            : '0 22px 58px rgba(0, 0, 0, 0.16), 0 3px 10px rgba(0, 0, 0, 0.06)',
+            : '0 20px 52px rgba(0, 0, 0, 0.11), 0 2px 8px rgba(0, 0, 0, 0.05)',
         }
       : {
           borderRadius: radius,
@@ -424,13 +490,15 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
     : isMacDesktop()
       ? {
           borderRadius: radius,
-          borderWidth: 0,
+          borderWidth: dark ? 0 : 0.5,
+          ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.055)' } : {}),
           backgroundColor: 'transparent',
-          glassEffect: 'regular',
-          backdropFilter: 'blur(22px) saturate(1.45)',
+          glassEffect: dark ? 'regular' : 'clear',
+          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.92)' } : {}),
+          backdropFilter: 'blur(22px) saturate(1.5)',
           boxShadow: dark
             ? '0 10px 28px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
-            : '0 8px 24px rgba(0, 0, 0, 0.10), 0 1px 4px rgba(0, 0, 0, 0.04)',
+            : '0 2px 10px rgba(0, 0, 0, 0.06), 0 0.5px 2px rgba(0, 0, 0, 0.04)',
         }
       : {
           borderRadius: radius,
@@ -561,8 +629,217 @@ export function desktopSidebarSurfaceStyle(): ViewStyle {
 }
 
 /**
- * Flat neutral surface for desktop sidebar task cards (idle vs active), matching Electron's
- * `SessionRowLayout` (`rounded-lg`, borderless, no gradient or drop shadow).
+ * Floating inset macOS 26 Liquid Glass sidebar card (`NSGlassEffectView`),
+ * matching Apple Notes: airy bright `#F9F9F9` floating surface over the unified white canvas
+ * with soft ambient shadow in Light Mode, and borderless dark `regular` glass in Dark Mode.
+ */
+export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
+  const p = desktopPalette();
+  if (isMacDesktop()) {
+    return {
+      borderRadius: radius,
+      borderCurve: 'continuous' as const,
+      borderWidth: p.dark ? 0 : 0.5,
+      ...(!p.dark ? { borderColor: 'rgba(0, 0, 0, 0.05)' } : {}),
+      backgroundColor: 'transparent',
+      glassEffect: p.dark ? 'regular' : 'clear',
+      glassTintColor: p.dark
+        ? desktopColorWithAlpha(p.sidebar, 0.48)
+        : 'rgba(249, 249, 249, 0.94)',
+      backdropFilter: 'blur(28px) saturate(1.5)',
+      boxShadow: p.dark
+        ? '0 6px 22px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.14)'
+        : '0 2px 10px rgba(0, 0, 0, 0.05), 0 0.5px 1.5px rgba(0, 0, 0, 0.03)',
+    };
+  }
+  return {
+    borderRadius: radius,
+    borderWidth: 0,
+    backgroundColor: p.sidebar,
+    ...(platform.os === 'android'
+      ? {}
+      : {
+          boxShadow: p.dark
+            ? '0 6px 20px rgba(0, 0, 0, 0.24)'
+            : '0 4px 16px rgba(15, 23, 42, 0.06)',
+        }),
+  };
+}
+
+/**
+ * Floating macOS 26 Liquid Glass toolbar capsule for header title pills,
+ * grouped header actions, and collapsed titlebar controls.
+ * Never paints an opaque `backgroundColor` over `NSGlassEffectView`; selected/open
+ * states switch native `glassEffect` + `glassTintColor` instead.
+ */
+export function desktopGlassToolbarCapsuleStyle(
+  radius = 999,
+  options?: { active?: boolean },
+): ViewStyle {
+  const p = desktopPalette();
+  const active = options?.active === true;
+  if (isMacDesktop()) {
+    return {
+      borderRadius: radius,
+      borderCurve: 'continuous' as const,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: p.dark || active ? 'regular' : 'clear',
+      glassTintColor: p.dark
+        ? active
+          ? 'rgba(255, 255, 255, 0.14)'
+          : undefined
+        : active
+          ? 'rgba(255, 255, 255, 0.64)'
+          : 'rgba(255, 255, 255, 0.84)',
+      backdropFilter: 'blur(24px) saturate(1.5)',
+      boxShadow: p.dark
+        ? '0 4px 16px rgba(0, 0, 0, 0.24), 0 1px 3px rgba(0, 0, 0, 0.14)'
+        : active
+          ? '0 2px 12px rgba(0, 0, 0, 0.08), 0 0.5px 2px rgba(0, 0, 0, 0.05)'
+          : '0 2px 10px rgba(0, 0, 0, 0.055), 0 0.5px 2px rgba(0, 0, 0, 0.04)',
+    };
+  }
+  return {
+    borderRadius: radius,
+    borderWidth: 0,
+    backgroundColor: active
+      ? desktopGlassActiveFill()
+      : p.dark
+        ? 'rgba(34, 34, 38, 0.86)'
+        : 'rgba(255, 255, 255, 0.88)',
+    backdropFilter: 'blur(20px)',
+    ...(platform.os === 'android'
+      ? {}
+      : {
+          boxShadow: p.dark
+            ? '0 4px 14px rgba(0, 0, 0, 0.26)'
+            : '0 2px 10px rgba(15, 23, 42, 0.07)',
+        }),
+  };
+}
+
+/** Hover style for native Liquid Glass capsules (modulates `glassTintColor` on macOS without painting flat gray). */
+export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  if (isMacDesktop()) {
+    return {
+      glassTintColor: dark
+        ? active
+          ? 'rgba(255, 255, 255, 0.18)'
+          : 'rgba(255, 255, 255, 0.09)'
+        : active
+          ? 'rgba(255, 255, 255, 0.58)'
+          : 'rgba(255, 255, 255, 0.72)',
+    };
+  }
+  return { backgroundColor: active ? desktopGlassActiveFill() : desktopGlassHoverFill() };
+}
+
+/** Press/active style for native Liquid Glass capsules (keeps native `NSGlassEffectView` intact). */
+export function desktopGlassToolbarCapsuleActiveStyle(): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  if (isMacDesktop()) {
+    return {
+      glassEffect: 'regular',
+      glassTintColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.54)',
+      transform: [{ scale: 0.97 }],
+    };
+  }
+  return { backgroundColor: desktopGlassActiveFill(), transform: [{ scale: 0.97 }] };
+}
+
+/**
+ * Native macOS 26 Liquid Glass selection lens for selected rows inside glass popovers
+ * and engaged controls inside glass toolbar capsules (replaces flat gray `backgroundColor` blocks).
+ */
+export function desktopGlassSelectionStyle(selected: boolean, radius = 10): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  if (!selected) {
+    return {
+      borderRadius: radius,
+      ...(isMacDesktop() ? { borderCurve: 'continuous' as const } : {}),
+      backgroundColor: 'transparent',
+    };
+  }
+  if (isMacDesktop()) {
+    return {
+      borderRadius: radius,
+      borderCurve: 'continuous' as const,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+      glassTintColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.36)',
+      backdropFilter: 'blur(18px) saturate(1.4)',
+    };
+  }
+  return {
+    borderRadius: radius,
+    backgroundColor: desktopGlassActiveFill(),
+  };
+}
+
+/**
+ * Floating macOS 26 Liquid Glass composer card for active chat and new-session draft.
+ */
+export function desktopGlassComposerStyle(radius = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
+  const p = desktopPalette();
+  if (isMacDesktop()) {
+    return {
+      borderRadius: radius,
+      borderCurve: 'continuous' as const,
+      borderWidth: p.dark ? 0 : 0.5,
+      ...(!p.dark ? { borderColor: 'rgba(0, 0, 0, 0.06)' } : {}),
+      backgroundColor: 'transparent',
+      glassEffect: p.dark ? 'regular' : 'clear',
+      glassTintColor: p.dark
+        ? desktopColorWithAlpha(p.composerSurface, 0.28)
+        : 'rgba(255, 255, 255, 0.94)',
+      backdropFilter: 'blur(30px) saturate(1.5)',
+      boxShadow: p.dark
+        ? '0 12px 36px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.20)'
+        : '0 6px 24px rgba(0, 0, 0, 0.065), 0 1px 3px rgba(0, 0, 0, 0.04)',
+    };
+  }
+  return {
+    borderRadius: radius,
+    borderWidth: 0,
+    backgroundColor: p.composerSurface,
+    ...(platform.os === 'android'
+      ? {}
+      : {
+          boxShadow: p.dark
+            ? '0 6px 24px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
+            : '0 4px 20px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
+        }),
+  };
+}
+
+/**
+ * Borderless elevated continuous card for content-heavy desktop panes
+ * (Right Workbench, Bottom Terminal Dock) so code/PTY stay crisp without wireframe borders.
+ */
+export function desktopElevatedPaneStyle(radius = 16): ViewStyle {
+  const p = desktopPalette();
+  return {
+    borderRadius: radius,
+    ...(isMacDesktop() ? { borderCurve: 'continuous' as const } : {}),
+    borderWidth: p.dark ? 0 : 0.5,
+    ...(!p.dark ? { borderColor: 'rgba(0, 0, 0, 0.055)' } : {}),
+    backgroundColor: p.dark ? p.card : p.workspaceSurface,
+    ...(platform.os === 'android'
+      ? {}
+      : {
+          boxShadow: p.dark
+            ? '0 6px 24px rgba(0, 0, 0, 0.24), 0 1px 3px rgba(0, 0, 0, 0.14)'
+            : '0 3px 16px rgba(0, 0, 0, 0.055), 0 0.5px 2px rgba(0, 0, 0, 0.035)',
+        }),
+  };
+}
+
+/**
+ * Clean flat neutral pill for desktop sidebar task cards (idle vs active), matching
+ * Apple Notes' subtle neutral selection row inside its bright `#F9F9F9` floating sidebar.
  */
 export function desktopGlassTaskCardStyle(active: boolean, radius = 8): ViewStyle {
   const p = desktopPalette();
@@ -588,7 +865,7 @@ export function desktopGlassTaskCardStyle(active: boolean, radius = 8): ViewStyl
   };
 }
 
-/** Subtle neutral hover fill for desktop sidebar task cards matching Electron. */
+/** Subtle neutral hover fill for desktop sidebar task cards. */
 export function desktopGlassTaskCardHoverBg(active: boolean): string {
   const p = desktopPalette();
   if (active) {
@@ -820,14 +1097,74 @@ export function desktopHeaderBarStyle(height = 44): ViewStyle {
   };
 }
 
-let desktopThemePreference: 'light' | 'dark' | 'system' | null = null;
+type DesktopThemeMode = 'light' | 'dark' | 'system';
 
-export function cycleDesktopTheme() {
-  const current = desktopThemePreference ?? (colorScheme() === 'dark' ? 'dark' : 'light');
-  const next: 'light' | 'dark' | 'system' =
+function tryResolveBuiltInNativeTheme(
+  id: string | undefined,
+  variant: 'light' | 'dark',
+): Theme | undefined {
+  try {
+    const fn = (appearanceModule as {
+      resolveBuiltInNativeTheme?: (
+        themeId: string | undefined,
+        expected: 'light' | 'dark',
+      ) => Theme | undefined;
+    }).resolveBuiltInNativeTheme;
+    return typeof fn === 'function' ? fn(id, variant) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function tryPersistDesktopAppearanceMode(
+  mode: DesktopThemeMode,
+  onSettled?: (committed: boolean) => void,
+): boolean {
+  try {
+    const fn = (appearanceModule as {
+      persistDesktopAppearanceMode?: (
+        next: DesktopThemeMode,
+        done?: (committed: boolean) => void,
+      ) => boolean;
+    }).persistDesktopAppearanceMode;
+    return typeof fn === 'function' ? fn(mode, onSettled) : false;
+  } catch {
+    return false;
+  }
+}
+
+let pendingDesktopThemeMode: DesktopThemeMode | null = null;
+let localDesktopThemeMode: DesktopThemeMode | null = null;
+
+/** Current desktop theme mode aligned with Electron (`light` | `dark` | `system`). */
+function getDesktopThemeMode(): DesktopThemeMode {
+  return pendingDesktopThemeMode ?? nativeAppearance.current()?.mode ?? localDesktopThemeMode ?? 'system';
+}
+
+/**
+ * Cycles desktop theme mode (`light` → `dark` → `system`, matching Electron `cycle_theme`),
+ * applies `setColorScheme` immediately for zero-latency UI response, and persists the
+ * canonical mode to Host settings so `NativeAppearanceSync` and Settings stay in sync.
+ */
+export function cycleDesktopTheme(): DesktopThemeMode {
+  const current = getDesktopThemeMode();
+  const next: DesktopThemeMode =
     current === 'light' ? 'dark' : current === 'dark' ? 'system' : 'light';
-  desktopThemePreference = next;
+  pendingDesktopThemeMode = next;
+  localDesktopThemeMode = next;
   setColorScheme(next);
+  const persisting = tryPersistDesktopAppearanceMode(next, committed => {
+    if (pendingDesktopThemeMode === next) {
+      pendingDesktopThemeMode = null;
+      if (!committed) {
+        localDesktopThemeMode = nativeAppearance.current()?.mode ?? null;
+      }
+    }
+  });
+  if (!persisting) {
+    pendingDesktopThemeMode = null;
+  }
+  return next;
 }
 
 export const DESKTOP_GEOMETRY = Object.freeze({
