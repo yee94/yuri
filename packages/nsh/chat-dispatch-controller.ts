@@ -177,23 +177,30 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   });
 
   const commandContext = () => ({ hasSession: target.kind === 'session', hasMessages: chat.messages().length > 0, hasNewDraft: false });
-  const runLocalCommand = (intent: NativeCommandIntent, work: () => Promise<boolean | void>, compact = false) => {
+  const localCommandErrorKey = (action: 'undo' | 'redo' | 'fork' | 'compact', failure?: unknown): ChatErrorKey => {
+    if (action === 'compact') return 'chat.chatInput.toast.compactFailed';
+    if (action === 'fork') return 'chat.fork.toast.failed';
+    const message = failure && typeof failure === 'object' && 'message' in failure ? (failure as { message?: unknown }).message : undefined;
+    if (message === 'Session is running') return 'chat.revert.toast.busy';
+    return 'chat.revert.toast.failed';
+  };
+  const runLocalCommand = (intent: NativeCommandIntent, action: 'undo' | 'redo' | 'fork' | 'compact', work: () => Promise<boolean | void>) => {
     if (!intent.current()) return;
-    const failed = () => { if (intent.current()) deps.showChatError(compact ? 'chat.chatInput.toast.compactFailed' : 'miniChat.actions.failed'); };
-    try { void work().then(ok => { if (ok === false) failed(); }).catch(failed); } catch { failed(); }
+    const failed = (failure?: unknown) => { if (intent.current()) deps.showChatError(localCommandErrorKey(action, failure)); };
+    try { void work().then(ok => { if (ok === false) failed(); }).catch(failed); } catch (failure) { failed(failure); }
   };
   const commandRouter = createChatComposerCommands({
     read: () => { const op = operations.operation(); return target.kind !== 'session' || !op?.current() || !chat.canSend() || !deps.isRouteOnTop() || chat.draftStatus() !== 'ready' || admissionState() !== 'complete' ? null : { owner: op, revision: chat.draftRevision(), document: chat.referenceDocument(), inputMode: inputMode(), context: commandContext() }; },
     write: (doc, expected) => !deps.readOnlyPrompt() && operations.operation() === expected.owner && chat.draftRevision() === expected.revision && chat.setReferenceDocument(doc, expected.document),
     btw: deps.btwOwner, openNewDraft: deps.openNewSessionDraft, openModel: deps.openSelection, openTimeline: deps.openTimeline,
-    actions: { undo: i => runLocalCommand(i, deps.historyActions().undo), redo: i => runLocalCommand(i, deps.historyActions().redo), fork: i => runLocalCommand(i, deps.historyActions().fork), compact: i => runLocalCommand(i, chat.compact, true) },
+    actions: { undo: i => runLocalCommand(i, 'undo', deps.historyActions().undo), redo: i => runLocalCommand(i, 'redo', deps.historyActions().redo), fork: i => runLocalCommand(i, 'fork', deps.historyActions().fork), compact: i => runLocalCommand(i, 'compact', chat.compact) },
     notify: deps.showChatError,
   });
 
   const referenceKeyboard = createNativeReferenceKeyboard({
     active: () => !deps.readOnlyPrompt() && target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !deps.recording(),
     scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(),
-    editAttachmentCitations: v => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v), insert: (c, s, e) => chat.insertReference(c, s, e),
+    editAttachmentCitations: (v, opts) => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v, opts), insert: (c, s, e) => chat.insertReference(c, s, e),
     chooseCommand: commandRouter.choose, commandOwner: operations.operation,
     commandActions: () => remote ? ['new', 'undo', 'redo', 'fork', 'compact', 'model'] : ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
   });

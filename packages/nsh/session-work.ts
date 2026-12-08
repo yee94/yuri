@@ -77,7 +77,10 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
           const prev = starts.get(cur), earlier = startedAt !== undefined && (prev === undefined || startedAt < prev);
           if (running.has(cur) && !earlier) break;
           running.add(cur); if (earlier) starts.set(cur, startedAt);
-          const row = identity(cur); if (!row) missing.add(cur); cur = row?.parentID;
+          const row = identity(cur);
+          if (!row) missing.add(cur);
+          else if (!identities.has(cur) && row.parentID) { identities.set(cur, row); identitiesDirty = true; }
+          cur = row?.parentID;
         }
       };
       for (const id of executing) addRunning(id, executionStartedAt.get(id));
@@ -99,9 +102,9 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
         if (identityFlights.has(id) || (retryIdentityAt.get(id) ?? 0) > Date.now()) continue;
         identityFlights.add(id);
         void input.request(`/api/session/${encodeURIComponent(id)}`).then(value => {
-          const row = record(unwrap(value)), dir = text(row.directory) || text(record(row.location).directory);
+          const row = record(unwrap(value)), dir = text(row.directory) || text(record(row.location).directory) || catalog.get(id)?.directory || '';
           if (row.id !== id || !dir) throw new Error('Invalid work session identity');
-          if (input.current() && !identity(id)) remember(row, dir);
+          if (input.current() && !identities.has(id)) remember(row, dir);
         }).catch(() => { if (input.current()) retryIdentityAt.set(id, Date.now() + 30_000); })
           .finally(() => { identityFlights.delete(id); if (input.current()) schedule(); });
       }
@@ -109,10 +112,10 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   }
 
   function remember(row: Record<string, unknown>, directory = '') {
-    const id = text(row.id), path = text(row.directory) || directory;
+    const id = text(row.id), prev = identities.get(id) ?? catalog.get(id), path = text(row.directory) || directory || prev?.directory || '';
     if (!id || !path) return;
-    const next = { id, directory: path, parentID: text(row.parentID) || undefined, title: text(row.title) }, prev = identities.get(id);
-    if (prev?.parentID === next.parentID && prev?.title === next.title && prev?.directory === next.directory) return;
+    const next = { id, directory: path, parentID: text(row.parentID) || prev?.parentID || undefined, title: text(row.title) || prev?.title || '' }, stored = identities.get(id);
+    if (stored?.parentID === next.parentID && stored?.title === next.title && stored?.directory === next.directory) return;
     identities.delete(id); identities.set(id, next);
     if (identities.size > 2048) { const oldest = [...identities.keys()].find(k => !executing.has(k) && !last.running.has(k)); if (oldest) identities.delete(oldest); }
     identitiesDirty = true; schedule();
@@ -166,7 +169,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   }
 
   return {
-    setCatalog(sessions: readonly Identity[]) { catalog = new Map(sessions.map(r => [r.id, r])); schedule(); },
+    setCatalog(sessions: readonly Identity[]) { catalog = new Map(sessions.map(r => [r.id, r])); for (const r of sessions) if (r.parentID) remember(r, r.directory); schedule(); },
     enableLiveEvents() { if (!liveEvents) { liveEvents = true; schedule(); } },
     refresh: () => Promise.all([refreshActive(), refreshShells()]), dispose: cancelRecheck,
     event(event: RuntimeEvent) {
@@ -181,7 +184,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
         if (executing.has(id) !== busy) { busy ? executing.add(id) : executing.delete(id); schedule(); }
       } else if (event.type === 'session.created' || event.type === 'session.updated') {
         const row = record(event.body.info ?? event.body.session ?? event.body), rowID = text(row.id) || text(row.sessionID), prev = identity(rowID);
-        if (event.type === 'session.created' || text(row.parentID) || prev || executing.has(rowID)) remember({ ...prev, ...row, id: rowID }, event.directory || text(record(row.location).directory));
+        if (event.type === 'session.created' || text(row.parentID) || prev || executing.has(rowID)) remember({ ...row, id: rowID }, event.directory || text(record(row.location).directory));
       } else if (event.type === 'session.moved') {
         const movedID = id || text(event.body.sessionID) || text(event.body.sessionId) || text(event.body.id);
         const targetDir = text(record(event.body.location).directory) || text(event.body.directory) || event.directory;

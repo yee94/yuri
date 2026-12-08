@@ -49,7 +49,7 @@ function App() {
   return <View class="flex-1 bg-background p-3">
     <Text testID="parity-ready">{ready() ? 'READY' : 'WAIT'}</Text>
     <View class="flex-row flex-wrap gap-2">
-      <Button testID="segmented" onPress={() => replace([user, first, { id: 'notice', type: 'synthetic', description: 'Continuing after restart' }, middle, last])}><Text>Segments</Text></Button>
+      <Button testID="segmented" onPress={() => replace([user, first, { id: 'checkpoint-seg', type: 'compaction', reason: 'auto', status: 'completed' }, middle, last])}><Text>Segments</Text></Button>
       <Button testID="compact" onPress={() => replace([{ ...user, text: '/compact' }, { id: 'summary', type: 'assistant', content: [txt('COMPACT SUMMARY')], finish: 'stop' }])}><Text>Compact</Text></Button>
       <Button testID="checkpoint" onPress={() => replace([user, { id: 'checkpoint', type: 'compaction', status: 'running', summary: 'PARTIAL CHECKPOINT' }], true)}><Text>Checkpoint</Text></Button>
       <Button testID="checkpoint-done" onPress={() => source.set([source()[0]!, messageFrom({ id: 'checkpoint', type: 'compaction', status: 'completed', summary: 'FINAL CHECKPOINT' })!])}><Text>Finish checkpoint</Text></Button>

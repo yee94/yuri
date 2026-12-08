@@ -88,3 +88,58 @@ mount(() => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 }, 60000);
+
+test('swiped-open task card stays open across Each list refreshes and action rail updates, and closes when deactivated', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(directory, 'home', fixture => {
+    writeFileSync(path.join(fixture.directory, fixture.entry), `
+import { computed, mount, signal, Text, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { ProjectsTaskCard, type TaskRailAction } from ${JSON.stringify(path.join(directory, 'projects-task-card'))};
+mount(() => {
+  const revealed = signal<string | null>(null);
+  const current = signal(true);
+  const tick = signal(0);
+  const withSettle = signal(false);
+  const items = computed(() => {
+    const rev = tick();
+    return [{ key: 'task-1', id: 'task-1', archived: false, title: 'Task rev ' + rev }];
+  });
+  return <View class="flex-1 bg-background">
+    <Button testID="refresh-list" onPress={() => tick.set(tick() + 1)}><Text>Refresh</Text></Button>
+    <Button testID="add-settle" onPress={() => withSettle.set(true)}><Text>Add settle</Text></Button>
+    <Button testID="deactivate" onPress={() => current.set(false)}><Text>Deactivate</Text></Button>
+    <Each of={items()} key={i => i.key}>{item => {
+      const actions = computed<TaskRailAction[]>(() => [
+        { id: 'read', label: 'sessions.sidebar.session.swipe.markUnread', icon: 'mail' },
+        { id: 'pin', label: 'sessions.sidebar.session.menu.pin', icon: 'pushpin' },
+        ...(withSettle() ? [{ id: 'settle' as const, label: 'sessions.sidebar.bulkActions.archive' as const, icon: 'inbox-archive' as const, destructive: true, fullSwipe: true }] : []),
+      ]);
+      return <ProjectsTaskCard id={item().id} identity={'active:' + item().key + ':' + item().archived} title={item().title} activity="" indicator="idle" current={current()} unread={false} pinned={false} revealed={revealed()}
+        actions={actions()} onReveal={value => revealed.set(value)} onSelect={() => {}} onMenu={() => {}} onAction={() => {}} />;
+    }}</Each>
+  </View>;
+});
+`);
+    const steps = [
+      'await app.drag("id:projects-task-task-1", {x:-96,y:0});',
+      'await app.waitFor("id:projects-task-read-task-1");',
+      'await app.waitFor("id:projects-task-pin-task-1");',
+      // Re-emitting a fresh item object in <Each> with the same identity must not snap the open card back.
+      'await app.press("id:refresh-list");',
+      'await app.waitFor("text:Task rev 1");',
+      'expect(app.shows("id:projects-task-read-task-1")).toBe(true);',
+      'expect(app.shows("id:projects-task-pin-task-1")).toBe(true);',
+      // Adding the settle action while open keeps the rail revealed and exposes the new action.
+      'await app.press("id:add-settle");',
+      'await app.waitFor("id:projects-task-settle-task-1");',
+      'expect(app.shows("id:projects-task-read-task-1")).toBe(true);',
+      // Losing page authority still closes the revealed rail.
+      'await app.press("id:deactivate");',
+      'await app.waitFor("id:projects-task-read-task-1", { state: "gone" });',
+    ].join('\n');
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);

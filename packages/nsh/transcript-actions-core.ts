@@ -8,7 +8,7 @@ import { resolveRevertUndoTarget, resolveRevertRedoTarget } from '../ui/src/sync
 
 export type NativeSessionHistorySnapshot = { messages: readonly Message[]; revert: NativeRevert | null; more: boolean; ready: boolean; /** Changes even for marker A → B → A. Pagination does not change it. */ revision: number; cursor: string | null };
 export type NativeSessionHistoryReceipt = { action: 'undo' | 'redo' | 'fork'; status: 'pending' | 'unknown' };
-export type NativeSessionHistoryAdapter = { refresh: () => Promise<void>; snapshot: () => NativeSessionHistorySnapshot; loadOlder: () => Promise<void>; receipt: () => NativeSessionHistoryReceipt | null; setReceipt: (receipt: NativeSessionHistoryReceipt | null) => void | Promise<void> };
+export type NativeSessionHistoryAdapter = { refresh: () => Promise<void>; waitReceiptReady?: () => Promise<void>; snapshot: () => NativeSessionHistorySnapshot; loadOlder: () => Promise<void>; receipt: () => NativeSessionHistoryReceipt | null; setReceipt: (receipt: NativeSessionHistoryReceipt | null) => void | Promise<void> };
 export type NativeEditDraft = { target: ChatTarget; messageID: string; text: string; files: Attachment[]; references?: NativeReference[] };
 export type NativeRevert = { messageID: string; files?: Row[] };
 export type TranscriptScope = { /** Include Host generation + target identity; all rows of a chat share this key. */ key: string; current: () => boolean; busy: () => boolean; message: () => Message | undefined };
@@ -60,11 +60,38 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
     ensure(raw.id === message!.id && scope.message()?.id === message!.id, 'Selected message is unavailable');
     return { message: message!, raw };
   }
-  async function idle() {
-    ensure(!scope.busy(), 'Session is running');
+  const isInputRow = (row: { type: string }) => row.type === 'user' || row.type === 'shell';
+  async function checkRunning(requireIdle = false): Promise<boolean> {
+    if (scope.busy()) { ensure(!requireIdle, 'Session is running'); return true; }
     const res = await request('/api/session/active'), active = record(res).data ?? res; assertCurrent();
     ensure(active && typeof active === 'object' && !Array.isArray(active) && !Object.values(active).some(i => record(i).type !== 'running'), 'Invalid active membership');
-    ensure(!Object.hasOwn(active, target.id) && !scope.busy(), 'Session is running');
+    const running = Object.hasOwn(active, target.id) || scope.busy();
+    if (requireIdle) ensure(!running, 'Session is running');
+    return running;
+  }
+  const idle = () => checkRunning(true);
+  async function loadForkBoundary(selected: string | undefined, live: boolean, guard: () => void): Promise<string | undefined> {
+    if (!selected && !live) return undefined;
+    let rows: Array<{ id: string; type: string; finish?: string; status?: string }> = [], cursor = '';
+    const seen = new Set<string>();
+    for (let page = 0; page < 1000; page++) {
+      const res = record(await request(`${path('message')}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=desc'}`));
+      guard(); ensure(Array.isArray(res.data), 'Invalid fork history');
+      const batch = (res.data as unknown[]).map(record).map(r => ({ id: text(r.id), type: text(r.type), finish: text(r.finish), status: text(r.status) }));
+      ensure(!batch.some(r => !r.id || !r.type), 'Invalid fork history'); rows = [...batch.reverse(), ...rows];
+      const found = selected ? rows.some(r => r.id === selected) : rows.some(r => isInputRow(r) || r.type === 'idle');
+      if (found) {
+        if (selected) ensure(scope.message()?.id === selected, 'Fork target is unavailable');
+        return resolveNativeForkBoundary(rows, selected, live);
+      }
+      const next = text(record(res.cursor).next);
+      if (!next || batch.length < 100) {
+        if (!selected && rows.length) return resolveNativeForkBoundary(rows, selected, live);
+        break;
+      }
+      ensure(!seen.has(next), 'Fork history cursor did not advance'); seen.add(next); cursor = next;
+    }
+    throw new Error(selected ? 'Fork target is unavailable' : 'Fork boundary is not available in authoritative history');
   }
   async function mutation(work: () => Promise<void>) {
     assertCurrent(); ensure(!mutations.has(lock), 'Session history action is pending'); mutations.add(lock); let acquired = false;
@@ -95,8 +122,16 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
     const history = options.sessionHistory; ensure(history, 'Session history adapter unavailable');
     const run = () => mutation(async () => {
       ensure(!history!.receipt(), 'Session history result is pending or unknown; do not replay');
-      await idle(); await history!.refresh(); assertCurrent();
-      ensure(!history!.receipt(), 'Session history result is pending or unknown; do not replay');
+      let live = false, before: string | undefined;
+      if (action === 'fork') {
+        if (history!.waitReceiptReady) { await history!.waitReceiptReady(); assertCurrent(); }
+        ensure(!history!.receipt(), 'Session history result is pending or unknown; do not replay');
+        live = await checkRunning();
+        if (!live) { await history!.refresh(); assertCurrent(); ensure(!history!.receipt(), 'Session history result is pending or unknown; do not replay'); }
+      } else {
+        await idle(); await history!.refresh(); assertCurrent();
+        ensure(!history!.receipt(), 'Session history result is pending or unknown; do not replay');
+      }
       let snapshot = history!.snapshot(), step: ReturnType<typeof nativeSessionHistoryStep> = { kind: 'none' };
       const revision = snapshot.revision, stable = () => { assertCurrent(); ensure(history!.snapshot().revision === revision, 'Session history changed'); };
       if (action !== 'fork') {
@@ -107,12 +142,20 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
           visited.add(snapshot.cursor); await history!.loadOlder(); stable(); snapshot = history!.snapshot();
         }
         if (step.kind === 'none') return;
-      } else ensure(snapshot.ready, 'Session history authority is unknown');
-      await idle(); stable(); await history!.setReceipt({ action, status: 'pending' }); stable();
+        await idle();
+      } else {
+        if (!live) {
+          ensure(snapshot.ready, 'Session history authority is unknown');
+          live = await checkRunning();
+          stable();
+        }
+        before = live ? await loadForkBoundary(undefined, true, stable) : undefined;
+      }
+      stable(); await history!.setReceipt({ action, status: 'pending' }); stable();
       let acknowledged = false; const clearReceipt = async () => { acknowledged = true; await history!.setReceipt(null); stable(); };
       try {
         // No boundary means the entire current session, including its real tail.
-        if (action === 'fork') await dispatchFork(undefined, stable, clearReceipt);
+        if (action === 'fork') await dispatchFork(before, stable, clearReceipt);
         else {
           const value = step.kind === 'stage' ? nativeRevertFrom(await request(path('revert/stage'), 'POST', { messageID: step.messageID, files: true })) : (await request(path('revert'), 'DELETE'), null);
           stable(); ensure(step.kind !== 'stage' || value?.messageID === step.messageID, 'Invalid revert acknowledgement');
@@ -152,17 +195,8 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
     async fork() {
       assertCurrent(); const message = scope.message(); ensure(message?.id, 'Selected message is unavailable');
       await forking(() => mutation(async () => {
-        let rows: Array<{ id: string; type: string; finish?: string; status?: string }> = [], cursor = '', found = false; const seen = new Set<string>();
-        for (let page = 0; page < 1000; page++) {
-          const res = record(await request(`${path('message')}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=desc'}`)); assertCurrent(); ensure(Array.isArray(res.data), 'Invalid fork history');
-          const batch = (res.data as unknown[]).map(record).map(r => ({ id: text(r.id), type: text(r.type), finish: text(r.finish), status: text(r.status) }));
-          ensure(!batch.some(r => !r.id || !r.type), 'Invalid fork history'); rows = [...batch.reverse(), ...rows];
-          if (rows.some(r => r.id === message!.id)) { found = true; break; }
-          const next = text(record(res.cursor).next); if (!next || batch.length < 100) break;
-          ensure(!seen.has(next), 'Fork history cursor did not advance'); seen.add(next); cursor = next;
-        }
-        ensure(found && scope.message()?.id === message!.id, 'Fork target is unavailable');
-        const before = resolveNativeForkBoundary(rows, message!.id, scope.busy()); assertCurrent(); await dispatchFork(before, assertCurrent);
+        const before = await loadForkBoundary(message!.id, scope.busy(), assertCurrent);
+        assertCurrent(); await dispatchFork(before, assertCurrent);
       }));
     },
   };

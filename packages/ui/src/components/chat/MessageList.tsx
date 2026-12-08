@@ -64,7 +64,7 @@ import {
     type ShellBridgeDetails,
 } from './lib/shellBridge';
 import { isAssistantMessageCompleted, resolveVisibleSortedAssistants } from './lib/visibleSortedAssistants';
-import { isRestartNotice } from './message/assistantErrorPresentation';
+import { retireSupersededRestartNotices } from './message/assistantErrorPresentation';
 import { extractTextContent, filterVisibleParts } from './message/partUtils';
 import {
     readUserMessageHeaderIdentity,
@@ -2300,15 +2300,9 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         // A later assistant row confirms execution resumed. Retire the notice
         // in source order for both live output and reloaded history, without
         // removing the model-facing synthetic record from the transcript.
-        let lastAssistantIndex = -1;
-        for (let index = dedupedMessages.length - 1; index >= 0; index -= 1) {
-            if (dedupedMessages[index].info.role !== 'assistant') continue;
-            lastAssistantIndex = index;
-            break;
-        }
-        for (let index = 0; index < dedupedMessages.length; index += 1) {
-            const current = dedupedMessages[index];
-            if (index < lastAssistantIndex && isRestartNotice(current.info)) continue;
+        const visibleMessages = retireSupersededRestartNotices(dedupedMessages);
+        for (let index = 0; index < visibleMessages.length; index += 1) {
+            const current = visibleMessages[index];
             const currentWithRole = normalizeCompactionSummaryMessage(current, compactionCommandIds);
             if (isCompactionCommandMessage(current)) {
                 compactionCommandIds.add(current.info.id);

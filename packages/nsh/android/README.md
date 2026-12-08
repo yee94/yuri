@@ -35,7 +35,7 @@ bun run --cwd packages/nsh android:build
 - `nsh-base` `Sheet` 在非最大停靠档位（如 72%）落位后为 body 设置 `settled_bottom_inset`，拖动与弹簧期间以及最大档位（98%）保持为 `0`，使多档半浮层（有无 `footer` 均适用）在低档可滚到末尾、高档滚到底无额外空白，且拖动过程零重排。
 - 全仓静态守卫：`android-surface-cost.test.ts` 拦截未对 Android 排除的模糊效果、连续圆角、内联 `boxShadow` 与 Tailwind `shadow-*` 模糊阴影类；`list-perf-guard.test.ts` 守卫全部生产 `<List>` 禁止在 cell 内使用破坏复用的单元素 `<Each of={[...]}>` 且要求带 `onScroll` 的 `<List>` 显式声明 `scrollEventThrottle`。
 NSH 0.8.0 自带单图元透明度优化，半浮层的单色遮罩由 HWUI 直接应用淡入淡出的透明度，省去全屏离屏缓冲。
-同一 SDK 提供系统文件选择器的生命周期接线。`MainActivity` 将原生 `ForegroundHold` 同步传递给 `NshView`，选择器覆盖主 Activity 时保留原草稿和选择操作，退出选择器后沿用正常前后台管理。验证系统选择器时使用含此接线的 SDK 构建 APK。
+同一 SDK 提供系统文件选择器与宿主内预览弹窗的生命周期接线。`MainActivity` 将原生 `ForegroundHold` 同步传递给 `NshView`：系统选择器（`ForegroundHold.Token`）覆盖主 Activity 时保留原草稿和选择操作；Activity 内的原生全屏预览 Dialog（`ResourceBridge` 音视频/PDF/SVG 预览、`ResourceWebPreviewBridge` HTML 预览，通过 `ForegroundHold.WindowToken`）在 Activity 仍处于前台（`visible`）时保持 `NshView` 生命周期为 `active`，避免窗口失焦触发 `lifecycle()` 切为 `inactive` 导致预览闪退，同时不拦截真实的 `onPause()` 退后台停止播放与租约退役。验证系统选择器与原生预览时使用含此接线的 SDK 构建 APK。
 二维码解码使用已有的 `libs/zxing-core-3.5.3.jar`，构建脚本离线校验固定 SHA-256 后参与 javac/d8。Camera2 分别选择 `SurfaceHolder` 预览流和 YUV 解码流，预览固定相机缓冲区尺寸，按传感器和屏幕方向等比居中裁切。`QrZxingDecoder` 在设备端读取最新亮度帧，只识别 QR，不将二维码内容写入日志。
 
 APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、

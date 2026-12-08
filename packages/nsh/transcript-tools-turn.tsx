@@ -63,11 +63,11 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
     <If when={!!identity().agent}><View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded" style={{ backgroundColor: nativeAgentAccent(identity().agent) + '1a' }}><NativeAgentAvatar name={identity().agent} size={10} /><Text class="text-xs" style={{ color: nativeAgentAccent(identity().agent), fontSize: 10, lineHeight: 12 }}>{identity().agent ? identity().agent!.charAt(0).toUpperCase() + identity().agent!.slice(1) : ''}</Text></View></If>
   </View>;
 }
-export function NativeTurnMetrics(props: { messageID?: string; tps?: string; duration?: string; startedAt?: number; timestamp?: string; timestampVisible?: boolean }) {
+export function NativeTurnMetrics(props: { messageID?: string; tps?: string; duration?: string; startedAt?: number; timestamp?: string; timestampVisible?: boolean; backgroundCount?: number; current?: () => boolean }) {
   const color = () => nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground'), showStart = signal(false), startDate = computed(() => props.startedAt === undefined ? undefined : new Date(props.startedAt)), startTime = computed(() => formatNativeTimeForLocale(startDate()!, '24h', currentLocale(), { hour: '2-digit' }));
   effect(() => { props.messageID; showStart.set(false); });
   const textStyle = () => ({ color: color(), fontVariant: ['tabular-nums' as const], numberOfLines: 1 });
-  return <View class="flex-row items-center gap-2">
+  return <View class="flex-row flex-wrap items-center gap-2">
     <If when={!!props.tps}><View class="flex-row items-center gap-1"><Icon name="pulse" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.tps}</Text></View></If>
     <If when={!!props.duration}><If when={!!props.messageID && Number.isFinite(startDate()?.getTime())} else={<View class="flex-row items-center gap-1"><Icon name="hourglass" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.duration}</Text></View>}>
       <Button testID={`history-time-${props.messageID}`} class="h-6 flex-row items-center gap-1 rounded-lg active:bg-accent" hitSlop={{ top: 8, bottom: 8 }} accessibilityLabel={showStart() ? `${t('sessions.scheduledTasks.history.meta.started')}, ${startTime()}` : t('chat.activity.completed', { duration: props.duration ?? '' })} onPress={() => showStart.set(!showStart())}><Icon name={showStart() ? 'time' : 'hourglass'} size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{showStart() ? startTime() : props.duration}</Text></Button>
@@ -75,6 +75,7 @@ export function NativeTurnMetrics(props: { messageID?: string; tps?: string; dur
     <If when={!!props.timestamp && props.timestampVisible !== false}>
       <Text testID={props.messageID ? `history-timestamp-${props.messageID}` : 'history-timestamp'} class="text-xs text-muted-foreground" style={textStyle()}>{props.timestamp}</Text>
     </If>
+    <If when={(props.backgroundCount ?? 0) > 0}><NativeShimmerText testID={props.messageID ? `history-background-activity-${props.messageID}` : undefined} class="text-xs text-muted-foreground" style={{ flexShrink: 0 }} active text={t('chat.sessionBackground.tasksRunning', { count: props.backgroundCount! })} current={props.current} /></If>
   </View>;
 }
 // Matches Web MorphOrb: 14px on desktop, 12px on mobile; 4.8s cubic-bezier(0.4, 0, 0.2, 1)

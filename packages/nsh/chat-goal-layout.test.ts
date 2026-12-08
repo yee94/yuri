@@ -24,6 +24,7 @@ function fixture(geometry = { width: 402, height: 874, top: 59, bottom: 34, keyb
       windowSize: () => ({ width: geometry.width, height: geometry.height }), safeArea: () => ({ top: geometry.top, bottom: geometry.bottom, left: 0, right: 0 }), keyboardFrame: () => ({ height: geometry.keyboard }),
       Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button' }, './native-sheet': { NativeSheet: 'Sheet' },
+    './navigation-actions': { navigationIconActionClass: () => 'size-10 bg-secondary shrink-0 items-center justify-center rounded-full p-0 active:bg-accent disabled:opacity-40' },
     '../ui/src/lib/sessionGoalPresentation': { sessionGoalStatusLabelKey }, './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key }, './chat-goal-model': goalModel,
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}) },

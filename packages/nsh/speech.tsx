@@ -103,7 +103,7 @@ const speechProviderLabel = (provider?: string) =>
             : t('settings.voice.page.provider.say');
 
 /** No network, subscriptions or lifecycle ownership in a message row. */
-export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string; file?: boolean; current?: () => boolean }) {
+export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string; file?: boolean; buttonClass?: string; iconSize?: number; current?: () => boolean }) {
   const active = () => props.speech.state().messageID === props.messageID && ['loading', 'playing'].includes(props.speech.state().status);
   const visible = () => props.speech.state().settings?.visible && !!props.text.trim();
   const label = () => t(props.file ? (active() ? 'filesView.tts.stopSpeaking' : 'filesView.tts.readAloud') : (active() ? 'chat.messageBody.tts.stopSpeaking' : 'chat.messageBody.tts.readAloud'));
@@ -112,9 +112,9 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
     if (active() || props.file) return label();
     return t('chat.messageBody.tts.readAloudWithProvider', { provider: speechProviderLabel(props.speech.state().settings?.provider) });
   };
-  const testID = () => `speech-${props.messageID}`, cls = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent', sty = { overflow: 'visible' } as const;
+  const testID = () => `speech-${props.messageID}`, cls = () => props.buttonClass ?? 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent', hitSlop = () => (props.buttonClass ? undefined : 10), sty = { overflow: 'visible' } as const;
   const desktopHover = () => platform.desktop && !active() ? { backgroundColor: desktopGlassHoverFill() } : undefined;
-  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} visible={props.current?.() !== false} size={platform.os === 'android' && !props.file ? 14 : 16} color={props.color} />;
+  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} visible={props.current?.() !== false} size={props.iconSize ?? (platform.os === 'android' && !props.file ? 14 : 16)} color={props.color} />;
   const menu = computed(() => { const c = !visible() || active() || props.current?.() === false ? undefined : props.speech.capture(); return c?.canResume(props.messageID, props.text) ? [{ controller: c, messageID: props.messageID, text: props.text, state: props.speech.state() }] : []; });
   const targetCurrent = (id: string, text: string) => props.current?.() !== false && id === props.messageID && text === props.text;
   const press = async () => {
@@ -125,8 +125,8 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
     const { messageID, text } = props;
     await c.play(messageID, text, false, 'manual', props.current ? () => targetCurrent(messageID, text) : undefined);
   };
-  return <If when={visible()}><View class="flex-row items-center gap-1">
-    <If when={menu().length === 0}><Button testID={testID()} class={cls} style={sty} hoverStyle={desktopHover()} hitSlop={10} tooltip={desktopTooltip()} accessibilityLabel={label()} onPress={() => { void press().catch(() => {}); }}>{icon()}</Button></If>
+  return <If when={visible()}><View class="flex-row shrink-0 items-center">
+    <If when={menu().length === 0}><Button testID={testID()} class={cls()} style={sty} hoverStyle={desktopHover()} hitSlop={hitSlop()} tooltip={desktopTooltip()} accessibilityLabel={label()} onPress={() => { void press().catch(() => {}); }}>{icon()}</Button></If>
     <Each of={menu()}>{entry => {
       const selected = entry(), items = () => [{ id: 'resume', label: t('chat.messageBody.tts.resume'), icon: 'play', sprite: 'play' as const }, { id: 'restart', label: t('chat.messageBody.tts.restart'), icon: 'arrow.counterclockwise', sprite: 'restart' as const }];
       const select = (id: string) => {
@@ -135,8 +135,8 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
         void c.play(messageID, text, id === 'restart', 'manual', props.current ? () => targetCurrent(messageID, text) : undefined).catch(() => {});
       };
       return platform.os === 'ios' || platform.os === 'android'
-        ? <MenuButton testID={testID()} class={cls} style={sty} accessibilityLabel={label()} items={items()} onSelect={({ id }) => select(id)}>{icon()}</MenuButton>
-        : <Menu placement="top" align="end" offset={6} popupClass={platform.desktop ? 'min-w-40 p-1' : 'min-w-40 rounded-xl border border-border bg-card p-1 shadow-md android:shadow-none'} popupStyle={platform.desktop ? desktopGlassPopoverStyle(12) : undefined} trigger={<View testID={testID()} role="button" focusable class={cls} style={sty} hoverStyle={desktopHover()} hitSlop={10} tooltip={desktopTooltip()} accessibilityLabel={label()}>{icon()}</View>}>
+        ? <MenuButton testID={testID()} class={cls()} style={sty} accessibilityLabel={label()} items={items()} onSelect={({ id }) => select(id)}>{icon()}</MenuButton>
+        : <Menu placement="top" align="end" offset={6} popupClass={platform.desktop ? 'min-w-40 p-1' : 'min-w-40 rounded-xl border border-border bg-card p-1 shadow-md android:shadow-none'} popupStyle={platform.desktop ? desktopGlassPopoverStyle(12) : undefined} trigger={<View testID={testID()} role="button" focusable class={cls()} style={sty} hoverStyle={desktopHover()} hitSlop={hitSlop()} tooltip={desktopTooltip()} accessibilityLabel={label()}>{icon()}</View>}>
             <Each of={items()} key={i => i.id}>{item => <MenuItem class={platform.desktop ? 'min-h-8 flex-row items-center gap-2 rounded-lg px-2.5' : 'min-h-11 justify-center rounded-lg px-3 hover:bg-accent active:bg-accent'} hoverStyle={platform.desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} onSelect={() => select(item().id)}><If when={platform.desktop}><Icon name={item().sprite} size={14} color={token('card-foreground')} /></If><Text class={platform.desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{item().label}</Text></MenuItem>}</Each>
           </Menu>;
     }}</Each>

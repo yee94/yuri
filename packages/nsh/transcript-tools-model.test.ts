@@ -1,5 +1,11 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { isFileSearchToolName, nativeMultiFileEntries, nativeSearchFileMatches, nativeSearchOutput, nativeToolDescription, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
+import * as transcriptToolsModel from './transcript-tools-model';
+import { isFileSearchToolName, isPathToolName, nativeMultiFileEntries, nativeSearchFileMatches, nativeSearchOutput, nativeToolDescription, nativeToolDescriptionIsPath, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { createChangesReader, type ChangesSource } from './chat-changes-model';
 import { nativeDiffIsNew, nativeDiffLayout } from './chat-changes-layout';
@@ -219,5 +225,159 @@ describe('production native tool projection', () => {
     expect(nativeToolDetails({ type: 'tool', id: 'call-1', name: '', state: { status: 'completed' } }).name).toBe('tool');
     expect(nativeToolDetails({ type: 'tool', id: 'call-2', state: { status: 'completed' } }).name).toBe('tool');
     expect(nativeToolDetails({ type: 'tool', id: 'call-3', name: '   ', state: { status: 'completed' } }).name).toBe('tool');
+  });
+  it('classifies path-bearing tool descriptions for middle truncation while keeping non-path tools tail-truncated', () => {
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'read', state: { input: { filePath: '/fixture/packages/gateway/src/domains/relay/session.ts' } } }))).toBe(true);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'edit', state: { input: { filePath: 'packages/gateway/src/domains/relay/router.ts' } } }))).toBe(true);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'write', state: { input: { filePath: 'packages/gateway/src/domains/ops/diagnostics.ts' } } }))).toBe(true);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'apply_patch', state: { metadata: { files: [{ filePath: 'packages/gateway/src/index.ts' }] } } }))).toBe(true);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'lsp', state: { input: { operation: 'goToDefinition', filePath: 'packages/gateway/src/index.ts', line: 12, character: 4 } } }))).toBe(true);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'lsp', state: { input: { operation: 'workspaceSymbol', query: 'Router', filePath: 'packages/gateway/src/index.ts' } } }))).toBe(false);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'list', state: { input: { path: '/fixture/packages/gateway/src' } } }))).toBe(true);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'list', state: { input: { path: '/fixture/packages/gateway/src', description: 'List gateway source' } } }))).toBe(false);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'bash', state: { input: { command: 'bun run --cwd packages/gateway type-check' } } }))).toBe(false);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'grep', state: { input: { pattern: 'foo', path: '/fixture/packages/gateway' } } }))).toBe(false);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'task', state: { input: { description: 'Inspect relay session handling' } } }))).toBe(false);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'question', state: { input: { questions: [{ question: 'Proceed?' }] } } }))).toBe(false);
+    expect(nativeToolDescriptionIsPath(nativeToolDetails({ name: 'webfetch', state: { input: { url: 'https://example.invalid/docs' } } }))).toBe(false);
+
+    expect(isPathToolName('read')).toBe(true);
+    expect(isPathToolName('functions.edit:1')).toBe(true);
+    expect(isPathToolName('patch')).toBe(true);
+    expect(isPathToolName('list_files')).toBe(true);
+    expect(isPathToolName('skill')).toBe(false);
+    expect(isPathToolName('bash')).toBe(false);
+    expect(isPathToolName('grep')).toBe(false);
+  });
+  it('renders NativeToolRow with middle ellipsis for file-path tools, multi-file entries, and task file summaries', () => {
+    type VNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+    const root = path.dirname(fileURLToPath(import.meta.url));
+    const signal = <T,>(initial: T) => {
+      let value = initial;
+      const fn = (() => value) as (() => T) & { set: (next: T) => void };
+      fn.set = (next: T) => { value = next; };
+      return fn;
+    };
+    const lazyIfTransformer: ts.TransformerFactory<ts.SourceFile> = context => sourceFile => {
+      const wrap = (expr: ts.Expression) => context.factory.createArrowFunction(undefined, undefined, [], undefined, undefined, expr);
+      const visit: ts.Visitor = node => {
+        if (ts.isJsxElement(node) && ts.isIdentifier(node.openingElement.tagName) && node.openingElement.tagName.text === 'If') {
+          const opening = ts.visitNode(node.openingElement, visit) as ts.JsxOpeningElement;
+          const closing = ts.visitNode(node.closingElement, visit) as ts.JsxClosingElement;
+          const children = node.children.map(child => {
+            const visited = ts.visitNode(child, visit) as ts.JsxChild;
+            if (ts.isJsxElement(visited) || ts.isJsxSelfClosingElement(visited) || ts.isJsxFragment(visited)) {
+              return context.factory.createJsxExpression(undefined, wrap(visited));
+            }
+            if (ts.isJsxExpression(visited) && visited.expression && !ts.isArrowFunction(visited.expression)) {
+              return context.factory.createJsxExpression(undefined, wrap(visited.expression));
+            }
+            return visited;
+          });
+          return context.factory.updateJsxElement(node, opening, children, closing);
+        }
+        return ts.visitEachChild(node, visit, context);
+      };
+      return ts.visitNode(sourceFile, visit) as ts.SourceFile;
+    };
+    const js = ts.transpileModule(readFileSync(path.join(root, 'transcript-tools.tsx'), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' },
+      transformers: { before: [lazyIfTransformer] },
+    }).outputText;
+    const exports: Record<string, (props: Record<string, unknown>) => VNode> = {};
+    const h = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): VNode => ({ type, props: props ?? {}, children });
+    vm.runInNewContext(js, {
+      exports, h, Fragment: 'Fragment', If: 'If', Each: 'Each', Object, Array, String, Number, Boolean, Math, Date, Map, Set, RegExp, Promise,
+      require: (id: string) => {
+        if (id === 'nsh') return { cleanup: () => {}, computed: (fn: () => unknown) => fn, createMotion: () => ({ opacity: signal(1), play: async () => {}, stop: () => {} }), effect: () => {}, lifecycle: () => 'active', platform: { os: 'android', desktop: false }, reduceMotion: () => false, safeArea: () => ({ top: 0, bottom: 0 }), Scroll: 'Scroll', signal, Text: 'Text', token: (k: string) => k, untracked: (fn: () => unknown) => fn(), View: 'View', windowSize: () => ({ width: 390, height: 844 }) };
+        if (id === 'nsh/base') return { Button: 'Button', TextView: 'TextView' };
+        if (id === './kit') return { createActive: (fn: () => boolean) => fn, createInterval: () => {}, createStore: <T extends Record<string, unknown>>(init: T) => [Object.fromEntries(Object.keys(init).map(k => [k, () => init[k]])), Object.assign(() => {}, { reset: () => {} })] };
+        if (id === './chat-haptics') return { chatPressFeedback: () => {} };
+        if (id === './i18n') return { t: (k: string) => k };
+        if (id === './model') return { record: (v: unknown) => (v && typeof v === 'object' ? v : {}), text: (v: unknown) => (typeof v === 'string' ? v : '') };
+        if (id === './state') return { app: { runtimeScope: () => null }, sessionWork: () => ({ identities: new Map() }) };
+        if (id === './transcript-tools-model') return transcriptToolsModel;
+        if (id === '../ui/src/components/chat/message/parts/toolIconModel') return { toolIconSpec: () => ({ name: 'file-text', size: 14 }) };
+        if (id === '../ui/src/components/chat/message/parts/skillToolGrouping') return { getSkillNameFromToolPart: (p: { state?: { input?: { name?: string } } }) => p.state?.input?.name ?? null };
+        if (id === '../ui/src/components/chat/message/parts/shellOutputModel') return { parseShellOutput: () => null };
+        if (id === '../ui/src/lib/toolHelpers') return { formatToolInput: () => '', resolveToolDisplayName: (n: string) => n };
+        if (id === '../ui/src/components/chat/todo/todoStatus') return { toTodoStatus: () => 'pending' };
+        if (id === './chat-identity') return { NativeAgentAvatar: 'NativeAgentAvatar' };
+        if (id === './chat-tasks') return { NativeTaskProgress: 'NativeTaskProgress', NativeTodoItemRow: 'NativeTodoItemRow' };
+        if (id === './text-motion') return { NativeCharacterFadeText: 'NativeCharacterFadeText', NativeFadeInText: 'NativeFadeInText', NativeShimmerText: 'NativeShimmerText' };
+        if (id === './glass-surface') return { androidMotionInFlight: () => false };
+        if (id === './Icon') return { Icon: 'Icon' };
+        if (id === './file-type-icon') return { NativeFileTypeIcon: 'NativeFileTypeIcon' };
+        if (id === './appearance') return { nativeChatTextStyle: () => ({ fontSize: 13, lineHeight: 20 }), nativeToolPaletteTokens: () => undefined, nativeToolRailStyle: () => ({}) };
+        if (id === './transcript-body-markdown') return { nativeRemoteTranscriptMarkdownOptions: {}, nativeTranscriptMarkdownStyles: () => ({}) };
+        if (id === './attachment-card') return { NativeAttachmentCard: 'NativeAttachmentCard' };
+        if (id === './native-image-preview') return { NativeImagePreview: 'NativeImagePreview' };
+        if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
+        if (id === './native-sheet') return { NativeSheet: 'NativeSheet' };
+        if (id === './desktop-theme') return { desktopGlassDividerColor: () => '#000', desktopGlassHoverFill: () => '#000' };
+        if (id === './shell-output-inspector') return { NativeShellOutputInspector: 'NativeShellOutputInspector' };
+        if (id === './search-output-inspector') return { NativeSearchOutputInspector: 'NativeSearchOutputInspector' };
+        if (id === './runtime-scope') return { sameRuntimeScope: () => true };
+        throw new Error(`Unexpected module ${id}`);
+      },
+    });
+
+    const walk = (node: unknown, visit: (v: VNode) => void) => {
+      if (!node) return;
+      if (Array.isArray(node)) { for (const child of node) walk(child, visit); return; }
+      if (typeof node !== 'object') return;
+      const v = node as VNode;
+      visit(v);
+      if (v.type === 'If') {
+        const branch = v.props.when ? v.children : v.props.else;
+        const nodes = Array.isArray(branch) ? branch : [branch];
+        for (const item of nodes) walk(typeof item === 'function' ? (item as () => unknown)() : item, visit);
+        return;
+      }
+      if (v.type === 'Each') {
+        const items = Array.isArray(v.props.of) ? v.props.of : [];
+        const renderItem = v.children[0];
+        if (typeof renderItem === 'function') {
+          for (let i = 0; i < items.length; i++) walk((renderItem as (item: () => unknown, index: () => number) => unknown)(() => items[i], () => i), visit);
+        }
+        return;
+      }
+      for (const child of v.children) walk(child, visit);
+    };
+
+    const renderRow = (tool: Record<string, unknown>, expanded = false) => {
+      const disclosure = signal(expanded);
+      const tree = exports.NativeToolRow({ tool, target: { kind: 'session', id: 's1', title: 's1', directory: '/fixture' }, current: () => true, disclosure });
+      const fadeTexts: VNode[] = [];
+      const texts: VNode[] = [];
+      walk(tree, v => {
+        if (v.type === 'NativeFadeInText') fadeTexts.push(v);
+        if (v.type === 'Text') texts.push(v);
+      });
+      return { fadeTexts, texts };
+    };
+
+    const readRow = renderRow({ id: 't1', name: 'read', state: { status: 'completed', input: { filePath: '/fixture/packages/gateway/src/domains/relay/session.ts' } } });
+    expect(readRow.fadeTexts[0]?.props.class).toContain('min-w-0');
+    expect((readRow.fadeTexts[0]?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis-middle');
+
+    const editRow = renderRow({ id: 't2', name: 'edit', state: { status: 'completed', input: { filePath: 'packages/gateway/src/domains/relay/router.ts' } } });
+    expect((editRow.fadeTexts[0]?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis-middle');
+
+    const bashRow = renderRow({ id: 't3', name: 'bash', state: { status: 'completed', input: { command: 'bun run --cwd packages/gateway type-check' } } });
+    expect((bashRow.fadeTexts[0]?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis');
+
+    const skillRow = renderRow({ id: 't4', name: 'skill', state: { status: 'completed', input: { name: 'yuri-change-discipline', path: '/fixture/.agents/skills/yuri-change-discipline' } } });
+    expect((skillRow.fadeTexts[0]?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis');
+
+    const multiRow = renderRow({ id: 't5', name: 'apply_patch', state: { status: 'completed', metadata: { files: [{ filePath: 'packages/gateway/src/a-very-long-file.ts', additions: 1, deletions: 0 }, { filePath: 'packages/gateway/src/b-very-long-file.ts', additions: 2, deletions: 1 }] } } });
+    const multiFileText = multiRow.texts.find(t => t.children.includes('a-very-long-file.ts'));
+    expect((multiFileText?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis-middle');
+
+    const taskRow = renderRow({ id: 't6', name: 'task', state: { status: 'completed', input: { description: 'Inspect files' }, metadata: { summary: [{ tool: 'read', state: { status: 'completed', title: 'packages/gateway/src/domains/relay/session.ts' } }, { tool: 'bash', state: { status: 'completed', title: 'bun run test' } }] } } }, true);
+    const summaryReadText = taskRow.texts.find(t => t.children.includes('packages/gateway/src/domains/relay/session.ts'));
+    const summaryBashText = taskRow.texts.find(t => t.children.includes('bun run test'));
+    expect((summaryReadText?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis-middle');
+    expect((summaryBashText?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis');
   });
 });

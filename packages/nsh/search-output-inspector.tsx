@@ -14,7 +14,7 @@ import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconMo
 const FileTitleRow = (props: { path: string; fileName: string; dirPath?: string; iconSize: number }) => <>
   <NativeFileTypeIcon path={props.path} size={props.iconSize} />
   <View class="flex-1 min-w-0 flex-row items-baseline gap-1.5">
-    <Text class="text-foreground font-medium" style={{ ...nativeChatTextStyle('meta'), flexShrink: 1, numberOfLines: 1 }}>{props.fileName}</Text>
+    <Text class="text-foreground font-medium" style={{ ...nativeChatTextStyle('meta'), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{props.fileName}</Text>
     <If when={!!props.dirPath}><Text class="text-muted-foreground/70" style={{ ...inspectorMicroCodeStyle(), flexShrink: 2, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{props.dirPath}</Text></If>
   </View>
 </>;

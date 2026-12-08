@@ -23,6 +23,7 @@ const SEARCH_TOOLS = set('grep glob search find ripgrep'), LIST_TOOLS = set('lis
 const INVALID_PATH_CHARS = /[\u0000-\u001f\u007f*?`"<>|]/, MATCH_SUMMARY_LINE = /^(?:Found \d+ match(?:es)?|No files found|No matches found|\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i, TRUNCATION_LINE = /^(?:\(Results are truncated.*|\.\.\.|\[\d+ more .*\])$/i;
 
 export const isFileSearchToolName = (name: string) => { const l = name.toLowerCase(); return SEARCH_TOOLS.has(l) || LIST_TOOLS.has(l); }, isWebMarkdownToolName = (name: string) => WEB_TOOLS.has(name);
+export const isPathToolName = (name: string) => { const n = normalizeTaskToolName(name), norm = n === 'patch' ? 'apply_patch' : n; return norm !== 'skill' && (FILE_PATH_TOOLS.has(norm) || LIST_TOOLS.has(norm)); };
 const finiteNum = (v: unknown): number | undefined => typeof v === 'number' && Number.isFinite(v) ? v : undefined, positiveLine = (v: unknown): number | undefined => { const n = finiteNum(v); return n !== undefined && n >= 1 ? Math.trunc(n) : undefined; };
 const normSlash = (p: string) => p.replace(/\\/g, '/'), shortenPath = (path: string, directory: string) => { const n = normSlash(path), r = normSlash(directory).replace(/\/$/, ''); return n === r ? '.' : r && n.startsWith(r + '/') ? n.slice(r.length + 1) : n; };
 function firstChangedLineFromDiff(diffText: string | undefined): number | undefined {
@@ -100,6 +101,14 @@ export function nativeToolDescription(d: ReturnType<typeof nativeToolDetails>, d
   if (SEARCH_TOOLS.has(d.name)) return d.description || text(d.input.pattern) || text(d.input.query);
   if (LIST_TOOLS.has(d.name)) { const dir = text(d.input.path); return d.description || (dir ? shortenPath(dir, directory) : ''); }
   return WEB_TOOLS.has(d.name) ? d.description || text(d.input.url) || text(d.input.URL) || text(d.input.query) : d.description;
+}
+/** Matches `nativeToolDescription` branches that render a file or directory path and should keep head + tail via middle ellipsis. */
+export function nativeToolDescriptionIsPath(d: ReturnType<typeof nativeToolDetails>): boolean {
+  if (d.name === 'question' && Array.isArray(d.input.questions)) return false;
+  if (d.name === 'lsp') return (text(d.input.operation) || 'lsp') !== 'workspaceSymbol' && Boolean(d.path);
+  if (d.path || (d.files.length === 1 && d.files[0].path)) return true;
+  if (d.command || d.task || SEARCH_TOOLS.has(d.name)) return false;
+  return LIST_TOOLS.has(d.name) && !d.description && Boolean(text(d.input.path));
 }
 const isValidCandidate = (v: string, max: number) => !!v && v.length <= max && !INVALID_PATH_CHARS.test(v) && !/[\\/]$/.test(v);
 const looksLikeFilePath = (c: string) => { const v = c.trim(); return isValidCandidate(v, 512) && !/^[a-z][a-z\d+.-]*:\/\//i.test(v) && (/[\\/]/.test(v) ? !/\s{2,}/.test(v) : /^[A-Za-z0-9._-]+\.[A-Za-z0-9_-]{1,16}$/.test(v)); };

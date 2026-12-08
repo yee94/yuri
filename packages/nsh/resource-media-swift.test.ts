@@ -41,7 +41,7 @@ it('typechecks the complete UIKit/AVKit bridge against the real iOS SDK without 
     const transport = path.join(temp, 'ResourceTransport.swift');
     const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8');
     writeFileSync(transport, 'import Foundation\n' + runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('@MainActor struct NativeIOSPushTransport')));
-    run(['swiftc', ...flags, '-I', temp, '-typecheck', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), transport]);
+    run(['swiftc', ...flags, '-I', temp, '-typecheck', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceImageCache.swift'), path.join(root, 'ios/ResourceBridge.swift'), transport]);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }, 150_000);
 
@@ -65,6 +65,10 @@ it('guards native-only local media, bounded captured transport and lifecycle wir
   expect(source).toContain('pendingRelease.remove(key)');
   expect(source).toContain('player.allowsExternalPlayback = false');
   expect(source).toContain('playerController.allowsPictureInPicturePlayback = false');
+  expect(source).toContain('action: #selector(savePresentedMedia)');
+  expect(source).toContain('action: #selector(sharePresentedMedia)');
+  expect(source).toContain('else if controller === embeddedSheet');
+  expect(source).toContain('mediaActionTask?.cancel()');
 });
 
 it('typechecks the updated synthetic UIKit resource capture fixture without executing UIKit or NSH', () => {
@@ -87,6 +91,6 @@ it('typechecks the updated synthetic UIKit resource capture fixture without exec
     writeFileSync(registration, `import NativeShell
 @MainActor extension ResourceBridge { func installPresentationAnchor(on app: NshAppView) {} }
 @MainActor enum NativeSheetPresentation { static func install(on surface: NshAppView) {} }`);
-    run(['swiftc', ...flags, '-I', temp, '-typecheck', registration, path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), path.join(root, 'tests/resource-media/uikit-main.swift')]);
+    run(['swiftc', ...flags, '-I', temp, '-typecheck', registration, path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceImageCache.swift'), path.join(root, 'ios/ResourceBridge.swift'), path.join(root, 'tests/resource-media/uikit-main.swift')]);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }, 150_000);

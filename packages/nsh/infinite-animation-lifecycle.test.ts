@@ -119,6 +119,17 @@ function createRuntime(modules: Record<string, unknown>) {
             queryClient: { invalidateQueries: () => {}, subscribe: () => () => {} },
           };
         }
+        if (id === './assets/assistant-wallpaper/telegram-pattern.png') return 'telegram-pattern.png';
+        if (id === '../ui/src/lib/usage/seriesColors') return { USAGE_BRAND_SERIES_COLORS: ['#2563eb'], usageSeriesColor: () => '#2563eb' };
+        if (id === './desktop-theme') return {
+          desktopPalette: () => ({ foreground: '#111', mutedForeground: '#666', border: '#ddd', accent: '#eee', primary: '#2563eb', background: '#fff', card: '#fff', destructive: '#dc2626', success: '#16a34a', warning: '#ca8a04' }),
+          desktopGlassHoverFill: () => 'rgba(0,0,0,0.05)',
+          desktopGlassActiveFill: () => 'rgba(0,0,0,0.1)',
+          desktopGlassDividerColor: () => 'rgba(0,0,0,0.1)',
+          desktopGlassInsetFill: () => 'rgba(0,0,0,0.03)',
+          desktopGlassPopoverStyle: () => ({}),
+          desktopColorWithAlpha: (c: string) => c,
+        };
         throw new Error(`Unexpected import "${id}" in ${filename}`);
       },
     });

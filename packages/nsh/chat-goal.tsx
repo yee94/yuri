@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, keyboardFrame, platform, reduceMotion, safeArea, signal, Scroll, Text, token, View, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet as Sheet } from './native-sheet';
 import { sessionGoalStatusLabelKey } from '../ui/src/lib/sessionGoalPresentation';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -455,7 +456,7 @@ export function NativeGoalPanel(props: { owner: NativeGoalOwner; open: boolean; 
   const run = async (operation: () => Promise<string>) => { if (await operation() === 'acknowledged') props.onClose(); };
   return <Sheet open={props.open && props.active} detents={[.98]} viewportDetents closeOnSwipe onOpenChange={e => { if (!e.open) props.onClose(); }} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
     <If when={props.open && props.active}><View class="flex-1 px-5 pt-3 gap-4">
-      <View class="flex-row items-center gap-2"><Text class="flex-1 text-2xl font-semibold text-foreground">{t('chat.goal.dialog.titleManage')}</Text><Button testID="chat-goal-panel-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button></View>
+      <View class="flex-row items-center gap-2"><Text class="flex-1 text-2xl font-semibold text-foreground">{t('chat.goal.dialog.titleManage')}</Text><Button testID="chat-goal-panel-close" class={navigationIconActionClass('sheet')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={18} /></Button></View>
       <If when={!!goal()}>
         <Scroll testID="chat-goal-panel" class="flex-1" contentClass="gap-4 pb-2">
           <View selectable><Text class="text-foreground" style={{ fontSize: 17, lineHeight: 26 }}>{goal()?.objective}</Text></View>

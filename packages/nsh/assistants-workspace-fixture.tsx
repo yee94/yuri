@@ -81,7 +81,7 @@ function SessionFlightFixture() {
   const [st, setSt] = createStore({
     draft: initialDraft, sentText: initialDraft, stage: 0, flew: false, samples: 0, collapsed: false, longHistory: false,
     tool: '', measureSpacing: false, growReply: false, toolPhase: undefined as 'running' | 'completed' | undefined,
-    toolFirst: false, restartMode: 'none' as 'none' | 'tools' | 'markdown', replySamples: '', replyDuringSend: false, statusSamples: '',
+    toolFirst: false, restartMode: 'none' as 'none' | 'tail' | 'tools', replySamples: '', replyDuringSend: false, statusSamples: '',
   });
   let listMetrics: { contentHeight: number; viewportHeight: number } | null = null, viewportHeight = 0, editor: InputRef | null = null;
   const readMetrics = () => listMetrics ?? (viewportHeight > 0 ? { contentHeight: st.longHistory() ? viewportHeight + 1200 : 120, viewportHeight } : null);
@@ -99,7 +99,7 @@ function SessionFlightFixture() {
     return messageFrom({ id: 'flight-reply', role: 'assistant', parentID: userID, finish: st.restartMode() === 'none' ? finish : undefined, content })!;
   };
   const assistantAfterRestart = (finish?: string) => messageFrom({ id: 'flight-reply-after-restart', role: 'assistant', parentID: userID, finish, content: st.restartMode() === 'tools' ? [{ type: 'tool', id: 'spacing-after-tool', tool: 'question', state: { status: 'completed', input: {} } }] : [{ type: 'text', id: 'spacing-after-text', text: '重启后继续的正文。' }] })!;
-  const rows = computed(() => nativeBodyRows([...(st.longHistory() ? earlier : []), prior, ...(st.stage() > 0 ? [user()] : []), ...(st.stage() > 1 ? [assistant(st.stage() === 3 ? 'stop' : undefined)] : []), ...(st.stage() > 1 && st.restartMode() !== 'none' ? [restartNotice, assistantAfterRestart(st.stage() === 3 ? 'stop' : undefined)] : [])]));
+  const rows = computed(() => nativeBodyRows([...(st.longHistory() ? earlier : []), prior, ...(st.stage() > 0 ? [user()] : []), ...(st.stage() > 1 ? [assistant(st.stage() === 3 ? 'stop' : undefined)] : []), ...(st.stage() > 1 && st.restartMode() !== 'none' ? (st.restartMode() === 'tail' ? [restartNotice] : [restartNotice, assistantAfterRestart(st.stage() === 3 ? 'stop' : undefined)]) : [])]));
   const history = createNativeHistoryList(rows), motion = createSessionReplyMotion(() => true, history.indexOf, readMetrics);
   const status = createNativeReplyStatusPresentation(() => nativeSessionReplyStatus(rows().at(-1), { sending: false, pendingID: st.stage() ? userID : undefined, live: st.stage() === 2, sessionID: target.id, translate: t }), () => true);
   const pendingHeader = () => st.measureSpacing() && st.stage() === 1, headerStatus = () => !!status.displayed() && st.stage() === 1;
@@ -131,7 +131,7 @@ function SessionFlightFixture() {
       {btn('session-flight-tool-first', 'Tool first', () => setSt('toolFirst', !st.toolFirst()))}
       {btn('session-flight-tool', 'Update tool', () => setSt('toolPhase', st.toolPhase() === 'completed' ? undefined : st.toolPhase() ? 'completed' : 'running'))}
       {btn('session-flight-grow-reply', 'Grow reply', () => setSt('growReply', true))}
-      {btn('session-flight-restart', 'Restart', () => setSt('restartMode', st.restartMode() === 'none' ? 'tools' : st.restartMode() === 'tools' ? 'markdown' : 'none'))}
+      {btn('session-flight-restart', 'Restart', () => setSt('restartMode', st.restartMode() === 'none' ? 'tail' : st.restartMode() === 'tail' ? 'tools' : 'none'))}
     </View></If>
     <If when={!!st.statusSamples()}><Text style={{ position: 'absolute', left: 0, top: 0, height: 1, opacity: 0 }}>{st.statusSamples()}</Text></If>
     <List ref={flight.transcriptRef} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={k => k}

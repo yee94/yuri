@@ -30,7 +30,7 @@ const pending = () => {
 /** Actual ResourcePreviewOwner -> viewer -> controller -> native display ports.
  * This small JSX evaluator replaces only NSH rendering/signals and native I/O;
  * it never executes the engine or treats a mock promise as native WK evidence. */
-function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean; sheet?: boolean; guiWhitelist?: readonly string[] } = {}) {
+function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean; sheet?: boolean; guiWhitelist?: readonly string[]; speech?: unknown } = {}) {
   const scope = { hostID: 'fixture', lease: '00000000-0000-4000-8000-000000000001' };
   let observing: (() => void) | undefined, serial = 0, reads = 0, controller!: ResourceHtmlViewerController;
   let rootLive = true, pops = 0, deadWrites = 0;
@@ -115,7 +115,6 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRaster' }, './direct-resource-preview': { DirectResourcePreview: 'DirectResourcePreview' }, './native-image-preview': { NativeContentImage: 'NativeContentImage' },
     './Icon': { Icon: 'Icon' },
     './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
-    './navigation-actions': { navigationIconActionClass: () => '' },
     './subview-navigation': { hasUIKitNavigation: () => false, SubviewNavigation: 'SubviewNavigation' },
     './error-notice': { NativeToast: 'NativeToast' },
     './resource-html-viewer-state': { createResourceHtmlViewer: (input: Parameters<typeof createResourceHtmlViewer>[0]) => { controller = createResourceHtmlViewer(input); return controller; } },
@@ -146,13 +145,14 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
       require: (id: string) => { if (!(id in modules)) throw Error('Unexpected production import: ' + id); return modules[id]; } });
     return exports as T;
   }
+  modules['./navigation-actions'] = evaluate('navigation-actions.ts');
   modules['./resource-html-viewer'] = evaluate('resource-html-viewer.tsx');
   modules['./file-preview-unavailable'] = evaluate('file-preview-unavailable.tsx');
   modules['./transcript-body-markdown'] = evaluate('transcript-body-markdown.ts');
   const owner = evaluate<typeof import('./resources') & { owner: (props: Record<string, unknown>) => Node }>('resources.tsx', '\nexport const owner = ResourcePreviewOwner;');
   modules['./resources'] = owner;
   const navigation = evaluate<typeof import('./resource-navigation')>('resource-navigation.tsx');
-  const props = { kind: options.contact ? 'contact' : 'file', file: { type: 'file', kind: 'contact', hostID: scope.hostID, assistantID: 'fixture-bot', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 22, mime: 'text/plain', filename: 'note.txt', name: 'note.txt' }, directory: '/fixture', get path() { return location(); }, get active() { return visible(); }, targetLine: options.targetLine, expectedHost: scope, sheetClose: options.sheet ? () => {} : undefined };
+  const props = { kind: options.contact ? 'contact' : 'file', file: { type: 'file', kind: 'contact', hostID: scope.hostID, assistantID: 'fixture-bot', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 22, mime: 'text/plain', filename: 'note.txt', name: 'note.txt' }, directory: '/fixture', get path() { return location(); }, get active() { return visible(); }, targetLine: options.targetLine, expectedHost: scope, sheetClose: options.sheet ? () => {} : undefined, speech: options.speech };
   const tree = options.route ? jsx(navigation[options.route === 'files' ? 'ResourceFilesPage' : 'ResourcePreviewPage'] as Node['type'], { ...props, title: 'Files fixture', connectionExit: options.globalConnection ? (exit: Parameters<typeof resourceConnectionClear.register>[1]) => resourceConnectionClear.register(resourceRoute, exit) : undefined, onClose() { pops++; destroyRoot(); } }) : owner.owner(props);
   const evaluated = new WeakMap<object, unknown>(), components = new WeakMap<object, unknown>(), each = new WeakMap<object, Map<unknown, unknown>>();
   function nodes(): Node[] {
@@ -335,12 +335,15 @@ test('actual HTML content with unsupported generic presenter uses its dedicated 
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
   const html = f.find('HTMLNative'); expect(f.nodes().some(node => node.props.testID === 'resource-preview-unavailable')).toBe(false);
   const row = f.nodes().find(node => node.props.testID === 'resource-html-actions')!;
-  expect(row.props.class).toContain('flex-row');
+  expect(row.props.class).toContain('flex-row'); expect(row.props.class).toContain('gap-2');
   const common = f.nodes().find(node => node.props.testID === 'resource-inline-actions')!;
-  expect(common.props.class).toContain('flex-row'); expect(common.props.class).not.toContain('flex-wrap');
+  expect(common.props.class).toContain('flex-row'); expect(common.props.class).toContain('gap-2'); expect(common.props.class).not.toContain('flex-wrap');
   for (const id of ['resource-html-mode', 'resource-html-fullscreen']) {
     const button = f.nodes().find(node => node.props.testID === id)!;
-    expect(button.type).toBe('Button'); expect(button.props.class).toContain('size-9');
+    expect(button.type).toBe('Button');
+    expect(button.props.class).toContain('size-10');
+    expect(button.props.class).toContain('rounded-full');
+    expect(button.props.class).toContain('bg-secondary');
     expect(button.props.accessibilityLabel).toBe(id === 'resource-html-mode' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.fullscreenAria');
   }
   f.failRead(); f.press(f.button('mobile.files.refreshAria')); await flush();
@@ -562,6 +565,21 @@ for (const route of ['files', 'preview'] as const) {
     expect(f.native.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(1);
   });
 }
+
+test('markdown sheet preview header gives speech, copy and close buttons unified round geometry and spacing', async () => {
+  const f = production({ path: '/fixture/DOCUMENTATION.md', sheet: true, content: { kind: 'text', text: '# NSH native client\n\nOwnership' }, speech: { state: () => ({ status: 'idle', settings: { visible: true } }), capture: () => undefined, following: Object.assign(() => false, { set: () => {} }), target: () => undefined, passage: () => null } });
+  await flush();
+  const inline = f.nodes().find(node => node.props.testID === 'resource-inline-actions')!;
+  expect(inline.props.class).toContain('gap-2');
+  const speech = f.nodes().find(node => node.type === 'NativeSpeechAction')!;
+  const copy = f.button('mobile.files.copyContentAria');
+  const close = f.nodes().find(node => node.props.testID === 'session-resource-close')!;
+  const expectedClass = 'size-10 bg-secondary shrink-0 items-center justify-center rounded-full p-0 active:bg-accent disabled:opacity-40';
+  expect(speech.props.buttonClass).toBe(expectedClass);
+  expect(speech.props.iconSize).toBe(18);
+  expect(copy.props.class).toBe(expectedClass);
+  expect(close.props.class).toBe(expectedClass);
+});
 
 test('production connection effect discards an older successful clear when a newer captured resource gate rejects', async () => {
   const f = production({ route: 'preview', globalConnection: true }); await flush();

@@ -5,6 +5,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createTimeout } from './kit';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet } from './native-sheet';
 import { desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme';
 import {
@@ -54,7 +55,7 @@ export function createInspectorCopy<K extends string>(canCopy: () => boolean) {
 }
 
 export type InspectorAction = { id: string; label: string; checked?: boolean; select: () => void };
-const actionClass = 'size-10 shrink-0 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40';
+const actionClass = () => navigationIconActionClass('sheet');
 const systemMenu = platform.os === 'android' || (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0);
 
 export function InspectorSheet(props: {
@@ -66,13 +67,13 @@ export function InspectorSheet(props: {
   const desktop = platform.desktop;
   const optionsID = () => `${props.prefix}-options`;
   const selectAction = (id: string) => { if (props.current() && props.open) props.actions.find(item => item.id === id)?.select(); };
-  const optionsIcon = () => <Icon name={props.optionsCopied ? 'check' : 'more-2'} size={desktop ? 15 : 18} color={props.optionsCopied ? inspectorPalette().success : token('muted-foreground')} />;
-  const desktopActionClass = desktop ? 'h-7 w-7 shrink-0 items-center justify-center rounded-md disabled:opacity-40' : actionClass;
+  const optionsIcon = () => <Icon name={props.optionsCopied ? 'check' : 'more-2'} size={desktop ? 15 : 18} color={props.optionsCopied ? inspectorPalette().success : (desktop ? token('muted-foreground') : undefined)} />;
+  const desktopActionClass = () => desktop ? 'h-7 w-7 shrink-0 items-center justify-center rounded-md disabled:opacity-40' : actionClass();
   return <If when={props.mounted}>
     <NativeSheet testID={`${props.prefix}-sheet`} open={props.open} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents popupClass={desktop ? undefined : 'bg-background rounded-t-3xl'} onOpenChange={e => props.onOpenChange(e.open)} onClose={props.onClose}>
       <View
         testID={`${props.prefix}-header`}
-        class={desktop ? 'flex-row shrink-0 items-center gap-2 px-4 py-3' : 'flex-row shrink-0 items-center gap-1.5 px-4 pb-1'}
+        class={desktop ? 'flex-row shrink-0 items-center gap-2 px-4 py-3' : 'flex-row shrink-0 items-center gap-2 px-4 pb-2'}
         style={desktop ? { borderBottomWidth: 0.5, borderBottomColor: desktopGlassDividerColor() } : undefined}
       >
         <Icon name={props.icon} size={desktop ? 15 : 16} color={token('muted-foreground')} />
@@ -82,14 +83,14 @@ export function InspectorSheet(props: {
         </View>
         <If when={props.actions.length > 0}>
           {systemMenu
-            ? <MenuButton testID={optionsID()} class={desktopActionClass} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')} items={props.actions.map(({ id, label, checked }) => ({ id, label, checked }))} onSelect={({ id }) => selectAction(id)}>{optionsIcon()}</MenuButton>
-            : <Menu placement="bottom" align="end" offset={6} popupClass={desktop ? 'min-w-40 p-1' : 'min-w-40 rounded-xl border border-border bg-card p-1'} popupStyle={desktop ? desktopGlassPopoverStyle(12) : undefined} trigger={<Button testID={optionsID()} class={desktopActionClass} hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')}>{optionsIcon()}</Button>}>
+            ? <MenuButton testID={optionsID()} class={desktopActionClass()} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')} items={props.actions.map(({ id, label, checked }) => ({ id, label, checked }))} onSelect={({ id }) => selectAction(id)}>{optionsIcon()}</MenuButton>
+            : <Menu placement="bottom" align="end" offset={6} popupClass={desktop ? 'min-w-40 p-1' : 'min-w-40 rounded-xl border border-border bg-card p-1'} popupStyle={desktop ? desktopGlassPopoverStyle(12) : undefined} trigger={<Button testID={optionsID()} class={desktopActionClass()} hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')}>{optionsIcon()}</Button>}>
                 <Each of={props.actions} key={i => i.id}>{item => <MenuItem testID={`${optionsID()}-${item().id}`} checked={item().checked} class={desktop ? 'min-h-8 flex-row items-center gap-2 rounded-lg px-2.5' : 'min-h-11 flex-row items-center gap-2 rounded-lg px-3 active:bg-accent'} hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} onSelect={() => selectAction(item().id)}><Text class={desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{item().label}</Text><If when={item().checked === true}><Icon name="check" size={desktop ? 13 : 14} /></If></MenuItem>}</Each>
               </Menu>}
         </If>
         <Button
           testID={`${props.prefix}-copy-output`}
-          class={desktopActionClass}
+          class={desktopActionClass()}
           style={desktop ? desktopSpringTransition() : undefined}
           hoverStyle={desktop ? desktopIconSpringHoverStyle(desktopGlassHoverFill()) : undefined}
           activeStyle={desktop ? DESKTOP_ICON_SPRING_ACTIVE_STYLE : undefined}
@@ -99,7 +100,7 @@ export function InspectorSheet(props: {
         >
           <If
             when={desktop}
-            else={<Icon name={props.outputCopied ? 'check' : 'file-copy'} size={17} color={props.outputCopied ? inspectorPalette().success : token('muted-foreground')} />}
+            else={<Icon name={props.outputCopied ? 'check' : 'file-copy'} size={18} color={props.outputCopied ? inspectorPalette().success : undefined} />}
           >
             <DesktopConfirmPop active={() => !!props.outputCopied}>
               <Icon name={props.outputCopied ? 'check' : 'file-copy'} size={14} color={props.outputCopied ? inspectorPalette().success : token('muted-foreground')} />
@@ -108,7 +109,7 @@ export function InspectorSheet(props: {
         </Button>
         <Button
           testID={`${props.prefix}-close`}
-          class={desktopActionClass}
+          class={desktopActionClass()}
           style={desktop ? desktopSpringTransition() : undefined}
           hoverStyle={desktop ? desktopCloseButtonHoverStyle(true) : undefined}
           activeStyle={desktop ? DESKTOP_CLOSE_ACTIVE_STYLE : undefined}

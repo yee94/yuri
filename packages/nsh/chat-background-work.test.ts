@@ -263,6 +263,24 @@ function loadBackgroundWork(options: {
           unwrap: (v: unknown) => v,
         };
       }
+      if (id === './navigation-actions') return { navigationIconActionClass: () => 'size-11 items-center justify-center' };
+      if (id === './chat-background-work-model') {
+        return {
+          createChatBackgroundWork: () => { throw new Error('unexpected createChatBackgroundWork'); },
+          messageWork: (m: { id?: string; parts?: unknown[]; tools?: unknown[] }) => {
+            const id = m?.id || 'm';
+            const parts = Array.isArray(m?.parts) ? m.parts : Array.isArray(m?.tools) ? m.tools : [];
+            const blockingShells: string[] = [];
+            for (const p of parts as Array<{ type?: string; tool?: string; state?: { status?: string; metadata?: { shellID?: string; shellId?: string } } }>) {
+              const sid = p?.state?.metadata?.shellID || p?.state?.metadata?.shellId;
+              if (p?.type === 'tool' && p.tool === 'shell' && sid && p.state?.status === 'running') {
+                blockingShells.push(sid);
+              }
+            }
+            return { tasks: projectTranscriptSubagents({ messageOrder: [id], partsByMessageID: { [id]: parts as never } }), blockingShells };
+          },
+        };
+      }
       if (id === './native-sheet') return { NativeSheet: 'NativeSheet' };
       if (id === './state') return { sessionWork: workState };
       if (id === './text-motion') return { NativeShimmerText: 'NativeShimmerText' };

@@ -34,9 +34,17 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
       interpolate() { return `${current}deg`; },
     };
   };
+  const clipboardWrite = vi.fn(async () => {});
+  const actionsMock = {
+    current: () => true,
+    pending: () => false,
+    revert: vi.fn(async () => {}),
+    edit: vi.fn(async () => {}),
+    fork: vi.fn(async () => {}),
+  };
   const nshMock = {
     cleanup: () => {},
-    Clipboard: { writeText: async () => {} },
+    Clipboard: { writeText: clipboardWrite },
     colorScheme: () => scheme,
     computed: <T>(fn: () => T) => fn,
     createAnimatedValue,
@@ -108,7 +116,7 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './transcript-tools-turn') return { NativeTurnMetrics: 'NativeTurnMetrics' };
       if (id === './transcript-time') return { NativeUserTimestamp: 'NativeUserTimestamp' };
-      if (id === './transcript-actions-core') return { createTranscriptActions: () => ({}), nativeRevertFrom: (v: unknown) => v };
+      if (id === './transcript-actions-core') return { createTranscriptActions: () => actionsMock, nativeRevertFrom: (v: unknown) => v };
       if (id === './transcript-actions-backup') return { historyDraftSnapshot: () => ({}), replaceHistoryDraft: () => true, sameHistoryDraft: () => true };
       if (id === './speech') return { NativeSpeechAction: 'NativeSpeechAction' };
       if (id === './appearance') return { nativeAppearance: { current: () => null } };
@@ -129,7 +137,7 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
       throw new Error(`Unexpected import in transcript-actions: ${id}`);
     },
   });
-  return { ...exports, timers };
+  return { ...exports, timers, clipboardWrite, actionsMock };
 }
 
 function nodes(value: unknown): Node[] {
@@ -240,5 +248,106 @@ describe('NativeRevertIndicator Liquid Glass and countdown ring', () => {
     });
     const tree = nodes(history.Indicator());
     expect(tree.find(node => node.props.testID === 'history-revert-indicator')).toBeUndefined();
+  });
+});
+
+describe('Sending/provisional user message actions', () => {
+  const sessionHistory = () => ({
+    props: (message: () => ReturnType<typeof messageFrom>) => ({
+      target: { kind: 'session' as const, id: 's1', title: 'Neutral', directory: '/repo' },
+      message,
+      scope: { key: 'k', current: () => true, busy: () => false, message },
+      canEditDraft: () => true,
+      onEditDraft: vi.fn(),
+      onOpenChat: vi.fn(),
+      onError: vi.fn(),
+    }),
+  }) as unknown as Parameters<typeof import('./transcript-actions').NativeMessageActions>[0]['history'];
+
+  it('disables revert/edit/fork while keeping copy clickable for landed provisional user messages in Chat', async () => {
+    const mod = loadTranscriptActions();
+    const message = messageFrom({ id: 'm-send', type: 'user', text: 'Sending prompt' })!;
+    const rootNode = mod.NativeMessageActions({
+      history: sessionHistory(),
+      message: () => message,
+      provisional: true,
+      concealed: false,
+    }) as unknown as Node;
+
+    expect(rootNode.props.accessibilityElementsHidden).toBe(false);
+    expect(rootNode.props.style).toBeUndefined();
+
+    const tree = nodes(rootNode);
+    const revert = tree.find(n => n.props.testID === 'history-revert-m-send')!;
+    const edit = tree.find(n => n.props.testID === 'history-edit-m-send')!;
+    const fork = tree.find(n => n.props.testID === 'history-fork-m-send')!;
+    const copy = tree.find(n => n.props.testID === 'history-copy-m-send')!;
+
+    expect(revert.props.disabled).toBe(true);
+    expect(edit.props.disabled).toBe(true);
+    expect(fork.props.disabled).toBe(true);
+    expect(copy.props.disabled).toBe(false);
+
+    // Guard against programmatic press while provisional.
+    (fork.props.onPress as () => void)();
+    expect(mod.actionsMock.fork).not.toHaveBeenCalled();
+
+    // Copy succeeds immediately while sending.
+    (copy.props.onPress as () => void)();
+    await Promise.resolve();
+    expect(mod.clipboardWrite).toHaveBeenCalledWith('Sending prompt');
+  });
+
+  it('keeps the entire footer hidden and inert while in flight (concealed), and enables fork once echoed', async () => {
+    const mod = loadTranscriptActions();
+    const message = messageFrom({ id: 'm-echo', type: 'user', text: 'Echoed prompt' })!;
+
+    const concealedRoot = mod.NativeMessageActions({
+      history: sessionHistory(),
+      message: () => message,
+      provisional: true,
+      concealed: true,
+    }) as unknown as Node;
+    expect(concealedRoot.props.accessibilityElementsHidden).toBe(true);
+    expect(concealedRoot.props.style).toMatchObject({ opacity: 0, pointerEvents: 'none' });
+    const concealedTree = nodes(concealedRoot);
+    expect(concealedTree.find(n => n.props.testID === 'history-fork-m-echo')?.props.disabled).toBe(true);
+    expect(concealedTree.find(n => n.props.testID === 'history-copy-m-echo')?.props.disabled).toBe(true);
+
+    const echoedTree = nodes(mod.NativeMessageActions({
+      history: sessionHistory(),
+      message: () => message,
+      provisional: false,
+      concealed: false,
+    }));
+    const fork = echoedTree.find(n => n.props.testID === 'history-fork-m-echo')!;
+    expect(fork.props.disabled).toBe(false);
+    (fork.props.onPress as () => void)();
+    await Promise.resolve();
+    expect(mod.actionsMock.fork).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders disabled revert/edit/fork buttons and clickable copy in NativeProvisionalUserActions once landed', async () => {
+    const mod = loadTranscriptActions();
+    const message = messageFrom({ id: 'm-new', type: 'user', text: 'First prompt' })!;
+
+    const landedRoot = mod.NativeProvisionalUserActions({ message: () => message, concealed: false }) as unknown as Node;
+    expect(landedRoot.props.accessibilityElementsHidden).toBe(false);
+    expect(landedRoot.props.style).toBeUndefined();
+    const landedTree = nodes(landedRoot);
+    expect(landedTree.find(n => n.props.testID === 'history-revert-m-new')?.props.disabled).toBe(true);
+    expect(landedTree.find(n => n.props.testID === 'history-edit-m-new')?.props.disabled).toBe(true);
+    expect(landedTree.find(n => n.props.testID === 'history-fork-m-new')?.props.disabled).toBe(true);
+    const copy = landedTree.find(n => n.props.testID === 'history-copy-m-new')!;
+    expect(copy.props.disabled).toBe(false);
+
+    (copy.props.onPress as () => void)();
+    await Promise.resolve();
+    expect(mod.clipboardWrite).toHaveBeenCalledWith('First prompt');
+
+    const concealedRoot = mod.NativeProvisionalUserActions({ message: () => message, concealed: true }) as unknown as Node;
+    expect(concealedRoot.props.accessibilityElementsHidden).toBe(true);
+    expect(concealedRoot.props.style).toMatchObject({ opacity: 0, pointerEvents: 'none' });
+    expect(nodes(concealedRoot).find(n => n.props.testID === 'history-copy-m-new')?.props.disabled).toBe(true);
   });
 });

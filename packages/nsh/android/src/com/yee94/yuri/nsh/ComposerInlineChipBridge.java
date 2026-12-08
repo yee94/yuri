@@ -112,6 +112,13 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             registration.postDelayed(this::schedule, 16);
         }
 
+        private static boolean chipMatches(ComposerInlineChipPlan.Chip chip, CharSequence text) {
+            if (chip.start < 0 || chip.end <= chip.start || chip.end > text.length()) return false;
+            return chip.kind.equals("attachment")
+                ? text.charAt(chip.start) == '[' && text.charAt(chip.end - 1) == ']'
+                : text.charAt(chip.start) == '@';
+        }
+
         private void reconcile() {
             if (removed) return;
             if (editor == null || editor.getWindowToken() == null) {
@@ -128,18 +135,42 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             ComposerInlineChipPlan.Config current = config;
             if (current == null || editor == null) return;
             Editable text = editor.getText();
-            if (text == null || text.length() != current.textLength) {
-                retry();
+            if (text == null || text.length() == 0) {
+                if (!applied.isEmpty()) clear();
+                retried = false;
                 return;
             }
             if (BaseInputConnection.getComposingSpanStart(text) >= 0) return;
+            if (current.chips.isEmpty()) {
+                if (!applied.isEmpty()) clear();
+                retried = false;
+                return;
+            }
+            if (text.length() != current.textLength) {
+                if (!applied.isEmpty()) {
+                    List<ChipSpans> remaining = new ArrayList<>();
+                    boolean changed = false;
+                    for (ChipSpans spans : applied) {
+                        if (chipMatches(spans.chip, text)) {
+                            remaining.add(spans);
+                        } else {
+                            removeChipSpans(text, spans);
+                            changed = true;
+                        }
+                    }
+                    if (changed) {
+                        applied.clear();
+                        applied.addAll(remaining);
+                        editor.invalidate();
+                    }
+                }
+                retry();
+                return;
+            }
             retried = false;
             List<ComposerInlineChipPlan.Chip> chips = new ArrayList<>();
             for (ComposerInlineChipPlan.Chip chip : current.chips) {
-                if (chip.end > text.length()) continue;
-                if (chip.kind.equals("attachment")
-                    ? text.charAt(chip.start) == '[' && text.charAt(chip.end - 1) == ']'
-                    : text.charAt(chip.start) == '@') chips.add(chip);
+                if (chipMatches(chip, text)) chips.add(chip);
             }
             if (chips.isEmpty() && applied.isEmpty()) return;
             if (same(chips, text)) return;
@@ -150,13 +181,13 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
                 Bitmap bitmap = chip.avatarKey != null ? avatar(chip.avatarKey, textSize) : null;
                 if (bitmap == null) bitmap = icon(chip.icon, color, textSize);
                 ChipIconSpan icon = new ChipIconSpan(bitmap, textSize);
-                ForegroundColorSpan label = new ForegroundColorSpan(color);
                 boolean citation = chip.kind.equals("attachment");
                 int labelStart = chip.start + (citation && text.charAt(chip.start + 1) == '\u2003' ? 2 : 1);
                 int labelEnd = chip.end - (citation ? 1 : 0);
+                ForegroundColorSpan label = labelEnd > labelStart ? new ForegroundColorSpan(color) : null;
                 ChipIconSpan suffix = citation ? new ChipIconSpan(null, 0) : null;
                 text.setSpan(icon, chip.start, labelStart, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (labelEnd > labelStart) text.setSpan(label, labelStart, labelEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (label != null) text.setSpan(label, labelStart, labelEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (suffix != null) text.setSpan(suffix, labelEnd, chip.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 applied.add(new ChipSpans(chip, icon, label, suffix));
             }
@@ -170,7 +201,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
                 ChipSpans spans = applied.get(index);
                 if (spans.chip.start != chip.start || spans.chip.end != chip.end || !spans.chip.icon.equals(chip.icon) || !spans.chip.color.equals(chip.color) || !Objects.equals(spans.chip.avatarKey, chip.avatarKey)) return false;
                 if (text.getSpanStart(spans.icon) != chip.start) return false;
-                if (text.getSpanEnd(spans.label) != (spans.suffix == null ? chip.end : chip.end - 1)) return false;
+                if (spans.label != null && text.getSpanEnd(spans.label) != (spans.suffix == null ? chip.end : chip.end - 1)) return false;
             }
             return true;
         }
@@ -180,7 +211,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             watcher = new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence value, int start, int before, int count) {}
-                @Override public void afterTextChanged(Editable value) { schedule(); }
+                @Override public void afterTextChanged(Editable value) { retried = false; schedule(); }
             };
             target.addTextChangedListener(watcher);
         }
@@ -199,11 +230,15 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             applied.clear();
         }
 
+        private void removeChipSpans(Editable text, ChipSpans spans) {
+            text.removeSpan(spans.icon);
+            if (spans.label != null) text.removeSpan(spans.label);
+            if (spans.suffix != null) text.removeSpan(spans.suffix);
+        }
+
         private void clearSpans(Editable text) {
             for (ChipSpans spans : applied) {
-                text.removeSpan(spans.icon);
-                text.removeSpan(spans.label);
-                if (spans.suffix != null) text.removeSpan(spans.suffix);
+                removeChipSpans(text, spans);
             }
             applied.clear();
         }

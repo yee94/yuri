@@ -5,7 +5,7 @@ import type { I18nKey } from '@/lib/i18n';
 import { normalizeSessionProjectionMessage } from '@/sync/session-projection-api';
 import { summarizeOpenCodeError } from '@/sync/session-error-log';
 import { normalizeUserDisplayParts } from './normalizeUserDisplayParts';
-import { resolveAssistantErrorPresentation, resolveRestartNotice, shouldSuppressAssistantError } from './assistantErrorPresentation';
+import { resolveAssistantErrorPresentation, resolveRestartNotice, retireSupersededRestartNotices, shouldSuppressAssistantError } from './assistantErrorPresentation';
 
 const t = (key: I18nKey) => en[key];
 const chinese = (key: I18nKey) => zh[key];
@@ -74,6 +74,33 @@ describe('official OpenCode response errors', () => {
         expect(resolveRestartNotice({ nativeType: 'synthetic', description: 'background completion' }, t)).toBeUndefined();
         expect(shouldSuppressAssistantError(false)).toBe(true);
         expect(shouldSuppressAssistantError(true)).toBe(false);
+    });
+
+    test('retires restart notices once a later assistant confirms resumed execution while keeping trailing notices and idle boundaries', () => {
+        const user = { info: { id: 'u1', role: 'user' } };
+        const restart1 = { info: { id: 'r1', role: 'user', nativeType: 'synthetic', description: 'Continuing after restart', turnIdle: { id: 'idle-1', outcome: 'interrupted' } } };
+        const restart2 = { info: { id: 'r2', role: 'user', nativeType: 'synthetic', description: 'Continuing after restart' } };
+        const assistant1 = { info: { id: 'a1', role: 'assistant' } };
+        const assistant2 = { info: { id: 'a2', role: 'assistant' } };
+        const checkpoint = { info: { id: 'c1', role: 'assistant', clientRole: 'compaction' } };
+        const legacyCompact = { info: { id: 'lc1', role: 'assistant', clientRole: 'user' } };
+
+        const pending = [user, restart2];
+        expect(retireSupersededRestartNotices(pending)).toBe(pending);
+        const awaitingAfterCheckpoint = [user, restart2, checkpoint, legacyCompact];
+        expect(retireSupersededRestartNotices(awaitingAfterCheckpoint)).toBe(awaitingAfterCheckpoint);
+
+        const resumedFirst = retireSupersededRestartNotices([user, restart2, assistant1]);
+        expect(resumedFirst.map((entry) => entry.info.id)).toEqual(['u1', 'a1']);
+
+        const repeatedRestart = retireSupersededRestartNotices([user, assistant1, restart1, assistant2, restart2]);
+        expect(repeatedRestart.map((entry) => entry.info.id)).toEqual(['u1', 'a1', 'a2', 'r2']);
+        expect((repeatedRestart[1].info as { turnIdle?: unknown }).turnIdle).toEqual({ id: 'idle-1', outcome: 'interrupted' });
+
+        const leadingBoundary = { info: { id: 'r0', role: 'user', nativeType: 'synthetic', description: 'Continuing after restart', precededByTurnIdle: { id: 'idle-0', outcome: 'succeeded' } } };
+        const withLeading = retireSupersededRestartNotices([leadingBoundary, assistant1]);
+        expect(withLeading.map((entry) => entry.info.id)).toEqual(['a1']);
+        expect((withLeading[0].info as { precededByTurnIdle?: unknown }).precededByTurnIdle).toEqual({ id: 'idle-0', outcome: 'succeeded' });
     });
 
     test.each(['zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'pl', 'pt-BR', 'uk'])('%s supplies real translations for every response status', async (locale) => {

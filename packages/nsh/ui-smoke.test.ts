@@ -91,14 +91,24 @@ test('settled turn Changes keeps its preview on failure, then opens historical d
   ]);
 }, 60_000);
 
-test('detached work drives the project spinner, tool shimmer and grouped chat sheet from live status', () => {
+test('detached work drives the project spinner, tool shimmer, footer hint, title sheet and grouped chat sheet from live status', () => {
   runWithHost('tests/background-work-host.js', [
     'await app.waitFor("id:projects-indicator-ses_1-running");',
     'await app.press("text:Native conversation >> nth=0");',
-    'await app.waitFor("text:Parent response");',
+    'await app.waitFor("text:Latest follow-up response");',
     'if (!app.shows("id:tool-session-ses_child") && app.shows("id:body-activity-reply")) await app.press("id:body-activity-reply");',
     'await app.waitFor("id:tool-session-working-ses_child");',
+    // Both the latest follow-up message footer and the bottom capsule reflect the still-running background work.
+    'await app.waitFor("id:history-background-activity-reply_2");',
+    'expect(app.texts()).toContain("2 background task(s) running");',
     'await app.waitFor("label:2 background task(s) running");',
+    // Title info sheet shares the same background source, showing both active subagent and background shell.
+    'await app.press("id:chat-header-details");',
+    'await app.waitFor("id:chat-metadata-panel");',
+    'await app.waitFor("id:chat-info-subagent-ses_child");',
+    'await app.waitFor("id:chat-info-shell-sh_background");',
+    'await app.press("id:chat-metadata-close");',
+    'await app.waitFor("id:chat-metadata-close", { state: "gone" });',
     'await app.press("id:chat-background-work");',
     'await app.waitFor("id:chat-background-work-sheet");',
     'expect(app.shows("text:Subagents")).toBe(true);',
@@ -113,8 +123,8 @@ test('detached work drives the project spinner, tool shimmer and grouped chat sh
     // Opening a background session replaces the parent chat, so reopen it to check the cleared live state.
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation >> nth=0");',
-    'await app.waitFor("text:Parent response");',
-    'await app.waitUntil(() => !app.shows("id:tool-session-working-ses_child") && !app.shows("id:chat-background-work"));',
+    'await app.waitFor("text:Latest follow-up response");',
+    'await app.waitUntil(() => !app.shows("id:tool-session-working-ses_child") && !app.shows("id:chat-background-work") && !app.shows("id:history-background-activity-reply_2"));',
     'await app.back();',
     'await app.waitFor("text:Native conversation");',
     'expect(app.shows("id:projects-indicator-ses_1-running")).toBe(false);',

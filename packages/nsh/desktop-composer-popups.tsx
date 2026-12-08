@@ -1,4 +1,4 @@
-import { colorScheme, computed, effect, Scroll, Text, untracked, View, type TextStyle, type ViewRef } from 'nsh';
+import { colorScheme, computed, effect, platform, Scroll, Text, untracked, View, type TextStyle, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { nativeAppearance } from './appearance';
 import { NativeAgentAvatar } from './chat-identity';

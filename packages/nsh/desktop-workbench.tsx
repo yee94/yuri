@@ -1505,7 +1505,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                             color: p().mutedForeground,
                             flex: 1,
                             numberOfLines: 1,
-                            textOverflow: 'ellipsis',
+                            textOverflow: 'ellipsis-middle',
                           }}
                         >
                           {loc().relativePath}
