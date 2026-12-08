@@ -4020,6 +4020,7 @@ pub fn register(
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
+            let srv = Arc::clone(&srv);
             async move {
                 let id = call
                     .data()
@@ -4281,7 +4282,6 @@ pub fn register(
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
-            let srv = Arc::clone(&srv);
             async move {
                 let args = call.data().clone();
                 let id = args
