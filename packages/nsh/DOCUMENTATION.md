@@ -46,6 +46,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `projects-task-card.tsx` / `projects-task-presentation.tsx` | 原生任务行、侧滑与空态，以及首页任务、项目和会话共用的更多菜单呈现；操作和归属仍由 Projects controller 管理 |
 | `session-list-motion.tsx` | NSH 跨端（PC 桌面侧边栏 `<List>`、Settled 抽屉、移动端 `ProjectsSessionGroup`/`ProjectsTaskList`/会话切换器及远程项目/任务列表）共用的高性能原生会话列表动效引擎：`createSessionListMotion` + `SessionListAnimatedRow`。通过被动 `onLayout` 高度表计算像素级精确的前缀累积 FLIP 位移（零 `measure()`、零重排）；在虚拟 `<List>` 中采用单阶段原子提交——移出项即时离场、所有留存行在同一个 `batch()` 内同步写入原生 `AnimatedValue.setOffset` 并启动临界阻尼弹簧（`stiffness: 420, damping: 38`），彻底消除两阶段停顿、替换行顶补撑大回弹与 1 帧闪烁，且原生动画通道独立挂在引用永不重建的内层 `<View>` 上避免晚一帧 rebind；在 `<Each>` 卡片列表中通过单次节点级 `ViewRef.animateLayout` 同步收拢行高与外层圆角卡片且不叠加冲突位移；支持连续快速归档速度衔接、同序刷新不打断动画、撤销恢复平滑回归。`collapse` 模式（桌面会话 `<List>`）在移除不超过 3 个且均已挂载的会话行时原地收高淡出，其余变化按 `compositor` 提交。虚拟列表只动画已挂载行（单次最多 64 行滑移、36 行进入，列表上限 2000），项目折叠/展开、Show More 与长文件树照常有动效；`layout` 模式退出上限 3、进入上限 16。首次填充、整表替换、会话拖拽落位与 `reduceMotion` 静默提交 |
 | `desktop-session-mutations.ts` | 桌面归档/删除与撤销的唯一 owner（侧边栏、右键菜单、归档快捷键共用）。归档乐观移出并级联子会话，成功后给 5 秒撤销与「查看归档」；删除确认后先隐藏，窗口到期才发 `DELETE`。Toast 单槽，同一窗口期内的连续操作合并为一个批次（删除计时随之顺延）。批次捕获窗口、Host runtime 与 lease：lease 失效后不写旧 Host。任务视图的 settle 与 Electron 一致，不出撤销 Toast。桌面文件树与侧边栏项目折叠复用 `session-list-motion.tsx` / `projects-collapsible.tsx` |
+| `desktop-notifications-core.ts` / `desktop-notifications.ts` / `desktop/src/{local_server,bridge,os}.rs` | PC 桌面端原生系统通知（macOS `UserNotifications` / Windows WinRT Toast，经 `nsh.json` `capabilities.notifications` + `Notifications` 模块）、本机 local-server `onDesktopNotification` 与多活 Host SSE `yuri:notification` 5 秒跨通道去重、失焦抑制（`requireHidden`）、点击聚焦所属窗口并按同 Host 校验路由到会话或 Bot、Dock/Taskbar 未读角标同步，以及系统通知设置入口（`notification.openSettings`） |
 | `session-switcher.tsx` | 聊天左滑打开全局 `NativeSheet`，与 `mod+b`、命令入口和首页共用任务列表。顶栏提供原生新增按钮 |
 | `projects-icon.tsx` | 文件树和任务卡共用项目图片、按原生授权与图标版本隔离的有界内存缓存、读取合并和内置图标回退 |
 | `projects-summary.ts` | 复用共享 session ownership 的项目头会话总数、最大更新时间与目录分页 partial 标记；不拥有数据读取 |
@@ -535,7 +536,8 @@ Projects/session 全入口、P/C/R 功能和 F01–F27 逐帧场景的持续验�
 | `android/src/.../NavigationBridge.java` / `FeedbackLayoutBridge.java` | 只读 surface 几何；无 AX identifier 时 anchor 返回 `null`，不改写布局 |
 | `android/src/.../DatePickerBridge.java` | `CalendarView` 单日期组件，严格 ISO 日期、周起始与 min/max |
 | `android/src/.../NewSessionPickerBridge`/`NativeInputMetadata*`/`NativeComposerSpellcheck*`/`ChatHeaderCollapse*`/`SheetPresentation*` | 逐项移植的组件生命周期；Android 无对应物时发 `unsupported` 事件，不伪造成功 |
-| `android/AndroidManifest.xml` + `res/` | minSdk 28、targetSdk 35、configChanges、`adjustResize`、`enableOnBackInvokedCallback`、启动页与图标 |
+| `android/src/.../NotificationBridge.java` + `YuriNotificationService`/`NotificationStreamClient`/`NotificationSseParser`/`NotificationReconnect`/`NotificationStreamConfig`/`NotificationExternalInbox` | 后台持久通知前台服务（`specialUse`，单色状态栏图标 `ic_stat_notify.xml`），订阅 `/api/notifications/native-stream`（直连 LAN 含 `/health` `serverId` 钉扎，自动回退 P-256 E2EE `RelayTunnel`），上报实时 `backgroundPush` 并在后台流连通时抑制重复本地横幅；经 `notification.external.*` 与 `ios-live-activity.ts` 对接会话/Bot/计划任务点击路由 |
+| `android/AndroidManifest.xml` + `res/` | minSdk 28、targetSdk 35、configChanges、`adjustResize`、`enableOnBackInvokedCallback`、前台通知服务、启动页与图标 |
 | `scripts/build-android.mjs` | 复用 `stage-native-application.mjs`，直接用 SDK `aapt2/javac/d8/zipalign/apksigner` 构建并签名 APK |
 
 Android 与 iOS 的有意差异：
