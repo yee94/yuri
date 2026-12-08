@@ -292,6 +292,14 @@ jobs:
         with:
           platform: cli
 
+      - name: Cache Rust desktop and gateway builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/gateway-native -> target
+            packages/nsh/desktop -> target
+          prefix-key: v1-nsh-desktop-macos
+
       - name: Build Rust gateway native engine
         run: cargo build --release --manifest-path packages/gateway-native/Cargo.toml
 
@@ -463,6 +471,14 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Cache Rust desktop and gateway builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/gateway-native -> target
+            packages/nsh/desktop -> target
+          prefix-key: v1-nsh-desktop-windows
 
       - name: Build Rust gateway native engine
         run: cargo build --release --manifest-path packages/gateway-native/Cargo.toml
@@ -1205,8 +1221,6 @@ jobs:
     needs: create-release
     if: ${{ inputs.resume_run_id == '' }}
     runs-on: ${{ matrix.runner }}
-    container:
-      image: rust:1-alpine
     strategy:
       fail-fast: true
       matrix:
@@ -1217,7 +1231,7 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - name: Require verified Yuri publishing identities
-        shell: sh
+        shell: bash
         env:
           YURI_RELEASE_IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
         run: |
@@ -1227,20 +1241,21 @@ jobs:
           fi
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - name: Build static musl relay-native binaries
-        shell: sh
+        shell: bash
         env:
           TARGET_KEY: ${{ matrix.target }}
         run: |
-          set -eu
-          apk add --no-cache musl-dev pkgconfig perl make gcc
-          HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
-          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
-          cargo build --release --manifest-path packages/relay-native/Cargo.toml -p yuri-relay-server --target "${HOST_TRIPLE}" --bins
+          set -euo pipefail
+          # Run the Alpine musl build inside Docker while GitHub Actions runs on Ubuntu (x64 & arm64).
+          docker build --target builder --tag yuri-relay-musl-builder packages/relay-native
+          container_id="$(docker create yuri-relay-musl-builder /bin/sh)"
+          trap 'docker rm "$container_id" >/dev/null' EXIT
           out_dir="${RUNNER_TEMP}/relay-native-${TARGET_KEY}"
           mkdir -p "$out_dir"
-          cp "packages/relay-native/target/${HOST_TRIPLE}/release/yuri-relay" "${out_dir}/yuri-relay"
-          cp "packages/relay-native/target/${HOST_TRIPLE}/release/yuri-push-relay" "${out_dir}/yuri-push-relay"
+          docker cp "${container_id}:/out/bin/." "$out_dir"
+          chmod +x "${out_dir}/yuri-relay" "${out_dir}/yuri-push-relay"
+          "${out_dir}/yuri-relay" --version
+          "${out_dir}/yuri-push-relay" --version
       - name: Upload relay-native npm artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

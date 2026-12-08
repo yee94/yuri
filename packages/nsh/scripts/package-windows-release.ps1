@@ -19,14 +19,13 @@ $IconPath = Join-Path $RepoRoot "packages\electron\resources\icons\icon.ico"
 $ExePath = Join-Path $ResolvedOut "Yuri-$Version-win-x64.exe"
 if (Test-Path $ExePath) { Remove-Item -Force $ExePath }
 
-$Makensis = Get-Command makensis -ErrorAction SilentlyContinue
-if (-not $Makensis) {
-  $Candidate = "C:\Program Files (x86)\NSIS\makensis.exe"
-  if (Test-Path $Candidate) {
-    $Makensis = Get-Item $Candidate
-  } else {
-    throw "makensis.exe not found; install NSIS or add it to PATH."
-  }
+$MakensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
+if ($MakensisCmd) {
+  $MakensisExe = $MakensisCmd.Source
+} elseif (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+  $MakensisExe = "C:\Program Files (x86)\NSIS\makensis.exe"
+} else {
+  throw "makensis.exe not found; install NSIS or add it to PATH."
 }
 
 $NsiPath = Join-Path $env:RUNNER_TEMP "yuri-nsh-installer.nsi"
@@ -79,7 +78,7 @@ SectionEnd
 "@
 
 Set-Content -Path $NsiPath -Value $NsiContent -Encoding UTF8
-& $Makensis.FullName "/V2" $NsiPath
+& $MakensisExe "/V2" $NsiPath
 if ($LASTEXITCODE -ne 0) {
   throw "makensis failed with exit code $LASTEXITCODE"
 }

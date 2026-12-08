@@ -17,13 +17,13 @@ const machinePath = /(?:\/(?:Users|home|private|var\/folders)\/|(?:^|[\s"'`])[A-
 function inside(root, file) {
   const relative = path.relative(root, file);
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Native staging path escaped its root');
-  return relative;
+  return relative.split(path.sep).join('/');
 }
 
 async function files(directory, prefix = '') {
   const result = [];
   for (const item of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-    const relative = path.join(prefix, item.name);
+    const relative = prefix ? `${prefix}/${item.name}` : item.name;
     if (item.isDirectory()) result.push(...await files(path.join(directory, item.name), relative));
     else if (item.isFile()) result.push(relative);
     else throw new Error('Native staging does not accept package symlinks or special files');

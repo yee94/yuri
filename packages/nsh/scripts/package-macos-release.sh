@@ -24,9 +24,18 @@ fi
 
 mkdir -p "$OUT_DIR"
 
+KEYCHAIN_ARGS=()
+if [[ -n "${RUNNER_TEMP:-}" && -f "$RUNNER_TEMP/developer-id.keychain-db" ]]; then
+  KEYCHAIN_ARGS=(--keychain "$RUNNER_TEMP/developer-id.keychain-db")
+fi
+
 SIGN_IDENTITY="${YURI_MAC_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+  if [[ ${#KEYCHAIN_ARGS[@]} -gt 0 ]]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning "$RUNNER_TEMP/developer-id.keychain-db" | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+  else
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+  fi
 fi
 if [[ -z "$SIGN_IDENTITY" ]]; then
   echo "Developer ID Application signing identity not found in keychain." >&2
@@ -47,7 +56,7 @@ while IFS= read -r bin; do
   fi
   if file -b "$bin" | grep -q "Mach-O"; then
     echo "  codesign nested: ${bin#"$APP_BUNDLE/"}"
-    codesign --force --options runtime --timestamp \
+    codesign --force --options runtime --timestamp "${KEYCHAIN_ARGS[@]}" \
       --entitlements "$ENTITLEMENTS" \
       --sign "$SIGN_IDENTITY" \
       "$bin"
@@ -55,7 +64,7 @@ while IFS= read -r bin; do
 done < <(find "$APP_BUNDLE/Contents" -type f ! -type l | awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-)
 
 echo "Signing app bundle: $APP_BUNDLE"
-codesign --force --options runtime --timestamp \
+codesign --force --options runtime --timestamp "${KEYCHAIN_ARGS[@]}" \
   --entitlements "$ENTITLEMENTS" \
   --sign "$SIGN_IDENTITY" \
   "$APP_BUNDLE"
@@ -103,7 +112,7 @@ hdiutil create \
   -format UDZO \
   "$DMG_PATH"
 
-codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+codesign --force --timestamp "${KEYCHAIN_ARGS[@]}" --sign "$SIGN_IDENTITY" "$DMG_PATH"
 
 if [[ "${YURI_SKIP_NOTARIZE:-0}" != "1" ]]; then
   echo "Notarizing DMG..."

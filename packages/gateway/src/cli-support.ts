@@ -3,8 +3,9 @@
  * so `yuri serve`, `yuri serve --relay-host`, `yuri connect-url`, `yuri update`, and
  * `yuri startup` run cleanly without any legacy Node.js Express server code.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
 import { createTsFallbackEngine } from './core/native-engine.ts';
@@ -113,56 +114,374 @@ export function createRelayIdentityRuntime(options: {
   };
 }
 
-// OpenCode v2 version checks (built-in OpenCode requires zero external CLI; explicit OPENCODE_BINARY still validated)
+// OpenCode v2 CLI discovery & installation helpers (matches legacy opencode2-pin / update-discovery / ensure-cli)
+export const MINIMUM_OPENCODE2_VERSION = '2.0.20';
+export const OPENCODE2_NPM_PACKAGE = '@opencode/cli';
+const INSTALL_FETCH_TIMEOUT_MS = 30_000;
+
 export function isOpenCode1xVersion(version: unknown): boolean {
   if (typeof version !== 'string') return false;
-  return /^v?1\./i.test(version.trim());
+  return /^v?1(?:\.|$)/i.test(version.trim());
 }
 
 export function isAcceptableOpenCode2HealthVersion(version: unknown): boolean {
   if (typeof version !== 'string') return false;
-  return /^v?2\./i.test(version.trim());
+  const normalized = version.trim().replace(/^v/i, '');
+  if (!/^2(?:\.|$)/.test(normalized)) return false;
+  return /^\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(normalized);
 }
 
-export function isOpenCode2VersionAtLeast(version: unknown, minimum: string): boolean {
-  if (typeof version !== 'string') return false;
+function compareOpenCode2Versions(a: string, b: string): number {
   const parse = (v: string) =>
-    v
+    String(v || '')
       .trim()
       .replace(/^v/i, '')
+      .split('+')[0]!
       .split('-')[0]!
       .split('.')
       .map((n) => Number.parseInt(n, 10) || 0);
-  const a = parse(version);
-  const b = parse(minimum);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
-    if (diff !== 0) return diff > 0;
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
   }
-  return true;
+  return 0;
 }
 
-export async function ensurePinnedOpenCode2Cli(options: { discoveredPath?: string } = {}) {
-  // vNext Yuri Gateway embeds OpenCode 2 in-process; external CLI is optional.
-  return {
-    path: options.discoveredPath || '',
-    version: 'builtin',
-    installed: false,
+export function isOpenCode2VersionAtLeast(
+  version: unknown,
+  minimum: string = MINIMUM_OPENCODE2_VERSION,
+): boolean {
+  if (typeof version !== 'string' || !version.trim()) return false;
+  if (!isAcceptableOpenCode2HealthVersion(version)) return false;
+  return compareOpenCode2Versions(version, minimum) >= 0;
+}
+
+export function parseOpenCode2VersionOutput(stdout: unknown): string {
+  const tokens = String(stdout || '').trim().split(/\s+/);
+  const versionToken = tokens.find((token) => /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(token));
+  return versionToken ? versionToken.replace(/^v/i, '') : '';
+}
+
+export function openCodeBinaryName(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'opencode.exe' : 'opencode';
+}
+
+function npmPackageForOpenCode2(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
+  const normalizedArch = String(arch || '').trim().toLowerCase();
+  const resolvedArch =
+    normalizedArch === 'x64' || normalizedArch === 'amd64' || normalizedArch === 'x86_64'
+      ? 'x64'
+      : normalizedArch === 'arm64' || normalizedArch === 'aarch64'
+        ? 'arm64'
+        : null;
+  if (!resolvedArch) throw new Error(`Unsupported OpenCode architecture ${JSON.stringify(arch)}`);
+  const osName = ({ darwin: 'darwin', win32: 'windows', linux: 'linux' } as Record<string, string>)[platform];
+  if (!osName) throw new Error(`No opencode2 npm package mapping for platform ${platform}`);
+  const suffix = resolvedArch === 'x64' ? '-baseline' : '';
+  return `@opencode/cli-${osName}-${resolvedArch}${suffix}`;
+}
+
+function resolveYuriDataDir(env: NodeJS.ProcessEnv = process.env, homedir: string | (() => string) = os.homedir): string {
+  if (typeof env.YURI_DATA_DIR === 'string' && env.YURI_DATA_DIR.trim()) {
+    return path.resolve(env.YURI_DATA_DIR.trim());
+  }
+  const home = typeof homedir === 'function' ? homedir() : homedir;
+  return path.join(home, '.config', 'yuri');
+}
+
+function installedOpenCode2BinaryPath(
+  version: string = MINIMUM_OPENCODE2_VERSION,
+  options: { dataDir?: string; env?: NodeJS.ProcessEnv; homedir?: string | (() => string); platform?: NodeJS.Platform } = {},
+): string {
+  const dataDir = options.dataDir || resolveYuriDataDir(options.env, options.homedir);
+  return path.join(dataDir, 'opencode-cli', version, openCodeBinaryName(options.platform));
+}
+
+function installedOpenCode2BinaryCandidates(
+  options: { dataDir?: string; env?: NodeJS.ProcessEnv; homedir?: string | (() => string); platform?: NodeJS.Platform } = {},
+): string[] {
+  const root = path.dirname(path.dirname(installedOpenCode2BinaryPath(undefined, options)));
+  let versions: string[];
+  try {
+    versions = fs.readdirSync(root).filter((name) => /^2\.\d+\.\d+$/.test(name));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+    throw error;
+  }
+  return versions
+    .sort((a, b) => compareOpenCode2Versions(b, a))
+    .map((version) => installedOpenCode2BinaryPath(version, options));
+}
+
+export function readOpenCode2BinaryVersion(
+  binaryPath: string,
+  options: { spawnSync?: typeof spawnSync } = {},
+): string {
+  if (typeof binaryPath !== 'string' || !binaryPath.trim()) return '';
+  const run = typeof options.spawnSync === 'function' ? options.spawnSync : spawnSync;
+  try {
+    const result = run(binaryPath, ['--version'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 8_000,
+      windowsHide: true,
+    });
+    if (result.status !== 0) return '';
+    return parseOpenCode2VersionOutput(`${result.stdout || ''}\n${result.stderr || ''}`);
+  } catch {
+    return '';
+  }
+}
+
+export function createOpenCodeUpdateDiscovery(
+  options: { fetchImpl?: typeof fetch; now?: () => number } = {},
+): () => Promise<string> {
+  const fetchImpl = options.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+  const now = options.now ?? Date.now;
+  let snapshot: { version: string | null; error: string | null } | null = null;
+  let expiresAt = 0;
+  let pending: Promise<{ version: string | null; error: string | null }> | null = null;
+
+  const registry = () => {
+    if (snapshot && now() < expiresAt) return Promise.resolve(snapshot);
+    if (pending) return pending;
+    pending = (async () => {
+      try {
+        const response = await fetchImpl(
+          `https://registry.npmjs.org/${encodeURIComponent(OPENCODE2_NPM_PACKAGE)}/latest`,
+          {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(5000),
+          },
+        );
+        if (!response.ok) throw new Error(`OpenCode registry returned HTTP ${response.status}`);
+        const payload = (await response.json()) as { version?: unknown };
+        const version =
+          typeof payload.version === 'string' && /^2\.\d+\.\d+$/.test(payload.version) ? payload.version : null;
+        if (!version) throw new Error('OpenCode registry did not return a stable 2.x version');
+        snapshot = { version, error: null };
+        expiresAt = now() + 5 * 60_000;
+      } catch (error) {
+        snapshot = {
+          version: snapshot?.version ?? null,
+          error: error instanceof Error ? error.message : 'OpenCode registry check failed',
+        };
+        expiresAt = now() + 30_000;
+      }
+      return snapshot;
+    })().finally(() => {
+      pending = null;
+    });
+    return pending;
+  };
+
+  return async () => {
+    const remote = await registry();
+    if (remote.error || !remote.version) throw new Error(remote.error || 'OpenCode registry check failed');
+    return remote.version;
   };
 }
 
-export async function installPinnedOpenCode2Cli(options: { targetDir?: string } = {}) {
-  return {
-    path: options.targetDir ?? '',
-    version: 'builtin',
-    installed: false,
-  };
+const discoverLatestVersion = createOpenCodeUpdateDiscovery();
+
+function resolveNpmRegistry(options: { env?: NodeJS.ProcessEnv; cwd?: string } = {}): string {
+  const env = options.env || process.env;
+  const candidates = [
+    env.NPM_CONFIG_REGISTRY,
+    options.cwd ? path.join(options.cwd, '.npmrc') : null,
+    path.join(os.homedir(), '.npmrc'),
+  ].filter((v): v is string => Boolean(v));
+  for (const candidate of candidates) {
+    try {
+      if (!candidate.endsWith('.npmrc')) {
+        if (/^https?:\/\//.test(candidate)) return candidate.replace(/\/+$/, '');
+        continue;
+      }
+      if (!fs.existsSync(candidate)) continue;
+      const match = fs.readFileSync(candidate, 'utf8').match(/^\s*registry\s*=\s*(\S+)\s*$/m);
+      if (match?.[1]) return match[1].replace(/\/+$/, '');
+    } catch {
+      // Fall back to default registry.
+    }
+  }
+  return 'https://registry.npmjs.org';
 }
 
-export function createOpenCodeUpdateDiscovery() {
-  return {
-    check: async () => ({ available: false, version: 'builtin', currentVersion: 'builtin' }),
-  };
+function findBinaryRecursive(root: string, binaryName: string): string | null {
+  const entries = fs.readdirSync(root, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(root, entry.name);
+    if (entry.isFile() && entry.name.toLowerCase() === binaryName.toLowerCase()) {
+      return fullPath;
+    }
+    if (entry.isDirectory()) {
+      const found = findBinaryRecursive(fullPath, binaryName);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export async function installPinnedOpenCode2Cli(
+  options: {
+    version?: string;
+    platform?: NodeJS.Platform;
+    arch?: string;
+    dataDir?: string;
+    targetDir?: string;
+    env?: NodeJS.ProcessEnv;
+    homedir?: string | (() => string);
+    cwd?: string;
+    spawnSync?: typeof spawnSync;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    extractDir?: string;
+    extract?: (archivePath: string, extractDir: string) => Promise<void> | void;
+  } = {},
+): Promise<string> {
+  const version = options.version || (await discoverLatestVersion());
+  if (!/^2\.\d+\.\d+$/.test(version) || (!options.version && !isOpenCode2VersionAtLeast(version))) {
+    throw new Error(`Invalid stable OpenCode installation target: ${version}`);
+  }
+  const platform = options.platform || process.platform;
+  const arch = options.arch || process.arch;
+  const dataDir = options.dataDir || options.targetDir || resolveYuriDataDir(options.env, options.homedir);
+  const binaryName = openCodeBinaryName(platform);
+  const outputBinary = installedOpenCode2BinaryPath(version, { dataDir, platform });
+  const run = typeof options.spawnSync === 'function' ? options.spawnSync : spawnSync;
+  const fetchImpl = typeof options.fetch === 'function' ? options.fetch : fetch;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : INSTALL_FETCH_TIMEOUT_MS;
+
+  const cacheDir = path.join(dataDir, 'opencode-cli', '.cache', version, `${platform}-${arch}`);
+  const archivePath = path.join(cacheDir, 'opencode2-cli.tgz');
+  const packageName = npmPackageForOpenCode2(platform, arch);
+
+  if (!fs.existsSync(archivePath)) {
+    const registry = resolveNpmRegistry(options);
+    const metadataResponse = await fetchImpl(`${registry}/${encodeURIComponent(packageName)}/${version}`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!metadataResponse.ok) {
+      throw new Error(
+        `Failed to resolve ${packageName}@${version} on ${registry}: ${metadataResponse.status} ${metadataResponse.statusText}`,
+      );
+    }
+    const metadata = (await metadataResponse.json()) as { dist?: { tarball?: string } };
+    const tarball = metadata?.dist?.tarball;
+    if (typeof tarball !== 'string' || !/^https?:\/\//.test(tarball)) {
+      throw new Error(`No tarball found for ${packageName}@${version} on ${registry}`);
+    }
+    const tarResp = await fetchImpl(tarball, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!tarResp.ok) {
+      throw new Error(`Failed to download ${tarball}: ${tarResp.status} ${tarResp.statusText}`);
+    }
+    const bytes = Buffer.from(await tarResp.arrayBuffer());
+    fs.mkdirSync(path.dirname(archivePath), { recursive: true });
+    const temp = `${archivePath}.tmp`;
+    fs.writeFileSync(temp, bytes);
+    fs.renameSync(temp, archivePath);
+  }
+
+  const extractDir = options.extractDir || path.join(cacheDir, 'extract');
+  if (typeof options.extract === 'function') {
+    await options.extract(archivePath, extractDir);
+  } else {
+    fs.rmSync(extractDir, { recursive: true, force: true });
+    fs.mkdirSync(extractDir, { recursive: true });
+    const result = run('tar', ['-xzf', archivePath, '-C', extractDir], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+      windowsHide: true,
+    });
+    if (result.status !== 0) {
+      throw new Error(`tar extract failed: ${(result.stderr || result.stdout || '').trim()}`);
+    }
+  }
+
+  const extractedBinary = findBinaryRecursive(extractDir, binaryName);
+  if (!extractedBinary) {
+    throw new Error(`Archive ${archivePath} did not contain ${binaryName}`);
+  }
+  fs.mkdirSync(path.dirname(outputBinary), { recursive: true });
+  fs.copyFileSync(extractedBinary, outputBinary);
+  if (platform !== 'win32') {
+    fs.chmodSync(outputBinary, 0o755);
+  }
+
+  const preparedVersion = readOpenCode2BinaryVersion(outputBinary, options);
+  if (preparedVersion !== version) {
+    throw new Error(`Installed opencode2 version mismatch: expected ${version}, got ${preparedVersion || 'unknown'}`);
+  }
+  return outputBinary;
+}
+
+export async function ensurePinnedOpenCode2Cli(
+  input: {
+    pin?: string;
+    discoveredPath?: string;
+    autoInstall?: boolean;
+    env?: NodeJS.ProcessEnv;
+    dataDir?: string;
+    homedir?: string | (() => string);
+    platform?: NodeJS.Platform;
+    arch?: string;
+    readVersion?: (binaryPath: string) => string;
+    install?: typeof installPinnedOpenCode2Cli;
+    resolveLatestVersion?: () => Promise<string>;
+    spawnSync?: typeof spawnSync;
+  } = {},
+) {
+  const pin = input.pin || MINIMUM_OPENCODE2_VERSION;
+  const discoveredPath = typeof input.discoveredPath === 'string' ? input.discoveredPath.trim() : '';
+  const env = input.env || process.env;
+  const autoInstallEnv = String(env.YURI_OPENCODE2_AUTO_INSTALL ?? '').trim().toLowerCase();
+  const autoInstall = input.autoInstall ?? (autoInstallEnv !== '0' && autoInstallEnv !== 'false' && autoInstallEnv !== 'no');
+  const readVersion =
+    typeof input.readVersion === 'function'
+      ? input.readVersion
+      : (binaryPath: string) => readOpenCode2BinaryVersion(binaryPath, input);
+  const install = typeof input.install === 'function' ? input.install : installPinnedOpenCode2Cli;
+
+  if (discoveredPath) {
+    const version = readVersion(discoveredPath);
+    if (isAcceptableOpenCode2HealthVersion(version)) {
+      return { path: discoveredPath, version, source: 'discovered', installed: false };
+    }
+  }
+
+  const candidates = [
+    ...new Set([...installedOpenCode2BinaryCandidates(input), installedOpenCode2BinaryPath(pin, input)]),
+  ];
+  for (const cached of candidates) {
+    const cachedVersion = readVersion(cached);
+    if (isOpenCode2VersionAtLeast(cachedVersion, pin)) {
+      return { path: cached, version: cachedVersion, source: 'installed', installed: false };
+    }
+  }
+
+  if (!autoInstall) {
+    const error = Object.assign(
+      new Error('Unable to locate OpenCode 2. Set OPENCODE_BINARY or install @opencode/cli@2.'),
+      { code: 'OPENCODE_CLI_MISSING' },
+    );
+    throw error;
+  }
+
+  const target = input.pin || (await (input.resolveLatestVersion || discoverLatestVersion)());
+  if (!/^2\.\d+\.\d+$/.test(target) || !isOpenCode2VersionAtLeast(target)) {
+    throw new Error(`Invalid stable OpenCode installation target: ${target}`);
+  }
+  const installedPath = await install({ ...input, version: target });
+  const version = readVersion(installedPath);
+  if (version !== target) {
+    throw new Error(`Installed OpenCode version mismatch: expected ${target}, got ${version || 'unknown'}`);
+  }
+  return { path: installedPath, version, source: 'installed', installed: true };
 }
 
 // Portable installation detection

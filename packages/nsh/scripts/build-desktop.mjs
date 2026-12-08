@@ -118,6 +118,18 @@ if (!skipBundle) {
   } finally {
     rmSync(stageParent, { recursive: true, force: true });
   }
+  const nshTsconfig = path.join(packageRoot, '.nsh', 'tsconfig.json');
+  if (!existsSync(nshTsconfig)) {
+    const scaffoldParent = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-scaffold-'));
+    const scaffoldDir = path.join(scaffoldParent, 'scaffold');
+    try {
+      execFileSync(nshBin, ['init', scaffoldDir, '--template', 'ts'], { stdio: 'inherit' });
+      mkdirSync(path.join(packageRoot, '.nsh'), { recursive: true });
+      cpSync(path.join(scaffoldDir, '.nsh'), path.join(packageRoot, '.nsh'), { recursive: true });
+    } finally {
+      rmSync(scaffoldParent, { recursive: true, force: true });
+    }
+  }
   rmSync(guiPreviewDir, { recursive: true, force: true });
   execFileSync(
     process.execPath,
