@@ -559,6 +559,8 @@ docker compose --project-directory . -f deploy/relay/docker-compose.relay-push.r
 
 The Push container reads the `.p8` from the Docker secret path `/run/secrets/apns_p8`. Layer 1 does not receive that secret. Inspect both health checks with `docker compose --project-directory . -f deploy/relay/docker-compose.relay-push.remote.yml ps`. Public `/healthz` and `/readyz` are Layer 1. Push `/healthz` stays on the internal listener.
 
+The Rust native implementation (`packages/relay-native`) is a drop-in replacement with the same wire protocol, routes, environment variables, and SQLite schema. For rollout order, cutover, and rollback, see [docs/relay-native-migration.md](../../docs/relay-native-migration.md).
+
 Existing Layer-1-only Compose files keep their current behavior: [`docker-compose.relay.yml`](../../deploy/relay/docker-compose.relay.yml) for loopback, and [`docker-compose.relay.remote.yml`](../../deploy/relay/docker-compose.relay.remote.yml) for public Layer 1 without Push.
 
 The repository provides optional Docker delivery assets at [`Dockerfile.relay`](../../deploy/relay/Dockerfile.relay) and [`docker-compose.relay.yml`](../../deploy/relay/docker-compose.relay.yml). The Compose service publishes `127.0.0.1:${YURI_RELAY_PUBLISHED_PORT:-8787}` and accepts `YURI_RELAY_SERVER_PUBLIC_URL` plus selected Relay limits.
