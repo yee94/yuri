@@ -1037,6 +1037,13 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
       case 'info':
         // This engine has no scheduler of its own.
         return Response.json({ version, mode: 'builtin', automationsDisabled: true, ready: true });
+      case 'location':
+        return Response.json({
+          directory: requested,
+          project: { id: projectIdFor(resolveCanonicalGitRoot(requested)), canonical: resolveCanonicalGitRoot(requested) },
+        });
+      case 'permission/saved':
+        return Response.json({ data: [] });
       case 'permission/request':
       case 'permission':
         return Response.json({ data: listAllPending('permission') });
