@@ -5,6 +5,8 @@ import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 import { defaultUsageSelectedModels, toggleUsageSelectedModel } from '../ui/src/lib/quota/model-selection-core.js';
 import { isMagpieRefreshConflict, magpieRefreshKey, mergeMagpieRefreshResult, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
+import type { HostUsageQuotaCache } from './usage-insights-cache';
+import type { UsageQuotaPreferences } from './usage-insights-core';
 
 const valueHelpers = createUsageQuotaHelpers({ t: key => key, formatTimeForPreference: () => '', formatDateTimeForPreference: () => '' });
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -87,7 +89,27 @@ export type UsageState = {
 };
 export type UsagePreferencePatch = { usageAutoRefresh?: boolean; usageRefreshIntervalMs?: number; usageDisplayMode?: 'usage' | 'remaining'; usageShowPredValues?: boolean; magpieUsageUrl?: string };
 type UsageIntent = { model: string; provider: QuotaProviderId; enabled: boolean } | { header: QuotaProviderId; enabled: boolean } | { defaults: QuotaProviderId; models: string[] } | { preference: UsagePreferencePatch };
-type UsageDependencies = { send: SettingsRequest; current: () => boolean; changed?: (value: UsageState) => void; directory?: string; providers?: readonly QuotaProviderId[]; selectedProviderId?: string | null; defaultsEnabled?: boolean; displayClock?: boolean; onSelectedProvider?: (provider: QuotaProviderId) => void; initialResults?: ProviderResult[] };
+type UsageDependencies = { send: SettingsRequest; current: () => boolean; changed?: (value: UsageState) => void; directory?: string; providers?: readonly QuotaProviderId[]; selectedProviderId?: string | null; defaultsEnabled?: boolean; displayClock?: boolean; onSelectedProvider?: (provider: QuotaProviderId) => void; initialResults?: ProviderResult[]; quotaCache?: HostUsageQuotaCache | null; now?: () => number };
+
+const stringList = (v: unknown): string[] | undefined => Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : undefined;
+function extractQuotaPreferences(settings: UsageSettings | null): UsageQuotaPreferences | null {
+  if (!settings) return null;
+  const prefs: UsageQuotaPreferences = {
+    ...(stringList(settings.usageProviderOrder) ? { usageProviderOrder: stringList(settings.usageProviderOrder) } : {}),
+    ...(stringList(settings.usageDropdownProviders) ? { usageDropdownProviders: stringList(settings.usageDropdownProviders) } : {}),
+    ...(stringList(settings.magpieHiddenProviders) ? { magpieHiddenProviders: stringList(settings.magpieHiddenProviders) } : {}),
+    ...(settings.usageSelectedModels ? { usageSelectedModels: settings.usageSelectedModels } : {}),
+    ...(settings.usageDisplayMode === 'usage' || settings.usageDisplayMode === 'remaining' ? { usageDisplayMode: settings.usageDisplayMode } : {}),
+    ...(settings.timeFormatPreference === 'auto' || settings.timeFormatPreference === '12h' || settings.timeFormatPreference === '24h' ? { timeFormatPreference: settings.timeFormatPreference } : {}),
+    ...(typeof settings.usageAutoRefresh === 'boolean' ? { usageAutoRefresh: settings.usageAutoRefresh } : {}),
+    ...(isNum(settings.usageRefreshIntervalMs) ? { usageRefreshIntervalMs: settings.usageRefreshIntervalMs } : {}),
+    ...(typeof settings.usageShowPredValues === 'boolean' ? { usageShowPredValues: settings.usageShowPredValues } : {}),
+    ...(typeof settings.magpieUsageUrl === 'string' ? { magpieUsageUrl: settings.magpieUsageUrl } : {}),
+  };
+  return Object.keys(prefs).length ? prefs : null;
+}
+const settingsFromQuotaPreferences = (prefs: UsageQuotaPreferences | null | undefined): UsageSettings | null =>
+  prefs && Object.keys(prefs).length ? ({ ...prefs } as UsageSettings) : null;
 
 export const usageRefreshInterval = (settings: UsageSettings | null): number => isNum(settings?.usageRefreshIntervalMs) ? Math.max(30000, Math.min(300000, Math.round(settings.usageRefreshIntervalMs))) : 60000;
 export const usageProviderChoice = (prior: string | null, results: ProviderResult[]): QuotaProviderId | null => prior && (QUOTA_PROVIDERS.some(p => p.id === prior) || results.some(r => r.providerId === prior)) ? prior as QuotaProviderId : results.length ? results.find(r => r.configured)?.providerId ?? QUOTA_PROVIDERS[0]?.id ?? null : null;
@@ -95,9 +117,23 @@ export const usageProviderChoice = (prior: string | null, results: ProviderResul
 /** One page owner. No row owns a request/timer. A write attempt is never replayed by refresh/re-entry. */
 export function createSettingsUsage(deps: UsageDependencies) {
   const transport = createSettingsLaneOwner(deps.send, deps.current), lanes = new Map<number, SettingsRequestLane>(), itemFlights = new Map<string, Promise<boolean>>(), defaultAttempts = new Set<string>();
+  const origin = {}, clockNow = () => deps.now?.() ?? Date.now();
+  const initialCache = deps.quotaCache?.read() ?? null;
+  const initialResults = deps.initialResults?.length ? deps.initialResults : (initialCache?.results ?? []);
   let resumed = false, active = false, disposed = false, revision = 0, queued = false, pending: Promise<void> | null = null, intent: UsageIntent | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined, autoKey = '', nextAuto = Infinity, nextClock = Infinity;
-  let state: UsageState = { settings: null, results: deps.initialResults ?? [], errors: {}, refreshing: false, refreshingItems: {}, writing: false, settingsFailed: false, preferenceFailed: false, draft: null, recovery: false, now: Date.now(), selectedProviderId: usageProviderChoice(deps.selectedProviderId ?? null, []), magpieSources: [] };
+  let state: UsageState = { settings: settingsFromQuotaPreferences(initialCache?.preferences), results: initialResults, errors: {}, refreshing: false, refreshingItems: {}, writing: false, settingsFailed: false, preferenceFailed: false, draft: null, recovery: false, now: clockNow(), selectedProviderId: usageProviderChoice(deps.selectedProviderId ?? null, initialResults), magpieSources: [] };
+
+  const unsubQuotaCache = deps.quotaCache?.subscribe((snap, meta) => {
+    if (disposed || meta.origin === origin) return;
+    if (meta.source === 'disk' && state.results.length > 0) return;
+    const nextSettings = snap.preferences ? ({ ...(state.settings ?? {}), ...snap.preferences } as UsageSettings) : state.settings;
+    const nextResults = snap.results.length > 0 || meta.source === 'live' ? [...snap.results] : state.results;
+    const selected = usageProviderChoice(state.selectedProviderId ?? deps.selectedProviderId ?? null, nextResults);
+    state = { ...state, ...(nextSettings !== state.settings ? { settings: nextSettings } : {}), results: nextResults, selectedProviderId: selected, now: clockNow() };
+    deps.changed?.(state);
+    schedule();
+  });
 
   const request = (token: number, path: string, method?: string, body?: unknown) => { const lane = lanes.get(token); return lane?.current() ? lane.request(path, method, body) : Promise.reject(new Error('settings_operation_stale')); };
   const current = (token: number) => !disposed && active && token === revision && lanes.get(token)?.current() === true;
@@ -137,6 +173,7 @@ export function createSettingsUsage(deps: UsageDependencies) {
     let draft = state.draft;
     if (intent && matches(settings, intent)) { if ('defaults' in intent) defaultAttempts.delete(intent.defaults); draft = null; intent = null; }
     publish({ settings, settingsFailed: false, draft, recovery: false, preferenceFailed: draft !== null });
+    deps.quotaCache?.merge({ preferences: extractQuotaPreferences(settings), fresh: false, now: clockNow(), origin });
   };
   const start = (work: (token: number) => Promise<void>) => {
     const token = revision, lane = transport.capture();
@@ -199,6 +236,8 @@ export function createSettingsUsage(deps: UsageDependencies) {
       publish({ results: mergeBuiltins(), errors });
       await readMagpie(token);
       if (!current(token)) return;
+      const clean = !state.settingsFailed && Object.keys(state.errors).length === 0;
+      deps.quotaCache?.merge({ results: state.results, preferences: extractQuotaPreferences(state.settings), fresh: clean, freshScope: 'all', now: clockNow(), origin });
       const selected = usageProviderChoice(state.selectedProviderId ?? deps.selectedProviderId ?? null, state.results);
       if (selected !== state.selectedProviderId) publish({ selectedProviderId: selected });
       if (selected) deps.onSelectedProvider?.(selected);
@@ -234,6 +273,7 @@ export function createSettingsUsage(deps: UsageDependencies) {
     }
     if (current(token) && !state.draft && 'preference' in desired && desired.preference.magpieUsageUrl !== undefined) {
       publish({ results: state.results.filter(r => r.source !== 'magpie'), magpieSources: [] }); await readMagpie(token);
+      if (current(token)) deps.quotaCache?.merge({ results: state.results, preferences: extractQuotaPreferences(state.settings), fresh: false, now: clockNow(), origin });
     }
   }
   const write = (desired: UsageIntent) => !active || disposed || !transport.capture()?.current() || pending || !state.settings || state.recovery ? Promise.resolve() : start(token => commit(desired, token));
@@ -259,13 +299,18 @@ export function createSettingsUsage(deps: UsageDependencies) {
           if (refreshed.source !== 'magpie' || refreshed.sourceId !== sourceId || !refreshed.providerId.startsWith(`magpie:${sourceId}:`)) throw new Error('Invalid Magpie identity');
           const nextErrors = { ...state.errors }; delete nextErrors.magpie; delete nextErrors[sourceId]; delete nextErrors[refreshed.providerId];
           const results = mergeMagpieRefreshResult(state.results, refreshed, normalized);
-          publish({ results, errors: nextErrors, now: Date.now() });
-          return Boolean(results.find(i => i.providerId === refreshed.providerId)?.ok ?? refreshed.ok);
+          const mergedItem = results.find(i => i.providerId === refreshed.providerId) ?? refreshed;
+          publish({ results, errors: nextErrors, now: clockNow() });
+          deps.quotaCache?.merge({ upsertResults: [mergedItem], fresh: false, now: clockNow(), origin });
+          return Boolean(mergedItem.ok);
         }
         return true;
       } catch (error) {
         if (disposed || !active || revision !== rev || !lane.current()) return false;
-        if ((error as { body?: { clearPrevious?: boolean } } | null)?.body?.clearPrevious === true) publish({ results: state.results.filter(r => r.sourceId !== sourceId), errors: { ...state.errors, [sourceId]: true } });
+        if ((error as { body?: { clearPrevious?: boolean } } | null)?.body?.clearPrevious === true) {
+          publish({ results: state.results.filter(r => r.sourceId !== sourceId), errors: { ...state.errors, [sourceId]: true } });
+          deps.quotaCache?.merge({ replaceMagpieSourceIds: [sourceId], fresh: false, now: clockNow(), origin });
+        }
         return false;
       } finally {
         if (itemFlights.get(key) === flight) itemFlights.delete(key);
@@ -281,7 +326,15 @@ export function createSettingsUsage(deps: UsageDependencies) {
     state: () => state, refresh, refreshMagpieItem,
     /** A cached snapshot fills only an empty display; any Host answer already shown wins. */
     seedResults(results: ProviderResult[]) { if (disposed || state.results.length > 0 || results.length === 0) return; state = { ...state, results }; deps.changed?.(state); },
-    setActive(next: boolean) { if (disposed || active === next) return; active = next; revision++; if (active) publish({ now: Date.now() }); else { itemFlights.clear(); if (Object.keys(state.refreshingItems).length) { state = { ...state, refreshingItems: {} }; deps.changed?.(state); } schedule(); } if (!active) { queued = false; return; } if (pending) queued = true; else void refresh(); },
+    setActive(next: boolean) {
+      if (disposed || active === next) return;
+      active = next; revision++;
+      if (active) publish({ now: clockNow() });
+      else { itemFlights.clear(); if (Object.keys(state.refreshingItems).length) { state = { ...state, refreshingItems: {} }; deps.changed?.(state); } schedule(); }
+      if (!active) { queued = false; return; }
+      if (pending) queued = true;
+      else if (!deps.quotaCache?.isFresh('all', undefined, clockNow()) || state.recovery || state.draft || state.settingsFailed || !state.settings) void refresh();
+    },
     selectProvider(provider: QuotaProviderId) { if (!QUOTA_PROVIDERS.some(i => i.id === provider) && !state.results.some(r => r.providerId === provider)) return; publish({ selectedProviderId: provider }); deps.onSelectedProvider?.(provider); },
     selectModel(provider: QuotaProviderId, model: string, enabled: boolean) { const r = state.results.find(x => x.providerId === provider); return !r || !Object.prototype.hasOwnProperty.call(r.usage?.models ?? {}, model) ? Promise.resolve() : write({ provider, model, enabled }); },
     selectHeader: (header: QuotaProviderId, enabled: boolean) => state.results.some(r => r.providerId === header) ? write({ header, enabled }) : Promise.resolve(),
@@ -291,7 +344,7 @@ export function createSettingsUsage(deps: UsageDependencies) {
       if (normalized.magpieUsageUrl) { try { const u = new URL(normalized.magpieUsageUrl); if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error(); } catch { publish({ draft: normalized, preferenceFailed: true }); return Promise.resolve(); } }
       return write({ preference: normalized });
     },
-    dispose() { disposed = true; active = false; queued = false; revision++; itemFlights.clear(); schedule(); },
+    dispose() { disposed = true; active = false; queued = false; revision++; itemFlights.clear(); unsubQuotaCache?.(); schedule(); },
   };
 }
 

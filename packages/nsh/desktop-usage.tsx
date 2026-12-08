@@ -46,6 +46,8 @@ import {
   desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassPillStyle,
+  DESKTOP_GLASS_POPOVER_FADE_CLASS,
+  DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassPopoverStyle,
   desktopGlassSegmentThumbStyle,
   desktopGlassSegmentTrackStyle,
@@ -62,9 +64,11 @@ import { app } from './state';
 import { UsageBrandTile } from './usage-brand-mark';
 import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurrency } from './usage-currency';
 import {
+  createHostUsageQuotaCache,
   loadUsageInsightsCache,
   readCachedUsageAnalytics,
   readCachedUsageQuota,
+  usageHostCacheKeyFromLane,
   writeCachedUsageAnalytics,
   writeCachedUsageQuota,
 } from './usage-insights-cache';
@@ -315,16 +319,6 @@ const quotaHelpers = createUsageQuotaHelpers({
     }),
 });
 
-/** Aligns ScopeLane's identityKey with UsageDockBar's `[id, url, authorizationID]` cache key. */
-function hostCacheKey(laneIdentityKey: string): string {
-  try {
-    const [id] = JSON.parse(laneIdentityKey) as [{ id: string; url: string; authorizationID?: string | null } | null];
-    return JSON.stringify(id ? [id.id, id.url, id.authorizationID ?? null] : null);
-  } catch {
-    return laneIdentityKey;
-  }
-}
-
 function buildHeatmapWeeks(cells: readonly UsageAnalyticsHeatmapCell[]): Array<Array<UsageAnalyticsHeatmapCell | null>> {
   if (cells.length === 0) return [];
   const leading = new Date(`${cells[0]!.date}T00:00:00Z`).getUTCDay();
@@ -333,12 +327,7 @@ function buildHeatmapWeeks(cells: readonly UsageAnalyticsHeatmapCell[]): Array<A
   return Array.from({ length: slots.length / 7 }, (_, idx) => slots.slice(idx * 7, idx * 7 + 7));
 }
 
-const popoverTransition = (origin: 'top left' | 'top right' = 'top left'): ViewStyle => ({
-  transformOrigin: origin,
-  transitionProperty: 'opacity, transform',
-  transitionDuration: '140ms',
-  transitionTimingFunction: 'ease-out',
-});
+const popoverTransition = (_origin: 'top left' | 'top right' = 'top left'): ViewStyle => DESKTOP_GLASS_POPOVER_TRANSITION;
 
 const formatInt = (v: number) => Math.round(v).toLocaleString();
 
@@ -539,8 +528,8 @@ function AppleFilterSelect(props: {
         padding: 6,
         ...popoverTransition('top left'),
       }}
-      popupStartingClass="opacity-0 scale-95"
-      popupEndingClass="opacity-0 scale-95"
+      popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+      popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
       trigger={
         <Button
           testID={props.testID}
@@ -2079,7 +2068,8 @@ export function DesktopUsageView() {
   const lane = createScopeLane({ requireLifecycleActive: false });
   const pageActive = createActive();
   const initialOp = lane.lane();
-  const hostKey = hostCacheKey(lane.identityKey);
+  const hostKey = usageHostCacheKeyFromLane(lane.identityKey);
+  const quotaCache = createHostUsageQuotaCache(hostKey);
 
   void loadUsageCurrencyPreference();
 
@@ -2087,13 +2077,14 @@ export function DesktopUsageView() {
     send: initialOp?.request ?? (() => { throw new Error('Runtime changed'); }),
     current: initialOp?.current ?? (() => false),
     directory: desktopCurrentDirectory(app.projects()) || undefined,
-    identityKey: hostKey,
+    identityKey: hostKey ?? undefined,
     defaultCurrency: untracked(usageDisplayCurrency),
     cache: {
       readAnalytics: k => readCachedUsageAnalytics(hostKey, k),
       writeAnalytics: (k, d) => writeCachedUsageAnalytics(hostKey, k, d),
       readQuota: () => readCachedUsageQuota(hostKey),
       writeQuota: q => writeCachedUsageQuota(hostKey, q),
+      quota: quotaCache,
     },
   });
 

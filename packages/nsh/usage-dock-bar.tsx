@@ -6,7 +6,7 @@ import { createActive, createStore, createTimeout } from './kit';
 import { androidFloatingTabBar } from './native-density';
 import { app, captureHostOperation, epoch } from './state';
 import { loadUsageCurrencyPreference, usageDisplayCurrency } from './usage-currency';
-import { loadUsageInsightsCache, readCachedUsageAnalytics, writeCachedUsageAnalytics } from './usage-insights-cache';
+import { loadUsageInsightsCache, readCachedUsageAnalytics, usageHostCacheKey, writeCachedUsageAnalytics } from './usage-insights-cache';
 import { buildUsageAnalyticsRequestPath, formatInsightsCompactOrbCurrency, isUsageAnalyticsResponse, isUsageHeroSummaryFresh, publishUsageHeroSummary, readCachedUsageHeroSummary, resolveUsageOrbTone, subscribeUsageHeroSummary, summarizeUsageHero, type UsageHeroSummary, type UsageOrbTone } from './usage-insights-core';
 
 const NativeUsageOrbGlass = nativeComponent<{ tint: string }, { ready: Record<never, never> }>('yuri.usage.orb.glass', { props: ['tint'], events: ['ready'] });
@@ -65,7 +65,7 @@ const spring = (property: string, stiffness: number, damping: number, delay?: nu
  * with today's compact 24h spend, spend-temperature interactive iOS 26 UIGlassEffect, and native spring motion.
  */
 export function UsageDockBar(props: { active: boolean; selected: boolean; onSelect: () => void }) {
-  const hostId = computed(() => { const c = app.connection(); return c ? JSON.stringify([c.id, c.url, c.authorizationID]) : null; });
+  const hostId = computed(() => usageHostCacheKey(app.connection()));
   const initialSummary = readCachedUsageHeroSummary(untracked(hostId));
   const [orb, setOrb] = createStore({ summary: initialSummary as UsageHeroSummary | null, entered: reduceMotion(), entranceSettled: reduceMotion(), pressed: false, glassReady: false, spendRevealed: Boolean(initialSummary?.hasAnalytics) || reduceMotion() });
   const isVisible = createActive(() => props.active && app.online()), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout();

@@ -18,7 +18,8 @@ import { NativeSheet } from './native-sheet';
 import { desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill } from './desktop-theme';
 import { NativeToast } from './error-notice';
 import type { PageOperation } from './page-operations';
-import { sessionWork } from './state';
+import { app, sessionWork } from './state';
+import { createHostUsageQuotaCache, usageRemoteHostCacheKey } from './usage-insights-cache';
 
 type Child = { id: string; title: string; directory: string };
 type Worktree = { name: string; path: string };
@@ -82,7 +83,8 @@ export function ChatSessionInfoSheet(props: { target: ChatTarget; title: string;
       if (lane !== assigned) {
         quotas?.dispose(); infoCache.clear(); assigned = lane;
         setInfo({ children: [], worktree: null, remoteActive: null, childrenState: 'loading', worktreeLoading: true, quota: emptyQuota });
-        quotas = lane ? createHeaderQuotas({ directory: props.target.directory, remote: !!props.target.remote, read: lane.request, write: lane.request, current: authorized, changed: v => setInfo('quota', v) }) : undefined;
+        const quotaCache = createHostUsageQuotaCache(usageRemoteHostCacheKey(app.connection(), props.target.remote));
+        quotas = lane ? createHeaderQuotas({ directory: props.target.directory, remote: !!props.target.remote, cache: quotaCache, read: lane.request, write: lane.request, current: authorized, changed: v => setInfo('quota', v) }) : undefined;
       }
     });
     if (!open || !lane?.current()) return;

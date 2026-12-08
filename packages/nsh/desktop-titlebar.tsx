@@ -42,7 +42,6 @@ import {
   createQuery,
   createScopeLane,
   createStore,
-  createTimeout,
   type ScopeLane,
   type ScopeLaneController,
 } from './kit';
@@ -51,6 +50,7 @@ import { list, record, text } from './model';
 import { native } from './runtime';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
+import { createHostUsageQuotaCache, usageHostCacheKey } from './usage-insights-cache';
 import {
   formatSshUpdateSummary,
   getSshStatuses,
@@ -99,6 +99,8 @@ import {
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
+  DESKTOP_GLASS_POPOVER_FADE_CLASS,
+  DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassPopoverStyle,
   desktopGlassSelectionStyle,
   desktopGlassToolbarCapsuleActiveStyle,
@@ -115,7 +117,7 @@ import {
   getEffectiveDesktopShortcutCombo,
 } from './desktop-shortcut-registry';
 import { NativeShimmerText } from './text-motion';
-import { readSessionTitleGeneration } from './text-motion-model';
+import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { UsageRingGrid } from './usage-ring-grid';
 
 const isMac = () => platform.os === 'macos';
@@ -176,12 +178,7 @@ const EMPTY_GITHUB_AUTH: GitHubAuthState = {
 
 const OPEN_IN_APP_STORAGE_KEY = 'openInAppId';
 
-const glassPopoverTransition = (origin: 'top left' | 'top right') => ({
-  transformOrigin: origin,
-  transitionProperty: 'opacity, transform' as const,
-  transitionDuration: '150ms' as const,
-  transitionTimingFunction: 'ease-out' as const,
-});
+const glassPopoverTransition = (_origin: 'top left' | 'top right') => DESKTOP_GLASS_POPOVER_TRANSITION;
 
 const glassMenuRowStyle = () => ({
   height: 30,
@@ -557,7 +554,7 @@ export function DesktopSidebarTopBar() {
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: isMac() ? Math.max(8, titleBarLeftInset() - 12) : Math.max(8, titleBarLeftInset() - 5),
+        paddingLeft: isMac() ? Math.max(8, titleBarLeftInset() - 16) : Math.max(8, titleBarLeftInset() - 5),
         paddingRight: isWindows() ? 114 : 68,
         overflow: 'hidden',
       }}
@@ -568,12 +565,12 @@ export function DesktopSidebarTopBar() {
             testID="desktop-sidebar-brand-button"
             accessibilityLabel={t('layout.brand.editName')}
             style={{
-              height: 26,
+              height: 24,
               paddingHorizontal: 4,
-              borderRadius: 8,
+              borderRadius: 7,
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 4,
+              gap: 3,
               minWidth: 0,
               maxWidth: '100%',
               flexShrink: 1,
@@ -585,7 +582,7 @@ export function DesktopSidebarTopBar() {
             onPress={() => desktopOpenSettings({ page: 'appearance', target: 'appearance.sidebar-brand' })}
           >
             <If when={brand().showPortrait}>
-              <YuriMark pixelSize={18} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />
+              <YuriMark pixelSize={15} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />
             </If>
             <Each of={brand().tokens} key={item => item.id}>
               {item => (
@@ -596,10 +593,10 @@ export function DesktopSidebarTopBar() {
                     return (
                       <Text
                         style={{
-                          fontSize: 14,
+                          fontSize: 12,
                           fontWeight: '700',
-                          letterSpacing: 1.12,
-                          lineHeight: 15,
+                          letterSpacing: 0.96,
+                          lineHeight: 14,
                           color: token.kind === 'text' && token.accent ? p().primary : p().sidebarInk,
                           flexShrink: 0,
                           numberOfLines: 1,
@@ -611,7 +608,7 @@ export function DesktopSidebarTopBar() {
                   }}
                 >
                   <YuriWordmark
-                    pixelWidth={26}
+                    pixelWidth={22}
                     decorative
                     testID="desktop-sidebar-brand-wordmark"
                     style={{ flexShrink: 0 }}
@@ -784,8 +781,8 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
           }
         }}
         popupStyle={{ ...desktopGlassPopoverStyle(14), width: 224, maxHeight: 360, padding: 6, ...glassPopoverTransition('top right') }}
-        popupStartingClass="opacity-0 scale-95"
-        popupEndingClass="opacity-0 scale-95"
+        popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+        popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
         trigger={
           <View
             testID="desktop-header-open-in-app-chevron"
@@ -992,8 +989,8 @@ function DesktopGitHubControl() {
           closeOnPressOutside
           onOpenChange={e => setSt('menuOpen', e.open)}
           popupStyle={{ ...desktopGlassPopoverStyle(14), width: 256, padding: 6, ...glassPopoverTransition('top right') }}
-          popupStartingClass="opacity-0 scale-95"
-          popupEndingClass="opacity-0 scale-95"
+          popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+          popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
           trigger={
             <View
               testID="desktop-header-github-switcher"
@@ -1079,9 +1076,7 @@ export function DesktopHeader(props: {
     switcherQuery: '',
     switcherIndex: 0,
     moreMenuOpen: false,
-    titleExpired: 0,
   });
-  const titleTimer = createTimeout();
 
   const leftSpacerWidth = () => (desktopState.sidebarOpen() ? 0 : desktopLeftControlsClearance());
   const activeChat = () => desktopState.activeChat();
@@ -1093,21 +1088,7 @@ export function DesktopHeader(props: {
     return chat?.kind === 'session' ? (app.sessions().find(item => item.id === chat.id) ?? null) : null;
   });
 
-  effect(() => {
-    titleTimer.clear();
-    const { active, expiresAt } = readSessionTitleGeneration(activeSession()?.metadata);
-    if (!active || expiresAt <= 0) return;
-    const remaining = expiresAt - Date.now();
-    if (remaining <= 0) {
-      untracked(() => setHeader('titleExpired', expiresAt));
-      return;
-    }
-    titleTimer.schedule(() => setHeader('titleExpired', expiresAt), remaining);
-  });
-  const headerTitleGenerating = computed(() => {
-    const { active, expiresAt } = readSessionTitleGeneration(activeSession()?.metadata);
-    return active && expiresAt > Date.now() && header.titleExpired() !== expiresAt;
-  });
+  const headerTitleGenerating = createSessionTitleGeneratingSignal(() => activeSession()?.metadata);
 
   const headerTitle = computed(() => {
     if (desktopState.newSessionDraftOpen() && !activeChat()) return t('sessions.switcher.draftTitle');
@@ -1338,8 +1319,8 @@ export function DesktopHeader(props: {
             desktopRequestComposerFocus();
           }}
           popupStyle={{ ...desktopGlassPopoverStyle(16), width: 320, maxHeight: 380, padding: 10, ...glassPopoverTransition('top left') }}
-          popupStartingClass="opacity-0 scale-95"
-          popupEndingClass="opacity-0 scale-95"
+          popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+          popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
           trigger={
             <View
               testID="desktop-session-title-button"
@@ -1505,8 +1486,8 @@ export function DesktopHeader(props: {
           closeOnPressOutside
           onOpenChange={e => setHeader('moreMenuOpen', e.open)}
           popupStyle={{ ...desktopGlassPopoverStyle(14), minWidth: 232, padding: 6, ...glassPopoverTransition('top right') }}
-          popupStartingClass="opacity-0 scale-95"
-          popupEndingClass="opacity-0 scale-95"
+          popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+          popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
           trigger={
             <View
               testID="desktop-header-more-button"
@@ -1666,8 +1647,8 @@ export function DesktopHeader(props: {
             desktopState.servicesMenuOpen.set(e.open);
           }}
           popupStyle={{ ...desktopGlassPopoverStyle(16), width: 416, maxHeight: 540, padding: 10, ...glassPopoverTransition('top right') }}
-          popupStartingClass="opacity-0 scale-95"
-          popupEndingClass="opacity-0 scale-95"
+          popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+          popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
           trigger={
             <View
               testID="desktop-header-host-button"
@@ -1778,6 +1759,7 @@ function DesktopServicesPopover(props: {
 
   let quotaController: ReturnType<typeof createHeaderQuotas> | undefined;
   let quotaScopeKey = '';
+  let quotaHostKey: string | null = null;
   cleanup(() => {
     quotaController?.dispose();
     quotaController = undefined;
@@ -1788,13 +1770,20 @@ function DesktopServicesPopover(props: {
     const conn = app.connection();
     if (!lane?.current() || !conn) return undefined;
     const dir = props.directory();
-    const scopeKey = `${conn.id}:${conn.authorizationID ?? ''}:${dir}:${lane.generation}`;
+    const hostKey = usageHostCacheKey(conn);
+    const scopeKey = `${hostKey ?? conn.id}:${dir}:${lane.generation}`;
     if (quotaController && quotaScopeKey === scopeKey) return quotaController;
+    const hostChanged = quotaHostKey !== hostKey;
     quotaController?.dispose();
     quotaScopeKey = scopeKey;
-    setSt('quotaModePinned', false);
+    quotaHostKey = hostKey;
+    if (hostChanged) {
+      setSt({ quotaSnapshot: INITIAL_QUOTA_SNAPSHOT, quotaLastUpdated: null, quotaModePinned: false });
+    }
+    const quotaCache = createHostUsageQuotaCache(hostKey);
     quotaController = createHeaderQuotas({
       directory: dir,
+      cache: quotaCache,
       read: path => lane.request(path),
       write: (path, method, body) => lane.request(path, method, body),
       current: () => alive() && desktopState.servicesMenuOpen() && lane.current(),
@@ -1805,7 +1794,11 @@ function DesktopServicesPopover(props: {
             ? {
                 quotaSnapshot: snap,
                 ...(!st.quotaModePinned() ? { quotaDisplayMode: snap.displayMode } : {}),
-                ...(!snap.loading ? { quotaLastUpdated: Date.now() } : {}),
+                ...(snap.updatedAt !== undefined
+                  ? { quotaLastUpdated: snap.updatedAt }
+                  : !snap.loading
+                    ? { quotaLastUpdated: Date.now() }
+                    : {}),
               }
             : { quotaSnapshot: snap },
         );
