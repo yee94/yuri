@@ -8,7 +8,8 @@ const sources = new Map<string, string>();
 
 export function NativeFileTypeIcon(props: { path: string; isDirectory?: boolean; size?: number }) {
   const source = computed(() => {
-    const name = getFileTypeIconHref(props.path, { isDirectory: props.isDirectory, themeVariant: colorScheme() }).slice(1);
+    const scheme = colorScheme();
+    const name = getFileTypeIconHref(props.path, { isDirectory: props.isDirectory, themeVariant: scheme }).slice(1);
     const candidate = Object.hasOwn(icons, name) ? name : name.replace(/_light$/, '');
     const id = Object.hasOwn(icons, candidate) ? candidate : 'document';
     const color = String(token('muted-foreground')), key = `${id}|${color}`;
