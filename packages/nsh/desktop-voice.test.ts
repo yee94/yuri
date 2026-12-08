@@ -41,6 +41,7 @@ type MockVNode = {
 
 interface DesktopVoiceModule {
   DESKTOP_COMPOSER_LEFT_GAP: number;
+  desktopDictationRingStyle: (active: boolean) => Record<string, unknown>;
   DesktopComposerAttachButton: (props: {
     testID?: string;
     label?: string;
@@ -811,8 +812,35 @@ describe('desktop-voice', () => {
       const recordingTree = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
       const recordingBtn = findNode(recordingTree, v => v.type === 'Button')!;
       const recordingIcon = findNode(recordingTree, v => v.type === 'NativeVoiceActivityIcon')!;
+      const footerHintIf = findNode(
+        recordingTree,
+        v => v.type === 'If' && v.children.some(c => (c as MockVNode)?.type === 'Text'),
+      )!;
+      const footerHint = findNode(footerHintIf, v => v.type === 'Text');
       expect(recordingBtn.props.hoverStyle).toBeUndefined();
       expect(recordingIcon.props).toMatchObject({ active: true, activeFill: '#3BCC80', activeColor: '#191C22' });
+      expect(footerHintIf.props.when).toBe(true);
+      expect(footerHint?.props.style).toMatchObject({ lineHeight: 14, numberOfLines: 1 });
+
+      // Inline pill variant hides inline hint text while recording so pill input width/height stays fixed
+      const inlineRecordingTree = env.voice.DesktopDictationButton({ testID: 'mic', variant: 'inline', dictation });
+      const inlineHintIf = findNode(
+        inlineRecordingTree,
+        v => v.type === 'If' && v.children.some(c => (c as MockVNode)?.type === 'Text'),
+      )!;
+      expect(inlineHintIf.props.when).toBe(false);
+
+      // Active dictation ring uses inset outline (0 layout impact: no borderWidth / padding changes)
+      expect(env.voice.desktopDictationRingStyle(false)).toEqual({});
+      const activeRing = env.voice.desktopDictationRingStyle(true);
+      expect(activeRing).toEqual({
+        outlineWidth: 1.5,
+        outlineStyle: 'solid',
+        outlineColor: '#3BCC80',
+        outlineOffset: -1.5,
+      });
+      expect(activeRing.borderWidth).toBeUndefined();
+      expect(activeRing.padding).toBeUndefined();
 
       env.dispose();
     });

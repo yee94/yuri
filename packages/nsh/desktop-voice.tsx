@@ -17,6 +17,7 @@ import {
   type MouseEvent,
   type PressEvent,
   type ViewRef,
+  type ViewStyle,
 } from 'nsh';
 import { Button } from 'nsh/base';
 import {
@@ -1120,6 +1121,20 @@ const DESKTOP_COMPOSER_ICON_SIZE = 18;
 const DESKTOP_COMPOSER_ICON_STROKE_WIDTH = 1.5;
 export const DESKTOP_COMPOSER_LEFT_GAP = 6;
 
+/**
+ * Active dictation ring drawn with an inset `outline` so it takes zero layout space:
+ * composer height and internal padding never shift when entering/leaving hold-to-talk ASR.
+ */
+export function desktopDictationRingStyle(active: boolean): ViewStyle {
+  if (!active) return {};
+  return {
+    outlineWidth: 1.5,
+    outlineStyle: 'solid',
+    outlineColor: desktopPalette().voiceActive,
+    outlineOffset: -1.5,
+  };
+}
+
 type DesktopComposerIconVariant = 'footer' | 'inline';
 
 function desktopComposerIconMetrics(variant: DesktopComposerIconVariant = 'footer') {
@@ -1260,8 +1275,8 @@ export function DesktopDictationButton(props: {
         </If>
       </Button>
 
-      <If when={isRecording() && !isLoading()}>
-        <Text style={{ fontSize: 10.5, color: p().mutedForeground }}>
+      <If when={variant() === 'footer' && isRecording() && !isLoading()}>
+        <Text style={{ fontSize: 10.5, lineHeight: 14, numberOfLines: 1, color: p().mutedForeground }}>
           {t(props.dictation.heldMode() ? 'chat.dictation.releaseConfirm' : 'chat.dictation.keyboardHint')}
         </Text>
       </If>

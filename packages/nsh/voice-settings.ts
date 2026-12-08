@@ -13,8 +13,19 @@ type VoiceSettings = {
   playback?: SpeechSettings;
   playbackConfigured?: boolean;
 };
-const snapshot = signal<VoiceSettings | undefined>(undefined), revision = signal(0);
-const read = createReadSWR(() => { const s = app.runtimeScope(); return s ? JSON.stringify([s.hostID, s.lease]) : null; });
+// Windows bound to different Hosts are alive at once, so confirmed settings and reads are kept per Host.
+const snapshot = signal<readonly VoiceSettings[] | undefined>(undefined), revision = signal(0);
+const reads = new Map<string, ReturnType<typeof createReadSWR>>();
+const read = {
+  load(work: (current: () => boolean) => Promise<boolean>, force: boolean) {
+    // Resolved while the caller's window context is still active; an async continuation has none.
+    const s = app.runtimeScope(), key = JSON.stringify([s?.hostID, s?.lease]);
+    let owner = reads.get(key);
+    if (!owner) reads.set(key, owner = createReadSWR(() => key));
+    return owner.load(work, force);
+  },
+  invalidate() { for (const owner of reads.values()) owner.invalidate(); },
+};
 let recognitionOwner = 0;
 
 export const nextVoiceRecognitionOwner = () => ++recognitionOwner;
@@ -22,7 +33,7 @@ export function invalidateNativeVoiceSettings() { read.invalidate(); revision.se
 
 /** Read the public settings shared by dictation and read-aloud controls without preparing native audio. */
 export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | undefined) {
-  const currentSnapshot = () => { const exp = scope(), val = snapshot(); return exp && val && sameRuntimeScope(exp, val.scope) ? val : undefined; };
+  const currentSnapshot = () => { const exp = scope(), all = snapshot(); return exp ? all?.find(val => sameRuntimeScope(exp, val.scope)) : undefined; };
   effect(() => {
     const expected = scope(), requestedRevision = revision();
     if (!expected) return;
@@ -34,7 +45,7 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
         if (!valid()) return false;
         const data = record(await retrySpeechSettingsRead(() => operation.request('/api/voice/settings'), valid));
         if (!valid()) return false;
-        const prev = snapshot(), cached = prev && sameRuntimeScope(prev.scope, expected) ? prev : undefined;
+        const cached = snapshot()?.find(val => sameRuntimeScope(val.scope, expected));
         const p = data.sttProvider, dictation = typeof data.dictationEnabled === 'boolean' && (p === 'local' || p === 'volcengine' || p === 'openai-compatible') ? (data.dictationEnabled ? p : null) : undefined;
         let playback: SpeechSettings | undefined;
         try { playback = speechSettings({ visible: data.showMessageTTSButtons, provider: data.voiceProvider, mode: data.ttsInputMode }); }
@@ -75,7 +86,7 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
           cached.playback !== next.playback ||
           cached.playbackConfigured !== next.playbackConfigured
         ) {
-          snapshot.set(next);
+          snapshot.set([next, ...(snapshot() ?? []).filter(val => val.scope.hostID !== expected.hostID)]);
         }
         return true;
       }, false).catch(() => {});
