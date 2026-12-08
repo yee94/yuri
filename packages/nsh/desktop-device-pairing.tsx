@@ -24,7 +24,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createInterval, createScopeLane, createStore } from './kit';
 import { record, text } from './model';
-import { SettingsSelect, SettingsSwitch } from './settings-controls';
+import { SettingsSwitch } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { app } from './state';
 import {
@@ -590,7 +590,6 @@ export function DesktopAddDeviceDialog(props: {
     fallback: true,
     advancedOpen: false,
     relayUrl: DEFAULT_PAIRING_RELAY_URL,
-    relayCustom: false,
     relayUrlError: '',
     error: '',
     pairingUrl: '',
@@ -631,7 +630,6 @@ export function DesktopAddDeviceDialog(props: {
         fallback: true,
         advancedOpen: false,
         relayUrl: DEFAULT_PAIRING_RELAY_URL,
-        relayCustom: false,
         relayUrlError: '',
         error: '',
         pairingUrl: '',
@@ -658,7 +656,6 @@ export function DesktopAddDeviceDialog(props: {
           ...(labelEdited ? {} : { label: opts.serverName }),
           transport: defaultPairingTransport(opts),
           relayUrl,
-          relayCustom: opts.relayUrls.length > 1 && !opts.relayUrls.includes(relayUrl),
         });
       } catch (err) {
         if (flightId !== myFlight || !lane.current()) return;
@@ -823,24 +820,6 @@ export function DesktopAddDeviceDialog(props: {
       },
     ];
   });
-
-  const relaySelectItems = computed(() => {
-    const opts = st.opts();
-    const endpoints = opts?.relayUrls ?? [];
-    const items = endpoints.map(endpoint => ({ value: endpoint, title: endpoint }));
-    if (opts && !opts.relayUrlLocked) {
-      items.push({
-        value: '__custom__',
-        title: t('settings.remoteInstances.clientAuth.addDevice.relayUrlCustomOption'),
-      });
-    }
-    return items;
-  });
-
-  const useRelayPicker = () => {
-    const opts = st.opts();
-    return Boolean(opts && opts.relayUrls.length > 1 && !st.relayCustom());
-  };
 
   return (
     <DesktopModalOverlay
@@ -1236,68 +1215,35 @@ export function DesktopAddDeviceDialog(props: {
                           {t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
                         </Text>
 
-                        <If
-                          when={useRelayPicker()}
-                          else={() => (
-                            <View
-                              style={{
-                                height: 34,
-                                borderRadius: 8,
-                                borderWidth: 1,
-                                borderColor: st.relayUrlError() ? p().error : p().border,
-                                backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.24)' : p().background,
-                                paddingHorizontal: 10,
-                                justifyContent: 'center',
-                              }}
-                            >
-                              <Input
-                                testID="desktop-add-device-relay-url"
-                                value={st.relayUrl()}
-                                readonly={st.opts()?.relayUrlLocked === true}
-                                autoCapitalize="none"
-                                autoCorrect={false}
-                                placeholder={DEFAULT_PAIRING_RELAY_URL}
-                                accessibilityLabel={t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
-                                onChange={e => {
-                                  setSt({ relayUrl: e.value, relayUrlError: '' });
-                                }}
-                                style={{
-                                  fontSize: 12.5,
-                                  fontFamily: 'monospace',
-                                  color: p().foreground,
-                                }}
-                              />
-                            </View>
-                          )}
+                        <View
+                          style={{
+                            height: 34,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: st.relayUrlError() ? p().error : p().border,
+                            backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.24)' : p().background,
+                            paddingHorizontal: 10,
+                            justifyContent: 'center',
+                          }}
                         >
-                          <View
-                            style={{
-                              borderRadius: 8,
-                              borderWidth: 1,
-                              borderColor: p().border,
-                              backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.24)' : p().background,
-                              paddingHorizontal: 8,
+                          <Input
+                            testID="desktop-add-device-relay-url"
+                            value={st.relayUrl()}
+                            readonly={st.opts()?.relayUrlLocked === true}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            placeholder={DEFAULT_PAIRING_RELAY_URL}
+                            accessibilityLabel={t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
+                            onChange={e => {
+                              setSt({ relayUrl: e.value, relayUrlError: '' });
                             }}
-                          >
-                            <SettingsSelect
-                              testID="desktop-add-device-relay-select"
-                              label={t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
-                              value={
-                                st.opts()?.relayUrls.includes(st.relayUrl())
-                                  ? st.relayUrl()
-                                  : (st.opts()?.relayUrls[0] ?? DEFAULT_PAIRING_RELAY_URL)
-                              }
-                              items={relaySelectItems()}
-                              onChange={value => {
-                                if (value === '__custom__') {
-                                  setSt('relayCustom', true);
-                                  return;
-                                }
-                                setSt({ relayUrl: value, relayUrlError: '' });
-                              }}
-                            />
-                          </View>
-                        </If>
+                            style={{
+                              fontSize: 12.5,
+                              fontFamily: 'monospace',
+                              color: p().foreground,
+                            }}
+                          />
+                        </View>
 
                         <Text style={{ fontSize: 11.5, lineHeight: 16, color: p().mutedForeground }}>
                           {st.opts()?.relayUrlLocked

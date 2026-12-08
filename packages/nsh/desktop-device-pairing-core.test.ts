@@ -21,7 +21,7 @@ describe('desktop-device-pairing-core', () => {
     expect(normalizePairingRelayUrl('')).toBeNull();
   });
 
-  it('parses pairing transports, deduplicates relay endpoints, and selects defaults', () => {
+  it('parses pairing transports and selects defaults', () => {
     const opts = parsePairingTransports(
       {
         serverName: 'YYEEWANG-MC2',
@@ -29,7 +29,6 @@ describe('desktop-device-pairing-core', () => {
         lan: 'http://192.168.1.10:3000',
         relayAvailable: true,
         relayUrl: 'wss://relay.useyuri.top/ws',
-        relayUrls: ['wss://relay.useyuri.top/ws', 'wss://relay-alt.example/ws?x=1'],
         relayUrlLocked: false,
       },
       false,
@@ -40,7 +39,6 @@ describe('desktop-device-pairing-core', () => {
       lanUrl: 'http://192.168.1.10:3000',
       relayAvailable: true,
       relayUrl: 'wss://relay.useyuri.top/ws',
-      relayUrls: ['wss://relay.useyuri.top/ws', 'wss://relay-alt.example/ws'],
       relayUrlLocked: false,
       remoteHost: false,
     });

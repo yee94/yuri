@@ -14,7 +14,6 @@ export type DesktopPairingTransportOptions = Readonly<{
   lanUrl: string | null;
   relayAvailable: boolean;
   relayUrl: string | null;
-  relayUrls: readonly string[];
   relayUrlLocked: boolean;
   remoteHost: boolean;
 }>;
@@ -63,16 +62,6 @@ export function parsePairingTransports(raw: unknown, remoteHost: boolean): Deskt
   const obj = settingsObject(raw);
   const relayAvailable = obj.relayAvailable === true;
   const primary = normalizePairingRelayUrl(obj.relayUrl);
-  const rawList = Array.isArray(obj.relayUrls) ? obj.relayUrls : [];
-  const relayUrls = relayAvailable
-    ? Array.from(
-        new Set(
-          [...rawList, ...(primary ? [primary] : [])]
-            .map(normalizePairingRelayUrl)
-            .filter((entry): entry is string => Boolean(entry)),
-        ),
-      )
-    : [];
   const localUrl = text(obj.local).trim() || null;
   const lanUrl = text(obj.lan).trim() || null;
   return {
@@ -81,7 +70,6 @@ export function parsePairingTransports(raw: unknown, remoteHost: boolean): Deskt
     lanUrl,
     relayAvailable,
     relayUrl: relayAvailable ? primary : null,
-    relayUrls,
     relayUrlLocked: obj.relayUrlLocked === true,
     remoteHost,
   };
