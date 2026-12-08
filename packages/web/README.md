@@ -9,25 +9,13 @@ Full project overview, screenshots, and all features: [github.com/yee94/yuri](ht
 
 ## Repository HMR development
 
-The browser graph filter retains the existing import-free notification admission
-wire validator at `server/lib/notifications/admission-event.js`, which both clients
-already consume. Other server implementation files remain excluded; this narrow
-exception does not expose notification delivery, credentials or server transports.
+The backend server source lives in `packages/gateway` (Effect v4 + Bun + Rust `packages/gateway-native`) and compiles into `packages/web/dist-gateway/` via `bun run --cwd packages/web build:gateway`. See `packages/gateway/DOCUMENTATION.md` for route tiers, runtime drivers, and SQLite (`bun:sqlite` / `node:sqlite`) behavior.
 
 The web Files API (also used by Electron and hosted/native mobile) searches
 through the shared V2 client's `file.find` (`/api/fs/find`). A typed
 `LocationNotFoundError` skips a deleted project/worktree without a UI error;
 authentication, transport, and other failures still reject. Readiness uses
 `/api/info` only, never a legacy health fallback.
-
-Assistant and Summary AI inference uses the external OpenCode service through a
-built-in RPC plugin staged in an isolated temporary Location, never by editing
-global OpenCode config. `bun run build:llm-bridge` uses tsdown to prebundle only the
-inference SDK and host service tags; OpenCode core/AI stay build-only dependencies.
-The output is a self-contained plugin;
-web build/prepack/development API scripts run it. See
-`server/lib/llm/DOCUMENTATION.md` for supported authentication/protocol adapters and
-the shared-filesystem requirement for external services.
 
 The in-process server controller exposes `getGuiPluginClient()` only to its desktop
 owner. It resolves the current authenticated OpenCode client for native GUI plugin
@@ -67,7 +55,7 @@ for isolated test Bots; `0` disables it in any environment. Each saved Bot's mes
 channel dialog owns configuration; secrets stay on the selected Host. These are
 outbound platform long connections, not public webhooks or MCP Streamable HTTP.
 Chat SDK adapters normalize messages without replacing Yuri's durable authorization,
-receipt and contact execution ownership. See `server/lib/assistants/channels/`.
+receipt and contact execution ownership. See `packages/gateway/src/domains/assistants/`.
 
 HMR skips React Compiler by default; use `YURI_HMR_REACT_COMPILER=1 bun run dev:web:hmr`
 when checking compiler-specific behavior. Production builds always retain the
@@ -343,8 +331,7 @@ systemctl --user enable --now opencode yuri
 
 ## Tests
 
-Run `bun run --cwd packages/web test` from the repository root. The command
-checks the Node-compatible SQLite binding before running Vitest.
+Run `bun run --cwd packages/web test` (or `bunx vitest run --project @yuriai/web`) from the repository root. For backend gateway tests, run `bun run --cwd packages/gateway test`.
 
 `test/setup.js` makes Supertest 7.2 request the test listener's address family.
 This prevents ephemeral IPv6 test listeners from accidentally reaching a real

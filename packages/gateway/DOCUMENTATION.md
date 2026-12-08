@@ -1,0 +1,58 @@
+# Yuri Gateway Documentation
+
+`packages/gateway` owns the Yuri backend control plane and HTTP/SSE/WebSocket surface. Legacy Node.js Express code (`packages/web/server/`) has been removed; all server capabilities now live here and are bundled into `packages/web/dist-gateway/`.
+
+## Entrypoints & Core
+
+| Path | Ownership |
+| --- | --- |
+| `src/index.ts` / `src/server.ts` | Gateway composition root (`startGatewayServer`), HTTP/SSE/WS lifecycle, middleware, and internal auth forwarding |
+| `src/web-entry.ts` | `@yuriai/web` compatibility entrypoint (`startWebUiServer`) compiled to `packages/web/dist-gateway/index.mjs` |
+| `src/cli-support.ts` | Shared pairing, config, and brand-migration helpers compiled to `packages/web/dist-gateway/cli-support.mjs` for `packages/web/bin/` |
+| `src/cli.ts` | Standalone gateway CLI for direct local development (`bun run --cwd packages/gateway dev`) |
+| `src/core/router.ts` | `GatewayRouter`, strict `RouteTier` ordering, and single-source-of-truth `SSE_PATH_PREFIXES` / `ALLOWED_WS_PATHS` |
+| `src/core/sqlite.ts` | Dual-runtime SQLite adapter (`bun:sqlite` primary, `node:sqlite` fallback; WAL, foreign keys, FTS5; zero `better-sqlite3`) |
+| `src/core/native-engine.ts` | Effect service bridging `packages/gateway-native` via `bun:ffi` / NDJSON sidecar, with byte-compatible TS fallback for pure-JS tests |
+| `src/core/event-bus.ts` | Canonical monotonic `seq` event bus feeding SSE/WS streams and domain listeners |
+| `src/core/config.ts` / `errors.ts` / `legacy-migration.ts` | Runtime config, typed HTTP error mapping, and legacy brand/storage migration |
+
+## Multi-Runtime & Plugins
+
+| Path | Ownership |
+| --- | --- |
+| `src/runtime/supervisor.ts` | `RuntimeSupervisor` tenant registry, idle lease reclamation, and capability-driven dispatch |
+| `src/runtime/drivers/opencode-shared-service.ts` | Default OpenCode 2 mode (`opencodeMode: 'shared-service'`): discovers/starts detached `opencode serve --service` via `@opencode/client/service`; Yuri exit never stops the shared OpenCode service |
+| `src/runtime/drivers/opencode-builtin.ts` / `builtin-engine.ts` | In-process OpenCode 2 driver (`opencodeMode: 'builtin'` / `YURI_OPENCODE_MODE=builtin` / tests), disabling native OpenCode automations |
+| `src/runtime/drivers/opencode-remote.ts` / `opencode-managed.ts` | Remote Host and managed OpenCode drivers |
+| `src/runtime/drivers/acp.ts` | Generic ACP agent runtime driver |
+| `src/plugins/plugin-host.ts` / `gui-response.ts` / `plugin-config.ts` | `YuriPluginHost` (Effect v4 singleton), `GET /api/plugin/gui` revision/cache protocol (`X-Yuri-Gui-Revision`, `X-Yuri-Gui-Code: cached`), and 3-level silent GUI degradation |
+
+## Domain Modules (`src/domains/`)
+
+| Domain | Ownership |
+| --- | --- |
+| `auth/` | Password cookie auth, WebAuthn Passkeys, Pairing v2, hashed remote bearers, `yuri_url_token` minting (`service.ts`), packaged origin allowlist & LAN bind guard (`security.ts`) |
+| `sessions/` | SQLite `session-index`, `session-metadata` & folders, `turn-pages-and-cache` (FTS5 content search & transcript cache), `message-projection`, and durable `message-queue` |
+| `realtime/` | SSE/WS event bridges, `Last-Event-ID` replay + `ready` barrier, outbound reasoning/diff projection (`projection.ts`), and upstream WS bridge (`upstream-ws.ts`) |
+| `relay/` | Host-side E2EE Private Relay client (`host-client.ts`, `tunnel-host.ts`, `e2ee.ts`, `batch.ts`, `identity.ts`), backed by Rust `gateway-native` |
+| `remote-hosts/` | Hub gateway `/api/hosts/*`, `instanceId` pinning, scope generation fencing, fail-closed no-local-fallback routing |
+| `assistants/` | Contact assistant runtime (`service.ts`), progressive tools, remote `execution-target`, WeCom / Lark / DingTalk adapters (`channels.ts`, `channel-adapters.ts`), and personal WeChat (`weixin.ts`) |
+| `automation/` | Effect `Schedule` cron tasks (`scheduled-tasks.ts`, disabled in dev mode) and auto-accept/auto-delegate policies (`auto-policies.ts`) |
+| `notifications/` | Web Push, APNs/Live Activity token store, Android native stream, unread store, and family completion gate |
+| `workspace/` | Rust-accelerated FS list/find/fingerprint (`fs-service.ts`), read-only & mutating Git (`git-service.ts`), projects, preview proxy, and remote terminal delegation (`terminal-service.ts`) |
+| `config/` | Settings store, providers/agents/commands/MCP/skills/themes entities |
+| `ops/` | 20+ provider quota probes (`quota.ts`, `magpie-quota.ts`), usage analytics, config-sync, host self-update (`host-update.ts`), and cloud TTS/STT endpoints (`voice.ts`) |
+
+## Hard Invariants
+
+1. **Route precedence (`RouteTier`):** All Yuri-owned routes (`YURI_STATUS_AND_AUTH` through `YURI_PLUGINS`) execute before `RUNTIME_EXTENSION`, `RUNTIME_FALLBACK`, and `SPA_FALLBACK`.
+2. **Single SSE/WS allowlist:** `SSE_PATH_PREFIXES` and `ALLOWED_WS_PATHS` / `isAllowedWsPath` in `src/core/router.ts` are the single source of truth across compression bypass, realtime proxy, relay tunnel dispatcher, and URL-token WebSocket auth.
+3. **Fail-closed security:** Remote targets never fall back to local execution when `target` is missing or malformed; `url-token` auth never escalates to cookie/bearer/loopback privileges; non-loopback binds refuse startup without UI authentication unless explicitly opted out.
+4. **Failure never masquerades as empty success:** Snapshot stores (`session-index`, content search, notifications, unread) preserve prior state on upstream failure.
+
+## Validation & Debugging
+
+- Type-check: `bun run --cwd packages/gateway type-check`
+- Tests: `bun run --cwd packages/gateway test` or `bunx vitest run --project @yuriai/gateway <file>` (Note: root `bun run lint` and `bun run dead-code` currently do not scan `packages/gateway`; validate directly with `type-check` and Vitest.)
+- Rebuild web/desktop bundle: `bun run --cwd packages/web build:gateway` (add `YURI_STAGE_LOCAL_NATIVE=1` to stage local release binaries from `packages/gateway-native/target/release/`)
+- Benchmarks: `bun run --cwd packages/gateway bench`

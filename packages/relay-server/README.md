@@ -166,10 +166,8 @@ bun run --cwd packages/relay-server worker:dev --port 18787
 YURI_RELAY_WORKER_TEST_URL=ws://127.0.0.1:18787/ws \
   bun run --cwd packages/relay-server test:worker
 
-# Real Host/TypeScript Client, E2EE, authenticated HTTP/SSE and remote desktop.
-YURI_RELAY_WORKER_TEST_URL=ws://127.0.0.1:18787/ws \
-  bunx vitest run --project @yuriai/web \
-  packages/web/server/lib/relay/relay-server.e2e.test.ts -t 'across Workers'
+# Gateway relay integration tests (replaces removed packages/web/server/lib/relay/relay-server.e2e.test.ts).
+bunx vitest run --project @yuriai/gateway packages/gateway/src/domains/auth/auth-realtime-relay.test.ts
 ```
 
 Without `YURI_RELAY_WORKER_TEST_URL`, Worker network tests are explicitly skipped;
@@ -591,11 +589,12 @@ These assets define an optional follow-on deployment path. Validate the image, p
 
 ## Development and test coverage
 
-Run Relay package unit tests and Host/Client end-to-end coverage independently from the repository root:
+> For the Rust native Relay (recommended drop-in replacement), see [`packages/relay-native/README.md`](../relay-native/README.md).
+
+Run Relay package tests and Gateway Relay integration coverage from the repository root:
 
 ```sh
 bunx vitest run --project @yuriai/relay-server
-bunx vitest run --project @yuriai/web packages/web/server/lib/relay/relay-server.e2e.test.ts
+bunx vitest run --project @yuriai/gateway packages/gateway/src/domains/auth/auth-realtime-relay.test.ts
+bun packages/gateway-native/scripts/cross-compat.mjs
 ```
-
-`packages/web/server/lib/relay/relay-server.e2e.test.ts` builds a compiled Relay executable and exercises a real Host and TypeScript Client across authenticated HTTP, streaming SSE, URL-token WebSocket traffic, Relay restart recovery, and cleanup. Use this E2E coverage when validating Relay transport changes.

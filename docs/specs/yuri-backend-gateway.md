@@ -1,6 +1,6 @@
 # Yuri Backend Gateway (vNext) Specification
 
-> Status: `ready-for-agent`  
+> Status: `implemented`（核心后端已落地在 `packages/gateway` + `packages/gateway-native`，旧 `packages/web/server/` 已移除）  
 > Authoritative ADR: [ADR-0002: Effect v4 + Rust Native Engine + Built-in OpenCode 2](../adr/0002-effect-v4-rust-gateway.md)  
 > Domain Glossary: [CONTEXT.md](../../CONTEXT.md)
 
@@ -114,7 +114,7 @@ All existing domains are organized into Effect v4 `Context.Service` + `Layer` mo
 
 ### Test Philosophy
 - Test observable external behavior, HTTP status/headers/payloads, SQLite durability across restarts, rollback/failure preservation, and security boundaries — never private helpers or internal map layouts.
-- Prior art: Existing contract and integration tests in `packages/web/server/lib/relay/cross-compat.test.js`, `packages/web/server/plugin-gui-proxy.test.js`, `packages/web/server/lib/message-queue/*.integration.test.js`, and `packages/web/server/lib/assistants/channels/*.test.js`.
+- Current contract and integration suites: `packages/gateway/src/server.integration.test.ts`, `packages/gateway/src/domains/auth/auth-realtime-relay.test.ts`, `packages/gateway/src/domains/sessions/sessions-domain.test.ts`, `packages/gateway/src/domains/assistants/assistants-and-channels.test.ts`, `packages/gateway/src/runtime/runtime-and-plugins.test.ts`, and `packages/gateway-native/scripts/cross-compat.mjs`.
 
 ## Out of Scope
 

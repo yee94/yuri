@@ -2,7 +2,7 @@
 
 This directory contains the non-entrypoint implementation for the Yuri CLI. `packages/web/bin/cli.js` should stay thin: it owns bootstrap, command wiring, top-level dispatch, signal/cancel handling, and compatibility exports. Domain logic belongs in these modules.
 
-The self-hosted Relay CLI belongs to `packages/relay-server/`.
+The self-hosted Relay CLIs live in `packages/relay-native/` (Rust native, recommended) and `packages/relay-server/` (legacy Node.js reference).
 
 ## Entrypoint Boundary
 
@@ -20,7 +20,7 @@ Command modules implement user-facing commands and preserve output contracts acr
 - `commands-serve.js`
   - Implements `yuri serve`.
   - Owns OpenCode CLI checks, port resolution, log rotation, PID/instance registry writes, foreground/background server launch, startup summaries, and foreground shutdown behavior.
-  - The Host process always inherits the CLI's Node executable. Do not select Bun based on PATH availability: the Web API owns `better-sqlite3` and requires the prepared Node ABI.
+  - The Host process runs the compiled dual-runtime gateway bundle (`packages/web/dist-gateway/index.mjs`, built from `packages/gateway`), using built-in `bun:sqlite` on Bun or `node:sqlite` on Node.js >= 22.13 (no `better-sqlite3` native ABI).
   - The self-contained launcher passes `--title=yuri`; propagate that explicit title to its daemon so lifecycle identity checks continue to work after relocation to a directory not named Yuri.
   - Sets `YURI_RUNTIME=web` for ordinary CLI serve (foreground and daemon) so a leftover desktop env cannot host or probe the private relay. Preserves `YURI_RUNTIME=ssh-remote` when SSH manager already set it.
   - `--relay-host [url]` is valid only in the `ssh-remote` runtime. It enables the private relay host before startup, keeping the saved primary and extra endpoints. An explicit URL updates only the saved primary. `YURI_RELAY_URL` only seeds a missing primary. An unreadable settings file is never overwritten. Ordinary `web` serve rejects the flag.
@@ -53,7 +53,7 @@ Command modules implement user-facing commands and preserve output contracts acr
   - Implements `yuri update`.
   - Loads the package-manager helper, performs update flow, and coordinates restart behavior after updates.
   - Self-contained Linux releases are not npm-owned: reject `yuri update` before any daemon shutdown or package-manager probing and point to the bundled release installer. SSH-managed portable Hosts align through desktop reconnect.
-  - HTTP/Relay-initiated exact-version updates instead use the detached Host helper in `server/lib/host-update/`; see its documentation for admission, state recovery and supported launch modes. Never invoke this command inside the serving process to update itself.
+  - HTTP/Relay-initiated exact-version updates instead use the detached Host helper in `packages/gateway/src/domains/ops/host-update.ts`; never invoke this command inside the serving process to update itself.
 
 ## Shared Helper Modules
 

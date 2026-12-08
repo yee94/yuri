@@ -1,6 +1,6 @@
 # 发布运行手册
 
-npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web` 与 `@yuriai/relay-server`。仓库 `NPM_TOKEN` 需要该 scope 的发布权限；scope 名称确认不代表 token 权限或签名配置已验证。
+npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web`、`@yuriai/relay-native`（Rust 原生 Relay，推荐）与 `@yuriai/relay-server`（旧 Node.js Relay）。仓库 `NPM_TOKEN` 需要该 scope 的发布权限；scope 名称确认不代表 token 权限或签名配置已验证。
 
 执行任何发布前先验证仓库、scope、应用身份、签名、更新源所有权及真实原生安装产物；验证完成后才可设置 `YURI_RELEASE_IDENTITIES_VERIFIED=true`。当前候选仓库、scope、应用签名和线上域名尚未验证，发布工作流以 `YURI_RELEASE_IDENTITIES_VERIFIED` 阻塞。首次 Yuri 发布必须使用完整原生安装器；配置 `YURI_OTA_BASE_URL`、`YURI_OTA_DETECTABILITY_BASES` 及部署侧 `YURI_OTA_UPSTREAM_ORIGIN` 后才可启用 OTA。下文示例域名不是现有线上服务。
 
@@ -29,7 +29,8 @@ npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web` 
 | 用户明确只要已装手机 App 的 web 热更、不要任何安装包 | 仅 web bundle OTA（无 iOS） | `mobile-beta/vX.Y.Z-beta.N` | `mobile-beta-ota.yml` |
 | 用户只更新已安装的 NSH Beta，且 NSH 壳指纹兼容 | 仅已签名的 NSH `.nshpkg` 和 Beta 清单 | `nsh-beta/vX.Y.Z-beta.N` | `release.yml` → `nsh-beta-ota-only` |
 | 稳定版 | 桌面 + Android APK/AAB + npm + 同版本 OTA + iOS TestFlight（关联外测组 + Beta App Review） | `vX.Y.Z` | `release.yml`（`build_ios: true`） |
-| 仅 Relay 服务（npm + Docker） | 只发 `@yuriai/relay-server`（含 Layer 1 与 Push CLI）与同一 immutable Relay Docker 镜像。**不**触发桌面、Android、iOS/TestFlight、OTA。 | `relay/vX.Y.Z` 或 `relay/vX.Y.Z-beta.N` | `relay-release.yml`（先跑包测试门禁，再复用 `relay-docker.yml`） |
+| 仅 Rust 原生 Relay（静态二进制 + Docker + Workers WASM） | 只发 `@yuriai/relay-native`（5 端静态二进制 + 多架构 Distroless Docker + Workers WASM bundle）。**不**触发桌面、Android、iOS/TestFlight、OTA。详情见 `packages/relay-native/DOCUMENTATION.md` § 4。 | `relay-native/vX.Y.Z` 或 `relay-native/vX.Y.Z-beta.N` | `relay-native-release.yml` + `relay-native-docker.yml` |
+| 仅旧版 Node.js Relay（npm + Docker） | 只发 `@yuriai/relay-server`（含 Layer 1 与 Push CLI）与同一 immutable Relay Docker 镜像。**不**触发桌面、Android、iOS/TestFlight、OTA。 | `relay/vX.Y.Z` 或 `relay/vX.Y.Z-beta.N` | `relay-release.yml`（先跑包测试门禁，再复用 `relay-docker.yml`） |
 | 稳定通道同等判定 | 上表把 `beta` 换成 `stable`，默认新版本用无后缀 `vX.Y.Z`；仅热更用 `mobile-stable/vX.Y.Z` | 同上 | 同上 |
 
 **TestFlight 跟随「是否需要原生壳」，不跟随 tag**：`mode: native` 的 beta 与所有稳定版上传 iOS（beta 仅内测，稳定版关联外测组）；`mode: ota` 的 beta 不碰 iOS。**端内一键更新 vs 跳转重装由 `activeBundle.minShellReleaseVersion`（版本语义）决定，与 OTA 发布是两条独立链路**：只有 `mode: native` 把下限写成**本轮发布版本号**；`github.run_number` / `nativeBuild` 只用于 TestFlight/商店记账，**不再参与端内更新判定**。稳定版也不因发了安装包而抬门。
