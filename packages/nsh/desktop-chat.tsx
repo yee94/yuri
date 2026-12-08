@@ -1928,6 +1928,7 @@ export function DesktopChat(props: DesktopChatProps) {
       const dir = props.target.directory;
       const scopeKey = untracked(hostScope);
       const cachedCatalog = scopeKey ? cachedCatalogFor(scopeKey, dir) : undefined;
+      const cachedHasVariants = Boolean(cachedCatalog?.some(m => m.variants.length > 0));
       if (cachedCatalog && cachedCatalog.length > 0 && untracked(meta.catalogModels).length === 0) {
         setMeta('catalogModels', cachedCatalog);
       }
@@ -1935,7 +1936,7 @@ export function DesktopChat(props: DesktopChatProps) {
       const [sessionRes, agentsRes, catalogRes] = await Promise.allSettled([
         request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`),
         request(`/api/agent?${query(dir)}`),
-        cachedCatalog && cachedCatalog.length > 0
+        cachedCatalog && cachedCatalog.length > 0 && cachedHasVariants
           ? Promise.resolve(null)
           : request(`/api/config/catalog/providers?${query(dir)}`),
       ]);
@@ -1992,7 +1993,7 @@ export function DesktopChat(props: DesktopChatProps) {
       const agent = text(data.agent);
       const providerId = text(model.providerID) || text(data.providerID);
       const modelId = text(model.id) || text(model.modelID) || text(data.modelID);
-      const variant = text(model.variant);
+      const variant = text(model.variant) || text(data.variant);
       const usage = record(data.contextUsage ?? data.usage);
       const catalogMatch = models.find(m => (!providerId || m.providerID === providerId) && m.id === modelId);
       const contextLimit =
@@ -2154,9 +2155,10 @@ export function DesktopChat(props: DesktopChatProps) {
     },
   });
 
-  const thinkingMutation = createMutation<{ providerId: string; modelId: string; next: string | undefined }, unknown>({
+  let thinkingMutationSeq = 0;
+  const thinkingMutation = createMutation<{ providerId: string; modelId: string; next: string | undefined; seq: number }, unknown>({
     lane,
-    lockKey: ({ next }) => String(next ?? 'default'),
+    lockKey: ({ seq }) => `thinking:${seq}`,
     onMutate: ({ providerId, modelId, next }) => {
       applySavedSessionSelection({
         model: { providerID: providerId, id: modelId, ...(next ? { variant: next } : {}) },
@@ -2170,22 +2172,47 @@ export function DesktopChat(props: DesktopChatProps) {
       request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', {
         model: { providerID: providerId, id: modelId, ...(next ? { variant: next } : {}) },
       }),
-    onSuccess: () => {
-      void refreshSessionMeta();
+    onSuccess: (_result, { seq }) => {
+      if (seq === thinkingMutationSeq) void refreshSessionMeta();
     },
-    onError: () => {
-      void refreshSessionMeta();
-      showActionToast(t('assistants.composer.selectionSaveFailed'), 'error');
+    onError: (_cause, { seq }) => {
+      if (seq === thinkingMutationSeq) {
+        void refreshSessionMeta();
+        showActionToast(t('assistants.composer.selectionSaveFailed'), 'error');
+      }
     },
   });
 
   async function cycleThinkingVariant() {
     if (!session || readOnlyPrompt()) return;
-    const info = meta.modelInfo();
+    let info = untracked(meta.modelInfo);
     if (!info.providerId || !info.modelId) return;
-    const next = nextThinkingVariant(info.providerId, info.modelId, info.variant, meta.catalogModels());
-    if (next === null) return;
-    await thinkingMutation.mutateAsync({ providerId: info.providerId, modelId: info.modelId, next });
+    let catalog = untracked(meta.catalogModels);
+    let next = nextThinkingVariant(info.providerId, info.modelId, info.variant, catalog);
+    if (next === null) {
+      const activeLane = untracked(lane.lane);
+      if (activeLane?.current()) {
+        try {
+          const raw = await activeLane.request(`/api/config/catalog/providers?${query(props.target.directory)}`);
+          if (!activeLane.current()) return;
+          const fresh = cacheDesktopCatalog(untracked(hostScope), props.target.directory, raw);
+          if (fresh.length > 0) {
+            setMeta('catalogModels', fresh);
+            catalog = fresh;
+            info = untracked(meta.modelInfo);
+            if (!info.providerId || !info.modelId) return;
+            next = nextThinkingVariant(info.providerId, info.modelId, info.variant, catalog);
+          }
+        } catch {
+          // Non-fatal: keep existing catalog state.
+        }
+      }
+    }
+    const providerId = info.providerId;
+    const modelId = info.modelId;
+    if (next === null || !providerId || !modelId) return;
+    const seq = ++thinkingMutationSeq;
+    await thinkingMutation.mutateAsync({ providerId, modelId, next, seq });
   }
 
   const favoriteModelMutation = createMutation<ModelRef, unknown>({
@@ -4731,25 +4758,30 @@ export function DesktopChat(props: DesktopChatProps) {
                                   size={16}
                                 />
                               </If>
-                              <Text
-                                style={{
-                                  fontSize: 14,
-                                  fontWeight: '500',
-                                  color: p().foreground,
-                                  maxWidth: 260,
-                                  flexShrink: 1,
-                                  minWidth: 0,
-                                  numberOfLines: 1,
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {displayModelLabel() || t('chat.modelControls.model')}
-                              </Text>
-                              <If when={!!compactVariantLabel(meta.modelInfo().variant)}>
-                                <Text style={{ fontSize: 13, fontWeight: '400', color: p().mutedForeground, flexShrink: 0 }}>
-                                  {compactVariantLabel(meta.modelInfo().variant)}
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1, minWidth: 0 }}>
+                                <Text
+                                  style={{
+                                    fontSize: 14,
+                                    fontWeight: '500',
+                                    color: p().foreground,
+                                    maxWidth: 220,
+                                    flexShrink: 1,
+                                    minWidth: 0,
+                                    numberOfLines: 1,
+                                    textOverflow: 'ellipsis',
+                                  }}
+                                >
+                                  {displayModelLabel() || t('chat.modelControls.model')}
                                 </Text>
-                              </If>
+                                <If when={!!compactVariantLabel(meta.modelInfo().variant)}>
+                                  <Text
+                                    testID="desktop-composer-model-variant"
+                                    style={{ fontSize: 14, fontWeight: '400', color: p().mutedForeground, flexShrink: 0 }}
+                                  >
+                                    {compactVariantLabel(meta.modelInfo().variant)}
+                                  </Text>
+                                </If>
+                              </View>
                             </View>
                           }
                         />

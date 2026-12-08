@@ -27,10 +27,13 @@ export function settingsCatalogModels(providers: Row[], preferences: Row): Picke
     return { ...provider, models: Object.fromEntries(Object.entries(settingsObject(provider.models)).map(([id, v]) => { const m = settingsObject(v); return [id, { ...m, id: text(m.id) || id }]; })) };
   }), preferences);
 }
-export function settingsDefaultModelPatch(value: string, models: PickerModel[], summary = false): Row {
+export function settingsDefaultModelPatch(value: string, models: PickerModel[], summary = false, variant?: string): Row {
   const selected = models.find(m => settingsModelValue(m) === value);
   if (value && !selected) throw new Error('Selected model is not in the authoritative catalog');
-  return summary ? { summaryModelMode: 'provider', summaryProviderID: selected?.providerID || '', summaryModelID: selected?.modelID || '' } : { defaultModel: value, defaultVariant: '' };
+  if (summary) return { summaryModelMode: 'provider', summaryProviderID: selected?.providerID || '', summaryModelID: selected?.modelID || '' };
+  const nextVariant = value && variant?.trim() ? variant.trim() : '';
+  if (nextVariant && (!selected || !modelVariants(selected).includes(nextVariant))) throw new Error('Selected variant is not supported by this model');
+  return { defaultModel: value, defaultVariant: nextVariant };
 }
 export function settingsDefaultVariantPatch(model: string, variant: string, models: PickerModel[]): Row {
   const entry = models.find(i => settingsModelValue(i) === model);

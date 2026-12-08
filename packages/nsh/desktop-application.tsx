@@ -1346,8 +1346,10 @@ function YuriDesktopShell(props: {
         { when: 'always' },
       ),
     );
-    bindChatAction('open_model_selector', () => emitDesktopShortcutCommand('toggle-model-picker'));
-    bindChatAction('cycle_thinking_variant', () => emitDesktopShortcutCommand('cycle-thinking-variant'));
+    bindChatAction('open_model_selector', () => emitDesktopShortcutCommand('toggle-model-picker', props.windowId));
+    if (!termFocused) {
+      bindChatAction('cycle_thinking_variant', () => emitDesktopShortcutCommand('cycle-thinking-variant', props.windowId));
+    }
     bindConnected(
       'toggle_dictation',
       () => {

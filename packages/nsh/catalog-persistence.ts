@@ -1,4 +1,5 @@
 import { signal, Storage } from 'nsh';
+import { modelCost, modelHasReasoning, modelHasToolCall, normalizeModelModalities, rawModelVariants } from './chat-models-helpers';
 import { list, record, text, type Connection, type Row } from './model';
 import type { RemoteRuntimeTarget } from './runtime';
 import { nativeCatalogCache } from './catalog-cache';
@@ -39,13 +40,22 @@ function partitionFromScope(scope: string | undefined): string | undefined {
 }
 
 function compactModel(raw: Row): Row {
-  const result = pickText(raw, MODEL_TEXT_KEYS), limit = record(raw.limit), caps = record(raw.capabilities), variantKeys = Object.keys(record(raw.variants));
+  const result = pickText(raw, MODEL_TEXT_KEYS), limit = record(raw.limit), caps = record(raw.capabilities), modalities = record(raw.modalities), variantKeys = rawModelVariants(raw.variants);
   if (typeof limit.context === 'number' || typeof limit.output === 'number')
     result.limit = { ...(finiteNum(limit.context) ? { context: limit.context } : {}), ...(finiteNum(limit.output) ? { output: limit.output } : {}) };
-  if (hasKeys(caps)) {
-    const compacted: Row = Object.fromEntries([...(['toolcall', 'reasoning'] as const).filter(k => typeof caps[k] === 'boolean').map(k => [k, caps[k]]), ...(['input', 'output'] as const).flatMap(k => hasKeys(record(caps[k])) ? [[k, record(caps[k])]] : [])]);
+  if (hasKeys(caps) || hasKeys(modalities) || typeof raw.tool_call === 'boolean' || typeof raw.reasoning === 'boolean') {
+    const inputMap = normalizeModelModalities(caps.input ?? modalities.input);
+    const outputMap = normalizeModelModalities(caps.output ?? modalities.output);
+    const compacted: Row = {
+      ...(typeof caps.toolcall === 'boolean' || typeof caps.tools === 'boolean' || typeof raw.tool_call === 'boolean' ? { toolcall: modelHasToolCall(raw) } : {}),
+      ...(typeof caps.reasoning === 'boolean' || typeof raw.reasoning === 'boolean' ? { reasoning: modelHasReasoning(raw) } : {}),
+      ...(inputMap ? { input: inputMap } : {}),
+      ...(outputMap ? { output: outputMap } : {}),
+    };
     if (hasKeys(compacted)) result.capabilities = compacted;
   }
+  const cost = modelCost(raw);
+  if (cost) result.cost = cost;
   // Variant keys drive the effort picker; avoid storing bulky per-variant config blobs.
   if (variantKeys.length) result.variants = Object.fromEntries(variantKeys.map(k => [k, {}]));
   return result;

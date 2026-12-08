@@ -60,6 +60,13 @@ describe('catalog persistence and stable scope', () => {
           variants: { high: { hugeBlob: 'dropped' }, low: {} },
           unneeded: 'dropped',
         },
+        'gpt-6': {
+          id: 'gpt-6',
+          name: 'GPT-6',
+          capabilities: { tools: true, reasoning: true, input: ['text', 'image'], output: ['text'] },
+          cost: [{ input: 2, output: 10 }],
+          variants: [{ id: 'low', settings: { secret: 'dropped' } }, { id: 'high' }],
+        },
       },
     }]);
     firstPersistence.persistCatalogAgents(scope, '/repo', [{ name: 'build', mode: 'primary', description: 'Build' }]);
@@ -94,6 +101,13 @@ describe('catalog persistence and stable scope', () => {
           limit: { context: 128000, output: 16384 },
           capabilities: { toolcall: true, reasoning: true, input: { text: true, image: true } },
           variants: { high: {}, low: {} },
+        },
+        'gpt-6': {
+          id: 'gpt-6',
+          name: 'GPT-6',
+          capabilities: { toolcall: true, reasoning: true, input: { text: true, image: true }, output: { text: true } },
+          cost: { input: 2, output: 10 },
+          variants: { low: {}, high: {} },
         },
       },
     }]);

@@ -296,15 +296,14 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
         <If when={!f().local && f().kind === 'model'}>
           <ModelPicker
             testID={`settings-basics-${f().key}`}
-            value={(() => { const p = parseModelIdentifier(text(s.data()[f().key])); return { providerID: p?.providerId || '', modelID: p?.modelId || '' }; })()}
+            value={(() => { const p = parseModelIdentifier(text(s.data()[f().key])); return { providerID: p?.providerId || '', modelID: p?.modelId || '', ...(p?.variant ? { variant: p.variant } : {}) }; })()}
             directory={props.directory}
             current={state.current}
             request={(...args) => { const lane = state.operation(); return lane?.current() ? lane.request(...args) : Promise.reject(new Error('Runtime changed')); }}
             disabled={fieldsDisabled()}
-            showVariants={false}
             allowClear
             accessibilityLabel={fieldAX()}
-            onChange={next => update(f().key, next.providerID && next.modelID ? `${next.providerID}/${next.modelID}` : '')}
+            onChange={next => update(f().key, next.providerID && next.modelID ? `${next.providerID}/${next.modelID}${next.variant ? `#${next.variant}` : ''}` : '')}
           />
         </If>
         <If when={!f().local && f().kind !== 'model' && !!f().options}><SettingsSelect testID={`settings-basics-${f().key}`} label={fieldAX()} value={text(s.data()[f().key])} disabled={fieldsDisabled()} searchable items={(f().options ?? []).map(v => ({ value: v, title: optionTitle(f().key, v) }))} onChange={next => update(f().key, next)} /></If>

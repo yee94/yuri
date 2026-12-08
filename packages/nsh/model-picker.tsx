@@ -157,6 +157,7 @@ export function ModelPicker(props: ModelPickerProps) {
             class="shrink-0"
             style={{
               ...settingsType('helper'),
+              fontWeight: '300',
               color: settingsPalette().secondaryLabel,
               numberOfLines: 1,
             }}

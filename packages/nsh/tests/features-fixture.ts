@@ -9,7 +9,7 @@ import * as botDefaults from '../features-bot-defaults';
 import * as taskDefaults from '../task-editor-defaults';
 import { createFeatureReceipt } from '../features-receipt';
 import * as calendar from '../features-calendar';
-import { pickerSheetHeight } from '../chat-models-helpers';
+import { pickerSheetHeight, rawModelVariants } from '../chat-models-helpers';
 import { nativeLayoutDensity } from '../native-density';
 
 type Row = Record<string, unknown>;
@@ -105,7 +105,7 @@ export function featureFixture(options: {
     './features-model-picker': { FeaturesModelPicker: 'FeaturesModelPicker' },
     './appearance': { nativeAppearance: { current: () => options.appearance ?? null }, nativeDensity: () => nativeLayoutDensity(typeof options.appearance?.padding === 'number' ? options.appearance.padding : 100) },
     './features-calendar': calendar,
-    './chat-models-helpers': { pickerSheetHeight },
+    './chat-models-helpers': { pickerSheetHeight, rawModelVariants },
     './features-history': { FeaturesTaskHistory: 'FeaturesTaskHistory' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './settings-controls': {

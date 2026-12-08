@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, keymap, List, platform, safeArea, signal, Scroll, Text, token, untracked, View, type InputRef, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, Clipboard, colorScheme, computed, effect, keymap, List, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, type InputRef, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { NativeToast } from './error-notice';
@@ -15,13 +15,13 @@ import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-id
 import { NativeProviderLogo } from './provider-logo';
 import { NativeModelPickerEmpty, NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader, type ModelPickerSheet } from './model-picker-presentation';
 import { openModelVariantMemory, rememberedModelVariant } from './model-variant-memory';
-import { contextLabel, createPickerPreferenceIndex, isFavoriteModel, modelCapabilities, modelKey, modelLabel, modelPickerVariantOptions, modelRefs, modelVariants, pickerBrowseRows, pickerLists, pickerModelRows, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, variantHostID, variantLabel as formatPickerVariantLabel, wireModelOf, type ModelRef, type PickerModel, type PickerRow } from './chat-models-helpers';
+import { contextLabel, createPickerPreferenceIndex, formatModelCost, hasModelDetailMetadata, isFavoriteModel, modelCapabilities, modelCost, modelKey, modelLabel, modelPickerVariantOptions, modelRefs, modelTooltipCapabilities, modelVariants, pickerBrowseRows, pickerLists, pickerModelRows, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, variantHostID, variantLabel as formatPickerVariantLabel, wireModelOf, type ModelRef, type PickerModel, type PickerRow } from './chat-models-helpers';
 import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { desktopOpenSettings } from './desktop-state';
-import { desktopGlassActiveFill, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill } from './desktop-theme';
+import { desktopGlassActiveFill, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill, desktopGlassPopoverStyle } from './desktop-theme';
 import { DesktopKbd } from './desktop-shortcuts';
 
 const desktopRowInstantStyle = { transitionDuration: '0ms' as const };
@@ -102,6 +102,173 @@ function DesktopGlassSearch(props: {
   );
 }
 
+const MODEL_DETAIL_DELAY_MS = 450;
+
+function DesktopModelDetailOverlay(props: {
+  active: () => boolean;
+  row: () => PickerRow | undefined;
+  anchorFor: (key: string) => ViewRef | null;
+  scrollVersion: () => number;
+}) {
+  const visibleKey = signal<string | null>(null);
+  const copiedID = signal<string | null>(null);
+  let showTimer: ReturnType<typeof setTimeout> | undefined;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearShowTimer = () => { if (showTimer !== undefined) { clearTimeout(showTimer); showTimer = undefined; } };
+  const clearCopyTimer = () => { if (copyTimer !== undefined) { clearTimeout(copyTimer); copyTimer = undefined; } };
+  cleanup(() => { clearShowTimer(); clearCopyTimer(); });
+
+  effect(() => {
+    const active = props.active();
+    const row = props.row();
+    const key = row?.entry ? row.key : null;
+    props.scrollVersion();
+    untracked(() => {
+      clearShowTimer();
+      visibleKey.set(null);
+      if (!active || !key || !row?.entry || !hasModelDetailMetadata(row.entry)) return;
+      showTimer = setTimeout(() => {
+        showTimer = undefined;
+        if (!untracked(props.active)) return;
+        const latest = untracked(props.row);
+        if (!latest?.entry || latest.key !== key || !props.anchorFor(key)) return;
+        visibleKey.set(key);
+      }, MODEL_DETAIL_DELAY_MS);
+    });
+  });
+
+  const visibleEntry = computed(() => {
+    const key = visibleKey();
+    if (!key || !props.active()) return null;
+    const row = props.row();
+    return row?.entry && row.key === key ? row.entry : null;
+  });
+  const visibleAnchor = computed(() => {
+    const key = visibleKey();
+    return key && visibleEntry() ? props.anchorFor(key) : null;
+  });
+  const providerName = computed(() => {
+    const entry = visibleEntry();
+    return entry ? text(entry.provider.name) || entry.providerID : '';
+  });
+  const capabilities = computed(() => {
+    const entry = visibleEntry();
+    return entry ? modelTooltipCapabilities(entry.model) : [];
+  });
+  const cost = computed(() => {
+    const entry = visibleEntry();
+    return entry ? modelCost(entry.model) : undefined;
+  });
+  const identifier = computed(() => {
+    const entry = visibleEntry();
+    return entry ? `${entry.providerID}/${entry.modelID}` : '';
+  });
+  const copyIdentifier = () => {
+    const id = untracked(identifier);
+    if (!id) return;
+    void Clipboard.writeText(id).then(() => {
+      copiedID.set(id);
+      clearCopyTimer();
+      copyTimer = setTimeout(() => {
+        copyTimer = undefined;
+        if (untracked(copiedID) === id) copiedID.set(null);
+      }, 1200);
+    }, () => {});
+  };
+
+  return (
+    <If when={!!visibleEntry() && !!visibleAnchor()}>
+      <Overlay
+        testID="model-detail-tooltip"
+        anchor={visibleAnchor()}
+        placement="right"
+        align="center"
+        offset={14}
+        margin={12}
+      >
+        <View
+          testID="model-detail-card"
+          style={{
+            ...desktopGlassPopoverStyle(12),
+            minWidth: 224,
+            maxWidth: 300,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            gap: 8,
+          }}
+        >
+          <If when={!!providerName()}>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
+                {t('chat.modelControls.provider')}
+              </Text>
+              <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 16, flexShrink: 1, textAlign: 'right', numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {providerName()}
+              </Text>
+            </View>
+          </If>
+          <If when={capabilities().length > 0}>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
+                {t('chat.modelControls.capabilities')}
+              </Text>
+              <View class="flex-row items-center justify-end gap-1.5">
+                <Each of={capabilities()}>
+                  {cap => (
+                    <View
+                      class="items-center justify-center"
+                      style={{ width: 16, height: 16 }}
+                      accessibilityLabel={t(`chat.modelControls.${cap().label}`)}
+                    >
+                      <Icon name={cap().icon} size={14} color={token('muted-foreground')} />
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+          <If when={!!cost()}>
+            <View class="flex-row items-start justify-between gap-4">
+              <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
+                {t('chat.modelControls.costPerMillion')}
+              </Text>
+              <View style={{ alignItems: 'flex-end', gap: 2, minWidth: 0 }}>
+                <View class="flex-row items-center justify-end gap-1.5">
+                  <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16 }}>
+                    {t('chat.modelControls.costInput')}
+                  </Text>
+                  <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontVariant: ['tabular-nums'] }}>
+                    {formatModelCost(cost()?.input, effectiveLocale())}
+                  </Text>
+                </View>
+                <View class="flex-row items-center justify-end gap-1.5">
+                  <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16 }}>
+                    {t('chat.modelControls.costOutput')}
+                  </Text>
+                  <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontVariant: ['tabular-nums'] }}>
+                    {formatModelCost(cost()?.output, effectiveLocale())}
+                  </Text>
+                </View>
+              </View>
+            </View>
+          </If>
+          <Button
+            testID="model-detail-copy-id"
+            accessibilityLabel={t('onboarding.common.copyToClipboard')}
+            style={{ borderWidth: 0, paddingHorizontal: 0, paddingVertical: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', width: '100%' }}
+            hoverStyle={{ opacity: 0.95 }}
+            onPress={copyIdentifier}
+          >
+            <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, textAlign: 'right', opacity: 0.78, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+              {copiedID() === identifier() ? t('contextSidebar.actions.copied') : identifier()}
+            </Text>
+          </Button>
+        </View>
+      </Overlay>
+    </If>
+  );
+}
+
 export type ControlledModelPickerSource = {
   directory?: string;
   selected: () => ModelRef;
@@ -128,7 +295,7 @@ type ModelPickerSource =
 
 /** The picker renders the same controls for a draft, a session, an assistant, and controlled settings/editors. */
 export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; onCycleAgent?: (dir: 1 | -1) => void | Promise<void>; focusSearchRef?: (focus: (() => void) | null) => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
-  const controlled = props.controlled, hasExternalProviders = !!controlled?.providers, showVariants = controlled?.showVariants !== false;
+  const controlled = props.controlled, hasExternalProviders = !!controlled?.providers, showVariants = () => controlled?.showVariants !== false;
   const tab = controlled ? 'model' : (props.initialTab ?? 'model'), desktop = platform?.desktop === true, compact = platform.os === 'android' && tab === 'model';
   const autoHeight = desktop && tab === 'agent' && props.embedded;
   const rowLayout = compact
@@ -226,8 +393,12 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     search.set(value); expandedModel.set(''); railPin = undefined; setActiveProvider(null); resetVisibleModels(); modelScroll?.scrollTo({ y: 0, animated: false });
   };
   const followTopRow = () => { if (!variantTarget() && !hasQuery() && !railPin) setActiveProvider(scrollTop > 1 && topRow?.section === 'provider' ? topRow.providerID ?? null : null); };
+  const detailScrollVersion = signal(0);
   const onModelScroll = ({ offset }: ScrollEvent) => {
-    scrollTop = offset.y; if (tab !== 'model' || variantTarget() || hasQuery()) return;
+    const moved = Math.abs(offset.y - scrollTop) > 1;
+    scrollTop = offset.y;
+    if (desktop && moved) detailScrollVersion.set(untracked(detailScrollVersion) + 1);
+    if (tab !== 'model' || variantTarget() || hasQuery()) return;
     if (railPin) { railPin.offset ??= offset.y; if (Math.abs(offset.y - railPin.offset) < 2) return; railPin = undefined; }
     followTopRow();
   };
@@ -296,7 +467,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const selectModel = (entry: PickerModel, variant?: string) => {
     if (!current() || busyOrLocked() || !(preferencesReady() || hasModels())) return;
     chatPressFeedback();
-    const resolved = showVariants ? variant : undefined;
+    const resolved = showVariants() ? variant : undefined;
+    variantTarget.set(null);
     if (controlled) {
       const ref: ModelRef = { providerID: entry.providerID, modelID: entry.modelID, ...(resolved ? { variant: resolved } : {}) };
       void controlled.onSelect(ref);
@@ -355,7 +527,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const highlightedModelKey = computed(() => highlightedModelRow()?.key);
   const highlightedAgent = computed(() => tab === 'agent' ? filteredAgents()[highlightedIndex()] : undefined);
   const highlightedHasVariants = computed(() => {
-    if (!showVariants) return false;
+    if (!showVariants()) return false;
     const entry = highlightedModelRow()?.entry;
     return !!entry && modelVariants(entry).length > 0;
   });
@@ -375,6 +547,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
 
   let desktopSelectHighlighted: (() => void) | undefined;
   const agentRowRefs = new Map<string, ViewRef>();
+  const modelRowRefs = new Map<string, ViewRef>();
   if (desktop) {
     effect(() => { search(); untracked(() => highlightedIndex.set(0)); });
     effect(() => {
@@ -534,7 +707,33 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       const isHighlighted = computed(() => highlightedModelKey() === row().key);
       const isSelected = computed(() => sameModel(entry(), selectedModel()));
       const isFav = computed(() => favorite(entry()));
+      let rowNode: ViewRef | null = null;
+      let registeredKey = '';
+      effect(() => {
+        const k = row().key;
+        if (registeredKey && registeredKey !== k && modelRowRefs.get(registeredKey) === rowNode) {
+          modelRowRefs.delete(registeredKey);
+        }
+        registeredKey = k;
+        if (rowNode) modelRowRefs.set(k, rowNode);
+      });
+      cleanup(() => {
+        if (registeredKey && modelRowRefs.get(registeredKey) === rowNode) {
+          modelRowRefs.delete(registeredKey);
+        }
+      });
       return <View
+        ref={node => {
+          const prev = rowNode;
+          rowNode = node;
+          const k = untracked(() => row().key);
+          if (node) {
+            registeredKey = k;
+            modelRowRefs.set(k, node);
+          } else if (registeredKey && modelRowRefs.get(registeredKey) === prev) {
+            modelRowRefs.delete(registeredKey);
+          }
+        }}
         style={{
           marginHorizontal: 4,
           paddingHorizontal: 10,
@@ -563,7 +762,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, paddingLeft: 20, numberOfLines: 1, textOverflow: 'ellipsis', opacity: 0.78 }}>{subtitle()}</Text>
           </If>
         </Button>
-        <If when={showVariants && modelVariants(entry()).length > 0}>
+        <If when={showVariants() && modelVariants(entry()).length > 0}>
           <Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="flex-row items-center gap-1" style={desktopVariantButtonStyle} hoverStyle={{ backgroundColor: desktopGlassInsetFill() }} accessibilityLabel={t('chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => variantTarget.set({ ...entry(), variant: effectiveDisplayVariant(entry(), showProvider()) })}>
             <Icon name="brain-ai-3" size={12} color={token('muted-foreground')} />
             <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500' }}>{variantLabel(effectiveDisplayVariant(entry(), showProvider()))}</Text>
@@ -584,10 +783,10 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             <View class="flex-row items-center gap-1.5"><If when={ctx()}><Text class="text-muted-foreground" style={rowLayout.meta}>{ctx()}</Text></If><If when={ctx() && modelCapabilities(entry().model).length > 0}><View class="bg-border/50" style={{ width: 1, height: rowLayout.dividerHeight }} /></If><View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{cap => <View class="items-center justify-center" style={{ width: rowLayout.capabilityBox, height: rowLayout.capabilityBox, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${cap().label}`)}><Icon name={cap().icon} size={rowLayout.capabilitySize} /></View>}</Each></View></View>
           </View>
         </Button>
-        <If when={showVariants && modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 px-1 flex-row items-center gap-0.5" style={compact ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={rowLayout.chevronSize} /></Button></If>
+        <If when={showVariants() && modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 px-1 flex-row items-center gap-0.5" style={compact ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={rowLayout.chevronSize} /></Button></If>
         <Button testID={`model-favorite-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry()) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry()); }}><Icon name={favorite(entry()) ? 'star-fill' : 'star'} size={rowLayout.starSize} opacity={favorite(entry()) ? undefined : 0.6} /></Button>
       </View>
-      <If when={showVariants && expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={busyOrLocked()} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={v => selectModel(entry(), v)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
+      <If when={showVariants() && expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={busyOrLocked()} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={v => selectModel(entry(), v)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
     </View>;
   };
 
@@ -734,6 +933,14 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
           <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
         </View>
       </View>
+    </If>
+    <If when={desktop && tab === 'model'}>
+      <DesktopModelDetailOverlay
+        active={() => desktop && tab === 'model' && isActive() && !variantTarget()}
+        row={highlightedModelRow}
+        anchorFor={key => modelRowRefs.get(key) ?? null}
+        scrollVersion={detailScrollVersion}
+      />
     </If>
   </View>;
   return props.embedded

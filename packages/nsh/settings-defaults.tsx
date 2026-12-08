@@ -26,7 +26,8 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
   const selectedModelRef = (): ModelRef => {
     if (summary) return { providerID: text(s.settings().summaryProviderID), modelID: text(s.settings().summaryModelID) };
     const parsed = parseModelIdentifier(text(s.settings().defaultModel));
-    return { providerID: parsed?.providerId || '', modelID: parsed?.modelId || '' };
+    const variant = text(s.settings().defaultVariant) || parsed?.variant || '';
+    return { providerID: parsed?.providerId || '', modelID: parsed?.modelId || '', ...(variant ? { variant } : {}) };
   };
   const promptsDirty = () => Object.keys(settingsSummaryDefaults).some(k => s.prompts()[k as keyof typeof settingsSummaryDefaults] !== s.savedPrompts()[k as keyof typeof settingsSummaryDefaults]);
 
@@ -82,13 +83,13 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
       current={state.current}
       request={(...args) => { const lane = state.operation(); return lane?.current() ? lane.request(...args) : Promise.reject(new Error('Runtime changed')); }}
       disabled={busy() || !s.catalogReady() || s.catalogBusy()}
-      showVariants={false}
+      showVariants={!summary}
       allowClear
       emptyLabel={t(summary ? 'settings.yuri.defaults.summary.providerModelDefault' : 'settings.agents.modelSelector.notSelected')}
       accessibilityLabel={modelLabelText()}
       onChange={next => {
         const value = next.providerID && next.modelID ? `${next.providerID}/${next.modelID}` : '';
-        void savePatch(settingsDefaultModelPatch(value, s.models(), summary));
+        void savePatch(settingsDefaultModelPatch(value, s.models(), summary, next.variant));
       }}
     />
   );

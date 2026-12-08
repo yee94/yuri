@@ -17,6 +17,7 @@ import { readBotCreationDefaults, type BotDefaultSelection } from './features-bo
 import { taskEditorDirectory, taskEditorProject, taskEditorSelection, type TaskEditorCreationContext } from './task-editor-defaults';
 import { TaskEditorPrompt } from './task-editor-prompt';
 import { FeaturesModelPicker } from './features-model-picker';
+import { rawModelVariants } from './chat-models-helpers';
 import { openFeatureReceipt, type FeatureOperation } from './features-receipt';
 import { nativeAppearance, nativeDensity } from './appearance';
 import { editorCalendarPreferences, editorDateLabel, editorWeekPreference, localEditorDate, type EditorWeekPreference } from './features-calendar';
@@ -186,7 +187,7 @@ function modelCatalog(state: EditorState, initial: Row, includeAgent = true) {
         let nextVariant = st.variant();
         if (includeAgent && body.partial !== true && nextVariant) {
           const model = Object.values(record(nextProviders.find(p => p.id === st.providerID())?.models)).map(record).find(m => m.id === st.modelID());
-          if (model && !Object.prototype.hasOwnProperty.call(record(model.variants), nextVariant)) nextVariant = '';
+          if (model && !rawModelVariants(model.variants).includes(nextVariant)) nextVariant = '';
         }
         setSt({ providers: nextProviders, partial: body.partial === true, variant: nextVariant });
       }

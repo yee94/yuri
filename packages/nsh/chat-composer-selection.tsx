@@ -45,7 +45,7 @@ export function NativeComposerSelectionControls(props: {
     <Button testID={props.modelID} class="flex-row items-center gap-1 rounded-lg" style={{ height: controlH, maxWidth: 192, flexShrink: 1, minWidth: 0 }} hitSlop={android ? vSlop : { left: 3, right: 3 }} disabled={props.modelDisabled} accessibilityLabel={props.modelLoading ? t('common.loading') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
       <If when={props.modelLoading} else={<NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logo * nativeControlScale} />}><View class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
       <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 144, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLabel}</Text>
-      <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effort()}</Text></If>
+      <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '300' }}>{effort()}</Text></If>
     </Button>
     {props.children}
   </View>;

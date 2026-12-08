@@ -3857,25 +3857,30 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                         size={16}
                       />
                     </If>
-                    <Text
-                      style={{
-                        fontSize: 14,
-                        fontWeight: '500',
-                        color: draft.selection().model ? p().foreground : p().mutedForeground,
-                        maxWidth: miniChat ? 150 : 260,
-                        flexShrink: 1,
-                        minWidth: 0,
-                        numberOfLines: 1,
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {selectedModelLabel()}
-                    </Text>
-                    <If when={!!compactVariantLabel(draft.selection().model?.variant)}>
-                      <Text style={{ fontSize: 13, fontWeight: '400', color: p().mutedForeground, flexShrink: 0 }}>
-                        {compactVariantLabel(draft.selection().model?.variant)}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1, minWidth: 0 }}>
+                      <Text
+                        style={{
+                          fontSize: 14,
+                          fontWeight: '500',
+                          color: draft.selection().model ? p().foreground : p().mutedForeground,
+                          maxWidth: miniChat ? 130 : 220,
+                          flexShrink: 1,
+                          minWidth: 0,
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {selectedModelLabel()}
                       </Text>
-                    </If>
+                      <If when={!!compactVariantLabel(draft.selection().model?.variant)}>
+                        <Text
+                          testID="desktop-new-session-model-variant"
+                          style={{ fontSize: 14, fontWeight: '400', color: p().mutedForeground, flexShrink: 0 }}
+                        >
+                          {compactVariantLabel(draft.selection().model?.variant)}
+                        </Text>
+                      </If>
+                    </View>
                   </View>
                 }
               >

@@ -156,16 +156,120 @@ describe('shared ModelPicker & ChatModels controlled mode', () => {
     }
   });
 
-  it('all settings and editor model selectors delegate to the shared ModelPicker', () => {
+  it('controlled mode preserves thinking variant selection by default', async () => {
+    vi.useFakeTimers();
+    try {
+      const bindings = new Map<string, () => void>();
+      const persistPreference = vi.fn(async () => {});
+      const onSelect = vi.fn();
+      const onDone = vi.fn();
+      const providers: model.Row[] = [
+        { id: 'openai', name: 'OpenAI', models: { 'gpt-6': { id: 'gpt-6', name: 'GPT-6', variants: { low: {}, high: {} } } } },
+      ];
+      const catalog = {
+        load: vi.fn(async () => {}),
+        dispose: () => {},
+        preferences: signal<model.Row>({}),
+        preferencesReady: () => true,
+        providersReady: () => true,
+        partial: () => false,
+        persistPreference,
+        agents: signal<model.Row[]>([]),
+        providers: signal<model.Row[]>([]),
+        busy: signal(false),
+        error: signal(''),
+      };
+      const factory = chatModelsClosures(
+        'selectModel, highlightedHasVariants',
+        {
+          ...model,
+          ...helpers,
+          scoreByFuzzyQuery,
+          signal,
+          computed: (work: () => unknown) => work,
+          untracked: (work: () => unknown) => work(),
+          effect: (work: () => void) => { work(); },
+          cleanup: () => {},
+          t: (key: string) => key,
+          effectiveLocale: () => 'en',
+          app: { runtimeScope: () => null, connection: () => null },
+          epoch: () => 1,
+          platform: { os: 'macos', desktop: true },
+          token: (name: string) => name,
+          safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+          stableCatalogScope: () => undefined,
+          catalogHydrationRevision: signal(0),
+          createNewSessionCatalog: () => catalog,
+          captureHostRequest: () => vi.fn(async () => ({})),
+          captureHostOperation: () => ({ current: () => true, request: vi.fn(async () => ({})) }),
+          openModelVariantMemory: () => ({ read: async () => ({}), save: async () => ({}) }),
+          chatPressFeedback: () => {},
+          keymap: {
+            bind: (map: Record<string, () => void> | string, handler?: () => void) => {
+              if (typeof map === 'string') { if (handler) bindings.set(map, handler); return () => bindings.delete(map); }
+              for (const [k, fn] of Object.entries(map)) bindings.set(k, fn);
+              return () => { for (const k of Object.keys(map)) bindings.delete(k); };
+            },
+          },
+          View: 'View', Scroll: 'Scroll', Text: 'Text', Button: 'Button', If: 'If', Each: 'Each',
+          NativeModelPickerHandle: 'Handle', NativeModelVariantHeader: 'VariantHeader', NativeModelVariants: 'Variants',
+          NativeSheetSearch: 'Search', NativeNewSessionInputAX: 'InputAX', Icon: 'Icon', h: () => null,
+        },
+      );
+
+      const api = factory({
+        controlled: {
+          directory: '',
+          selected: signal<helpers.ModelRef>({ providerID: 'openai', modelID: 'gpt-6', variant: 'low' }),
+          providers: () => providers,
+          providersReady: () => true,
+          onSelect,
+          allowClear: true,
+        },
+        embedded: true,
+        active: () => true,
+        onDone,
+      });
+      await flush();
+
+      expect(api.highlightedHasVariants()).toBe(true);
+      expect(bindings.has('left')).toBe(true);
+      expect(bindings.has('right')).toBe(true);
+
+      const entry: helpers.PickerModel = { providerID: 'openai', modelID: 'gpt-6', provider: providers[0]!, model: (providers[0]!.models as Record<string, model.Row>)['gpt-6']! };
+      api.selectModel(entry, 'high');
+      await flush();
+      expect(onSelect).toHaveBeenCalledWith({ providerID: 'openai', modelID: 'gpt-6', variant: 'high' });
+      expect(persistPreference).toHaveBeenCalledWith('recent', { providerID: 'openai', modelID: 'gpt-6', variant: 'high' }, expect.any(Function), expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('all settings and editor model selectors delegate to the shared ModelPicker and keep thinking variants enabled except Summary AI', () => {
     for (const file of ['settings-defaults.tsx', 'settings-projects.tsx', 'settings-basics.tsx', 'features-model-picker.tsx']) {
       const content = readFileSync(path.join(directory, file), 'utf8');
       expect(content, file).toContain("from './model-picker'");
       expect(content, file).toContain('<ModelPicker');
+      expect(content, `${file} must not disable showVariants globally`).not.toContain('showVariants={false}');
     }
+    expect(readFileSync(path.join(directory, 'settings-defaults.tsx'), 'utf8')).toContain('showVariants={!summary}');
     const pickerSource = readFileSync(path.join(directory, 'model-picker.tsx'), 'utf8');
     expect(pickerSource).toContain("from './chat-models'");
     expect(pickerSource).toContain('<ChatModels');
     expect(pickerSource).toContain('<Popover');
     expect(pickerSource).toContain('<NativeSheet');
+    // Session and new-session composers render thinking intensity beside the model name aligned with Electron
+    const desktopChatSource = readFileSync(path.join(directory, 'desktop-chat.tsx'), 'utf8');
+    const desktopNewSessionSource = readFileSync(path.join(directory, 'desktop-new-session.tsx'), 'utf8');
+    expect(desktopChatSource).toContain('testID="desktop-composer-model-variant"');
+    expect(desktopChatSource).toContain("fontSize: 14, fontWeight: '400'");
+    expect(desktopNewSessionSource).toContain('testID="desktop-new-session-model-variant"');
+    expect(desktopNewSessionSource).toContain("fontSize: 14, fontWeight: '400'");
+    // Desktop model picker renders floating model detail overlay (provider, capabilities, cost, copyable id)
+    const chatModelsSource = readFileSync(path.join(directory, 'chat-models.tsx'), 'utf8');
+    expect(chatModelsSource).toContain('testID="model-detail-tooltip"');
+    expect(chatModelsSource).toContain('testID="model-detail-card"');
+    expect(chatModelsSource).toContain('testID="model-detail-copy-id"');
   });
 });

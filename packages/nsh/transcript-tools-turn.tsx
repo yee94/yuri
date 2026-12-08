@@ -59,7 +59,7 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
   return <View testID={`turn-header-${props.message.id}`} class="mb-1.5 flex-row items-center gap-2">
     <NativeModelLogo modelID={identity().modelID} providerID={identity().providerID} size={16} />
     <Text class="font-semibold text-foreground" style={{ ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || (identity().modelID ? '' : t('commandPalette.message.assistant'))}</Text>
-    <If when={!!variant()}><Text class="text-xs text-muted-foreground" style={palette()?.mutedForeground ? { color: palette()!.mutedForeground } : undefined}>{variant()}</Text></If>
+    <If when={!!variant()}><Text class="text-xs text-muted-foreground" style={{ fontWeight: '300', ...(palette()?.mutedForeground ? { color: palette()!.mutedForeground } : {}) }}>{variant()}</Text></If>
     <If when={!!identity().agent}><View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded" style={{ backgroundColor: nativeAgentAccent(identity().agent) + '1a' }}><NativeAgentAvatar name={identity().agent} size={10} /><Text class="text-xs" style={{ color: nativeAgentAccent(identity().agent), fontSize: 10, lineHeight: 12 }}>{identity().agent ? identity().agent!.charAt(0).toUpperCase() + identity().agent!.slice(1) : ''}</Text></View></If>
   </View>;
 }

@@ -359,8 +359,9 @@ export const DESKTOP_SHORTCUT_ACTIONS: readonly DesktopShortcutAction[] = [
   },
   {
     id: 'cycle_thinking_variant',
-    defaultCombo: 'mod+shift+t',
+    defaultCombo: 'mod+t',
     label: 'Cycle thinking variant',
+    customizable: true,
   },
   {
     id: 'cycle_agent',

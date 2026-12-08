@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { compactVariantLabel, contextLabel, createPickerPreferenceIndex, isFavoriteModel, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelPickerVariantOptions, modelRefs, modelVariants, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
+import { compactVariantLabel, contextLabel, createPickerPreferenceIndex, formatModelCost, hasModelDetailMetadata, isFavoriteModel, liftSelectedProvider, modelCapabilities, modelCost, modelLabel, modelMatches, modelPickerVariantOptions, modelRefs, modelTooltipCapabilities, modelVariants, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
 
 test('compact model controls omit default effort without hiding explicit levels', () => {
   for (const variant of [undefined, '', 'default', ' Default ']) expect(compactVariantLabel(variant)).toBe('');
@@ -193,5 +193,52 @@ describe('native model picker mirrors Web catalog/preferences contracts', () => 
     const lists = pickerLists(entries, preferences, { providerID: 'provider-10', modelID: 'model-22' });
     expect(lists.favorites).toHaveLength(14);
     expect(lists.recents[0]).toMatchObject({ providerID: 'provider-10', modelID: 'model-22' });
+  });
+  test('modelVariants supports both OpenCode v2 { id }[] arrays and v1 record maps', () => {
+    const v2Providers = [
+      {
+        id: 'chatgpt',
+        name: 'ChatGPT',
+        models: {
+          sol: {
+            id: 'sol',
+            name: 'GPT-6.2 Sol',
+            variants: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'default' }, { id: 'high' }],
+          },
+          strList: {
+            id: 'strList',
+            name: 'String Variants',
+            variants: ['low', 'max', ''],
+          },
+        },
+      },
+    ];
+    const entries = pickerModels(v2Providers, {});
+    expect(modelVariants(entries[0]!)).toEqual(['low', 'medium', 'high']);
+    expect(modelPickerVariantOptions(entries[0]!)).toEqual(['', 'low', 'medium', 'high']);
+    expect(modelVariants(entries[1]!)).toEqual(['low', 'max']);
+  });
+  test('modelTooltipCapabilities, modelCost, and formatModelCost handle OpenCode v2 and v1 payloads', () => {
+    const v2Model = {
+      id: 'gpt-6.2-sol',
+      name: 'GPT-6.2 Sol',
+      capabilities: { tools: true, reasoning: true, input: ['text', 'image', 'pdf'], output: ['text'] },
+      cost: [{ tier: 'high', input: 4, output: 20 }, { input: 2, output: 10 }],
+    };
+    const v1Model = {
+      id: 'legacy',
+      name: 'Legacy',
+      capabilities: { toolcall: true, input: { text: true, audio: true } },
+      cost: { input: 0.5, output: 1.5 },
+    };
+    expect(modelCapabilities(v2Model).map(c => c.icon)).toEqual(['tools', 'brain-ai-3', 'text', 'file-image', 'file-pdf']);
+    expect(modelTooltipCapabilities(v2Model).map(c => c.icon)).toEqual(['tools', 'brain-ai-3', 'file-image']);
+    expect(modelTooltipCapabilities(v1Model).map(c => c.icon)).toEqual(['tools', 'file-music']);
+    expect(modelCost(v2Model)).toEqual({ input: 2, output: 10 });
+    expect(modelCost(v1Model)).toEqual({ input: 0.5, output: 1.5 });
+    expect(formatModelCost(2, 'en-US')).toBe('$2.00');
+    expect(formatModelCost(10, 'zh-CN')).toMatch(/US\$10\.00|\$10\.00/);
+    expect(formatModelCost(undefined, 'zh-CN')).toBe('—');
+    expect(hasModelDetailMetadata({ providerID: 'p', modelID: 'gpt-6.2-sol', provider: { id: 'p', name: 'ChatGPT' }, model: v2Model })).toBe(true);
   });
 });

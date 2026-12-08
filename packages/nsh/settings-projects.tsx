@@ -222,7 +222,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   const none = () => ({ value: '', title: t('settings.projects.page.field.none') });
   const selectedModelRef = (): ModelRef => {
     const parsed = parseModelIdentifier(value('defaultModel'));
-    return { providerID: parsed?.providerId || '', modelID: parsed?.modelId || '' };
+    return { providerID: parsed?.providerId || '', modelID: parsed?.modelId || '', ...(parsed?.variant ? { variant: parsed.variant } : {}) };
   };
   const saveLabel = () => s.workspace() ? t(s.workspace()?.verifying ? 'settings.voice.volcengine.retry' : 'projectEditDialog.actions.save') : t(s.committed() ? 'gitView.common.done' : s.identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save');
   const canSave = () => state.current() && !busy() && (s.workspace() ? workspaceDirty() : s.committed() || Object.keys(s.changes()).length > 0 || s.identityReadback());
@@ -254,11 +254,10 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
             current={state.current}
             request={(...args) => { const lane = state.operation(); return lane?.current() ? lane.request(...args) : Promise.reject(new Error('Runtime changed')); }}
             disabled={disabled()}
-            showVariants={false}
             allowClear
             emptyLabel={t('settings.projects.page.field.none')}
             accessibilityLabel={t('settings.yuri.defaults.field.defaultModel')}
-            onChange={next => update('defaultModel', next.providerID && next.modelID ? `${next.providerID}/${next.modelID}` : null)}
+            onChange={next => update('defaultModel', next.providerID && next.modelID ? `${next.providerID}/${next.modelID}${next.variant ? `#${next.variant}` : ''}` : null)}
           />
         </SettingsRow>
         <SettingsSelectRow label={t('settings.projects.page.field.accentColor')} separated value={value('color')} items={[none(), ...settingsProjectColors.map(c => ({ value: c, title: c }))]} disabled={disabled()} onChange={next => update('color', next || null)} />

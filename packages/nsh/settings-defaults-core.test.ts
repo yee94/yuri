@@ -14,6 +14,8 @@ describe('Settings defaults authoritative choices', () => {
   it('normalizes keyed catalog IDs without losing slash-containing model IDs, hidden filters or variants', () => {
     expect(models.map(item => item.modelID)).toEqual(['model/with/slash']);
     expect(settingsDefaultModelPatch('p/model/with/slash', models)).toEqual({ defaultModel: 'p/model/with/slash', defaultVariant: '' });
+    expect(settingsDefaultModelPatch('p/model/with/slash', models, false, 'high')).toEqual({ defaultModel: 'p/model/with/slash', defaultVariant: 'high' });
+    expect(() => settingsDefaultModelPatch('p/model/with/slash', models, false, 'unknown')).toThrow();
     expect(settingsDefaultVariantPatch('p/model/with/slash', 'high', models)).toEqual({ defaultVariant: 'high' });
     expect(() => settingsDefaultVariantPatch('p/model/with/slash', 'unknown', models)).toThrow();
   });

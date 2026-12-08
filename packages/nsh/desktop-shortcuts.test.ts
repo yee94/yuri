@@ -674,11 +674,14 @@ describe('desktop zoom shortcuts & state persistence', () => {
     const zoomOut = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'zoom_out');
     const zoomReset = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'zoom_reset');
     const togglePromptNav = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'toggle_prompt_navigator');
+    const cycleThinking = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'cycle_thinking_variant');
 
     expect(zoomIn).toMatchObject({ id: 'zoom_in', defaultCombo: 'mod+=', customizable: true });
     expect(zoomOut).toMatchObject({ id: 'zoom_out', defaultCombo: 'mod+-', customizable: true });
     expect(zoomReset).toMatchObject({ id: 'zoom_reset', defaultCombo: 'mod+0', customizable: true });
     expect(togglePromptNav).toMatchObject({ id: 'toggle_prompt_navigator', defaultCombo: 'mod+alt+p', customizable: true });
+    expect(cycleThinking).toMatchObject({ id: 'cycle_thinking_variant', defaultCombo: 'mod+t', customizable: true });
+    expect(registry.findDesktopShortcutConflicts(cycleThinking!, 'mod+t', {}, true)).toEqual([]);
 
     expect(registry.shortcutComboToNshKeystroke('mod+=')).toBe('mod+plus');
     expect(registry.shortcutComboToNshKeystroke('mod+-')).toBe('mod+minus');

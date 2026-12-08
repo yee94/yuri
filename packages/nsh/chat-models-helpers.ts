@@ -117,13 +117,36 @@ export const pickerBrowseRows = (lists: ReturnType<typeof pickerLists>, groups: 
   ...groups.flatMap(g => [{ key: `heading:provider:${g.providerID}`, section: 'provider' as const, providerID: g.providerID, title: text(g.provider.name) || g.providerID }, ...pickerModelRows('provider', g.entries)]),
 ];
 
-export const modelVariants = (entry: PickerModel): string[] => {
-  const raw = entry.model.variants;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+export function rawModelVariants(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object') return [];
   let cached = variantKeysCache.get(raw);
-  if (!cached) { cached = Object.keys(raw); variantKeysCache.set(raw, cached); }
-  return cached;
-};
+  if (cached) return cached;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (candidate: string) => {
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'default' || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      const item = raw[i];
+      if (typeof item === 'string') push(item);
+      else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const row = record(item);
+        const key = text(row.id) || text(row.name) || text(row.key) || text(row.value);
+        if (key) push(key);
+      }
+    }
+  } else {
+    for (const key of Object.keys(raw)) push(key);
+  }
+  variantKeysCache.set(raw, out);
+  return out;
+}
+
+export const modelVariants = (entry: PickerModel): string[] => rawModelVariants(entry.model.variants);
 export function resolvedVariant(entry: PickerModel, selected: ModelRef, preferences: Row, preferRemembered = false, fallback?: string, index?: PickerPreferenceIndex): string | undefined {
   const variants = modelVariants(entry);
   if (variants.length === 0) return undefined;
@@ -154,13 +177,103 @@ export function preferenceUpdate(preferences: Row, action: 'favorite' | 'recent'
   return idx < 0 || favorites[idx].variant === entry.variant ? { recentModels } : { recentModels, favoriteModels: favorites.map((r, i) => i === idx ? entry : r) };
 }
 
+const MULTIMODAL_TOOLTIP_ICONS: ReadonlyArray<readonly [string, 'file-image' | 'file-video' | 'file-music', 'modality.image' | 'modality.video' | 'modality.audio']> = [
+  ['image', 'file-image', 'modality.image'],
+  ['video', 'file-video', 'modality.video'],
+  ['audio', 'file-music', 'modality.audio'],
+];
+
+const ALL_MODALITY_ICONS: ReadonlyArray<readonly [string, 'text' | 'file-image' | 'file-video' | 'file-music' | 'file-pdf', 'modality.text' | 'modality.image' | 'modality.video' | 'modality.audio' | 'modality.pdf']> = [
+  ['text', 'text', 'modality.text'],
+  ['image', 'file-image', 'modality.image'],
+  ['video', 'file-video', 'modality.video'],
+  ['audio', 'file-music', 'modality.audio'],
+  ['pdf', 'file-pdf', 'modality.pdf'],
+];
+
+export function hasModelModality(raw: unknown, modality: string): boolean {
+  if (Array.isArray(raw)) {
+    return raw.some(item => typeof item === 'string' && item.trim().toLowerCase() === modality);
+  }
+  return record(raw)[modality] === true;
+}
+
+export function normalizeModelModalities(raw: unknown): Record<string, boolean> | undefined {
+  const out: Record<string, boolean> = {};
+  for (const [m] of ALL_MODALITY_ICONS) {
+    if (hasModelModality(raw, m)) out[m] = true;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function modelHasToolCall(model: Row): boolean {
+  const c = record(model.capabilities);
+  return c.toolcall === true || c.tools === true || model.tool_call === true;
+}
+
+export function modelHasReasoning(model: Row): boolean {
+  const c = record(model.capabilities);
+  return c.reasoning === true || model.reasoning === true;
+}
+
 export function modelCapabilities(model: Row): { icon: 'tools' | 'brain-ai-3' | 'text' | 'file-image' | 'file-pdf' | 'file-video' | 'file-music'; label: 'capability.toolCalling' | 'capability.reasoning' | 'modality.text' | 'modality.image' | 'modality.pdf' | 'modality.video' | 'modality.audio' }[] {
-  const c = record(model.capabilities), input = record(c.input), output = record(c.output);
+  const c = record(model.capabilities), modalities = record(model.modalities);
+  const input = c.input ?? modalities.input, output = c.output ?? modalities.output;
   return [
-    ...(c.toolcall === true ? [{ icon: 'tools' as const, label: 'capability.toolCalling' as const }] : []),
-    ...(c.reasoning === true ? [{ icon: 'brain-ai-3' as const, label: 'capability.reasoning' as const }] : []),
-    ...([['text', 'text'], ['image', 'file-image'], ['video', 'file-video'], ['audio', 'file-music'], ['pdf', 'file-pdf']] as const).filter(([m]) => input[m] === true || output[m] === true).map(([m, icon]) => ({ icon, label: `modality.${m}` as const })),
+    ...(modelHasToolCall(model) ? [{ icon: 'tools' as const, label: 'capability.toolCalling' as const }] : []),
+    ...(modelHasReasoning(model) ? [{ icon: 'brain-ai-3' as const, label: 'capability.reasoning' as const }] : []),
+    ...ALL_MODALITY_ICONS.filter(([m]) => hasModelModality(input, m) || hasModelModality(output, m)).map(([, icon, label]) => ({ icon, label })),
   ];
+}
+
+/** Desktop detail card capabilities matching Electron ModelPickerList (omits baseline text/PDF). */
+export function modelTooltipCapabilities(model: Row): { icon: 'tools' | 'brain-ai-3' | 'file-image' | 'file-video' | 'file-music'; label: 'capability.toolCalling' | 'capability.reasoning' | 'modality.image' | 'modality.video' | 'modality.audio' }[] {
+  const c = record(model.capabilities), modalities = record(model.modalities);
+  const input = c.input ?? modalities.input, output = c.output ?? modalities.output;
+  return [
+    ...(modelHasToolCall(model) ? [{ icon: 'tools' as const, label: 'capability.toolCalling' as const }] : []),
+    ...(modelHasReasoning(model) ? [{ icon: 'brain-ai-3' as const, label: 'capability.reasoning' as const }] : []),
+    ...MULTIMODAL_TOOLTIP_ICONS.filter(([m]) => hasModelModality(input, m) || hasModelModality(output, m)).map(([, icon, label]) => ({ icon, label })),
+  ];
+}
+
+export type ModelCostInfo = { input?: number; output?: number };
+
+export function modelCost(model: Row): ModelCostInfo | undefined {
+  const raw = model.cost;
+  let entry: Row | undefined;
+  if (Array.isArray(raw)) {
+    const base = raw.find(item => item && typeof item === 'object' && !Array.isArray(item) && !(item as { tier?: unknown }).tier)
+      ?? raw.find(item => item && typeof item === 'object' && !Array.isArray(item));
+    if (base) entry = record(base);
+  } else if (raw && typeof raw === 'object') {
+    entry = record(raw);
+  }
+  if (!entry) return undefined;
+  const input = typeof entry.input === 'number' && Number.isFinite(entry.input) ? entry.input : undefined;
+  const output = typeof entry.output === 'number' && Number.isFinite(entry.output) ? entry.output : undefined;
+  if (input === undefined && output === undefined) return undefined;
+  return { ...(input !== undefined ? { input } : {}), ...(output !== undefined ? { output } : {}) };
+}
+
+export function formatModelCost(value: number | undefined, locale = 'en'): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    }).format(value);
+  } catch {
+    return `$${value.toFixed(2)}`;
+  }
+}
+
+export function hasModelDetailMetadata(entry: PickerModel): boolean {
+  if (text(entry.provider.name) || entry.providerID) return true;
+  if (modelTooltipCapabilities(entry.model).length > 0) return true;
+  return modelCost(entry.model) !== undefined;
 }
 
 export function contextLabel(model: Row, language = 'en'): string {

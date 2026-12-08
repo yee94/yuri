@@ -1,7 +1,7 @@
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
 import { persistCatalogAgents, persistCatalogOpencode, persistCatalogPreferences, persistCatalogProviders } from './catalog-persistence';
-import { pickerPreferences, preferenceUpdate, type ModelRef } from './chat-models-helpers';
+import { modelCost, modelHasReasoning, modelHasToolCall, normalizeModelModalities, pickerPreferences, preferenceUpdate, rawModelVariants, type ModelRef } from './chat-models-helpers';
 import { t } from './i18n';
 import { createStore } from './kit/store';
 import { list, record, text, unwrap, type Row } from './model';
@@ -30,17 +30,20 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
   return true;
 }
 
-function sameStringSet(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  const keysA = Object.keys(a), keysB = Object.keys(b);
+function sameVariantSet(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const keysA = rawModelVariants(a), keysB = rawModelVariants(b);
   if (keysA.length !== keysB.length) return false;
-  for (let i = 0; i < keysA.length; i++) if (!Object.prototype.hasOwnProperty.call(b, keysA[i]!)) return false;
+  if (keysA.length === 0) return true;
+  const setB = new Set(keysB);
+  for (let i = 0; i < keysA.length; i++) if (!setB.has(keysA[i]!)) return false;
   return true;
 }
 
 function sameModalityMap(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return (!a && !b);
-  const ra = a as Row, rb = b as Row;
+  const ra = normalizeModelModalities(a), rb = normalizeModelModalities(b);
+  if (!ra || !rb) return !ra && !rb;
   return ra.text === rb.text && ra.image === rb.image && ra.video === rb.video && ra.audio === rb.audio && ra.pdf === rb.pdf;
 }
 
@@ -53,14 +56,14 @@ function sameProviderModel(a: Row, b: Row): boolean {
   const limA = a.limit as Row | undefined, limB = b.limit as Row | undefined;
   if (limA !== limB && (limA?.context !== limB?.context || limA?.output !== limB?.output)) return false;
   const capA = a.capabilities as Row | undefined, capB = b.capabilities as Row | undefined;
-  if (capA !== capB) {
-    if (capA?.toolcall !== capB?.toolcall || capA?.reasoning !== capB?.reasoning) return false;
-    if (!sameModalityMap(capA?.input, capB?.input) || !sameModalityMap(capA?.output, capB?.output)) return false;
+  if (capA !== capB || a.modalities !== b.modalities) {
+    if (modelHasToolCall(a) !== modelHasToolCall(b) || modelHasReasoning(a) !== modelHasReasoning(b)) return false;
+    const modA = a.modalities as Row | undefined, modB = b.modalities as Row | undefined;
+    if (!sameModalityMap(capA?.input ?? modA?.input, capB?.input ?? modB?.input) || !sameModalityMap(capA?.output ?? modA?.output, capB?.output ?? modB?.output)) return false;
   }
-  const varA = a.variants as Record<string, unknown> | undefined, varB = b.variants as Record<string, unknown> | undefined;
-  if (varA === varB) return true;
-  if (!varA || !varB || typeof varA !== 'object' || typeof varB !== 'object') return !varA && !varB;
-  return sameStringSet(varA, varB);
+  const costA = modelCost(a), costB = modelCost(b);
+  if (costA?.input !== costB?.input || costA?.output !== costB?.output) return false;
+  return sameVariantSet(a.variants, b.variants);
 }
 
 function sameProviderCatalog(a: readonly Row[], b: readonly Row[]): boolean {
