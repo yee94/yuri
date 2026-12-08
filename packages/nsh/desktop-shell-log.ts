@@ -50,6 +50,324 @@ export function shellLogNewlines(chunk: string, previousEndsWithCR = false): str
   );
 }
 
+const ANSI_RESET = '\x1b[0m';
+const ANSI_BOLD = '\x1b[1m';
+const ANSI_DIM = '\x1b[2m';
+const ANSI_BOLD_RED = '\x1b[1;31m';
+const ANSI_GREEN = '\x1b[32m';
+const ANSI_BOLD_GREEN = '\x1b[1;32m';
+const ANSI_YELLOW = '\x1b[33m';
+const ANSI_DIM_YELLOW = '\x1b[2;33m';
+const ANSI_CYAN = '\x1b[36m';
+const ANSI_BOLD_CYAN = '\x1b[1;36m';
+const ANSI_UNDERLINE_CYAN = '\x1b[4;36m';
+
+const TEST_SUMMARY_COUNT_RE = /(\d+\s+)(passed|failed|skipped|todo)/gi;
+const FILE_PATH_PARTS_RE = /^((?:\.{1,2}\/|\/)?(?:[\w@.-]+\/)+)([\w.-]+\.[\w]+)(:\d+(?::\d+)?)?$/;
+
+const SHELL_LOG_TOKEN_RE = new RegExp(
+  [
+    // 1. Workspace / Vitest project tag: |@yuriai/nsh|
+    '(\\|@?[\\w./-]+\\|)',
+    // 2. URL
+    '(https?:\\/\\/[^\\s"\'<>)]+)',
+    // 3. Relative/absolute source file path with optional :line:col
+    '((?:\\.{1,2}\\/|\\/)?(?:[\\w@.-]+\\/)+[\\w.-]+\\.(?:tsx?|mts|cts|jsx?|mjs|cjs|rs|py|go|java|kt|swift|cc?|cpp|hpp|h|json|toml|ya?ml|mdx?|css|scss|html|sql|sh|zsh|bash)(?::\\d+(?::\\d+)?)?)',
+    // 4. Test runner parenthesized counts: (0 test), (134 tests | 134 skipped), (9 tests | 9 failed)
+    '(\\((?:\\d+\\s+tests?(?:\\s*\\|\\s*\\d+\\s+(?:passed|failed|skipped|todo))*)\\))',
+    // 5. Standalone test status counts: 3 passed, 9 failed, 134 skipped
+    '(\\b\\d+\\s+(?:passed|failed|skipped|todo)\\b)',
+    // 6. Errors & fatal keywords
+    '(\\b(?:error\\[E\\d+\\]|(?:Type|Reference|Syntax|Range|Assertion|Eval|URI)Error|FATAL|ERR!|ERROR|FAILED|FAIL)\\b)',
+    // 7. Warnings
+    '(\\b(?:WARNING|WARN)\\b)',
+    // 8. Info / Runner / Debug tags
+    '(\\b(?:RUN|INFO|DEBUG)\\b)',
+    // 9. Success / Build stages
+    '(\\b(?:PASSED|PASS|Compiling|Finished|Built)\\b)',
+    // 10. Status glyphs (Vitest / Bun / Cargo / Jest)
+    '((?:^|\\s)[✓✔×✗✘❯▸↓○⊘](?=\\s|$))',
+    // 11. ISO timestamp
+    '(\\b\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?\\b)',
+    // 12. Semver tag: v4.1.11
+    '(\\bv\\d+\\.\\d+\\.\\d+(?:-[\\w.]+)?\\b)',
+    // 13. Timings: 3ms, 111870ms, 1.47s
+    '(\\b\\d+(?:\\.\\d+)?(?:ms|µs|us|ns)\\b|\\b\\d+\\.\\d+s\\b)',
+  ].join('|'),
+  'g',
+);
+
+function highlightTestSummaryParens(parens: string): string {
+  const inner = parens.slice(1, -1);
+  const colored = inner.replace(TEST_SUMMARY_COUNT_RE, (_m, num: string, kind: string) => {
+    const k = kind.toLowerCase();
+    const color = k === 'failed' ? ANSI_BOLD_RED : k === 'passed' ? ANSI_GREEN : ANSI_YELLOW;
+    return `${ANSI_RESET}${color}${num}${kind}${ANSI_RESET}${ANSI_DIM}`;
+  });
+  return `${ANSI_DIM}(${colored})${ANSI_RESET}`;
+}
+
+function highlightInlineTokens(segment: string): string {
+  SHELL_LOG_TOKEN_RE.lastIndex = 0;
+  return segment.replace(
+    SHELL_LOG_TOKEN_RE,
+    (
+      match,
+      pkgTag,
+      url,
+      filePath,
+      testParens,
+      testCount,
+      errWord,
+      warnWord,
+      infoWord,
+      passWord,
+      glyphMatch,
+      isoTime,
+      semver,
+      duration,
+    ) => {
+      if (pkgTag) {
+        const inner = (pkgTag as string).slice(1, -1);
+        return `${ANSI_DIM}|${ANSI_RESET}${ANSI_CYAN}${inner}${ANSI_RESET}${ANSI_DIM}|${ANSI_RESET}`;
+      }
+      if (url) {
+        return `${ANSI_UNDERLINE_CYAN}${url}${ANSI_RESET}`;
+      }
+      if (filePath) {
+        const parts = FILE_PATH_PARTS_RE.exec(filePath as string);
+        if (!parts) return `${ANSI_CYAN}${filePath}${ANSI_RESET}`;
+        const dir = parts[1] ?? '';
+        const base = parts[2] ?? '';
+        const loc = parts[3] ?? '';
+        return `${ANSI_DIM}${dir}${ANSI_RESET}${ANSI_BOLD}${base}${ANSI_RESET}${loc ? `${ANSI_YELLOW}${loc}${ANSI_RESET}` : ''}`;
+      }
+      if (testParens) {
+        return highlightTestSummaryParens(testParens as string);
+      }
+      if (testCount) {
+        const lower = (testCount as string).toLowerCase();
+        const color = lower.includes('failed')
+          ? ANSI_BOLD_RED
+          : lower.includes('passed')
+            ? ANSI_GREEN
+            : ANSI_YELLOW;
+        return `${color}${testCount}${ANSI_RESET}`;
+      }
+      if (errWord) {
+        return `${ANSI_BOLD_RED}${errWord}${ANSI_RESET}`;
+      }
+      if (warnWord) {
+        return `${ANSI_YELLOW}${warnWord}${ANSI_RESET}`;
+      }
+      if (infoWord) {
+        if (infoWord === 'RUN') return `${ANSI_BOLD_CYAN}${infoWord}${ANSI_RESET}`;
+        if (infoWord === 'DEBUG') return `${ANSI_DIM}${infoWord}${ANSI_RESET}`;
+        return `${ANSI_CYAN}${infoWord}${ANSI_RESET}`;
+      }
+      if (passWord) {
+        return `${ANSI_GREEN}${passWord}${ANSI_RESET}`;
+      }
+      if (glyphMatch) {
+        const raw = glyphMatch as string;
+        const glyph = raw.slice(-1);
+        const lead = raw.slice(0, -1);
+        const color =
+          glyph === '✓' || glyph === '✔'
+            ? ANSI_BOLD_GREEN
+            : glyph === '×' || glyph === '✗' || glyph === '✘'
+              ? ANSI_BOLD_RED
+              : glyph === '❯' || glyph === '▸'
+                ? ANSI_YELLOW
+                : ANSI_DIM_YELLOW;
+        return `${lead}${color}${glyph}${ANSI_RESET}`;
+      }
+      if (isoTime) {
+        return `${ANSI_DIM}${isoTime}${ANSI_RESET}`;
+      }
+      if (semver) {
+        return `${ANSI_CYAN}${semver}${ANSI_RESET}`;
+      }
+      if (duration) {
+        return `${ANSI_DIM}${duration}${ANSI_RESET}`;
+      }
+      return match;
+    },
+  );
+}
+
+/**
+ * Adds restrained, VS Code / Vitest-style ANSI highlighting to plain-text background shell lines
+ * (when OpenCode ran the command over a non-TTY pipe without ANSI colors). Lines that already
+ * contain ESC (`\x1b`) are returned untouched so native ANSI output is preserved verbatim.
+ */
+export function highlightPlainShellLine(line: string): string {
+  if (!line || line.includes('\x1b')) return line;
+  if (line.startsWith('diff --git ')) {
+    return `${ANSI_BOLD_CYAN}${line}${ANSI_RESET}`;
+  }
+  const hunk = /^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)(.*)$/.exec(line);
+  if (hunk) {
+    return `${ANSI_CYAN}${hunk[1]}${ANSI_RESET}${hunk[2] ? `${ANSI_DIM}${hunk[2]}${ANSI_RESET}` : ''}`;
+  }
+  const cmdPrompt = /^(\s*)\$ (.+)$/.exec(line);
+  if (cmdPrompt) {
+    return `${cmdPrompt[1]}${ANSI_DIM}$${ANSI_RESET} ${highlightInlineTokens(cmdPrompt[2]!)}`;
+  }
+  return highlightInlineTokens(line);
+}
+
+/**
+ * Streaming formatter for background shell output:
+ * - Preserves native ANSI streams verbatim (zero mutation once ESC is seen).
+ * - Converts LF -> CRLF cleanly across chunk boundaries.
+ * - Applies semantic ANSI syntax highlighting to plain-text lines without duplicating wrapped rows.
+ */
+export function createShellLogFormatter() {
+  let hasNativeAnsi = false;
+  let endsWithCR = false;
+  let lineBuf = '';
+  let renderedPartial = false;
+  let partialTooLong = false;
+
+  const MAX_INPLACE_PARTIAL_LEN = 78;
+
+  return {
+    push(raw: string): string {
+      if (!raw) return '';
+      if (hasNativeAnsi || raw.includes('\x1b')) {
+        hasNativeAnsi = true;
+        lineBuf = '';
+        renderedPartial = false;
+        partialTooLong = false;
+        const formatted = shellLogNewlines(raw, endsWithCR);
+        endsWithCR = raw.endsWith('\r');
+        return formatted;
+      }
+
+      let out = '';
+      let i = 0;
+
+      // Handle cross-chunk CRLF where previous chunk ended with '\r' and this chunk starts with '\n'
+      if (endsWithCR) {
+        endsWithCR = false;
+        if (raw[0] === '\n') {
+          if (renderedPartial && !partialTooLong) {
+            out += `\r\x1b[2K${highlightPlainShellLine(lineBuf)}\r\n`;
+          } else if (renderedPartial && partialTooLong) {
+            out += '\r\n';
+          } else {
+            out += `${highlightPlainShellLine(lineBuf)}\r\n`;
+          }
+          lineBuf = '';
+          renderedPartial = false;
+          partialTooLong = false;
+          i = 1;
+        } else {
+          // Bare CR progress-bar overwrite from previous chunk
+          if (lineBuf.length > 0 && !renderedPartial) {
+            out += highlightPlainShellLine(lineBuf);
+          }
+          out += '\r';
+          lineBuf = '';
+          renderedPartial = false;
+          partialTooLong = false;
+        }
+      }
+
+      let segStart = i;
+      while (i < raw.length) {
+        const ch = raw[i];
+        if (ch === '\n') {
+          const seg = raw.slice(segStart, i);
+          const fullLine = lineBuf + seg;
+          if (renderedPartial && !partialTooLong) {
+            out += `\r\x1b[2K${highlightPlainShellLine(fullLine)}\r\n`;
+          } else if (renderedPartial && partialTooLong) {
+            out += `${highlightPlainShellLine(seg)}\r\n`;
+          } else {
+            out += `${highlightPlainShellLine(fullLine)}\r\n`;
+          }
+          lineBuf = '';
+          renderedPartial = false;
+          partialTooLong = false;
+          i += 1;
+          segStart = i;
+          continue;
+        }
+        if (ch === '\r') {
+          const seg = raw.slice(segStart, i);
+          if (i + 1 < raw.length) {
+            if (raw[i + 1] === '\n') {
+              const fullLine = lineBuf + seg;
+              if (renderedPartial && !partialTooLong) {
+                out += `\r\x1b[2K${highlightPlainShellLine(fullLine)}\r\n`;
+              } else if (renderedPartial && partialTooLong) {
+                out += `${highlightPlainShellLine(seg)}\r\n`;
+              } else {
+                out += `${highlightPlainShellLine(fullLine)}\r\n`;
+              }
+              lineBuf = '';
+              renderedPartial = false;
+              partialTooLong = false;
+              i += 2;
+              segStart = i;
+              continue;
+            }
+            // Bare CR followed by more text in same chunk (progress bar)
+            const fullLine = lineBuf + seg;
+            if (renderedPartial && !partialTooLong) {
+              out += `\r\x1b[2K${highlightPlainShellLine(fullLine)}\r`;
+            } else if (renderedPartial && partialTooLong) {
+              out += `${highlightPlainShellLine(seg)}\r`;
+            } else {
+              out += `${highlightPlainShellLine(fullLine)}\r`;
+            }
+            lineBuf = '';
+            renderedPartial = false;
+            partialTooLong = false;
+            i += 1;
+            segStart = i;
+            continue;
+          }
+          // Trailing '\r' at very end of chunk: defer until next chunk to see if '\n' follows
+          lineBuf += seg;
+          endsWithCR = true;
+          i += 1;
+          segStart = i;
+          break;
+        }
+        i += 1;
+      }
+
+      if (segStart < raw.length) {
+        const tail = raw.slice(segStart);
+        const nextBuf = lineBuf + tail;
+        if (!partialTooLong && nextBuf.length <= MAX_INPLACE_PARTIAL_LEN) {
+          out += `${renderedPartial ? '\r\x1b[2K' : ''}${highlightPlainShellLine(nextBuf)}`;
+          lineBuf = nextBuf;
+          renderedPartial = true;
+        } else {
+          // Avoid \r\x1b[2K on long lines that may wrap across multiple terminal rows
+          out += highlightPlainShellLine(tail);
+          lineBuf = nextBuf;
+          renderedPartial = true;
+          partialTooLong = true;
+        }
+      }
+
+      return out;
+    },
+    reset() {
+      hasNativeAnsi = false;
+      endsWithCR = false;
+      lineBuf = '';
+      renderedPartial = false;
+      partialTooLong = false;
+    },
+  };
+}
+
 export function summarizeShellCommand(command: string, fallback = 'Agent Shell'): string {
   const firstLine = command
     .split(/\r?\n/)
@@ -100,8 +418,23 @@ function numOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function unwrapPayload(raw: unknown): unknown {
+  const r = record(raw);
+  if (
+    typeof r.status === 'number' &&
+    Number.isInteger(r.status) &&
+    r.status >= 100 &&
+    r.status <= 599 &&
+    Object.prototype.hasOwnProperty.call(r, 'body')
+  ) {
+    if (r.status < 200 || r.status >= 300) return undefined;
+    return unwrap(r.body);
+  }
+  return unwrap(raw);
+}
+
 export function parseShellRecord(raw: unknown, fallbackDirectory: string): DesktopShellSummary | null {
-  const row = record(unwrap(raw));
+  const row = record(unwrapPayload(raw));
   const id = text(row.id) || text(row.shellID);
   if (!id) return null;
   const meta = record(row.metadata);
@@ -130,7 +463,7 @@ export function parseShellOutputPage(raw: unknown): {
   size: number;
   truncated: boolean;
 } | null {
-  const page = record(unwrap(raw));
+  const page = record(unwrapPayload(raw));
   if (typeof page.output !== 'string') return null;
   const cursor = typeof page.cursor === 'number' && Number.isFinite(page.cursor) ? Math.max(0, page.cursor) : 0;
   const size = typeof page.size === 'number' && Number.isFinite(page.size) ? Math.max(cursor, page.size) : cursor;
@@ -160,7 +493,7 @@ export async function fetchWorkspaceShells(
   directory: string,
 ): Promise<DesktopShellSummary[]> {
   const q = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : '';
-  const raw = unwrap(await request(`/api/shell${q}`));
+  const raw = unwrapPayload(await request(`/api/shell${q}`));
   const items = Array.isArray(raw) ? raw : [];
   const out: DesktopShellSummary[] = [];
   for (const item of items) {
@@ -170,10 +503,55 @@ export async function fetchWorkspaceShells(
   return out;
 }
 
+const BACKGROUND_SHELL_RESULT_RE = /<background-result\b([^>]*)>([\s\S]*?)<\/background-result>/gi;
+
+function parseXmlAttr(attrs: string, name: string): string {
+  const m = new RegExp(`\\b${name}="([^"]*)"`, 'i').exec(attrs);
+  return m?.[1] ?? '';
+}
+
+function parseBackgroundShellResults(
+  sourceText: string,
+  fallbackDirectory: string,
+  sessionID: string,
+  completedAt: number | null,
+  byId: Map<string, DesktopShellSummary>,
+) {
+  if (!sourceText || !sourceText.includes('<background-result')) return;
+  BACKGROUND_SHELL_RESULT_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = BACKGROUND_SHELL_RESULT_RE.exec(sourceText)) !== null) {
+    const attrs = match[1] ?? '';
+    const body = (match[2] ?? '').replace(/^\r?\n/, '');
+    if (parseXmlAttr(attrs, 'kind').toLowerCase() !== 'shell') continue;
+    const shellID = parseXmlAttr(attrs, 'id');
+    if (!shellID) continue;
+    const stateAttr = parseXmlAttr(attrs, 'state');
+    const commandAttr = parseXmlAttr(attrs, 'command');
+    const exitAttr = parseXmlAttr(attrs, 'exit') || parseXmlAttr(attrs, 'exitCode');
+    const parsedExit = exitAttr !== '' && Number.isFinite(Number(exitAttr)) ? Number(exitAttr) : null;
+    const prev = byId.get(shellID);
+    const exitCode = parsedExit ?? prev?.exitCode ?? null;
+    byId.set(shellID, {
+      id: shellID,
+      directory: prev?.directory || fallbackDirectory,
+      command: commandAttr || prev?.command || '',
+      cwd: prev?.cwd || fallbackDirectory,
+      status: normalizeShellStatus(stateAttr || 'exited', exitCode),
+      exitCode,
+      pid: prev?.pid ?? null,
+      startedAt: prev?.startedAt ?? null,
+      completedAt: completedAt ?? prev?.completedAt ?? null,
+      sessionID: sessionID || prev?.sessionID || '',
+      fallbackOutput: body || prev?.fallbackOutput,
+    });
+  }
+}
+
 /**
- * Extracts background/tracked shells referenced by tool parts in the current session's messages,
- * preserving finished shells so users can inspect historical output even after `shell.exited`
- * removes them from live running inventory.
+ * Extracts background/tracked shells referenced by tool parts and `<background-result kind="shell">`
+ * synthetic notifications in the current session's messages, preserving finished shells and fallback
+ * output so users can inspect historical output even after `shell.exited` or file pruning.
  */
 export function extractSessionBackgroundShells(
   messages: readonly Message[],
@@ -181,8 +559,14 @@ export function extractSessionBackgroundShells(
 ): DesktopShellSummary[] {
   const byId = new Map<string, DesktopShellSummary>();
   for (const msg of messages) {
+    const sessionID = text(record(msg.projectionInfo).sessionID);
+    const completedAt = numOrNull(msg.time?.completed) ?? numOrNull(msg.time?.created);
     const parts = Array.isArray(msg.files) ? nativeMessageEntry(msg).parts : (msg.tools ?? []);
     for (const part of parts) {
+      if (part.type === 'text') {
+        parseBackgroundShellResults(text(part.text), fallbackDirectory, sessionID, completedAt, byId);
+        continue;
+      }
       if (part.type !== 'tool') continue;
       const toolName = text(part.tool).toLowerCase();
       if (toolName !== 'shell' && toolName !== 'bash' && toolName !== 'run_command') continue;
@@ -217,9 +601,12 @@ export function extractSessionBackgroundShells(
         pid: numOrNull(meta.pid) ?? prev?.pid ?? null,
         startedAt: numOrNull(time.start) ?? prev?.startedAt ?? null,
         completedAt: numOrNull(time.end) ?? prev?.completedAt ?? null,
-        sessionID: text(record(msg.projectionInfo).sessionID),
+        sessionID: sessionID || prev?.sessionID || '',
         fallbackOutput: rawOutput && !/moved to the background/i.test(rawOutput) ? rawOutput : prev?.fallbackOutput,
       });
+    }
+    if (msg.text) {
+      parseBackgroundShellResults(msg.text, fallbackDirectory, sessionID, completedAt, byId);
     }
   }
   return [...byId.values()].reverse();
@@ -250,7 +637,7 @@ export function createDesktopShellLogStream(options: {
   let cursor = 0;
   let size = 0;
   let truncated = false;
-  let endsWithCR = false;
+  const formatter = createShellLogFormatter();
   let status: ShellLogStatus = 'running';
   let command = options.initialCommand ?? '';
   let cwd = options.directory;
@@ -325,9 +712,8 @@ export function createDesktopShellLogStream(options: {
         if (!page) throw new Error('Shell output unavailable');
 
         if (page.output.length > 0) {
-          const formatted = shellLogNewlines(page.output, endsWithCR);
-          endsWithCR = page.output.endsWith('\r');
-          options.onChunk(formatted);
+          const formatted = formatter.push(page.output);
+          if (formatted) options.onChunk(formatted);
         }
         const progressed = page.cursor > cursor;
         cursor = Math.max(cursor, page.cursor);
@@ -352,10 +738,11 @@ export function createDesktopShellLogStream(options: {
       if (cursor === 0 && !fallbackWritten && options.fallbackOutput) {
         fallbackWritten = true;
         status = 'exited';
-        const formatted = shellLogNewlines(options.fallbackOutput, false);
+        formatter.reset();
+        const formatted = formatter.push(options.fallbackOutput);
         size = options.fallbackOutput.length;
         cursor = size;
-        options.onChunk(formatted);
+        if (formatted) options.onChunk(formatted);
         emitMeta();
         return;
       }
@@ -382,7 +769,7 @@ export function createDesktopShellLogStream(options: {
       cursor = 0;
       size = 0;
       truncated = false;
-      endsWithCR = false;
+      formatter.reset();
       fallbackWritten = false;
       status = 'running';
       inFlight = false;

@@ -32,6 +32,8 @@ import {
   desktopElevatedPaneStyle,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
+  DESKTOP_GLASS_POPOVER_FADE_CLASS,
+  DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassPopoverStyle,
   desktopPalette,
 } from './desktop-theme';
@@ -177,12 +179,44 @@ export function DesktopTerminalDock() {
   async function hostRuntimeRequest(path: string, method = 'GET', body?: unknown): Promise<unknown> {
     const scope = app.runtimeScope();
     if (!scope || !host.available()) throw new Error('Runtime unavailable');
-    return host.call('runtime.request', {
-      expectedHost: scope,
-      path,
-      method,
-      ...(body !== undefined ? { body } : {}),
-    });
+    const verb = method.toUpperCase();
+    const activeChat = untracked(desktopState.activeChat);
+    const remote = activeChat?.kind === 'session' ? activeChat.remote : undefined;
+    const raw = remote
+      ? await host.call('runtime.remoteRequest', {
+          expectedHost: scope,
+          remoteTarget: {
+            hubId: remote.hubId,
+            hostId: remote.hostId,
+            instanceId: remote.instanceId,
+            ...(remote.scopeGeneration === undefined ? {} : { scopeGeneration: remote.scopeGeneration }),
+          },
+          path,
+          method: verb,
+          ...(body !== undefined ? { body } : {}),
+        })
+      : await host.call('runtime.request', {
+          expectedHost: scope,
+          path,
+          method: verb,
+          ...(body !== undefined ? { body } : {}),
+        });
+    const res = record(raw);
+    if (
+      typeof res.status === 'number' &&
+      Number.isInteger(res.status) &&
+      res.status >= 100 &&
+      res.status <= 599 &&
+      Object.prototype.hasOwnProperty.call(res, 'body')
+    ) {
+      if (res.status >= 200 && res.status < 300) return res.body;
+      const errBody = record(res.body);
+      throw Object.assign(
+        new Error(`HTTP ${res.status}: ${text(errBody.message) || text(errBody.error) || 'Request failed'}`),
+        { status: res.status },
+      );
+    }
+    return raw;
   }
 
   function scheduleNextPendingConnect() {
@@ -510,11 +544,35 @@ export function DesktopTerminalDock() {
     }
   }
 
+  function scheduleFocusTab(tabId: string, targetScope: string, delayMs = 16) {
+    focusTimer.schedule(() => {
+      reclaimingFocus = false;
+      if (
+        !alive() ||
+        !desktopState.bottomTerminalOpen() ||
+        desktopState.activeMainTab() !== 'chat' ||
+        untracked(scopeKey) !== targetScope ||
+        suppressAutoFocusScope === targetScope ||
+        untracked(activeId) !== tabId
+      ) {
+        return;
+      }
+      refs.get(tabId)?.focus();
+    }, delayMs);
+  }
+
   async function spawnTab(targetScope = untracked(scopeKey)) {
     const cwd = directory() || '.';
     const localId = `term-${++termCounter}`;
     const nextSeq = (scopeTabSeq.get(targetScope) ?? 0) + 1;
     scopeTabSeq.set(targetScope, nextSeq);
+    const shouldFocus =
+      targetScope === untracked(scopeKey) &&
+      suppressAutoFocusScope !== targetScope;
+    if (shouldFocus) {
+      reclaimingFocus = true;
+      setDesktopTerminalFocused(true, ownerWindowId);
+    }
     const nextTab: DesktopTerminalTab = {
       id: localId,
       kind: 'pty',
@@ -529,6 +587,9 @@ export function DesktopTerminalDock() {
       tabs: [...prev.tabs, nextTab],
       activeIdByScope: { ...prev.activeIdByScope, [targetScope]: localId },
     }));
+    if (shouldFocus) {
+      scheduleFocusTab(localId, targetScope, 16);
+    }
     pendingConnects.set(localId, { cwd, dueAt: Date.now() + 180 });
     scheduleNextPendingConnect();
   }
@@ -599,12 +660,35 @@ export function DesktopTerminalDock() {
 
   function openShellLogTab(req: DesktopShellLogRequest) {
     const targetScope = req.scopeKey || untracked(scopeKey);
+    const isCurrentScope = targetScope === untracked(scopeKey);
+    if (isCurrentScope) {
+      suppressAutoFocusScope = null;
+      reclaimingFocus = true;
+      setDesktopTerminalFocused(true, ownerWindowId);
+    }
     const existing = untracked(dock.tabs).find(
       item => item.kind === 'shellLog' && item.scopeKey === targetScope && item.shellLog?.shellId === req.id,
     );
     if (existing) {
       setActiveIdForScope(targetScope, existing.id);
-      // If previously unavailable or exited, keep current log intact; user can click reload if desired
+      if (req.fallbackOutput && existing.shellLog && !existing.shellLog.fallbackOutput) {
+        patchTabs(
+          item => item.id === existing.id,
+          item => (item.shellLog ? { ...item, shellLog: { ...item.shellLog, fallbackOutput: req.fallbackOutput } } : item),
+        );
+      }
+      if (existing.shellLog?.shellStatus === 'unavailable') {
+        startShellLogStreamForTab(existing.id, {
+          ...req,
+          directory: existing.directory || req.directory || untracked(directory) || '.',
+          command: req.command || existing.shellLog.command,
+          fallbackOutput: req.fallbackOutput ?? existing.shellLog.fallbackOutput,
+        });
+      }
+      if (isCurrentScope) {
+        refs.get(existing.id)?.focus();
+        scheduleFocusTab(existing.id, targetScope, 32);
+      }
       return;
     }
 
@@ -641,6 +725,9 @@ export function DesktopTerminalDock() {
       activeIdByScope: { ...prev.activeIdByScope, [targetScope]: localId },
     }));
     startShellLogStreamForTab(localId, { ...req, directory: nextTab.directory });
+    if (isCurrentScope) {
+      scheduleFocusTab(localId, targetScope, 32);
+    }
   }
 
   async function stopShellLogTab(tab: DesktopTerminalTab) {
@@ -751,8 +838,8 @@ export function DesktopTerminalDock() {
     if (scopeRemaining.length === 0) {
       if (isCurrentScope) closeTerminalDock();
     } else if (isCurrentScope && wasActive && wasFocused && nextScopeActiveId) {
-      const nextTab = scopeRemaining.find(item => item.id === nextScopeActiveId);
-      if (nextTab?.kind === 'pty') refs.get(nextScopeActiveId)?.focus();
+      refs.get(nextScopeActiveId)?.focus();
+      scheduleFocusTab(nextScopeActiveId, tabScope, 16);
     }
   }
 
@@ -771,6 +858,18 @@ export function DesktopTerminalDock() {
     pendingResizes.set(tabId, { sessionId, cols, rows });
     flushResizes.run();
   }
+
+  // Keep workspace background shells warm while the dock is visible so the header pill & history stay accurate
+  effect(() => {
+    const open = desktopState.bottomTerminalOpen();
+    const visible = desktopState.activeMainTab() === 'chat';
+    const dir = directory();
+    const scope = app.runtimeScope();
+    if (!open || !visible || !scope || !dir) return;
+    untracked(() => {
+      void refreshWorkspaceShells();
+    });
+  });
 
   // Subscribe to window-scoped requests to open read-only background shell preview tabs
   if (typeof subscribeDesktopShellLogRequests === 'function') {
@@ -810,7 +909,6 @@ export function DesktopTerminalDock() {
     const expanded = desktopState.bottomTerminalExpanded();
     const scope = scopeKey();
     const curId = activeId();
-    const curTab = activeTab();
     const scopeChanged = scope !== prevTerminalScope;
     const justOpened = open && !prevTerminalOpen;
     prevTerminalOpen = open;
@@ -840,20 +938,8 @@ export function DesktopTerminalDock() {
         typeof hasPendingDesktopShellLogRequest === 'function' && hasPendingDesktopShellLogRequest(ownerWindowId);
       if (currentTabs().length === 0 && !pendingShell) {
         void spawnTab(scope);
-      } else if (curId && curTab?.kind === 'pty' && suppressAutoFocusScope !== scope) {
-        focusTimer.schedule(() => {
-          reclaimingFocus = false;
-          if (
-            !alive() ||
-            !desktopState.bottomTerminalOpen() ||
-            desktopState.activeMainTab() !== 'chat' ||
-            untracked(scopeKey) !== scope ||
-            suppressAutoFocusScope === scope
-          ) {
-            return;
-          }
-          refs.get(curId)?.focus();
-        }, 16);
+      } else if (curId && suppressAutoFocusScope !== scope) {
+        scheduleFocusTab(curId, scope, 16);
       }
     });
   });
@@ -899,8 +985,11 @@ export function DesktopTerminalDock() {
         const delta = cmd === 'next-terminal-tab' ? 1 : -1;
         const nextTab = list[((idx >= 0 ? idx : 0) + delta + list.length) % list.length];
         if (nextTab) {
+          reclaimingFocus = true;
+          setDesktopTerminalFocused(true, ownerWindowId);
           setActiveIdForScope(scope, nextTab.id);
-          if (nextTab.kind === 'pty') refs.get(nextTab.id)?.focus();
+          refs.get(nextTab.id)?.focus();
+          scheduleFocusTab(nextTab.id, scope, 16);
         }
       }
     }),
@@ -917,9 +1006,35 @@ export function DesktopTerminalDock() {
     pendingBuffers.clear();
   });
 
-  function renderStatusDot(status: ShellLogStatus, exitCode: number | null) {
-    if (status === 'running') {
-      return (
+  function ShellStatusDot(dotProps: {
+    status: () => ShellLogStatus;
+    exitCode: () => number | null;
+  }) {
+    const isRunning = () => dotProps.status() === 'running';
+    const isSuccess = () =>
+      dotProps.status() === 'exited' && (dotProps.exitCode() === null || dotProps.exitCode() === 0);
+    const isCancelled = () => dotProps.status() === 'cancelled';
+    const alertColor = () =>
+      dotProps.status() === 'unavailable' ? (p().warning ?? '#F59E0B') : p().error;
+    return (
+      <If
+        when={isRunning()}
+        else={
+          <If
+            when={isSuccess()}
+            else={
+              <If
+                when={isCancelled()}
+                else={<Icon name="alert" size={12} color={alertColor()} />}
+              >
+                <Icon name="close-circle" size={12} color={p().mutedForeground} />
+              </If>
+            }
+          >
+            <Icon name="check" size={12} color={p().success ?? '#34C759'} />
+          </If>
+        }
+      >
         <View
           style={{
             width: 12,
@@ -940,15 +1055,8 @@ export function DesktopTerminalDock() {
             }}
           />
         </View>
-      );
-    }
-    if (status === 'exited' && (exitCode === null || exitCode === 0)) {
-      return <Icon name="check" size={12} color={p().success ?? '#34C759'} />;
-    }
-    if (status === 'cancelled') {
-      return <Icon name="close-circle" size={12} color={p().mutedForeground} />;
-    }
-    return <Icon name="alert" size={12} color={p().error} />;
+      </If>
+    );
   }
 
   function shellStatusMeta(status: ShellLogStatus, exitCode: number | null) {
@@ -992,6 +1100,11 @@ export function DesktopTerminalDock() {
   return (
     <View
       testID="desktop-terminal-dock"
+      onPressDown={() => {
+        suppressAutoFocusScope = null;
+        reclaimingFocus = false;
+        setDesktopTerminalFocused(true, ownerWindowId);
+      }}
       onFocusIn={() => {
         suppressAutoFocusScope = null;
         reclaimingFocus = false;
@@ -1085,9 +1198,12 @@ export function DesktopTerminalDock() {
                         activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                         onPress={() => {
                           suppressAutoFocusScope = null;
+                          reclaimingFocus = true;
+                          setDesktopTerminalFocused(true, ownerWindowId);
                           const current = tab();
                           setActiveIdForScope(current.scopeKey, current.id);
-                          if (current.kind === 'pty') refs.get(current.id)?.focus();
+                          refs.get(current.id)?.focus();
+                          scheduleFocusTab(current.id, current.scopeKey, 16);
                         }}
                       >
                         <If
@@ -1110,12 +1226,10 @@ export function DesktopTerminalDock() {
                             </If>
                           }
                         >
-                          {() =>
-                            renderStatusDot(
-                              tab().shellLog?.shellStatus ?? 'running',
-                              tab().shellLog?.exitCode ?? null,
-                            )
-                          }
+                          <ShellStatusDot
+                            status={() => tab().shellLog?.shellStatus ?? 'running'}
+                            exitCode={() => tab().shellLog?.exitCode ?? null}
+                          />
                         </If>
                         <Text
                           style={{
@@ -1205,13 +1319,10 @@ export function DesktopTerminalDock() {
               maxHeight: 320,
               overflow: 'hidden',
               flexDirection: 'column',
-              transformOrigin: 'bottom right',
-              transitionProperty: 'opacity, transform',
-              transitionDuration: '140ms',
-              transitionTimingFunction: 'ease-out',
+              ...DESKTOP_GLASS_POPOVER_TRANSITION,
             }}
-            popupStartingClass="opacity-0 scale-95"
-            popupEndingClass="opacity-0 scale-95"
+            popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+            popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
             trigger={
               <Button
                 testID="desktop-terminal-bg-shells-trigger"
@@ -1354,7 +1465,7 @@ export function DesktopTerminalDock() {
                             });
                           }}
                         >
-                          {() => renderStatusDot(item().status, item().exitCode)}
+                          <ShellStatusDot status={() => item().status} exitCode={() => item().exitCode} />
                           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                             <Text
                               style={{
@@ -1511,12 +1622,10 @@ export function DesktopTerminalDock() {
                         flexShrink: 0,
                       }}
                     >
-                      {() =>
-                        renderStatusDot(
-                          shellLog()?.shellStatus ?? 'running',
-                          shellLog()?.exitCode ?? null,
-                        )
-                      }
+                      <ShellStatusDot
+                        status={() => shellLog()?.shellStatus ?? 'running'}
+                        exitCode={() => shellLog()?.exitCode ?? null}
+                      />
                       <Text style={{ fontSize: 11, fontWeight: '600', color: badge().fg }}>
                         {badge().label}
                       </Text>
@@ -1800,7 +1909,6 @@ export function DesktopTerminalDock() {
                         pendingBuffers.delete(tab().id);
                       }
                       if (
-                        !isShellLog() &&
                         isSelected() &&
                         desktopState.bottomTerminalOpen() &&
                         desktopState.activeMainTab() === 'chat' &&
