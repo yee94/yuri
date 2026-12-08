@@ -9,7 +9,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred' }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -18,22 +18,35 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
   writeFileSync(
     hostPath,
     `
-    import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+    ${draftDir ? `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { createHash } from 'node:crypto';
     import { join } from 'node:path';
     const draftDir = ${JSON.stringify(draftDir)};
-    const draftFilePath = key => join(draftDir, createHash('sha256').update(String(key)).digest('hex') + '.json');
+    const draftFilePath = key => join(draftDir, createHash('sha256').update(String(key)).digest('hex') + '.json');` : 'const draftDir = null;'}
     export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(draftDir ? { draftStorage: true } : {}) };
-    export function createHost() {
+    export function createHost(player) {
       let sent = false;
       const sentSessionUsers = [];
       const sentContactMessages = [];
+      const createdSessions = [];
+      const createdMessagesBySession = {};
+      let createdSessionSeq = 0;
       let savedContent = 'export const answer = 42;\\n';
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
       const runtimeScope = { hostID: 'desktop-fixture', lease: 'desktop-lease' };
+      const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
+      let chatStream;
       return {
         call(name, input) {
+          if (starPrompt && name === 'runtime.stream' && input.key === 'chat') chatStream = input;
+          if (starPrompt && name === 'desktop.githubStar') {
+            if (input.expectedHost?.lease !== runtimeScope.lease) throw new Error('Unexpected Host scope');
+            if (input.action === 'idle') return 15_000;
+            if (input.action === 'check') return starPrompt;
+            if (input.action === 'star' && starPrompt === 'cli') return 'browser';
+            throw new Error('Unexpected GitHub write');
+          }
           if (draftDir && name === 'draftStorage.read') {
             const fp = draftFilePath(input?.key ?? '');
             return existsSync(fp) ? readFileSync(fp, 'utf8') : null;
@@ -77,7 +90,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               directories: [{
                 directory: '/workspace/yuri',
                 sessions: [
-                  { id: 'ses_desk_1', title: 'Desktop smoke session', time: { updated: Date.now() } },
+                  ...createdSessions,
+                  { id: 'ses_desk_1', title: 'Desktop smoke session', model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon' }, time: { updated: Date.now() } },
                   { id: 'ses_desk_run', title: 'Live running task', time: { updated: Date.now() - 120_000 } },
                   { id: 'ses_desk_settled', title: 'Settled archive task', time: { updated: Date.now() - 3_600_000, settled: Date.now() - 1_800_000 } },
                 ],
@@ -156,6 +170,19 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p.startsWith('/api/session/ses_desk_1/prompt')) {
             sent = true;
             sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text });
+            if (starPrompt && chatStream) {
+              const { key, ownerID, expectedHost } = chatStream;
+              const emit = (type, id, sessionID) => player.hostEvent('runtime.event', {
+                key, ownerID, expectedHost,
+                data: JSON.stringify({ directory: '/workspace/yuri', payload: { type, id, properties: { sessionID } } }),
+              });
+              setTimeout(() => {
+                emit('session.execution.succeeded', input.body.id, 'ses_desk_1');
+                emit('session.execution.succeeded', input.body.id, 'ses_desk_1');
+                emit('session.execution.succeeded', input.body.id + '-background', 'ses_desk_run');
+                emit('session.idle', input.body.id + '-idle', 'ses_desk_1');
+              }, 120);
+            }
             body = { id: input.body.id, sessionID: 'ses_desk_1', type: 'user', payload: { text: input.body.text } };
           } else if (p.startsWith('/api/session/ses_desk_1/model')) {
             if (input.body?.model) {
@@ -182,6 +209,31 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { data: [{ id: 'build', name: 'Build', mode: 'primary' }, { id: 'plan', name: 'Plan', mode: 'primary' }] };
           } else if (p.startsWith('/api/command')) {
             body = { data: [] };
+          } else if (p === '/api/session' && (input.method || 'GET') === 'POST') {
+            createdSessionSeq += 1;
+            const id = 'ses_desk_new_' + createdSessionSeq;
+            const title = 'Created desktop session ' + createdSessionSeq;
+            const dir = input.body?.location?.directory || '/workspace/yuri';
+            const now = Date.now();
+            createdSessions.unshift({ id, title, time: { created: now, updated: now } });
+            createdMessagesBySession[id] = [];
+            body = { data: { id, title, location: { directory: dir }, time: { created: now, updated: now } } };
+          } else if (/^\\/api\\/session\\/ses_desk_new_\\d+\\/prompt/.test(p) && (input.method || 'GET') === 'POST') {
+            const sid = p.split('/')[3];
+            createdMessagesBySession[sid] = createdMessagesBySession[sid] || [];
+            createdMessagesBySession[sid].unshift({ id: input.body.id, type: 'user', text: input.body.text });
+            body = { id: input.body.id, sessionID: sid, type: 'user', payload: { text: input.body.text } };
+          } else if (/^\\/api\\/session\\/ses_desk_new_\\d+\\/(agent|model)/.test(p) && (input.method || 'GET') === 'POST') {
+            body = { ok: true };
+          } else if (/^\\/api\\/session\\/ses_desk_new_\\d+\\/message/.test(p)) {
+            const sid = p.split('/')[3];
+            body = { data: createdMessagesBySession[sid] || [] };
+          } else if (/^\\/api\\/session\\/ses_desk_new_\\d+\\/inbox/.test(p)) {
+            body = { data: [] };
+          } else if (/^\\/api\\/session\\/ses_desk_new_\\d+(\\?|$)/.test(p)) {
+            const sid = p.split('/')[3].split('?')[0];
+            const found = createdSessions.find(s => s.id === sid);
+            body = { data: { id: sid, title: found?.title || sid, execution: { type: 'idle' }, model: sessionModel, agent: 'build' } };
           } else if (p.startsWith('/api/session?')) {
             body = {
               data: p.includes('search=vps')
@@ -431,6 +483,38 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test.each([
+    { mode: 'browser', outcome: 'dismisses the browser prompt' },
+    { mode: 'cli', outcome: 'opens GitHub after a failed CLI Star' },
+    { mode: 'starred', outcome: 'stays hidden if already starred' },
+  ] as const)('GitHub Star prompt $outcome after five unique viewed successes', ({ mode }) => {
+    const finish = mode === 'starred' ? `
+      await app.waitUntil(() => app.storage()["yuri.github-star"] === "dismissed");
+      expect(app.shows("id:desktop-github-star")).toBe(false);
+    ` : `
+      await app.waitFor("id:desktop-github-star-action");
+      await app.press("id:desktop-github-star-${mode === 'cli' ? 'action' : 'dismiss'}");
+      await app.waitFor("id:desktop-github-star", { state: "gone" });
+      await app.waitUntil(() => app.storage()["yuri.github-star"] === "dismissed");
+      expect(app.openedUrls()).toEqual(${mode === 'cli' ? '["https://github.com/yee94/yuri"]' : '[]'});
+    `;
+    runDesktopSmoke(`
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      for (let i = 1; i <= 5; i++) {
+        const message = "Star prompt turn " + i;
+        await app.type("id:desktop-composer-input", message);
+        await app.press("id:desktop-composer-send");
+        if (i < 5) {
+          await app.waitUntil(() => JSON.parse(app.storage()["yuri.github-star"] ?? "[]").length === i);
+          expect(app.shows("id:desktop-github-star")).toBe(false);
+        }
+      }
+      ${finish}
+    `, { platform: 'macos', starPrompt: mode });
+  }, 60_000);
+
   test('renders Electron-aligned 3-column layout, opens session, workbench, terminal, views, settings, and command palette', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
@@ -761,6 +845,28 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'windows' });
   }, 60_000);
 
+  test('opens pending changes above the composer into the diff tab and the Git sidebar', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-composer-changes");
+      const row = app.layout("id:desktop-composer-status-row");
+      const card = app.layout("id:desktop-composer-card");
+      expect(row.y + row.height <= card.y).toBe(true);
+      expect(row.width).toBe(card.width);
+      await app.press("id:desktop-composer-changes");
+      await app.waitFor("id:desktop-composer-change-index.ts");
+      await app.press("id:desktop-composer-change-index.ts");
+      await app.waitFor("id:desktop-native-diff-view");
+      await app.press("id:desktop-composer-changes");
+      await app.press("id:desktop-composer-changes-commit");
+      await app.waitFor("id:desktop-git-sidebar");
+      await app.waitUntil(() => app.shows("id:changes-stage-index.ts") && app.enabled("id:changes-stage-index.ts"));
+    `);
+  }, 60_000);
+
   test('runs native send-flight animation on outgoing messages in both session and assistant chats', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
@@ -855,4 +961,118 @@ describe('Yuri NSH Desktop PC client', () => {
       rmSync(sharedDraftDir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test('creates and opens a new session after visiting an existing chat, refreshes the sidebar list, and shows no error toast', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("Desktop smoke session");
+
+      // Open an existing session first so LazyDesktopChat is already resolved
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+
+      // Open New Session draft and submit a message
+      await app.keyboard.press("mod+n");
+      await app.waitFor("id:desktop-new-session-input");
+      await app.type("id:desktop-new-session-input", "hello newly created session");
+      await app.waitUntil(() => app.value("id:desktop-new-session-input") === "hello newly created session");
+      await app.press("id:desktop-new-session-send-button");
+
+      // New session opens cleanly, shows the sent message, appears in the sidebar list, and never triggers an error toast
+      await app.waitFor("hello newly created session");
+      await app.waitUntil(
+        () => app.texts().filter(text => text === "Created desktop session 1").length >= 2,
+        { timeout: 5000 },
+      );
+      expect(app.texts().join("\\n")).not.toContain("The operation could not complete");
+    `, { platform: 'macos' });
+  }, 60_000);
+
+  test('double-clicking a sidebar session opens a Mini Chat window in Projects, Tasks, and Settled views', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("id:desktop-session-row-ses_desk_1");
+
+      // Single-click selects the session in the main window without opening a Mini Chat window
+      await app.press("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.wait(450);
+      expect(app.windowIds()).toEqual(["main"]);
+
+      // Double-clicking a session row in Projects view opens its Mini Chat window
+      await app.press("id:desktop-session-row-ses_desk_1");
+      await app.press("id:desktop-session-row-ses_desk_1");
+      await app.waitUntil(() => app.windowIds().includes("mini-chat:desktop-fixture:ses_desk_1"), { timeout: 5000 });
+      await app.window("mini-chat:desktop-fixture:ses_desk_1").pressClose();
+      await app.waitUntil(() => !app.windowIds().includes("mini-chat:desktop-fixture:ses_desk_1"), { timeout: 5000 });
+
+      // Double-clicking a task card row in Tasks view opens its Mini Chat window
+      await app.press("id:desktop-sidebar-view-tasks");
+      await app.waitFor("id:desktop-session-row-ses_desk_run");
+      await app.press("id:desktop-session-row-ses_desk_run");
+      await app.press("id:desktop-session-row-ses_desk_run");
+      await app.waitUntil(() => app.windowIds().includes("mini-chat:desktop-fixture:ses_desk_run"), { timeout: 5000 });
+      await app.window("mini-chat:desktop-fixture:ses_desk_run").pressClose();
+      await app.waitUntil(() => !app.windowIds().includes("mini-chat:desktop-fixture:ses_desk_run"), { timeout: 5000 });
+
+      // Double-clicking a settled session row in Settled shelf opens its Mini Chat window
+      await app.press("id:desktop-sidebar-settled-toggle");
+      await app.waitFor("id:desktop-settled-session-ses_desk_settled");
+      await app.press("id:desktop-settled-session-ses_desk_settled");
+      await app.press("id:desktop-settled-session-ses_desk_settled");
+      await app.waitUntil(() => app.windowIds().includes("mini-chat:desktop-fixture:ses_desk_settled"), { timeout: 5000 });
+      await app.window("mini-chat:desktop-fixture:ses_desk_settled").pressClose();
+      await app.waitUntil(() => !app.windowIds().includes("mini-chat:desktop-fixture:ses_desk_settled"), { timeout: 5000 });
+    `, { platform: 'macos' });
+  }, 60_000);
+
+  test('hovering a sidebar session row in Tasks or Projects view shows its floating detail card to the right', () => {
+    runDesktopSmoke(`
+      await app.waitFor("id:desktop-sidebar");
+      await app.waitFor("id:desktop-session-row-ses_desk_1");
+
+      // Projects view: hover shows the detail card with title, project, path, host, and model
+      await app.hover("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("id:desktop-session-hover-details-ses_desk_1");
+      await app.waitFor("/workspace/yuri");
+      await app.waitFor("Local Yuri");
+      await app.waitFor("Gemini 4 Neon");
+      const projRow = app.layout("id:desktop-session-row-ses_desk_1");
+      const projCard = app.layout("id:desktop-session-hover-details-ses_desk_1");
+      expect(projCard.x).toBeGreaterThan(projRow.x + projRow.width - 12);
+
+      await app.hover("/workspace/yuri");
+      await new Promise(resolve => setTimeout(resolve, 350));
+      expect(app.shows("id:desktop-session-hover-details-ses_desk_1")).toBe(true);
+
+      // Moving directly to another session row replaces the open card with zero overlap
+      await app.hover("id:desktop-session-row-ses_desk_run");
+      await app.waitFor("id:desktop-session-hover-details-ses_desk_run");
+      expect(app.shows("id:desktop-session-hover-details-ses_desk_1")).toBe(false);
+
+      // Moving pointer away closes the hover detail card
+      await app.hover("id:desktop-sidebar-view-tasks");
+      await app.waitFor("id:desktop-session-hover-details-ses_desk_run", { state: "gone" });
+
+      // Tasks view: hover on task card shows its floating detail card
+      await app.press("id:desktop-sidebar-view-tasks");
+      await app.waitFor("id:desktop-session-row-ses_desk_1");
+      await app.hover("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("id:desktop-session-hover-details-ses_desk_1");
+      const taskRow = app.layout("id:desktop-session-row-ses_desk_1");
+      const taskCard = app.layout("id:desktop-session-hover-details-ses_desk_1");
+      expect(taskCard.x).toBeGreaterThan(taskRow.x + taskRow.width - 12);
+
+      // Settled shelf: hover on settled row shows its floating detail card
+      await app.press("id:desktop-sidebar-settled-toggle");
+      await app.waitFor("id:desktop-settled-session-ses_desk_settled");
+      await app.hover("id:desktop-settled-session-ses_desk_settled");
+      await app.waitFor("id:desktop-session-hover-details-ses_desk_settled");
+      const settledRow = app.layout("id:desktop-settled-session-ses_desk_settled");
+      const settledCard = app.layout("id:desktop-session-hover-details-ses_desk_settled");
+      expect(settledCard.x).toBeGreaterThan(settledRow.x + settledRow.width - 12);
+    `, { platform: 'macos' });
+  }, 60_000);
 });

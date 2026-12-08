@@ -50,9 +50,7 @@ import { createLazyComponent } from './lazy-component';
 const LazyAssistantAvatar = createLazyComponent<
   Parameters<typeof import('./assistants-avatar-live').AssistantAvatar>[0]
 >(() => import('./assistants-avatar-live').then(m => m.AssistantAvatar));
-const LazyChatModels = createLazyComponent<
-  Parameters<typeof import('./chat-models').ChatModels>[0]
->(() => import('./chat-models').then(m => m.ChatModels));
+import { ChatModels } from './chat-models';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
 import {
   createNativeSendFlight,
@@ -69,8 +67,11 @@ import {
   nativeMarkdownLink,
 } from './attachment-presentation';
 import { createSessionMediaGallery } from './native-media-gallery';
+import { NativeReadOnlyPromptBanner } from './chat-chrome-surfaces';
 import { BlockingRequests } from './blocking';
 import { NativeConversationQuoteChips } from './chat-btw';
+import { createNativeChatStatusPopovers } from './chat-tasks';
+import { DesktopComposerStatus } from './desktop-composer-status';
 import { HistoricalDiffUnavailable, type ChangesSource } from './chat-changes-model';
 import { desktopCanOpenBtw, desktopOpenBtw, desktopSyncBtwModel } from './desktop-btw';
 import {
@@ -82,7 +83,7 @@ import {
   desktopConversationQuotes,
   desktopRemoveConversationQuote,
 } from './desktop-selection';
-import { isAuthoredUser } from './history-context';
+import { resolveDesktopWindowedStartIndex } from './history-context';
 import {
   DesktopGoalPanelCard,
   NativeGoalChip,
@@ -90,7 +91,7 @@ import {
   NativeGoalRow,
 } from './chat-goal';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
-import { compactVariantLabel, variantLabel } from './chat-models-helpers';
+import { compactVariantLabel, modelRefs, pickerPreferences, preferenceUpdate, variantLabel, wireModelOf, type ModelRef } from './chat-models-helpers';
 import { NativeChatQueue, NativeQueueEditRecovery } from './chat-queue';
 import {
   cacheDesktopCatalog,
@@ -128,8 +129,16 @@ import {
   desktopComposerShellAccentStyle,
 } from './desktop-composer-popups';
 import { createDesktopScrollController, desktopScrollSnapshots } from './desktop-scroll-controller';
-import { DesktopLeaderKeyHint, subscribeDesktopShortcutCommand } from './desktop-shortcuts';
 import {
+  consumeDesktopWindowFirstSend,
+  DesktopLeaderKeyHint,
+  nextDesktopFavoriteModel,
+  subscribeDesktopShortcutCommand,
+} from './desktop-shortcuts';
+import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
+import { deliverAttachmentCitations } from './composer-attachments';
+import {
+  consumeDesktopFirstSendHandoff,
   desktopClearPendingComposerFocus,
   desktopClearPendingFocusMessage,
   desktopComposerFocusTargetKey,
@@ -141,6 +150,7 @@ import {
   desktopOpenRightSidebar,
   desktopOpenSession,
   desktopOpenSettings,
+  desktopOpenSubagentTab,
   desktopOpenTurnDiff,
   desktopSetPromptNavigatorPanelOpen,
   desktopState,
@@ -158,6 +168,8 @@ import {
   desktopGlassInsetFill,
   desktopGlassModalStyle,
   desktopGlassPillStyle,
+  DESKTOP_GLASS_POPOVER_FADE_CLASS,
+  DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassPopoverStyle,
   desktopPalette,
   desktopStageOpaqueColor,
@@ -169,8 +181,10 @@ import {
   DesktopComposerAttachButton,
   DesktopDictationButton,
   DesktopDictationCaret,
+  desktopDictationRingStyle,
   desktopVoiceInputPlaceholder,
 } from './desktop-voice';
+import { NativeChatBackgroundWork } from './chat-background-work';
 import { DesktopWorkStatusPanel } from './desktop-work-status';
 import { DesktopPromptNavigatorRail } from './desktop-prompt-navigator';
 import {
@@ -249,6 +263,7 @@ import {
   turnChangesSignature,
   workspaceTurnChange,
 } from './transcript-changes-model';
+import { formatAssistantFooterTimestamp } from './transcript-time-core';
 import {
   createNativeReplyStatusPresentation,
   createNativeTurnModelNames,
@@ -353,7 +368,7 @@ function DesktopEnterMotion(props: {
   return <View style={props.animate && !reduceMotion() ? motion.style : undefined}>{props.children}</View>;
 }
 
-function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; bottomInset?: number }) {
+function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; contextPanel?: boolean; miniChat?: boolean; bottomInset?: number }) {
   const p = () => desktopPalette();
   const pulse = createMotion();
   effect(() => {
@@ -373,8 +388,8 @@ function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; bottomIn
       style={{
         flex: 1,
         alignItems: 'center',
-        paddingHorizontal: 24,
-        paddingTop: props.assistantSurface ? 112 : 64,
+        paddingHorizontal: props.contextPanel ? 16 : 24,
+        paddingTop: props.assistantSurface && !props.miniChat ? 112 : props.contextPanel ? 24 : 64,
         paddingBottom: props.bottomInset ?? 0,
       }}
     >
@@ -540,6 +555,10 @@ export type DesktopChatProps = {
   active?: () => boolean;
   assistantSurface?: boolean;
   miniChat?: boolean;
+  /** Native window hosting this surface when it has no window state of its own (MiniChat). */
+  windowId?: string;
+  /** Embedded inside the right workbench context panel (e.g. subagent session tab). */
+  contextPanel?: boolean;
   /** Play crisp session-switch entrance motion once transcript reveal settles. */
   animateEntrance?: boolean;
   /** Monotonic session-switch token for warm-retained views returning from hidden state. */
@@ -547,6 +566,7 @@ export type DesktopChatProps = {
   contactBot?: () => Row | null;
   onTitleChange?: (title: string) => void;
   onContextUsageChange?: (usage: DesktopContextUsage | null) => void;
+  registerStarPromptBlocker?: (blocked: () => boolean) => () => void;
   onOpenFile?: (path: string, directory: string) => void;
   onOpenDiff?: (directory: string, path?: string) => void;
 };
@@ -555,7 +575,10 @@ export function DesktopChat(props: DesktopChatProps) {
   const p = () => desktopPalette();
   const session = props.target.kind === 'session';
   const assistantSurface = () => props.assistantSurface === true;
+  const contextPanel = () => props.contextPanel === true;
   const chatMaxWidth = () => (assistantSurface() ? ASSISTANT_CHAT_MAX_WIDTH : DESKTOP_GEOMETRY.chatMaxWidth);
+  // The tall assistant identity header only exists in the main window; MiniChat floats a 48px header.
+  const tallHeader = () => assistantSurface() && !props.miniChat;
   const resolvedContactBot = computed<Row>(
     () =>
       props.contactBot?.() ??
@@ -575,6 +598,12 @@ export function DesktopChat(props: DesktopChatProps) {
     : [];
 
   const desktopWindow = useDesktopWindowState();
+  const effectiveWindowId = props.windowId ?? desktopWindow.windowId;
+  const initialFirstSend = session
+    ? consumeDesktopWindowFirstSend(effectiveWindowId, props.target)
+      ?? (props.miniChat ? null : consumeDesktopFirstSendHandoff(props.target))
+    : null;
+  const firstSendPending = signal(Boolean(initialFirstSend));
   const mounted = createActive(undefined, false);
   const lane = createScopeLane({ active: mounted, remote: props.target.remote });
   const current = lane.displayCurrent;
@@ -624,14 +653,15 @@ export function DesktopChat(props: DesktopChatProps) {
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
   const statusCurrent = createActive(() => current() && chat.active() && viewActive());
   const goalEnabled = () => !remote && session && nativeAppearance.current()?.sessionGoalEnabled === true;
+  const statusPopovers = createNativeChatStatusPopovers();
 
   function estimateInitialColumnWidth(): number | undefined {
     const winW = untracked(() => windowSize().width);
     if (!(winW > 0)) return undefined;
-    const sidebarW = untracked(() => (desktopState.sidebarOpen() ? desktopState.sidebarWidth() : 0));
-    const assistantW = assistantSurface() ? ASSISTANT_CATALOG_CLEARANCE_PX : 0;
+    const sidebarW = untracked(() => (!props.miniChat && desktopState.sidebarOpen() ? desktopState.sidebarWidth() : 0));
+    const assistantW = tallHeader() ? ASSISTANT_CATALOG_CLEARANCE_PX : 0;
     const rightW =
-      !assistantSurface() && untracked(() => desktopState.contextPanelOpen())
+      !assistantSurface() && !props.miniChat && untracked(() => desktopState.contextPanelOpen())
         ? untracked(() => desktopState.contextPanelWidth())
         : 0;
     const available = Math.max(240, winW - sidebarW - assistantW - rightW - (assistantSurface() ? 32 : 48));
@@ -675,7 +705,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const revealFallbackTimer = createTimeout();
 
   const contentRevealMotion = createDesktopSessionEntranceMotion({
-    animate: props.animateEntrance === true,
+    animate: props.animateEntrance === true && !initialFirstSend,
     revealed: () => ui.listRevealed(),
     active: viewActive,
     transitionToken: props.transitionToken,
@@ -728,6 +758,15 @@ export function DesktopChat(props: DesktopChatProps) {
         }
       : target;
 
+  const openSubagentTarget = (target: ChatTarget) => {
+    const scoped = scopedChatTarget(target);
+    if (props.miniChat) {
+      desktopOpenSession(scoped);
+      return;
+    }
+    desktopOpenSubagentTab(scoped);
+  };
+
   const history = createNativeTranscriptHistory({
     chat,
     target: props.target,
@@ -750,6 +789,10 @@ export function DesktopChat(props: DesktopChatProps) {
     },
     onForkStage: stage => setUi('forkStage', stage),
   });
+  // Row actions offer Fork only when they can open the forked chat; MiniChat does not offer it.
+  const rowHistory: typeof history = props.miniChat
+    ? { ...history, props: message => ({ ...history.props(message), onOpenChat: undefined as never }) }
+    : history;
 
   const sessionProject = computed(() => {
     if (!session || remote) return undefined;
@@ -844,13 +887,16 @@ export function DesktopChat(props: DesktopChatProps) {
     body: string,
     files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>,
     sourceAttachments: readonly Attachment[],
+    meta?: { createdAt?: number; model?: { providerID: string; id: string; variant?: string }; agent?: string },
   ) {
-    const createdAt = Date.now();
+    const createdAt = meta?.createdAt ?? Date.now();
     return messageFrom({
       messageID,
       role: 'user',
       createdAt,
       time: { created: createdAt },
+      ...(meta?.model ? { model: meta.model } : {}),
+      ...(meta?.agent ? { agent: meta.agent } : {}),
       parts: [
         ...(assistantSurface() || body.trim() ? [{ type: 'text', text: body }] : []),
         ...files.map(f =>
@@ -867,14 +913,41 @@ export function DesktopChat(props: DesktopChatProps) {
     });
   }
 
+  if (initialFirstSend && !initialFirstSend.isCommand) {
+    const previewBody = messageWithComposerQuotes(
+      initialFirstSend.quotes,
+      deliverAttachmentCitations(initialFirstSend.text, [...initialFirstSend.files]),
+    );
+    const previewFiles = initialFirstSend.files.map(f =>
+      f.kind === 'contact' ? f : { uri: f.uri, ...(f.name ? { name: f.name } : {}) },
+    );
+    const previewMessage = outgoingMessage(
+      initialFirstSend.messageID,
+      previewBody,
+      previewFiles,
+      initialFirstSend.files,
+      {
+        createdAt: initialFirstSend.createdAt,
+        model: initialFirstSend.model,
+        agent: initialFirstSend.agent,
+      },
+    );
+    if (previewMessage) {
+      sendDispatch.set({
+        message: previewMessage,
+        attachments: initialFirstSend.files,
+      });
+    }
+  }
+
   const visibleMessages = computed(() => chat.presentedMessages?.() ?? chat.visibleMessages?.() ?? chat.messages());
   const failedSend = computed(() => {
-    if (assistantSurface() || chat.sending()) return null;
+    if (chat.sending() || firstSendPending()) return null;
     const pending = chat.pendingSend();
     return !pending ||
       pending.command ||
       pending.inputMode === 'shell' ||
-      pending.delivery !== 'steer' ||
+      (session && pending.delivery !== 'steer') ||
       visibleMessages().some(r => r.id === pending.id)
       ? null
       : pending;
@@ -910,26 +983,9 @@ export function DesktopChat(props: DesktopChatProps) {
     const submitted = chat.pendingInboxAdmission()?.payload.files ?? sendDispatch()?.attachments;
     return submitted?.length ? attachments.filter(f => !submitted.some(s => sameAttachment(s, f))) : attachments;
   });
-  const windowedStartIndex = computed(() => {
-    const all = rawMessages();
-    const limit = visibleTailCount();
-    if (all.length <= limit) return 0;
-    let start = all.length - limit;
-    if (session) {
-      const earliestSearch = Math.max(0, start - 32);
-      let aligned = -1;
-      for (let i = start; i >= earliestSearch; i--) {
-        if (isAuthoredUser(all[i]!)) { aligned = i; break; }
-      }
-      if (aligned < 0) {
-        for (let i = start + 1; i < all.length; i++) {
-          if (isAuthoredUser(all[i]!)) { aligned = i; break; }
-        }
-      }
-      if (aligned >= 0) start = aligned;
-    }
-    return start;
-  });
+  const windowedStartIndex = computed(() =>
+    resolveDesktopWindowedStartIndex(rawMessages(), visibleTailCount(), session),
+  );
   const hasLocalPrefix = computed(() => windowedStartIndex() > 0);
   const canLoadOlder = computed(() => hasLocalPrefix() || chat.more());
   const loadingOlder = computed(() => expandingLocalPrefix() || chat.olderLoading());
@@ -949,6 +1005,25 @@ export function DesktopChat(props: DesktopChatProps) {
   const coldOpeningRows = computed(() =>
     session && !sendDispatch() && !chat.historyDisplayable() && chat.initialHistoryPending() ? noBodyRows : bodyRows(),
   );
+  const openingHistory = computed(() => {
+    if (sendDispatch() || (chat.messageReadError() && !chat.loading())) return false;
+    if (session) {
+      if (chat.historyDisplayable()) return false;
+      if (chat.initialHistoryPending()) return true;
+      return !chat.messagesResolved() && bodyRows().length === 0;
+    }
+    if (chat.historySeedShown() || bodyRows().length > 0) return false;
+    return !chat.messagesResolved();
+  });
+  const coldHistoryError = computed(
+    () =>
+      !openingHistory() &&
+      !chat.loading() &&
+      !chat.historySeedShown() &&
+      coldOpeningRows().length === 0 &&
+      !chat.messagesResolved() &&
+      !!chat.messageReadError(),
+  );
   const historyList = createNativeHistoryList(coldOpeningRows);
   const latestRowKey = computed(() => coldOpeningRows().at(-1)?.key);
   const latestIsReply = computed(() => coldOpeningRows().at(-1)?.head.role === 'assistant');
@@ -956,11 +1031,11 @@ export function DesktopChat(props: DesktopChatProps) {
   const promptNavigatorViewabilityConfig = Object.freeze({ itemVisibleThreshold: 0.01 });
   const visibleRowKeys = signal<ReadonlySet<string>>(new Set());
   const promptNavigatorAvailable = computed(
-    () => session && !assistantSurface() && !props.miniChat && desktopState.promptNavigatorEnabled(),
+    () => session && !assistantSurface() && !props.miniChat && !contextPanel() && desktopState.promptNavigatorEnabled(),
   );
   const promptNavigatorModel = computed(() =>
     promptNavigatorAvailable()
-      ? buildDesktopPromptNavigatorModel(windowedMessages(), coldOpeningRows())
+      ? buildDesktopPromptNavigatorModel(windowedMessages(), coldOpeningRows(), remote ? undefined : app.sessions())
       : EMPTY_PROMPT_NAVIGATOR_MODEL,
   );
   const visiblePromptTurnIds = computed<ReadonlySet<string>>(previous => {
@@ -1237,7 +1312,8 @@ export function DesktopChat(props: DesktopChatProps) {
     disabled: () => readOnlyPrompt(),
     hasSelection: () => composerSelectionNonEmpty,
     getInputBoxRef: () => composerInputBoxRef,
-    surfaceActive: () => current() && chat.active() && !desktopState.settingsOpen() && !desktopState.commandPaletteOpen(),
+    // MiniChat is its own window: main-window dialogs never cover it.
+    surfaceActive: () => current() && chat.active() && (props.miniChat || (!desktopState.settingsOpen() && !desktopState.commandPaletteOpen())),
     onBeforeStart: () => {
       void speech.stop('lifecycle').catch(() => {});
     },
@@ -1288,7 +1364,23 @@ export function DesktopChat(props: DesktopChatProps) {
     onError: key => showActionToast(t(key), 'error'),
   });
 
+  // Composer popovers are exclusive with every other transient surface of this chat.
+  effect(() => {
+    if (
+      !viewActive() ||
+      !chat.active() ||
+      readOnlyPrompt() ||
+      ui.pickerOpen() !== null ||
+      ui.goalPanelOpen() ||
+      desktopHasOpenModal() ||
+      desktopState.sessionSwitcherOpen()
+    ) {
+      untracked(statusPopovers.close);
+    }
+  });
+
   lane.onRetire(() => {
+    statusPopovers.close();
     setUi('forkStage', null);
     setUi('goalPanelOpen', false);
     closeAssistantPreview();
@@ -1303,27 +1395,6 @@ export function DesktopChat(props: DesktopChatProps) {
     }
     if (statusCurrent()) return chat.goal.observe();
   });
-
-  const openingHistory = computed(() => {
-    if (sendDispatch() || (chat.messageReadError() && !chat.loading())) return false;
-    if (session) {
-      if (chat.historyDisplayable()) return false;
-      if (chat.initialHistoryPending()) return true;
-      return !chat.messagesResolved() && bodyRows().length === 0;
-    }
-    if (chat.historySeedShown() || bodyRows().length > 0) return false;
-    return !chat.messagesResolved();
-  });
-
-  const coldHistoryError = computed(
-    () =>
-      !openingHistory() &&
-      !chat.loading() &&
-      !chat.historySeedShown() &&
-      coldOpeningRows().length === 0 &&
-      !chat.messagesResolved() &&
-      !!chat.messageReadError(),
-  );
 
   let lastNotifiedChatError = '';
   effect(() => {
@@ -1442,11 +1513,11 @@ export function DesktopChat(props: DesktopChatProps) {
   const submittedText = () =>
     sendFlight.composerSnapshot(chat.draft(), displayingSubmittedDraft(), submittedComposer());
   const userSendState = (id: string): 'sending' | 'failed' | undefined =>
-    !session || optimisticMessage()?.id !== id
+    optimisticMessage()?.id !== id
       ? undefined
       : failedMessageID() === id
         ? 'failed'
-        : chat.sending() && !sendFlight.hidden(id)
+        : (chat.sending() || firstSendPending()) && !sendFlight.hidden(id)
           ? 'sending'
           : undefined;
 
@@ -1499,6 +1570,32 @@ export function DesktopChat(props: DesktopChatProps) {
     clearDispatch();
   });
   cleanup(clearDispatch);
+
+  let initialFirstSendDispatched = false;
+  effect(() => {
+    if (!initialFirstSend || !firstSendPending() || initialFirstSendDispatched) return;
+    if (!chat.active() || chat.draftStatus() !== 'ready') return;
+    const activeLane = lane.lane();
+    if (!activeLane?.current()) return;
+    initialFirstSendDispatched = true;
+    untracked(() => {
+      void chat.retrySend().then(ok => {
+        firstSendPending.set(false);
+        if (!activeLane.current()) return;
+        if (sendDispatch()?.message.id !== initialFirstSend.messageID) return;
+        if (ok) {
+          keepDispatchUntilEcho();
+        } else if (failedSend()?.id !== initialFirstSend.messageID) {
+          clearDispatch();
+          if (chat.active() && chat.error() && chat.draftStatus() !== 'error') {
+            showActionToast(t('chat.chatInput.toast.messageSendFailed'), 'error');
+          }
+        }
+      }, () => {
+        firstSendPending.set(false);
+      });
+    });
+  });
 
   const retryFailedSend = () => {
     const pending = failedSend();
@@ -1615,8 +1712,11 @@ export function DesktopChat(props: DesktopChatProps) {
   const replyStatus = computed(() =>
     session && statusCurrent() && !chat.forms().length && !failedMessageID()
       ? nativeSessionReplyStatus(bodyRows().at(-1), {
-          sending: chat.sending(),
+          sending: chat.sending() || firstSendPending(),
           pendingID: sendDispatch()?.message.id,
+          establishing:
+            firstSendPending() ||
+            (!!initialFirstSend && sendDispatch()?.message.id === initialFirstSend.messageID),
           live: chat.busy(),
           sessionID: props.target.id,
           translate: t,
@@ -1648,6 +1748,7 @@ export function DesktopChat(props: DesktopChatProps) {
       d &&
       !sendFlight.awaitsReveal(d.message.id) &&
       !chat.sending() &&
+      !firstSendPending() &&
       !optimisticMessage() &&
       (assistantSurface() || !replyStatus()?.label)
     ) {
@@ -2014,6 +2115,44 @@ export function DesktopChat(props: DesktopChatProps) {
     await thinkingMutation.mutateAsync({ providerId: info.providerId, modelId: info.modelId, next });
   }
 
+  const favoriteModelMutation = createMutation<ModelRef, unknown>({
+    lane,
+    lockKey: ref => `${ref.providerID}/${ref.modelID}`,
+    onMutate: ref => {
+      applySavedSessionSelection({ model: wireModelOf(ref) });
+    },
+    mutationFn: (ref, { request }) =>
+      request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', { model: wireModelOf(ref) }),
+    onSuccess: () => {
+      void refreshSessionMeta();
+    },
+    onError: () => {
+      void refreshSessionMeta();
+      showActionToast(t('assistants.composer.selectionSaveFailed'), 'error');
+    },
+  });
+
+  async function cycleFavoriteModel(delta: 1 | -1) {
+    const activeLane = lane.lane();
+    if (!session || remote || readOnlyPrompt() || !activeLane?.current()) return;
+    let preferences: Row | undefined;
+    try {
+      preferences = pickerPreferences(await activeLane.request('/api/config/settings'));
+    } catch {
+      return;
+    }
+    if (!preferences || !activeLane.current()) return;
+    const info = untracked(meta.modelInfo);
+    const next = nextDesktopFavoriteModel(modelRefs(preferences.favoriteModels), { providerID: info.providerId, modelID: info.modelId }, delta);
+    if (!next) return;
+    const known = untracked(meta.catalogModels).find(m => m.providerID === next.providerID && m.id === next.modelID);
+    const variant = next.variant && known?.variants.includes(next.variant) ? next.variant : undefined;
+    const ref = { providerID: next.providerID, modelID: next.modelID, ...(variant ? { variant } : {}) };
+    await favoriteModelMutation.mutateAsync(ref).then(
+      () => activeLane.request('/api/config/settings', 'PUT', preferenceUpdate(preferences, 'recent', ref)),
+    ).catch(() => {});
+  }
+
   async function cycleAgent(dir: 1 | -1) {
     if (!session || readOnlyPrompt()) return;
     const agents = meta.primaryAgents().length > 0 ? meta.primaryAgents() : ['build', 'plan'];
@@ -2081,6 +2220,7 @@ export function DesktopChat(props: DesktopChatProps) {
   let lastConsumedComposerFocusNonce = 0;
   let miniChatAutoFocused = false;
   effect(() => {
+    if (contextPanel()) return;
     const ready = composerInputReady();
     const active = chat.active();
     const visible = viewActive();
@@ -2154,16 +2294,14 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   effect(() => {
-    if (!chat.active()) return;
+    if (!chat.active() || contextPanel()) return;
     cleanup(
       subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
         if (!mounted() || !chat.active()) return;
-        if (targetWindowId && targetWindowId !== desktopWindow.windowId) return;
+        // MiniChat only takes commands addressed to it; main-window broadcasts carry no target.
+        if (props.miniChat ? targetWindowId !== effectiveWindowId : targetWindowId && targetWindowId !== effectiveWindowId) return;
         const isAssistant = assistantSurface();
-        const tabActive = isAssistant
-          ? desktopState.activeMainTab() === 'assistant'
-          : desktopState.activeMainTab() === 'chat';
-        if (!tabActive) return;
+        if (!props.miniChat && desktopState.activeMainTab() !== (isAssistant ? 'assistant' : 'chat')) return;
 
         if (cmd === 'focus-input') {
           if (!readOnlyPrompt()) composerInputRef?.focus();
@@ -2186,6 +2324,8 @@ export function DesktopChat(props: DesktopChatProps) {
         if (cmd === 'toggle-model-picker') togglePicker('model');
         else if (cmd === 'toggle-agent-picker') togglePicker('agent');
         else if (cmd === 'cycle-thinking-variant') void cycleThinkingVariant();
+        else if (cmd === 'cycle-favorite-model-forward') void cycleFavoriteModel(1);
+        else if (cmd === 'cycle-favorite-model-backward') void cycleFavoriteModel(-1);
         else if (cmd === 'compact-session') void triggerCompactSession();
       }),
     );
@@ -2201,7 +2341,7 @@ export function DesktopChat(props: DesktopChatProps) {
       !current() ||
       !chat.active() ||
       !viewActive() ||
-      desktopHasOpenModal() ||
+      (!props.miniChat && desktopHasOpenModal()) ||
       dictation.active()
     ) {
       return;
@@ -2224,9 +2364,10 @@ export function DesktopChat(props: DesktopChatProps) {
       current() &&
       chat.active() &&
       viewActive() &&
-      !desktopHasOpenModal() &&
+      (props.miniChat || !desktopHasOpenModal()) &&
       ui.pickerOpen() === null &&
       !ui.goalPanelOpen() &&
+      statusPopovers.opened() === null &&
       !dictation.active(),
     sessionID: () => (session ? props.target.id : undefined),
     scope: () => chat.referenceScope,
@@ -2292,7 +2433,7 @@ export function DesktopChat(props: DesktopChatProps) {
     },
     editAttachmentCitations: value => (untracked(displayingSubmittedDraft) ? null : chat.editAttachmentCitations(value)),
     send: opts => dispatchChatMessageRef?.(opts) ?? Promise.resolve(false),
-    onModEnter: () => { void handleSubmit(); },
+    onModEnter: () => { void handleSubmit({ steerAfterAdmit: true }); },
     inputRef: () => composerInputRef,
     onCycleAgent: dir => { void cycleAgent(dir); },
     actions: {
@@ -2322,6 +2463,12 @@ export function DesktopChat(props: DesktopChatProps) {
     },
     onToast: (msg, kind) => showActionToast(msg, kind ?? 'info'),
   });
+  if (props.registerStarPromptBlocker) {
+    cleanup(props.registerStarPromptBlocker(() =>
+      composer.composing() || (composer.inputFocused() && !!displayedDraft().trim()) ||
+      ui.pickerOpen() !== null || ui.goalPanelOpen() || statusPopovers.opened() !== null,
+    ));
+  }
 
   const canSendNow = computed(
     () =>
@@ -2527,7 +2674,7 @@ export function DesktopChat(props: DesktopChatProps) {
   // Keep the latest settled/diff-bearing turn of the active session available for
   // the Diff workbench's ChangeScopeSelector ("Last turn"), matching Electron DiffView.
   effect(() => {
-    if (!session || assistantSurface() || !viewActive()) return;
+    if (!session || assistantSurface() || props.miniChat || !viewActive()) return;
     const active = desktopState.activeChat();
     if (!active || active.id !== props.target.id || active.directory !== props.target.directory) return;
     const rows = bodyRows();
@@ -2582,6 +2729,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   cleanup(() => {
+    if (props.miniChat) return;
     untracked(() => {
       const cur = desktopState.latestTurnChanges();
       if (cur && cur.sessionID === props.target.id) desktopState.latestTurnChanges.set(null);
@@ -2678,19 +2826,14 @@ export function DesktopChat(props: DesktopChatProps) {
     preCaptured?: ReturnType<NonNullable<typeof chat.captureAttachment>>,
   ): boolean {
     if (assistantSurface()) {
-      const items = Array.isArray(payload) ? payload : [payload];
-      let adoptedAny = false;
-      for (let i = 0; i < items.length; i += 1) {
-        const adoption = i === 0 && preCaptured ? preCaptured : chat.captureAttachment?.();
-        if (!adoption) continue;
-        if (adoption.adopt(items[i])) {
-          adoptedAny = true;
-        } else {
-          adoption.retire();
-        }
+      const adoption = preCaptured ?? chat.captureAttachment?.();
+      if (!adoption) return false;
+      if (adoption.adopt(payload)) {
+        focusComposerNow();
+        return true;
       }
-      if (adoptedAny) focusComposerNow();
-      return adoptedAny;
+      adoption.retire();
+      return false;
     }
     const adoption = preCaptured ?? chat.captureAttachment?.(undefined, selection, { includeIconSlot: false });
     if (!adoption) return false;
@@ -2715,20 +2858,9 @@ export function DesktopChat(props: DesktopChatProps) {
     const adoption = chat.captureAttachment?.(undefined, selection, { includeIconSlot: false });
     let adopted = false;
     try {
-      let assistantArgs: Record<string, unknown> = {};
-      if (assistantSurface()) {
-        if (!adoption) return;
-        const prepared = await adoption.prepare();
-        if (!operation.current() || prepared.contactGeneration === undefined) return;
-        assistantArgs = {
-          assistantID: props.target.id,
-          contactGeneration: prepared.contactGeneration,
-        };
-      }
       const picked = await native('runtime.pickAttachment', {
         expectedHost: scope,
         mode: 'file',
-        ...assistantArgs,
       });
       if (!picked) return;
       if (!operation.current()) {
@@ -2792,21 +2924,9 @@ export function DesktopChat(props: DesktopChatProps) {
         composer.handleChange(spliced.text);
       }
     }
-    let contactAdoption: ReturnType<NonNullable<typeof chat.captureAttachment>> | undefined;
     let adopted = false;
     try {
-      let assistantCtx: { assistantID: string; contactGeneration: number } | undefined;
-      if (assistantSurface()) {
-        contactAdoption = chat.captureAttachment?.();
-        if (!contactAdoption) return;
-        const prepared = await contactAdoption.prepare();
-        if (!operation.current() || prepared.contactGeneration === undefined) return;
-        assistantCtx = {
-          assistantID: props.target.id,
-          contactGeneration: prepared.contactGeneration,
-        };
-      }
-      const staged = await stagePastedAttachments(event, scope, assistantCtx);
+      const staged = await stagePastedAttachments(event, scope);
       if (!staged) return;
       if (!operation.current()) {
         discardStagedResults(staged, scope);
@@ -2815,7 +2935,7 @@ export function DesktopChat(props: DesktopChatProps) {
       const selection = assistantSurface()
         ? undefined
         : clampPasteSelection(displayedDraft(), targetSelection);
-      adopted = adoptAttachmentPayload(staged, selection, contactAdoption);
+      adopted = adoptAttachmentPayload(staged, selection);
       if (!adopted) {
         discardStagedResults(staged, scope);
       } else if (plan.hasTooLarge) {
@@ -2833,8 +2953,6 @@ export function DesktopChat(props: DesktopChatProps) {
           'error',
         );
       }
-    } finally {
-      if (!adopted) contactAdoption?.retire();
     }
   }
 
@@ -2911,7 +3029,7 @@ export function DesktopChat(props: DesktopChatProps) {
         if (!isShell) submittedComposer.set({ revision, text: queuing ? '' : value });
       },
       ...(assistantSurface()
-        ? { onContactDispatch: stage }
+        ? { onContactPreview: stage, onContactDispatch: stage }
         : isShell
           ? {}
           : {
@@ -2935,7 +3053,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
   dispatchChatMessageRef = dispatchChatMessage;
 
-  async function handleSubmit() {
+  async function handleSubmit(intent?: Pick<SendOptions, 'steerAfterAdmit'>) {
     const activeLane = lane.lane();
     if (readOnlyPrompt() || !activeLane?.current()) return;
     if (failedSend()) {
@@ -2951,10 +3069,10 @@ export function DesktopChat(props: DesktopChatProps) {
       return;
     }
     if (!trimmed && displayedAttachments().length === 0 && quotes.length > 0) {
-      await dispatchChatMessage({ inputMode: 'normal' });
+      await dispatchChatMessage({ ...intent, inputMode: 'normal' });
       return;
     }
-    await composer.submit();
+    await composer.submit(intent);
   }
 
   let prevComposerHeight = 0;
@@ -3014,13 +3132,10 @@ export function DesktopChat(props: DesktopChatProps) {
           ...(pProps.maxHeight !== undefined ? { maxHeight: pProps.maxHeight } : {}),
           overflow: 'hidden',
           flexDirection: 'column',
-          transformOrigin: 'bottom right',
-          transitionProperty: 'opacity, transform',
-          transitionDuration: '150ms',
-          transitionTimingFunction: 'ease-out',
+          ...DESKTOP_GLASS_POPOVER_TRANSITION,
         }}
-        popupStartingClass="opacity-0 scale-95"
-        popupEndingClass="opacity-0 scale-95"
+        popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+        popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
         trigger={pProps.trigger}
       >
         <View
@@ -3028,7 +3143,7 @@ export function DesktopChat(props: DesktopChatProps) {
           style={pProps.kind === 'model' ? { flex: 1, flexDirection: 'column' } : { width: '100%', flexDirection: 'column' }}
         >
           <If when={mountedPicker()}>
-            <LazyChatModels
+            <ChatModels
               target={props.target}
               active={() => ui.pickerOpen() === pProps.kind}
               initialTab={pProps.kind}
@@ -3206,7 +3321,7 @@ export function DesktopChat(props: DesktopChatProps) {
         }}
       >
         <If when={openingHistory() && ui.skeletonDelayReady()}>
-          <DesktopTranscriptSkeleton assistantSurface={assistantSurface()} bottomInset={ui.composerHeight()} />
+          <DesktopTranscriptSkeleton assistantSurface={assistantSurface()} contextPanel={contextPanel()} miniChat={props.miniChat} bottomInset={ui.composerHeight()} />
         </If>
 
         <If when={coldHistoryError()}>
@@ -3216,8 +3331,8 @@ export function DesktopChat(props: DesktopChatProps) {
               flex: 1,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 24,
-              paddingTop: assistantSurface() ? 120 : 64,
+              paddingHorizontal: contextPanel() ? 16 : 24,
+              paddingTop: tallHeader() ? 120 : contextPanel() ? 16 : 64,
               paddingBottom: ui.composerHeight(),
               gap: 10,
             }}
@@ -3334,8 +3449,8 @@ export function DesktopChat(props: DesktopChatProps) {
                     <View
                       style={{
                         alignItems: 'center',
-                        paddingHorizontal: assistantSurface() ? 16 : 24,
-                        paddingTop: assistantSurface() ? 120 : 64,
+                        paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+                        paddingTop: tallHeader() ? 120 : contextPanel() ? 16 : 64,
                       }}
                     >
                       <View style={{ width: '100%', maxWidth: chatMaxWidth() }} />
@@ -3345,7 +3460,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     <View
                       style={{
                         alignItems: 'center',
-                        paddingHorizontal: assistantSurface() ? 16 : 24,
+                        paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
                       }}
                     >
                       <View style={{ width: '100%', maxWidth: chatMaxWidth(), alignSelf: 'center' }}>
@@ -3456,6 +3571,7 @@ export function DesktopChat(props: DesktopChatProps) {
                             return 32;
                           });
                           const isUserRow = () => session && nativeUserActionsVisible(row());
+                          const tracksRowHover = () => isUserRow() || (session && row().head.role === 'assistant');
                           const rowHovered = signal(false);
                           const rowID = () => row().key;
                           const provisionalActions = () =>
@@ -3486,11 +3602,13 @@ export function DesktopChat(props: DesktopChatProps) {
                           const renderActions = (footer?: { followsChanges: boolean }) => (
                             <NativeMessageActions
                               desktop
-                              history={history}
+                              history={rowHistory}
                               message={item}
-                              speech={remote ? undefined : speech}
+                              speech={remote || props.miniChat ? undefined : speech}
                               tps={presentation()?.tps}
                               duration={presentation()?.duration}
+                              timestamp={footer ? formatAssistantFooterTimestamp(item().time) : undefined}
+                              timestampVisible={footer ? rowHovered() : undefined}
                               provisional={provisionalActions()}
                               concealed={concealedActions()}
                               class={
@@ -3522,15 +3640,15 @@ export function DesktopChat(props: DesktopChatProps) {
                                     style={{
                                       flexShrink: 0,
                                       alignItems: 'center',
-                                      paddingHorizontal: assistantSurface() ? 16 : 24,
+                                      paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
                                     }}
                                     onLayout={
                                       sendFlight.reserves(row().head.id)
                                         ? event => measure(event.bounds.size.height + gap())
                                         : undefined
                                     }
-                                    onMouseEnter={isUserRow() ? () => rowHovered.set(true) : undefined}
-                                    onMouseLeave={isUserRow() ? () => rowHovered.set(false) : undefined}
+                                    onMouseEnter={tracksRowHover() ? () => rowHovered.set(true) : undefined}
+                                    onMouseLeave={tracksRowHover() ? () => rowHovered.set(false) : undefined}
                                   >
                                     <View
                                       class={
@@ -3573,9 +3691,10 @@ export function DesktopChat(props: DesktopChatProps) {
                                           userSendState={userSendState(row().head.id)}
                                           onRetrySend={retryFailedSend}
                                           containerWidth={ui.columnWidth}
-                                        speech={remote ? undefined : speech}
-                                        speechFollow={remote ? undefined : speechFollow}
-                                        autoRead={remote ? undefined : autoRead}
+                                          sessions={remote ? undefined : () => app.sessions()}
+                                        speech={remote || props.miniChat ? undefined : speech}
+                                        speechFollow={remote || props.miniChat ? undefined : speechFollow}
+                                        autoRead={remote || props.miniChat ? undefined : autoRead}
                                         autoReadScope={autoReadScope()}
                                         contactBot={assistantSurface() ? resolvedContactBot() : undefined}
                                         live={working()}
@@ -3617,7 +3736,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                           }));
                                         }}
                                         childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
-                                        onOpenChat={target => desktopOpenSession(scopedChatTarget(target))}
+                                        onOpenChat={target => openSubagentTarget(target)}
                                         onOpenFile={(filePath, target) => openDesktopFile(filePath, target.directory)}
                                         onOpenReadImageFile={(filePath, directory) => {
                                           if (!sessionGallery.openReadImage(filePath)) openDesktopFile(filePath, directory);
@@ -3659,7 +3778,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                       />
                                       </AssistantTranscriptRow>
 
-                                  <If when={isUserRow()}>
+                                  <If when={isUserRow() || (assistantSurface() && failedMessageID() === row().head.id)}>
                                     <If
                                       when={failedMessageID() === row().head.id}
                                       else={
@@ -3802,7 +3921,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 alignItems: 'center',
                 justifyContent: 'center',
                 paddingHorizontal: 24,
-                paddingTop: 120,
+                paddingTop: tallHeader() ? 120 : 64,
                 paddingBottom: ui.composerHeight() + 24,
                 pointerEvents: 'box-none',
               }}
@@ -3863,7 +3982,7 @@ export function DesktopChat(props: DesktopChatProps) {
         <View
           style={{
             position: 'absolute',
-            top: assistantSurface() ? 12 : 60,
+            top: tallHeader() || contextPanel() ? 12 : 60,
             left: 0,
             right: 0,
             alignItems: 'center',
@@ -3930,7 +4049,7 @@ export function DesktopChat(props: DesktopChatProps) {
             zIndex: 10,
           }}
         >
-          <If when={!remote && speechFollow.visible()}>
+          <If when={!remote && !props.miniChat && speechFollow.visible()}>
             <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} />
           </If>
           <DesktopFadeSlide open={() => scroll.showJumpToBottom()} offsetY={8}>
@@ -3969,11 +4088,20 @@ export function DesktopChat(props: DesktopChatProps) {
             topInset={() => DESKTOP_GEOMETRY.headerHeight}
             bottomInset={() => Math.max(0, ui.composerHeight())}
             active={() => viewActive() && chat.active() && showPromptNavigator()}
+            sessions={remote ? undefined : () => app.sessions()}
           />
         </If>
       </View>
 
       {/* Bottom Desktop Composer Column (floats over full-height List so send-flight bubbles launch unclipped) */}
+      <If when={contextPanel() && readOnlyPrompt()}>
+        <NativeReadOnlyPromptBanner
+          messages={chat.messages()}
+          modelName={turnModelName}
+          onHeight={onComposerContainerLayout}
+        />
+      </If>
+      <If when={!(contextPanel() && readOnlyPrompt())}>
       <View
         onLayout={e => onComposerContainerLayout(e.bounds.size.height)}
         style={{
@@ -3981,7 +4109,7 @@ export function DesktopChat(props: DesktopChatProps) {
           left: 0,
           right: 0,
           bottom: 0,
-          paddingHorizontal: assistantSurface() ? 16 : 24,
+          paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
           paddingTop: 6,
           paddingBottom: 16,
           alignItems: 'center',
@@ -4022,7 +4150,20 @@ export function DesktopChat(props: DesktopChatProps) {
             <history.Indicator />
           </If>
 
-          {/* Background shells/subagents and Todos live in the right-side DesktopWorkStatusPanel on PC (matching Electron). */}
+          <If when={session && !assistantSurface() && !remote}>
+            <NativeChatBackgroundWork
+              sessionID={props.target.id}
+              directory={props.target.directory}
+              messages={rawMessages}
+              active={viewActive() && chat.active()}
+              expanded
+              historyReady={chat.messagesResolved()}
+              onOpenChat={target => {
+                if (current() && chat.active()) openSubagentTarget(target);
+              }}
+              onNotify={(title, kind) => showActionToast(title, kind)}
+            />
+          </If>
 
           <NativeQueueEditRecovery chat={chat} onEdited={focusComposerNow} />
 
@@ -4033,7 +4174,29 @@ export function DesktopChat(props: DesktopChatProps) {
           <If
             when={assistantSurface()}
             else={() => (
-              <View style={{ width: '100%', flexDirection: 'column', gap: 0 }}>
+              <View style={{ width: '100%', flexDirection: 'column', gap: 0, pointerEvents: 'box-none' }}>
+                <If when={session && !readOnlyPrompt() && !contextPanel()}>
+                  <DesktopComposerStatus
+                    target={props.target}
+                    workspaceDirectories={workspaceDirectories()}
+                    active={current() && chat.active() && viewActive()}
+                    todos={chat.tasks()}
+                    liveWorking={chat.busy()}
+                    popovers={statusPopovers}
+                    miniChat={props.miniChat}
+                    generationContext={{
+                      sessionID: props.target.id,
+                      preferredProviderID: meta.modelInfo().providerId || undefined,
+                      preferredModelID: meta.modelInfo().modelId || undefined,
+                    }}
+                    diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null}
+                    onOpenPreview={
+                      remote || props.miniChat
+                        ? undefined
+                        : (path, _line, directory) => openDesktopFile(path, directory ?? props.target.directory)
+                    }
+                  />
+                </If>
                 <DesktopTraySlide
                   open={() =>
                     chat.inbox().length > 0 ||
@@ -4047,6 +4210,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     chat={chat}
                     visible={chat.active()}
                     docked
+                    sessions={remote ? undefined : () => app.sessions()}
                     onEdited={focusComposerNow}
                     heldSource={heldQueueSource()}
                     onFlightSource={bindQueueFlightSource}
@@ -4078,7 +4242,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     paddingBottom: 10,
                     gap: 8,
                     ...desktopComposerShellAccentStyle(composer.isShellMode()),
-                    ...(dictation.active() ? { borderWidth: 1.5, borderColor: p().voiceActive } : {}),
+                    ...desktopDictationRingStyle(dictation.active()),
                   }}
                 >
                   <DesktopComposerShellBanner controller={composer} />
@@ -4128,9 +4292,14 @@ export function DesktopChat(props: DesktopChatProps) {
                   <View
                     testID="desktop-composer-editor"
                     ref={r => { composerInputBoxRef = r; }}
-                    style={{ position: 'relative', minHeight: submittedText() ? sessionEditorHeight : undefined }}
+                    style={{
+                      position: 'relative',
+                      minHeight: (submittedText() || dictation.active()) && sessionEditorHeight ? sessionEditorHeight : undefined,
+                    }}
                     onLayout={({ bounds }) => {
-                      if (bounds.size.height > 0) sessionEditorHeight = bounds.size.height;
+                      if (bounds.size.height > 0 && !submittedText() && !dictation.active()) {
+                        sessionEditorHeight = bounds.size.height;
+                      }
                     }}
                     onPressDown={dictation.onInputPressDown}
                     onMouseMove={dictation.onInputMouseMove}
@@ -4417,7 +4586,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 testID="desktop-composer-card"
               style={{
                 ...desktopGlassPillStyle(24),
-                ...(dictation.active() ? { borderColor: p().voiceActive } : {}),
+                ...desktopDictationRingStyle(dictation.active()),
                 minHeight: 44,
                 paddingLeft: 8,
                 paddingRight: 7,
@@ -4452,10 +4621,12 @@ export function DesktopChat(props: DesktopChatProps) {
                   flex: 1,
                   minWidth: 0,
                   position: 'relative',
-                  minHeight: submittedText() ? assistantEditorHeight : undefined,
+                  minHeight: (submittedText() || dictation.active()) && assistantEditorHeight ? assistantEditorHeight : undefined,
                 }}
                 onLayout={({ bounds }) => {
-                  if (bounds.size.height > 0) assistantEditorHeight = bounds.size.height;
+                  if (bounds.size.height > 0 && !submittedText() && !dictation.active()) {
+                    assistantEditorHeight = bounds.size.height;
+                  }
                 }}
                 onPressDown={dictation.onInputPressDown}
                 onMouseMove={dictation.onInputMouseMove}
@@ -4545,6 +4716,7 @@ export function DesktopChat(props: DesktopChatProps) {
           </If>
         </View>
       </View>
+      </If>
 
       {/* Centered Attachment / File Preview Modal when in Assistant Contact Mode */}
       <DesktopModalOverlay
@@ -4690,7 +4862,7 @@ export function DesktopChat(props: DesktopChatProps) {
         )}
       </DesktopModalOverlay>
 
-      <If when={session && !assistantSurface()}>
+      <If when={session && !assistantSurface() && !props.miniChat && !contextPanel()}>
         <DesktopWorkStatusPanel target={props.target} messages={rawMessages} busy={chat.busy} />
       </If>
 
@@ -4703,6 +4875,8 @@ export function DesktopChat(props: DesktopChatProps) {
         onAddToSideChat={textSelection.addToSideChat}
         onHoldPress={textSelection.holdMenuPress}
         onReleasePress={textSelection.releaseMenuPress}
+        onCancel={textSelection.clearSelection}
+        onPressOutside={textSelection.handlePressOutside}
         onDismiss={textSelection.dismiss}
       />
 

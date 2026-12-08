@@ -23,6 +23,31 @@ export type DesktopMainTab = 'chat' | 'assistant' | 'schedule' | 'usage' | 'plug
 export type DesktopSidebarView = 'tasks' | 'projects';
 export type DesktopRightSidebarTab = 'files' | 'git';
 
+export type DesktopFirstSendHandoff = Readonly<{
+  messageID: string;
+  text: string;
+  files: readonly Attachment[];
+  quotes: readonly string[];
+  createdAt: number;
+  model?: { providerID: string; id: string; variant?: string };
+  agent?: string;
+  isCommand?: boolean;
+}>;
+
+const pendingFirstSendHandoffs = new Map<string, DesktopFirstSendHandoff>();
+
+function desktopFirstSendKey(windowId: string, target: Pick<ChatTarget, 'kind' | 'id' | 'directory'>): string {
+  return `${windowId}::${target.kind}:${target.id}:${target.directory}`;
+}
+
+export function consumeDesktopFirstSendHandoff(target: Pick<ChatTarget, 'kind' | 'id' | 'directory'>): DesktopFirstSendHandoff | null {
+  const win = resolveDesktopWindowState();
+  const key = desktopFirstSendKey(win.windowId, target);
+  const handoff = pendingFirstSendHandoffs.get(key) ?? null;
+  if (handoff) pendingFirstSendHandoffs.delete(key);
+  return handoff;
+}
+
 export type DesktopContextUsage = Readonly<{
   totalTokens: number;
   contextLimit: number;
@@ -615,6 +640,10 @@ export function createDesktopWindowState(
     toastTimer.clear();
     persistLayout.cancel();
     sessionWorkspaceSnapshots.clear();
+    const prefix = `${normalizedId}::`;
+    for (const key of pendingFirstSendHandoffs.keys()) {
+      if (key.startsWith(prefix)) pendingFirstSendHandoffs.delete(key);
+    }
   };
 
   const instance: DesktopWindowState = Object.freeze({
@@ -703,7 +732,7 @@ export function DesktopWindowStateProvider(props: {
   children?: JSX.Element;
 }): JSX.Element {
   if (DesktopWindowStateContext) {
-    return DesktopWindowStateContext.Provider({ value: props.value, children: props.children });
+    return DesktopWindowStateContext.Provider(props);
   }
   return (props.children ?? null) as JSX.Element;
 }
@@ -1143,6 +1172,7 @@ export function planDesktopWindowRestore(
 
 let focusMessageSeq = 0;
 let composerFocusSeq = 0;
+let sidebarFocusSeq = 0;
 
 export function desktopComposerFocusTargetKey(
   target: Pick<ChatTarget, 'kind' | 'id' | 'directory'>,
@@ -1170,13 +1200,16 @@ export function desktopClearPendingComposerFocus(nonce?: number) {
 
 export function desktopOpenSession(
   session: Session | ChatTarget,
-  options?: { messageID?: string; focusComposer?: boolean },
+  options?: { messageID?: string; focusComposer?: boolean; firstSend?: DesktopFirstSendHandoff },
 ) {
   const win = resolveDesktopWindowState();
   const prevChat = untracked(win.state.activeChat);
   const target: ChatTarget = 'kind' in session ? session : { ...session, kind: 'session' };
   const focusID = options?.messageID?.trim();
   const workspacePatch = buildSessionWorkspaceSwitchPatch(win, prevChat, target);
+  if (options?.firstSend) {
+    pendingFirstSendHandoffs.set(desktopFirstSendKey(win.windowId, target), options.firstSend);
+  }
   win.setState({
     ...workspacePatch,
     activeMainTab: 'chat',

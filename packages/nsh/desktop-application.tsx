@@ -62,6 +62,7 @@ import {
   desktopHostPool,
   HostRuntimeProvider,
   observeHostRuntime,
+  registerDesktopHostRuntimeFallback,
   runWithHostRuntime,
   useHostRuntime,
 } from './desktop-host-pool';
@@ -71,14 +72,14 @@ import {
   handleDesktopQuitFreeze,
   openNewDesktopWindow,
   registerDesktopWindowRef,
-  registerMiniChatWindowOwner,
   restoreDesktopWindowSessionOnStartup,
   secondaryDesktopWindowIds,
   syncDesktopWindowPlacement,
   syncHostPoolFromNative,
-  unregisterMiniChatWindowOwner,
 } from './desktop-window-manager';
-import { NativeConfirmDialogHost } from './confirm-dialog';
+import { openDesktopMiniChatWindow } from './desktop-mini-chat';
+import { hasNativeConfirmation, NativeConfirmDialogHost } from './confirm-dialog';
+import { DesktopStarPrompt } from './desktop-star-prompt';
 import type { DesktopChatProps } from './desktop-chat';
 import type { DesktopNewSessionWelcomeProps } from './desktop-new-session';
 import {
@@ -115,6 +116,7 @@ import {
 } from './desktop-shortcuts';
 import { consumeDesktopSelectionShortcut } from './desktop-selection';
 import {
+  DESKTOP_SHORTCUT_ACTIONS,
   desktopShortcutOverrides,
   getEffectiveDesktopShortcutCombo,
   getEffectiveDesktopShortcutCombos,
@@ -169,7 +171,7 @@ import {
   type DesktopContextUsage,
 } from './desktop-state';
 import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette, desktopStageSurfaceColor } from './desktop-theme';
-import { DesktopHeader, DesktopTitlebarLeftControls, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { DesktopHeader, DesktopTitlebarLeftControls } from './desktop-titlebar';
 
 const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
   import('./desktop-chat').then(m => m.DesktopChat),
@@ -180,16 +182,17 @@ const LazyDesktopNewSessionWelcome = createLazyComponent<DesktopNewSessionWelcom
 const LazyDesktopUsageView = createLazyComponent(() =>
   import('./desktop-usage').then(m => m.DesktopUsageView),
 );
-const LazyDesktopAssistantsView = createLazyComponent<{ active?: () => boolean }>(() =>
-  import('./desktop-views').then(m => m.DesktopAssistantsView),
-);
+const LazyDesktopAssistantsView = createLazyComponent<{
+  active?: () => boolean;
+  onOpenMiniChat?: (assistantId: string) => void;
+}>(() => import('./desktop-views').then(m => m.DesktopAssistantsView));
 const LazyDesktopSchedulesView = createLazyComponent(() =>
   import('./desktop-views').then(m => m.DesktopSchedulesView),
 );
 const LazyDesktopSettingsWindow = createLazyComponent(() =>
   import('./desktop-settings-window').then(m => m.DesktopSettingsWindow),
 );
-const LazyDesktopCommandPalette = createLazyComponent(() =>
+const LazyDesktopCommandPalette = createLazyComponent<{ onOpenDraftMiniChat?: () => void }>(() =>
   import('./desktop-command-palette').then(m => m.DesktopCommandPalette),
 );
 const LazyDesktopShortcutsHelpDialog = createLazyComponent(() =>
@@ -228,7 +231,10 @@ function runInFocusedDesktopWindow(work: () => void) {
     'main';
   const targetId = getDesktopWindowState(focusedId) ? focusedId : 'main';
   const winState = getDesktopWindowState(targetId);
-  const connId = winState ? untracked(winState.boundConnectionId) : null;
+  const connId =
+    (winState ? untracked(winState.boundConnectionId) : null) ??
+    untracked(app.connection)?.id ??
+    null;
   const hostRuntime = connId ? desktopHostPool.getOrCreate(connId) : null;
   runWithDesktopWindowState(targetId, () => runWithHostRuntime(hostRuntime, work));
 }
@@ -269,6 +275,29 @@ function buildDesktopMenus(
               if (!app.connection() || desktopHasOpenModal()) return;
               desktopOpenNewSession();
               deferCommand('open-draft-branch-picker');
+            });
+          },
+        },
+        {
+          label: t('settings.yuri.keyboardShortcuts.action.new_mini_chat.label'),
+          shortcut: menuShortcutFor('new_mini_chat'),
+          onSelect: () => {
+            runInFocusedDesktopWindow(() => {
+              if (!app.connection() || desktopHasOpenModal()) return;
+              const winState = useDesktopWindowState();
+              const projects = app.projects();
+              const directory = desktopCurrentDirectory(projects);
+              const activeProject =
+                projects.find(item => item.id === (desktopState.activeProjectId() ?? app.activeProjectId())) ?? null;
+              openDesktopMiniChatWindow(
+                {
+                  mode: 'draft',
+                  directory: directory || activeProject?.path || '',
+                  projectId: activeProject?.id ?? null,
+                  ownerWindowId: winState.windowId,
+                },
+                { renderZoomViewport: DesktopZoomViewport },
+              );
             });
           },
         },
@@ -817,6 +846,7 @@ function YuriDesktopShell(props: {
       } | null;
       if (!isBootCurrent(attempt)) return;
       await loadConnections({ forceReconnect: true });
+      await syncHostPoolFromNative();
       if (!isBootCurrent(attempt)) return;
       let initialRefresh: Promise<unknown> = refresh().catch(() => {});
 
@@ -1164,7 +1194,10 @@ function YuriDesktopShell(props: {
     }, { when: 'always', overFocused: true });
     bindConnected('toggle_sidebar_view', () => {
       desktopConfigureDisclosureLayout(200);
-      setDesktopState('sidebarView', prev => (prev === 'projects' ? 'tasks' : 'projects'));
+      setDesktopState({
+        sidebarOpen: true,
+        sidebarView: untracked(desktopState.sidebarView) === 'projects' ? 'tasks' : 'projects',
+      });
       schedulePersistDesktopLayout();
     });
     bindConnected('toggle_right_sidebar', () => desktopToggleContextPanel());
@@ -1215,11 +1248,7 @@ function YuriDesktopShell(props: {
       deferShortcutCommand('open-draft-branch-picker');
     });
     bindConnected('new_mini_chat', () => {
-      const active = desktopState.activeChat();
-      if (active?.kind === 'session') {
-        const session = app.sessions().find(s => s.id === active.id);
-        if (session) openMiniChatWindow(session);
-      }
+      openDraftMiniChatWindow();
     });
     bindConnected('focus_input', () => {
       if (
@@ -1334,6 +1363,7 @@ function YuriDesktopShell(props: {
         'escape',
         () => {
           if (
+            (hostWin && hostWin.state()?.focused === false) ||
             !app.connection() ||
             desktopHasOpenModal() ||
             desktopLeaderKey.pending() ||
@@ -1352,12 +1382,12 @@ function YuriDesktopShell(props: {
           const now = Date.now();
           if (now - lastAbortEscapeAt <= 600) {
             lastAbortEscapeAt = 0;
-            emitDesktopShortcutCommand('abort-active-run');
+            emitDesktopShortcutCommand('abort-active-run', props.windowId);
           } else {
             lastAbortEscapeAt = now;
           }
         },
-        { when: 'always', passThrough: true },
+        { when: 'always', passThrough: true, scope: 'window' },
       ),
     );
 
@@ -1371,10 +1401,40 @@ function YuriDesktopShell(props: {
       { when: 'always', overFocused: true },
     );
 
-    // Terminal-scoped shortcuts shadow global bindings while the terminal owns focus
+    const termOpenInChat =
+      desktopState.activeMainTab() === 'chat' &&
+      desktopState.bottomTerminalOpen();
+
+    // `new_terminal_tab` (Cmd+T) works whenever the terminal owns focus, and also whenever
+    // the bottom terminal dock is open in chat (e.g. viewing a running background shell)
+    // unless customized to a combo used by a non-terminal global shortcut.
+    if (termOpenInChat) {
+      const hasGlobalNewTabConflict =
+        !termFocused &&
+        getEffectiveDesktopShortcutCombos('new_terminal_tab', overrides).some(combo =>
+          DESKTOP_SHORTCUT_ACTIONS.some(
+            action =>
+              action.id !== 'new_terminal_tab' &&
+              action.context !== 'terminal' &&
+              getEffectiveDesktopShortcutCombos(action.id, overrides).includes(combo),
+          ),
+        );
+      if (termFocused || !hasGlobalNewTabConflict) {
+        bindAction(
+          'new_terminal_tab',
+          () => {
+            clearDesktopModHints();
+            if (desktopHasOpenModal()) return;
+            emitDesktopShortcutCommand('new-terminal-tab', props.windowId);
+          },
+          { when: 'always', overFocused: true },
+        );
+      }
+    }
+
+    // Terminal-scoped tab navigation shadows global session-switch bindings while focused
     if (termFocused) {
       const terminalBindings = [
-        ['new_terminal_tab', 'new-terminal-tab'],
         ['previous_terminal_tab', 'previous-terminal-tab'],
         ['next_terminal_tab', 'next-terminal-tab'],
       ] as const;
@@ -1486,6 +1546,14 @@ function YuriDesktopShell(props: {
 
   const showPrimaryChat = () => !workbenchPanel.open() || !workbenchPanel.expanded();
   const showChatAboveTerminal = () => !terminalPanel.open() || !terminalPanel.expanded();
+  const starPromptBlockers = new Map<string, () => boolean>();
+  const registerStarPromptBlocker = (key: string) => props.isPrimaryWindow ? (blocked: () => boolean) => {
+    starPromptBlockers.set(key, blocked);
+    return () => { if (starPromptBlockers.get(key) === blocked) starPromptBlockers.delete(key); };
+  } : undefined;
+  const starPromptAvailable = () => boot.phase() === 'ready' && !desktopState.firstRunTourActive() && !desktopHasOpenModal() && !hasNativeConfirmation() &&
+    !desktopState.setupTourOpen() && !desktopState.sessionSwitcherOpen() && !desktopState.servicesMenuOpen() && !desktopState.workStatusOverlayOpen();
+  const primaryConversationVisible = () => !isExclusive() && showPrimaryChat() && showChatAboveTerminal();
 
   const applyRoundedSize = (target: typeof desktopState.sidebarWidth, raw: number) => {
     const next = Math.round(raw);
@@ -1496,149 +1564,33 @@ function YuriDesktopShell(props: {
   };
 
   const openMiniChatWindow = (session: Session) => {
-    if (!isDesktopAvailable) {
-      desktopOpenSession(session);
-      return;
-    }
-    const ownerHost = useHostRuntime();
-    const ownerConnId = ownerHost?.connectionId ?? untracked(app.connection)?.id ?? 'local';
-    const ownerWindowId = props.windowId;
-    const winId = `mini-chat:${ownerConnId}:${session.id}`;
-    const existing = Window.get(winId);
-    if (existing) {
-      existing.focus();
-      return;
-    }
-    try {
-      const mac = platform.os === 'macos';
-      const target = {
-        kind: 'session' as const,
-        id: session.id,
-        title: session.title,
-        directory: session.directory,
-      };
-      registerMiniChatWindowOwner(winId, ownerConnId);
-      Window.open(
-        () => {
-          const mp = () => desktopPalette();
-          const win = currentWindow();
-          const miniFocused = signal(true);
-          let miniAttentionScope: string | null = null;
-          cleanup(
-            win.on('focusChange', e => {
-              miniFocused.set(Boolean(e.focused));
-            }),
-          );
-          if (ownerHost) {
-            effect(() => {
-              ownerHost.runtimeScope();
-              const connId = ownerHost.connection()?.id;
-              const nextScope = connId ? JSON.stringify([ownerHost.epoch(), connId]) : null;
-              if (miniAttentionScope && miniAttentionScope !== nextScope) {
-                ownerHost.attention.setViewedSession(miniAttentionScope, null, winId);
-              }
-              miniAttentionScope = nextScope;
-              if (nextScope) {
-                ownerHost.attention.setViewedSession(
-                  nextScope,
-                  lifecycle() === 'active' && miniFocused() ? session.id : null,
-                  winId,
-                );
-              }
-            });
-          }
-          cleanup(() => {
-            if (ownerHost && miniAttentionScope) {
-              ownerHost.attention.setViewedSession(miniAttentionScope, null, winId);
-              miniAttentionScope = null;
-            }
-            unregisterMiniChatWindowOwner(winId);
-          });
-          effect(() => {
-            const z = desktopState.zoomFactor();
-            win.set({ titleBar: { style: 'hidden', height: Math.max(28, Math.round(40 * z)) } });
-          });
-          const body = (
-            <DesktopZoomViewport
-              testID={`desktop-mini-chat-window-${session.id}`}
-              backgroundColor={() => mp().background}
-              flexDirection="column"
-            >
-              <View
-                desktop={{ windowDrag: true }}
-                style={{
-                  height: 40,
-                  flexShrink: 0,
-                  paddingLeft: mac ? Math.ceil(78 / desktopState.zoomFactor()) : 12,
-                  paddingRight: mac ? 10 : 0,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  borderBottomWidth: 1,
-                  borderBottomColor: mp().divider,
-                  backgroundColor: mp().sidebar,
-                }}
-              >
-                <Text
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    fontSize: 13,
-                    fontWeight: '600',
-                    color: mp().foreground,
-                    numberOfLines: 1,
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {session.title || t('sessions.switcher.draftTitle')}
-                </Text>
-                <View desktop={{ windowDrag: false }} style={{ flexDirection: 'row', alignItems: 'center', gap: mac ? 0 : 4 }}>
-                  <Button
-                    accessibilityLabel={t('sessions.sidebar.session.menu.openMiniChatWindow')}
-                    style={{
-                      width: 26,
-                      height: 26,
-                      borderRadius: 6,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      ...DESKTOP_BTN_TRANSITION,
-                    }}
-                    hoverStyle={{ backgroundColor: mp().hover }}
-                    onPress={() => {
-                      runWithDesktopWindowState(ownerWindowId, () => desktopOpenSession(session));
-                      Window.get(ownerWindowId)?.focus();
-                      win.close();
-                    }}
-                  >
-                    <Icon name="external-link" size={14} color={mp().mutedForeground} />
-                  </Button>
-                  <DesktopWindowsWindowControls visible height={40} testID="desktop-mini-chat-window-controls" />
-                </View>
-              </View>
-              <View style={{ flex: 1, minHeight: 0 }}>
-                <LazyDesktopChat target={target} miniChat />
-              </View>
-            </DesktopZoomViewport>
-          );
-          return ownerHost ? <HostRuntimeProvider value={ownerHost}>{body}</HostRuntimeProvider> : body;
-        },
-        {
-          id: winId,
-          title: session.title || t('sessions.switcher.draftTitle'),
-          defaultSize: { width: 460, height: 640 },
-          minSize: { width: 340, height: 420 },
-          defaultPosition: 'parentCenter',
-          level: 'floating',
-          titleBar: { style: 'hidden', height: 40 },
-          restoreBounds: true,
-        },
-      );
-    } catch {
-      unregisterMiniChatWindowOwner(winId);
-      desktopOpenSession(session);
-      desktopShowToast(t('common.unavailable'), 'error');
-    }
+    openDesktopMiniChatWindow(
+      { mode: 'session', session, ownerWindowId: props.windowId },
+      { renderZoomViewport: DesktopZoomViewport },
+    );
+  };
+
+  const openDraftMiniChatWindow = () => {
+    const projects = app.projects();
+    const directory = desktopCurrentDirectory(projects);
+    const activeProject =
+      projects.find(item => item.id === (desktopState.activeProjectId() ?? app.activeProjectId())) ?? null;
+    openDesktopMiniChatWindow(
+      {
+        mode: 'draft',
+        directory: directory || activeProject?.path || '',
+        projectId: activeProject?.id ?? null,
+        ownerWindowId: props.windowId,
+      },
+      { renderZoomViewport: DesktopZoomViewport },
+    );
+  };
+
+  const openAssistantMiniChatWindow = (assistantId: string) => {
+    openDesktopMiniChatWindow(
+      { mode: 'assistant', assistantId, ownerWindowId: props.windowId },
+      { renderZoomViewport: DesktopZoomViewport },
+    );
   };
 
   const remoteRecoveryActions = (): readonly DesktopStartupSplashAction[] => [
@@ -1683,7 +1635,9 @@ function YuriDesktopShell(props: {
 
   return (
     <DesktopZoomViewport testID="desktop-app-root" backgroundColor={rootBackgroundColor}>
-      <NativeAppearanceSync />
+      <If when={props.isPrimaryWindow}>
+        <NativeAppearanceSync />
+      </If>
       <DesktopToastHost
         testID="desktop-error-toast"
         message={app.error() ? { title: app.error(), kind: 'error' } : desktopState.toast()}
@@ -1880,7 +1834,10 @@ function YuriDesktopShell(props: {
                 {/* Assistants view mounts only while active; selected bot, editor state, and drafts live in desktopState/state so switching tabs stays lossless without keeping dead views/avatars alive */}
                 <If when={desktopState.activeMainTab() === 'assistant'}>
                   <View style={{ flex: 1, minHeight: 0 }}>
-                    <LazyDesktopAssistantsView active={() => desktopState.activeMainTab() === 'assistant'} />
+                    <LazyDesktopAssistantsView
+                      active={() => desktopState.activeMainTab() === 'assistant'}
+                      onOpenMiniChat={openAssistantMiniChatWindow}
+                    />
                   </View>
                 </If>
                 <If when={desktopState.activeMainTab() === 'schedule'}>
@@ -1971,6 +1928,7 @@ function YuriDesktopShell(props: {
                               <If when={desktopState.activeChat() === null}>
                                 <LazyDesktopNewSessionWelcome
                                   animateEntrance={untracked(sessionTransitionToken) > 0}
+                                  registerStarPromptBlocker={registerStarPromptBlocker('')}
                                 />
                               </If>
                               <Each
@@ -2009,6 +1967,7 @@ function YuriDesktopShell(props: {
                                             setShell('contextUsage', usage);
                                           }
                                         }}
+                                        registerStarPromptBlocker={registerStarPromptBlocker(mountKey)}
                                         onOpenFile={(path, dir) =>
                                           desktopOpenContextTab({
                                             id: `file:${path}`,
@@ -2119,7 +2078,7 @@ function YuriDesktopShell(props: {
             <LazyDesktopSettingsWindow />
           </If>
           <If when={shell.paletteMounted()}>
-            <LazyDesktopCommandPalette />
+            <LazyDesktopCommandPalette onOpenDraftMiniChat={openDraftMiniChatWindow} />
           </If>
           <If when={shell.shortcutsMounted()}>
             <LazyDesktopShortcutsHelpDialog />
@@ -2170,6 +2129,14 @@ function YuriDesktopShell(props: {
           <NativeConfirmDialogHost />
         </View>
       </If>
+      <If when={props.isPrimaryWindow && isDesktopAvailable}>
+        <DesktopStarPrompt
+          focused={() => lifecycle() === 'active' && winState.windowFocused()}
+          available={starPromptAvailable}
+          composerBlocked={() => primaryConversationVisible() && (starPromptBlockers.get(activeChatMountKey())?.() ?? false)}
+          viewedChat={() => primaryConversationVisible() && starPromptAvailable() ? desktopState.activeChat() : null}
+        />
+      </If>
     </DesktopZoomViewport>
   );
 }
@@ -2206,7 +2173,7 @@ function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }
 
   return (
     <DesktopWindowStateProvider value={winState}>
-      <HostRuntimeProvider value={hostRuntime()}>
+      <HostRuntimeProvider value={hostRuntime}>
         <YuriDesktopShell
           windowId={props.windowId}
           isPrimaryWindow={props.isPrimaryWindow}
@@ -2232,6 +2199,13 @@ export function YuriDesktopApp() {
 
   runtimeLifecycle();
   ensureDesktopModifierMonitor();
+  cleanup(
+    registerDesktopHostRuntimeFallback(() => {
+      const win = useDesktopWindowState();
+      const connId = untracked(win.boundConnectionId) ?? desktopHostPool.selectedConnectionId();
+      return connId ? (desktopHostPool.get(connId) ?? null) : null;
+    }),
+  );
 
   if (isDesktopAvailable) {
     effect(() => {
