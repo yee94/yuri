@@ -246,7 +246,7 @@ export const sessionIndexPins = routedSignal(singletonSessionIndexPins, rt => rt
 export const sessionIndexSupportsTaskSettle = routedSignal(singletonSessionIndexSupportsTaskSettle, rt => rt.sessionIndexSupportsTaskSettle);
 export const projectLayoutOrder = routedSignal(singletonProjectLayoutOrder, rt => rt.projectLayoutOrder ?? singletonProjectLayoutOrder);
 export const projectSortOrder = routedSignal(singletonProjectSortOrder, rt => rt.projectSortOrder ?? singletonProjectSortOrder);
-let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0;
+let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0, liveEventsDuringSessionsFetch: RuntimeEvent[] | null = null;
 const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 }, dirtyDomains = new Set<Domain>();
 
 function acceptsRootStream(payload: unknown, scope: RuntimeScope | null) {
@@ -365,6 +365,7 @@ const isCatalogSettled = (r: NotificationCatalogState, scope: CatalogAuthoritySc
 
 function retireCatalog() {
   catalogRefreshGeneration++;
+  liveEventsDuringSessionsFetch = null;
   for (const d of domains) catalogDomainRevisions[d]++;
   notificationCatalogAuthority.set({ scope: null, refreshGeneration: catalogRefreshGeneration, complete: false, domains: unknownDomains(), error: null });
 }
@@ -529,9 +530,19 @@ export async function refresh() {
       if (connectivityCurrent()) setApp({ authExpired: false, relayAuthFailed: false, everConnectedForHost: true, online: true });
     },
     sessions: async () => {
-      const raw = await request('/api/yuri/session-index');
+      const pendingLiveEvents: RuntimeEvent[] = [];
+      liveEventsDuringSessionsFetch = pendingLiveEvents;
+      let raw: unknown;
+      try {
+        raw = await request('/api/yuri/session-index');
+      } finally {
+        if (liveEventsDuringSessionsFetch === pendingLiveEvents) liveEventsDuringSessionsFetch = null;
+      }
       if (!catalogCurrent()) return;
       const value = sessionCatalogFrom(raw, singletonApp.sessions());
+      let mergedSessions: readonly Session[] = value.sessions;
+      for (const liveEvent of pendingLiveEvents) mergedSessions = applySessionLiveEvent(mergedSessions, liveEvent);
+      const finalSessions = mergedSessions === value.sessions ? value.sessions : [...mergedSessions];
       const indexRecord = record(raw);
       singletonSessionIndexCheckouts.set(
         indexSessionCheckouts(
@@ -545,7 +556,7 @@ export async function refresh() {
       if (typeof indexRecord.supportsTaskSettle === 'boolean') {
         singletonSessionIndexSupportsTaskSettle.set(indexRecord.supportsTaskSettle);
       }
-      singletonApp.sessions.set(value.sessions); catalogSources.sessions = value.sessions; sessionIssues = value.issues;
+      singletonApp.sessions.set(finalSessions); catalogSources.sessions = finalSessions; sessionIssues = value.issues;
       return value.complete;
     },
     bots: async () => {
@@ -638,6 +649,18 @@ function applyOptimisticSessionMoveEvent(event: RuntimeEvent) {
   if (next !== prev) singletonApp.sessions.set([...next]);
 }
 
+function applyLiveSessionUpdateEvent(event: RuntimeEvent) {
+  if (!isSessionLiveUpdateEvent(event)) return;
+  liveEventsDuringSessionsFetch?.push(event);
+  const prev = untracked(singletonApp.sessions);
+  const next = applySessionLiveEvent(prev, event);
+  if (next !== prev) {
+    const updated = [...next];
+    singletonApp.sessions.set(updated);
+    catalogSources.sessions = updated;
+  }
+}
+
 /** Root observer: catalog scheduling excludes token/status traffic; attention has a separate cheap gate. */
 export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined, attentionScope: string | undefined;
@@ -714,6 +737,7 @@ export function runtimeLifecycle() {
         const lifecycleEvent = sessionWorkLifecycleEvent(event);
         work.event(lifecycleEvent);
         applyOptimisticSessionMoveEvent(lifecycleEvent);
+        applyLiveSessionUpdateEvent(lifecycleEvent);
         return;
       }
       if (event.type === 'yuri:event-stream-ready') {
@@ -726,6 +750,7 @@ export function runtimeLifecycle() {
       if (event.type !== 'reconnected') {
         work.event(event);
         applyOptimisticSessionMoveEvent(event);
+        applyLiveSessionUpdateEvent(event);
         return;
       }
       catalogFallback.clear(); transportOpened = true; void work.refresh(); connectivityRevision++; globalDisconnected = false;
