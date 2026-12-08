@@ -44,7 +44,9 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createKeySet, createQuery, createScopeLane, createStore, createTimeout, queryClient } from './kit';
 import { list, record, text } from './model';
+import { projectChevronStyle } from './projects-collapsible';
 import { native } from './runtime';
+import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 
 type FsEntry = { name: string; path: string; isDirectory: boolean };
 type FlattenedFsRow = { entry: FsEntry; depth: number; expanded: boolean };
@@ -674,6 +676,14 @@ export function DesktopFilesTreePane(props: { directory: string }) {
     return collect(rootQuery.data() ?? [], 0);
   });
 
+  const treeMotion = createSessionListMotion<FlattenedFsRow>({
+    items: flattened,
+    keyOf: row => row.entry.path,
+    resetKey: () => `${props.directory}\0${tree.filter().trim()}\0${isSearchMode()}`,
+    rowStep: 26,
+    exitMode: 'compositor',
+  });
+
   const dialogTitle = computed(() => {
     const d = tree.dialog();
     if (!d) return '';
@@ -885,64 +895,75 @@ export function DesktopFilesTreePane(props: { directory: string }) {
       <If when={!isSearchMode()}>
         <List
           testID="desktop-files-list"
-          each={flattened()}
-          keyExtractor={item => item.entry.path}
+          each={treeMotion.entries()}
+          keyExtractor={entry => entry.key}
           estimatedItemSize={26}
           style={{ flex: 1 }}
           contentStyle={{ paddingHorizontal: 6, paddingVertical: 4 }}
         >
-          {itemAccessor => {
-            const item = () => itemAccessor();
+          {entryAccessor => {
+            const item = () => entryAccessor().item;
+            let lastChevronPath: string | null = null;
+            const chevronStyle = () => {
+              const path = item().entry.path;
+              const animate = lastChevronPath === path;
+              lastChevronPath = path;
+              return { flexShrink: 0, ...projectChevronStyle(item().expanded, animate) };
+            };
             const activeFile = () => {
               const entry = item().entry;
               return !entry.isDirectory && activeTabs.has(`file:${entry.path}`);
             };
             return (
-              <Button
-                style={{
-                  height: 26,
-                  flexShrink: 0,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  paddingLeft: 8 + item().depth * 14,
-                  paddingRight: 8,
-                  borderRadius: 6,
-                  backgroundColor: activeFile() ? p().selection : 'transparent',
-                }}
-                hoverStyle={{ backgroundColor: p().hover }}
-                onPress={() => {
-                  const entry = item().entry;
-                  if (entry.isDirectory) {
-                    void toggleFolder(entry);
-                  } else {
-                    openFileTab(entry.path, entry.name);
-                  }
-                }}
-                onContextMenu={e => {
-                  showEntryContextMenu(item().entry, e.pagePosition);
-                }}
+              <SessionListAnimatedRow
+                controller={treeMotion}
+                itemKey={() => entryAccessor().key}
+                exiting={() => entryAccessor().exiting}
               >
-                <If when={item().entry.isDirectory}>
-                  <Icon
-                    name={item().expanded ? 'arrow-down-s' : 'arrow-right-s'}
-                    size={13}
-                    color={p().mutedForeground}
-                  />
-                  <Icon
-                    name={item().expanded ? 'folder-open-fill' : 'folder-3-fill'}
-                    size={14}
-                    color={p().mutedForeground}
-                  />
-                </If>
-                <If when={!item().entry.isDirectory}>
-                  <View style={{ width: 13 }} />
-                  <NativeFileTypeIcon path={item().entry.path} size={14} />
-                </If>
-                <Text style={{ fontSize: 12, color: p().foreground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                  {item().entry.name}
-                </Text>
-              </Button>
+                <Button
+                  style={{
+                    height: 26,
+                    flexShrink: 0,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingLeft: 8 + item().depth * 14,
+                    paddingRight: 8,
+                    borderRadius: 6,
+                    backgroundColor: activeFile() ? p().selection : 'transparent',
+                  }}
+                  hoverStyle={{ backgroundColor: p().hover }}
+                  onPress={() => {
+                    const entry = item().entry;
+                    if (entry.isDirectory) {
+                      void toggleFolder(entry);
+                    } else {
+                      openFileTab(entry.path, entry.name);
+                    }
+                  }}
+                  onContextMenu={e => {
+                    showEntryContextMenu(item().entry, e.pagePosition);
+                  }}
+                >
+                  <If when={item().entry.isDirectory}>
+                    <View style={chevronStyle()}>
+                      <Icon name="arrow-down-s" size={13} color={p().mutedForeground} />
+                    </View>
+                    <Icon
+                      name={item().expanded ? 'folder-open-fill' : 'folder-3-fill'}
+                      size={14}
+                      color={p().mutedForeground}
+                    />
+                  </If>
+                  <If when={!item().entry.isDirectory}>
+                    <View style={{ width: 13 }} />
+                    <NativeFileTypeIcon path={item().entry.path} size={14} />
+                  </If>
+                  <Text style={{ fontSize: 12, color: p().foreground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                    {item().entry.name}
+                  </Text>
+                </Button>
+              </SessionListAnimatedRow>
             );
           }}
         </List>

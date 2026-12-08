@@ -170,6 +170,7 @@ import {
   useDesktopWindowState,
   type DesktopContextUsage,
 } from './desktop-state';
+import { archiveDesktopSessions } from './desktop-session-mutations';
 import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette, desktopStageSurfaceColor } from './desktop-theme';
 import { DesktopHeader, DesktopTitlebarLeftControls } from './desktop-titlebar';
 
@@ -1050,21 +1051,12 @@ function YuriDesktopShell(props: {
     const currentIdx = slots.findIndex(s => s.id === active.id);
     const fallbackNext =
       currentIdx >= 0 ? (slots[currentIdx + 1] ?? slots[currentIdx - 1] ?? null) : null;
-    try {
-      await lane.request(`/api/yuri/sessions/${encodeURIComponent(active.id)}/archive`, 'PUT', {
-        directory: active.directory,
-        archivedAt: Date.now(),
-      });
-      if (!lane.current()) return;
-      if (fallbackNext) desktopOpenSession(fallbackNext);
-      else desktopOpenNewSession();
-      desktopShowToast(t('sessions.sidebar.session.archive.success'), 'info');
-      void run(refresh);
-    } catch {
-      if (lane.current()) {
-        desktopShowToast(t('sessions.sidebar.session.archive.error'), 'error');
-      }
-    }
+    const target = app.sessions().find(item => item.id === active.id)
+      ?? { id: active.id, title: active.title ?? '', directory: active.directory, updated: 0 };
+    // Electron moves off the session first, so the row leaves together with the switch.
+    if (fallbackNext) desktopOpenSession(fallbackNext);
+    else desktopOpenNewSession();
+    await archiveDesktopSessions(lane, [target], { settle: true });
   };
 
   const switchAssistantBySlot = (index: number) => {

@@ -400,6 +400,54 @@ describe('createSessionListMotion (single-phase zero-flash native FLIP)', () => 
     expect(mB.translateY.spring).not.toHaveBeenCalled();
   });
 
+  it('keeps on-screen rows moving in a long virtualized tree and caps enters on a large expand', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const rows = Array.from({ length: 120 }, (_, index) => row(`r${index}`));
+    const items = rt.signal<readonly Row[]>(rows);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 30, exitMode: 'compositor' });
+    const first = mountRow(ctrl, 'r0', () => false, 30);
+    const below = mountRow(ctrl, 'r1', () => false, 30);
+
+    const children = Array.from({ length: 60 }, (_, index) => row(`c${index}`));
+    items.set([rows[0], ...children, ...rows.slice(1)]);
+    expect(first.translateY.spring).not.toHaveBeenCalled();
+    expect(below.translateY.offset).toBe(-420);
+    expect(below.translateY.spring).toHaveBeenCalledTimes(1);
+    expect(mountRow(ctrl, 'c0', () => false, 30).opacity.timing).toHaveBeenCalled();
+    expect(mountRow(ctrl, 'c59', () => false, 30).opacity.timing).not.toHaveBeenCalled();
+  });
+
+  it.each([6, 10])('animates a %i-row fold, unfold or show-more', count => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const head = row('head');
+    const tail = row('tail');
+    const children = Array.from({ length: count }, (_, index) => row(`c${index}`));
+    const items = rt.signal<readonly Row[]>([head, tail]);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 30, exitMode: 'collapse' });
+    mountRow(ctrl, 'head', () => false, 30);
+    const below = mountRow(ctrl, 'tail', () => false, 30);
+
+    items.set([head, ...children, tail]);
+    expect(below.translateY.offset).toBe(-30 * count);
+    const entered = mountRow(ctrl, 'c0', () => false, 30);
+    expect(entered.opacity.timing).toHaveBeenCalled();
+
+    below.translateY.spring.mockClear();
+    items.set([head, tail]);
+    expect(below.translateY.spring).toHaveBeenCalledTimes(1);
+    expect(ctrl.entries().map(e => e.key)).toEqual(['head', 'tail']);
+  });
+
+  it('plays an enter motion when an archived row is restored by undo', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const rows = [row('a'), row('b')];
+    const items = rt.signal<readonly Row[]>(rows);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 30, exitMode: 'compositor' });
+    items.set([rows[1]]);
+    items.set(rows);
+    expect(mountRow(ctrl, 'a', () => false, 30).opacity.timing).toHaveBeenCalled();
+  });
+
   it('resets motion cleanly when a recycled <List> cell switches key and ignores stale offscreen moves', () => {
     vi.useFakeTimers();
     const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);

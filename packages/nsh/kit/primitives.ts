@@ -1,7 +1,7 @@
 import { cleanup, computed, effect, host, signal, Storage, untracked, type Accessor, type Signal } from 'nsh';
 import { showNativeConfirm } from '../confirm-dialog';
-import { app } from '../state';
-import { record, runtimeEventFrom, text, type RuntimeEvent } from '../model';
+import * as runtimeState from '../state';
+import { record, runtimeEventDataFrom, runtimeEventFrom, text, type RuntimeEvent } from '../model';
 import { runtimeScopeFrom, sameRuntimeScope, type RemoteRuntimeTarget } from '../runtime-scope';
 import { observeRemoteEvents } from '../runtime';
 import type { ToastMessage } from '../error-notice';
@@ -90,17 +90,49 @@ export function createRuntimeEvent(options: RuntimeEventOptions, handler: (event
 
   if (options.remote) {
     effect(() => {
-      const scope = app.runtimeScope();
+      const scope = runtimeState.app.runtimeScope();
       if (!scope || !isActive()) return;
       cleanup(observeRemoteEvents(scope, options.remote!, {
         onEvent: e => dispatch({ key: 'global', body: e.payload, type: text(e.payload.type), directory: e.directory ?? '' }),
         onConnected: () => { if (isActive()) options.onConnected?.(); },
       }));
     });
+  } else if (
+    Object.prototype.hasOwnProperty.call(runtimeState, 'subscribeRuntimeEvents')
+    && typeof runtimeState.subscribeRuntimeEvents === 'function'
+  ) {
+    const subscribe = runtimeState.subscribeRuntimeEvents;
+    const isPooled = Object.prototype.hasOwnProperty.call(runtimeState, 'hasActiveHostRuntime')
+      && typeof runtimeState.hasActiveHostRuntime === 'function'
+      ? runtimeState.hasActiveHostRuntime
+      : null;
+    effect(() => {
+      runtimeState.app.runtimeScope();
+      const pooled = isPooled ? isPooled() : false;
+      cleanup(subscribe((event, envelope) => {
+        if (!isActive()) return;
+        if (!pooled) {
+          try { if (!sameRuntimeScope(runtimeScopeFrom(envelope.expectedHost), runtimeState.app.runtimeScope())) return; } catch { return; }
+        }
+        dispatch(event);
+      }));
+    });
   } else {
+    const accepts = (payload: unknown) => {
+      try { return sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), runtimeState.app.runtimeScope()); } catch { return false; }
+    };
+    cleanup(host.on('runtime.events', payload => {
+      if (!isActive() || !accepts(payload)) return;
+      const env = record(payload), key = env.key;
+      if ((key !== 'global' && key !== 'chat') || !Array.isArray(env.items)) return;
+      for (const item of env.items) {
+        if (typeof item !== 'string') continue;
+        const event = runtimeEventDataFrom(key, item);
+        if (event) dispatch(event);
+      }
+    }));
     cleanup(host.on('runtime.event', payload => {
-      if (!isActive()) return;
-      try { if (!sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), app.runtimeScope())) return; } catch { return; }
+      if (!isActive() || !accepts(payload)) return;
       const event = runtimeEventFrom(payload);
       if (event) dispatch(event);
     }));

@@ -17,6 +17,7 @@ import {
   type ViewStyle,
 } from 'nsh';
 import { Button } from 'nsh/base';
+import { UndoCountdown } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import {
@@ -889,6 +890,9 @@ export type DesktopToastMessage = {
   title: string;
   kind?: 'error' | 'info' | 'success';
   action?: DesktopToastAction;
+  secondaryAction?: DesktopToastAction;
+  /** Shows the remaining undo window inside `action`. */
+  countdown?: { deadline: number; duration: number };
 };
 
 /** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit. */
@@ -934,7 +938,7 @@ export function DesktopToastHost(props: {
           right: 16,
           bottom: 16,
           zIndex: 120,
-          maxWidth: shown()?.action ? 460 : 380,
+          maxWidth: shown()?.secondaryAction ? 560 : shown()?.action ? 460 : 380,
           paddingHorizontal: 14,
           paddingVertical: 10,
           flexDirection: 'row',
@@ -970,6 +974,30 @@ export function DesktopToastHost(props: {
         >
           {shown()?.title ?? ''}
         </Text>
+        <If when={!!shown()?.secondaryAction}>
+          <Button
+            testID={props.testID ? `${props.testID}-secondary` : undefined}
+            accessibilityLabel={shown()?.secondaryAction?.label}
+            style={{
+              height: 26,
+              paddingHorizontal: 8,
+              borderRadius: 7,
+              alignItems: 'center',
+              justifyContent: 'center',
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+            onPress={() => {
+              const act = shown()?.secondaryAction;
+              props.onDismiss?.();
+              act?.onPress();
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground }}>
+              {shown()?.secondaryAction?.label ?? ''}
+            </Text>
+          </Button>
+        </If>
         <If when={!!shown()?.action}>
           <Button
             testID={props.testID ? `${props.testID}-action` : undefined}
@@ -979,8 +1007,10 @@ export function DesktopToastHost(props: {
               paddingHorizontal: 10,
               borderRadius: 7,
               backgroundColor: p().primary,
+              flexDirection: 'row',
               alignItems: 'center',
               justifyContent: 'center',
+              gap: 5,
               ...DESKTOP_BTN_TRANSITION,
             }}
             hoverStyle={{ opacity: 0.9 }}
@@ -994,6 +1024,9 @@ export function DesktopToastHost(props: {
             <Text style={{ fontSize: 12, fontWeight: '600', color: p().primaryForeground }}>
               {shown()?.action?.label ?? ''}
             </Text>
+            <If when={shown()?.countdown}>
+              {countdown => <UndoCountdown deadline={countdown().deadline} duration={countdown().duration} />}
+            </If>
           </Button>
         </If>
         <If when={!!props.onDismiss}>

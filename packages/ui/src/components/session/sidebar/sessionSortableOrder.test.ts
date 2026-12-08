@@ -5,7 +5,7 @@ vi.mock('@/queries/sessionOrderQueries', () => ({
 }));
 import type { Session } from '@/lib/opencode/v2-types';
 import { useSessionFoldersStore, type SessionFolder } from '@/stores/useSessionFoldersStore';
-import { buildEffectiveSessionOrderIndex, buildVisibleSortableSessionOrder, canReorderVisibleSessions, createSessionNodeComparator } from './sessionSortableOrder';
+import { buildEffectiveSessionOrderIndex, buildVisibleSortableSessionOrder, canReorderVisibleSessions, createSessionNodeComparator, orderTaskSessions } from './sessionSortableOrder';
 
 vi.mock('@/lib/runtime-fetch', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/runtime-fetch')>(),
@@ -171,5 +171,23 @@ describe('session order activity snapshots', () => {
 
     const stale = createSessionNodeComparator([node('a', 150), node('b', 100)], manualOrder, baseline, new Set());
     expect([node('a', 150), b].sort(stale).map((item) => item.session.id)).toEqual(['b', 'a']);
+  });
+
+  test('orderTaskSessions applies persisted __tasks__ rank over attention-first order and bumps newer activity', () => {
+    const pendingOld = node('pending-old', 50).session;
+    const t1 = node('t1', 300).session;
+    const t2 = node('t2', 200).session;
+
+    expect(orderTaskSessions([pendingOld, t1, t2], undefined, undefined).map((s) => s.id))
+      .toEqual(['pending-old', 't1', 't2']);
+
+    const manualOrder = ['t2', 'pending-old', 't1'];
+    const baseline = { 'pending-old': 50, t1: 300, t2: 200 };
+    expect(orderTaskSessions([pendingOld, t1, t2], manualOrder, baseline).map((s) => s.id))
+      .toEqual(['t2', 'pending-old', 't1']);
+
+    const t1Updated = node('t1', 450).session;
+    expect(orderTaskSessions([pendingOld, t1Updated, t2], manualOrder, baseline).map((s) => s.id))
+      .toEqual(['t1', 't2', 'pending-old']);
   });
 });

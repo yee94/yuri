@@ -26,6 +26,7 @@ import { createBtwGenerate, createBtwOwner } from './chat-btw-model';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import * as sessionOrder from './session-order';
 import { emptySessionWork } from './session-work';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -269,7 +270,7 @@ describe('application stable display and replaceable operation owners (no engine
     const ports: Record<string, unknown> = { nsh: { ...h, host: { on: () => () => {} }, platform: { os: 'ios' } }, 'nsh/base': {}, './state': { ...h, sessionWork: () => emptySessionWork }, './page-operations': h, './read-swr': { createReadSWR },
       '../ui/src/components/session/sidebar/sessionOwnership': { createSessionOwnershipIndex }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
       '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata },
-      './model': model, './runtime': { query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}` },
+      './model': model, './session-order': sessionOrder, './runtime': { query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}` },
       './i18n': { t: (key: string) => key }, './projects-delete': { createProjectsDeletes }, './projects-attention': { projectsAttention: createProjectsAttention() },
       './appearance': { nativeAppearance: { current: () => null } }, './projects-presentation': { projectHomeDensityGeometry }, './settings-protocol': { createSettingsTransaction: () => ({ replaceLane: () => {} }) } };
     const kitMods: Record<string, unknown> = {};

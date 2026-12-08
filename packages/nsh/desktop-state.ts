@@ -422,7 +422,7 @@ export type DesktopWindowState = Readonly<{
   showToast: (
     title: string,
     kind?: 'success' | 'error' | 'info',
-    options?: { action?: DesktopToastAction; durationMs?: number },
+    options?: DesktopToastOptions,
   ) => void;
   dismissToast: () => void;
   dispose: () => void;
@@ -628,10 +628,16 @@ export function createDesktopWindowState(
   const showToast = (
     title: string,
     kind: 'success' | 'error' | 'info' = 'info',
-    options?: { action?: DesktopToastAction; durationMs?: number },
+    options?: DesktopToastOptions,
   ) => {
-    setState('toast', { title, kind, ...(options?.action ? { action: options.action } : {}) });
     const ms = options?.durationMs ?? (options?.action ? 6000 : 3200);
+    setState('toast', {
+      title,
+      kind,
+      ...(options?.action ? { action: options.action } : {}),
+      ...(options?.secondaryAction ? { secondaryAction: options.secondaryAction } : {}),
+      ...(options?.countdown ? { countdown: { deadline: Date.now() + ms, duration: ms } } : {}),
+    });
     toastTimer.schedule(() => setState('toast', null), ms);
   };
 
@@ -842,10 +848,17 @@ function invalidateDesktopQueries(matcher: (key: readonly unknown[]) => boolean)
     .catch(() => {});
 }
 
+type DesktopToastOptions = {
+  action?: DesktopToastAction;
+  secondaryAction?: DesktopToastAction;
+  countdown?: boolean;
+  durationMs?: number;
+};
+
 export function desktopShowToast(
   title: string,
   kind: 'success' | 'error' | 'info' = 'info',
-  options?: { action?: DesktopToastAction; durationMs?: number },
+  options?: DesktopToastOptions,
 ) {
   resolveDesktopWindowState().showToast(title, kind, options);
 }

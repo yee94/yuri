@@ -4,7 +4,9 @@ import type { Session } from '@/lib/opencode/v2-types';
 import {
   derivePinnedSessions,
   PINNED_SESSION_ORDER_SCOPE,
+  TASK_SESSION_ORDER_SCOPE,
 } from '@/components/session/sidebar/pinnedSessions';
+import { orderTaskSessions } from '@/components/session/sidebar/sessionSortableOrder';
 import { useRunningSessionIds } from '@/components/session/sidebar/hooks/useAlwaysVisibleSessionIds';
 import { useRunStartTimes } from '@/components/session/sidebar/taskRunElapsed';
 import {
@@ -92,7 +94,9 @@ export function useMobileTaskViewModel(
   const runningSessionIds = useRunningSessionIds({ enabled });
   const pendingRequestSessionIds = useSessionIdsWithPendingRequests();
   const unseenBySession = useNotificationStore((state) => state.index.session.unseenCount);
-  const pinnedOrder = useSessionFoldersStore((state) => state.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]);
+  const pinnedOrder = useSessionFoldersStore((state) => state.sessionOrderByScope?.[PINNED_SESSION_ORDER_SCOPE]);
+  const taskOrder = useSessionFoldersStore((state) => state.sessionOrderByScope?.[TASK_SESSION_ORDER_SCOPE]);
+  const taskOrderActivity = useSessionFoldersStore((state) => state.sessionOrderActivityByScope?.[TASK_SESSION_ORDER_SCOPE]);
   const registryProjects = useProjectsStore((state) => state.projects);
   const indexedCheckouts = useGlobalSessionsStore((state) => state.indexedCheckouts);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
@@ -186,7 +190,8 @@ export function useMobileTaskViewModel(
       const remote = remoteById.get(session.id);
       return (remote ? remote.remoteStatus?.unread ?? 0 : unseenBySession[session.id] ?? 0) > 0;
     };
-    const open = [...pinnedSessions, ...buckets.active];
+    const orderedActive = orderTaskSessions(buckets.active, taskOrder, taskOrderActivity);
+    const open = [...pinnedSessions, ...orderedActive];
     const scoped = status === 'archived' ? buckets.settled : open;
     const matching = status === 'unread' ? scoped.filter(isUnread) : scoped;
     const visible = status === 'archived' ? matching.slice(0, settledLimit) : matching;
@@ -219,6 +224,8 @@ export function useMobileTaskViewModel(
     settledLimit,
     status,
     t,
+    taskOrder,
+    taskOrderActivity,
     unseenBySession,
   ]);
 }

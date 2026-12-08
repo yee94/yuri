@@ -24,16 +24,24 @@ const SESSION_LIST_EXIT_FADE_MS = 130;
 const SESSION_LIST_EXIT_LAYOUT_MS = 200;
 const SESSION_LIST_EXIT_UNMOUNT_MS = 215;
 
-/** Bulk thresholds: paging, search filtering, or large folds commit immediately without motion. */
-const SESSION_LIST_MAX_PRESENCE_CHANGES = 3;
-const SESSION_LIST_MAX_REORDER_ROWS = 300;
-const SESSION_LIST_MAX_REORDER_MOVES = 36;
+/** Rows kept mounted for a native height collapse in one commit (twice that across rapid commits). */
+const SESSION_LIST_MAX_EXITS = 3;
+/** `'layout'` (`<Each>`) lists mount every row, so their bulk thresholds stay small (16 covers "show more"). */
+const SESSION_LIST_MAX_LAYOUT_ENTERS = 16;
+const SESSION_LIST_MAX_LAYOUT_ROWS = 300;
+/** Virtualized lists only animate mounted cells, so long trees keep motion. */
+const SESSION_LIST_MAX_VIRTUAL_ENTERS = 36;
+const SESSION_LIST_MAX_VIRTUAL_ROWS = 2000;
+const SESSION_LIST_MAX_ANIMATED_ROWS = 64;
+/** Unmounted rows this close to the mounted window may mount during the same commit. */
+const SESSION_LIST_PENDING_ROWS_BEFORE = 12;
+const SESSION_LIST_PENDING_ROWS_AFTER = 48;
 
 const PENDING_CUE_TTL_MS = 90;
 const DEFAULT_ROW_STEP_PX = 40;
-const MAX_FLIP_OFFSET_PX = 240;
+const MAX_FLIP_OFFSET_PX = 420;
 
-export type SessionListExitMode = 'compositor' | 'layout';
+export type SessionListExitMode = 'compositor' | 'layout' | 'collapse';
 
 export type AnimatedListEntry<T> = {
   readonly key: string;
@@ -69,6 +77,9 @@ export type SessionListMotionOptions<T> = {
    * - `'layout'` (for `<Each>` card lists): exiting row collapses height to `0` once via node-scoped
    *   `ViewRef.animateLayout` + native compositor fade/scale so sibling rows and enclosing card borders
    *   contract together without clipping.
+   * - `'collapse'` (for virtualized session `<List>`s): up to three removed rows that are all mounted and
+   *   exitable collapse like `'layout'` (the removal stays visible even for the last row); any other
+   *   change, such as folding a project, commits like `'compositor'`.
    */
   exitMode?: SessionListExitMode;
   /** Optional predicate restricting enter/reorder motion to specific items (e.g. skip empty placeholders). */
@@ -155,6 +166,7 @@ function resetBindingVisuals(binding: RowBinding): void {
  * - Native animation channels live on an inner `<View>` with a permanently static style object so dynamic
  *   outer props (hover/drag/collapse) never force a late transform rebind.
  * - Safe with `<List>` cell recycling, rapid consecutive archives/deletes, undo restore, bulk folds, and `reduceMotion`.
+ *   Virtualized lists animate only mounted cells (plus a small pending window), however long the tree is.
  */
 export function createSessionListMotion<T>(
   options: SessionListMotionOptions<T>,
@@ -179,6 +191,7 @@ export function createSessionListMotion<T>(
   let previousSourceItems: readonly T[] = [];
   let previousSourceKeys: string[] = [];
   let previousDisplayKeys: string[] = [];
+  let previousCollapsedKeys: ReadonlySet<string> = new Set();
   let previousEntryByKey = new Map<string, AnimatedListEntry<T>>();
   let suppressNextCommit = false;
   let disposed = false;
@@ -191,13 +204,17 @@ export function createSessionListMotion<T>(
     exiting.clear();
   }
 
-  function computePrefixY(keys: readonly string[], fallbackStep: number): Map<string, number> {
+  function computePrefixY(
+    keys: readonly string[],
+    fallbackStep: number,
+    collapsedKeys: ReadonlySet<string>,
+  ): Map<string, number> {
     const positions = new Map<string, number>();
     let y = 0;
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       positions.set(k, y);
-      y += heights.get(k) ?? fallbackStep;
+      y += collapsedKeys.has(k) ? 0 : (heights.get(k) ?? fallbackStep);
     }
     return positions;
   }
@@ -267,7 +284,7 @@ export function createSessionListMotion<T>(
       if (!activeKeys.has(key)) pendingEnters.delete(key);
     }
     // Keep height cache bounded while retaining measurements for all live rows.
-    if (heights.size > SESSION_LIST_MAX_REORDER_ROWS * 2) {
+    if (heights.size > Math.max(SESSION_LIST_MAX_LAYOUT_ROWS * 2, activeKeys.size * 2)) {
       for (const key of [...heights.keys()]) {
         if (!activeKeys.has(key)) heights.delete(key);
       }
@@ -327,15 +344,13 @@ export function createSessionListMotion<T>(
       activeKeys.add(e.key);
     }
 
-    const moves: Array<{ key: string; deltaY: number }> = [];
-    if (
-      emitFlipSlides
-      && previousDisplayKeys.length > 0
-      && nextDisplay.length <= SESSION_LIST_MAX_REORDER_ROWS
-    ) {
+    const maxRows = exitMode === 'layout' ? SESSION_LIST_MAX_LAYOUT_ROWS : SESSION_LIST_MAX_VIRTUAL_ROWS;
+    const collapsedKeys = new Set(exiting.keys());
+    const moves: Array<{ key: string; index: number; deltaY: number }> = [];
+    if (emitFlipSlides && previousDisplayKeys.length > 0 && nextDisplay.length <= maxRows) {
       const step = readRowStep();
-      const oldOffsets = computePrefixY(previousDisplayKeys, step);
-      const newOffsets = computePrefixY(nextKeys, step);
+      const oldOffsets = computePrefixY(previousDisplayKeys, step, previousCollapsedKeys);
+      const newOffsets = computePrefixY(nextKeys, step, collapsedKeys);
       for (let i = 0; i < nextDisplay.length; i++) {
         const e = nextDisplay[i];
         if (e.exiting || skipKeys?.has(e.key) || !canAnimate(e.item)) continue;
@@ -344,26 +359,42 @@ export function createSessionListMotion<T>(
         if (oldY !== undefined && newY !== undefined) {
           const deltaY = oldY - newY;
           if (Math.abs(deltaY) >= 0.5) {
-            moves.push({ key: e.key, deltaY });
+            moves.push({ key: e.key, index: i, deltaY });
           }
         }
       }
     }
 
+    let firstMounted = Number.POSITIVE_INFINITY;
+    let lastMounted = Number.NEGATIVE_INFINITY;
+    if (moves.length > 0) {
+      for (let i = 0; i < nextKeys.length; i++) {
+        if (!bindings.has(nextKeys[i])) continue;
+        firstMounted = Math.min(firstMounted, i);
+        lastMounted = i;
+      }
+    }
+
     previousDisplayKeys = nextKeys;
+    previousCollapsedKeys = collapsedKeys;
     previousEntryByKey = nextEntryMap;
 
     batch(() => {
-      if (moves.length > 0 && moves.length <= SESSION_LIST_MAX_REORDER_MOVES) {
-        const now = Date.now();
-        for (const move of moves) {
-          const binding = bindings.get(move.key);
-          if (binding) {
-            pendingMoves.delete(move.key);
+      const now = Date.now();
+      let animated = 0;
+      for (const move of moves) {
+        const binding = bindings.get(move.key);
+        if (binding) {
+          pendingMoves.delete(move.key);
+          if (animated < SESSION_LIST_MAX_ANIMATED_ROWS) {
+            animated += 1;
             applySlideToBinding(binding, move.deltaY);
-          } else {
-            pendingMoves.set(move.key, { deltaY: move.deltaY, at: now });
           }
+        } else if (
+          move.index >= firstMounted - SESSION_LIST_PENDING_ROWS_BEFORE
+          && move.index <= lastMounted + SESSION_LIST_PENDING_ROWS_AFTER
+        ) {
+          pendingMoves.set(move.key, { deltaY: move.deltaY, at: now });
         }
       }
       entries.set(nextDisplay);
@@ -473,22 +504,34 @@ export function createSessionListMotion<T>(
 
       const totalAdded = addedKeys.length;
       const totalRemoved = removedIndices.length;
-      const isBulkChange =
-        totalAdded > SESSION_LIST_MAX_PRESENCE_CHANGES
-        || totalRemoved > SESSION_LIST_MAX_PRESENCE_CHANGES
-        || exiting.size + totalRemoved > SESSION_LIST_MAX_PRESENCE_CHANGES * 2
-        || nextItems.length > SESSION_LIST_MAX_REORDER_ROWS;
+      const isBulkChange = exitMode === 'layout'
+        ? totalAdded > SESSION_LIST_MAX_LAYOUT_ENTERS
+          || totalRemoved > SESSION_LIST_MAX_EXITS
+          || exiting.size + totalRemoved > SESSION_LIST_MAX_EXITS * 2
+          || nextItems.length > SESSION_LIST_MAX_LAYOUT_ROWS
+        // A full replacement is a new list; a large folder expand still animates (enters are capped below).
+        : nextItems.length > SESSION_LIST_MAX_VIRTUAL_ROWS
+          || (totalAdded > SESSION_LIST_MAX_EXITS && !previousSourceKeys.some(key => nextKeySet.has(key)));
 
-      if (isBulkChange) {
+      // An empty list filling up is a first load, not a user change.
+      if (isBulkChange || previousSourceKeys.length === 0) {
         resetImmediate(nextItems);
         return;
       }
 
       const now = Date.now();
       const newlyExitingKeys = new Set<string>();
+      const retainExits = exitMode === 'layout' || (
+        exitMode === 'collapse'
+        && totalRemoved > 0
+        && totalRemoved <= SESSION_LIST_MAX_EXITS
+        && exiting.size + totalRemoved <= SESSION_LIST_MAX_EXITS * 2
+        && previousSourceKeys.every(key => nextKeySet.has(key) || bindings.has(key))
+        && previousSourceKeys.filter(key => !nextKeySet.has(key)).length === totalRemoved
+      );
 
-      if (exitMode === 'layout') {
-        // `<Each>` lists (wrapped in card borders): collapse exiting row smoothly via node-scoped `animateLayout`.
+      if (retainExits) {
+        // Collapse the exiting row smoothly via node-scoped `animateLayout`.
         for (const idx of removedIndices) {
           const key = previousSourceKeys[idx];
           const item = previousSourceItems[idx];
@@ -523,15 +566,15 @@ export function createSessionListMotion<T>(
       // When a replacement row fills in from the bottom during a delete, rise subtly (+8px);
       // when a brand-new row is prepended at the top, drop gently (-8px).
       const enterOffsetY =
-        exitMode === 'layout' && newlyExitingKeys.size > 0
+        newlyExitingKeys.size > 0
           ? 0
           : totalRemoved > 0 && totalAdded > 0
             ? Math.min(10, Math.max(6, Math.round(step * 0.2)))
             : -Math.min(10, Math.max(6, Math.round(step * 0.2)));
 
-      // In `'layout'` mode, `animateLayout` already moves sibling rows when an item exits or restores;
+      // `animateLayout` already moves sibling rows when a retained item exits or restores;
       // avoid stacking a conflicting `translateY` FLIP on top of the native layout animation.
-      const emitFlipSlides = exitMode === 'compositor' || (newlyExitingKeys.size === 0 && restoredKeys.size === 0);
+      const emitFlipSlides = newlyExitingKeys.size === 0 && restoredKeys.size === 0;
 
       batch(() => {
         for (const key of newlyExitingKeys) {
@@ -547,7 +590,7 @@ export function createSessionListMotion<T>(
             pendingEnters.set(key, { offsetY: 0, at: now });
           }
         }
-        for (const key of addedKeys) {
+        for (const key of addedKeys.slice(0, SESSION_LIST_MAX_VIRTUAL_ENTERS)) {
           const binding = bindings.get(key);
           if (binding) {
             applyEnterToBinding(binding, enterOffsetY);
@@ -644,6 +687,7 @@ export type SessionListAnimatedRowProps<T> = {
  * never changes identity, preventing 1-frame transform rebinds when outer hover/drag/collapse styles update.
  */
 export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>): JSX.Element {
+  const collapsible = props.controller.exitMode !== 'compositor';
   const translateY = createAnimatedValue(0);
   const opacity = createAnimatedValue(1);
   const scale = createAnimatedValue(1);
@@ -656,19 +700,19 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
   const motionStyle: ViewStyle = {
     width: '100%',
     minWidth: 0,
-    flexShrink: props.controller.exitMode === 'layout' ? 0 : undefined,
+    flexShrink: collapsible ? 0 : undefined,
     opacity,
     transform: [{ translateY }, { scale }],
   };
 
-  const onExitCollapse = props.controller.exitMode === 'layout'
+  const onExitCollapse = collapsible
     ? (animate: boolean) => {
         if (animate && !reduceMotion()) slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
         collapsed.set(true);
       }
     : undefined;
 
-  const onExitRestore = props.controller.exitMode === 'layout'
+  const onExitRestore = collapsible
     ? (animate: boolean) => {
         if (!untracked(collapsed)) return;
         if (animate && !reduceMotion()) slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
@@ -701,7 +745,7 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
       if (key !== boundKey) {
         attachKey(key);
       }
-      if (props.controller.exitMode === 'layout') {
+      if (collapsible) {
         if (isExiting && !untracked(collapsed)) {
           if (!reduceMotion()) slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
           collapsed.set(true);
@@ -729,7 +773,7 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
     }
   };
 
-  if (props.controller.exitMode === 'compositor') {
+  if (!collapsible) {
     return (
       <View
         ref={node => {

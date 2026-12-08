@@ -305,12 +305,21 @@ describe('desktop sidebar footer parity with Electron SidebarFooter & DeviceConn
   });
 });
 
-function extractHoverActionMaskHelper(): (input: {
-  active: boolean;
-  actionCount: number;
-  rowPadRight: number;
-  supportsMask: boolean;
-}) => { maskImage?: string; clipPath?: string; paddingRight?: number } {
+function extractHoverActionMaskHelpers(): {
+  buildDesktopHoverActionMaskStyle: (input: {
+    active: boolean;
+    actionCount: number;
+    rowPadRight: number;
+    supportsMask: boolean;
+  }) => { maskImage?: string; clipPath?: string; paddingRight?: number };
+  buildDesktopSlotBadgeMaskStyle: (input: {
+    active: boolean;
+    badgeRight: number;
+    rowPadRight: number;
+    supportsMask: boolean;
+    isMacOS?: boolean;
+  }) => { maskImage?: string; clipPath?: string; paddingRight?: number };
+} {
   const start = sidebarSource.indexOf('const DESKTOP_HOVER_ACTION_BTN_SIZE = 20;');
   const end = sidebarSource.indexOf('\nconst DESKTOP_FOOTER_ICON_STROKE = 1.5;', start);
   if (start < 0 || end < 0) throw new Error('Hover action mask helper not found');
@@ -320,10 +329,17 @@ function extractHoverActionMaskHelper(): (input: {
   }).outputText;
   const mod = { exports: {} as Record<string, unknown> };
   vm.runInNewContext(compiled, { exports: mod.exports, module: mod, platform: { os: 'macos' } });
-  return mod.exports.buildDesktopHoverActionMaskStyle as ReturnType<typeof extractHoverActionMaskHelper>;
+  return {
+    buildDesktopHoverActionMaskStyle: mod.exports.buildDesktopHoverActionMaskStyle as ReturnType<
+      typeof extractHoverActionMaskHelpers
+    >['buildDesktopHoverActionMaskStyle'],
+    buildDesktopSlotBadgeMaskStyle: mod.exports.buildDesktopSlotBadgeMaskStyle as ReturnType<
+      typeof extractHoverActionMaskHelpers
+    >['buildDesktopSlotBadgeMaskStyle'],
+  };
 }
 
-const buildDesktopHoverActionMaskStyle = extractHoverActionMaskHelper();
+const { buildDesktopHoverActionMaskStyle, buildDesktopSlotBadgeMaskStyle } = extractHoverActionMaskHelpers();
 
 describe('desktop sidebar hover action alpha fade mask', () => {
   it('returns an empty style when idle or when no hover actions are present', () => {
@@ -373,6 +389,71 @@ describe('desktop sidebar hover action alpha fade mask', () => {
     });
   });
 
+  it('produces the same alpha fade mask and clipPath when Cmd-hold slot badge is shown', () => {
+    expect(
+      buildDesktopSlotBadgeMaskStyle({
+        active: false,
+        badgeRight: 8,
+        rowPadRight: 8,
+        supportsMask: true,
+        isMacOS: true,
+      }),
+    ).toEqual({});
+
+    // Project session row (macOS): 8 badgeRight + 54 badgeWidth + 4 breathing gap - 8 rowPadRight = 58px clip
+    expect(
+      buildDesktopSlotBadgeMaskStyle({
+        active: true,
+        badgeRight: 8,
+        rowPadRight: 8,
+        supportsMask: true,
+        isMacOS: true,
+      }),
+    ).toEqual({
+      maskImage: 'linear-gradient(to left, #00000000 0px, #00000000 58px, #000000ff 78px, #000000ff 100%)',
+      clipPath: 'inset(0 58px 0 0)',
+    });
+
+    // Task card row (macOS): 6 badgeRight + 54 badgeWidth + 4 breathing gap - 8 rowPadRight = 56px clip
+    expect(
+      buildDesktopSlotBadgeMaskStyle({
+        active: true,
+        badgeRight: 6,
+        rowPadRight: 8,
+        supportsMask: true,
+        isMacOS: true,
+      }),
+    ).toEqual({
+      maskImage: 'linear-gradient(to left, #00000000 0px, #00000000 56px, #000000ff 76px, #000000ff 100%)',
+      clipPath: 'inset(0 56px 0 0)',
+    });
+
+    // Settled row (macOS): 6 badgeRight + 54 badgeWidth + 4 breathing gap - 10 rowPadRight = 54px clip
+    expect(
+      buildDesktopSlotBadgeMaskStyle({
+        active: true,
+        badgeRight: 6,
+        rowPadRight: 10,
+        supportsMask: true,
+        isMacOS: true,
+      }),
+    ).toEqual({
+      maskImage: 'linear-gradient(to left, #00000000 0px, #00000000 54px, #000000ff 74px, #000000ff 100%)',
+      clipPath: 'inset(0 54px 0 0)',
+    });
+
+    // Non-macOS fallback without maskImage: 8 badgeRight + 66 ("Ctrl + N") + 4 breathing gap - 8 rowPadRight = 70px
+    expect(
+      buildDesktopSlotBadgeMaskStyle({
+        active: true,
+        badgeRight: 8,
+        rowPadRight: 8,
+        supportsMask: false,
+        isMacOS: false,
+      }),
+    ).toEqual({ paddingRight: 70 });
+  });
+
   it('falls back to right padding without maskImage support', () => {
     expect(
       buildDesktopHoverActionMaskStyle({
@@ -393,10 +474,11 @@ describe('desktop sidebar hover action alpha fade mask', () => {
     ).toEqual({ paddingRight: 62 });
   });
 
-  it('wires hoverActionMask across all hover-action rows and avoids opaque sidebar paint overlays', () => {
+  it('wires hoverActionMask and slot badge mask across all rows and avoids opaque sidebar paint overlays', () => {
     expect(sidebarSource).not.toContain('compositeOverSidebar');
-    expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 3, 8)');
-    expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 3, 10)');
+    expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 6)');
+    expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 10, 6)');
+    expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 8)');
     expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 2, 6)');
   });
 });
@@ -588,5 +670,15 @@ describe('smart-title generation shimmer parity across NSH desktop, mobile, and 
     expect(projectsSource).toContain('titleGenerating={titleGenerating()}');
     expect(remoteListSource).toContain("from './session-title-generation'");
     expect(remoteListSource).toContain('<NativeShimmerText');
+  });
+});
+
+describe('cross-device task session order persistence and desktop pool sync', () => {
+  it('persists __tasks__ drag reorder via commitSessionOrder and keys reset on connectionIdentity', () => {
+    expect(sidebarSource).toContain('orderTaskSessions(taskBuckets().active, sidebar.sessionOrder())');
+    expect(sidebarSource).toContain('commitSessionOrder(\n              TASK_SESSION_ORDER_SCOPE,');
+    expect(sidebarSource).not.toContain('taskTransientOrder');
+    expect(sidebarSource).toContain('const connectionIdentity = computed(');
+    expect(sidebarSource).toContain('connectionIdentity();');
   });
 });

@@ -311,6 +311,22 @@ describe('nsh/kit Solid-style primitives', () => {
       data: JSON.stringify({ type: 'vcs.updated' }),
     });
     expect(received).toEqual(['vcs.updated']);
+
+    // Batched `runtime.events` frames are also delivered and scope-fenced.
+    hoisted.rt!.host.emit('runtime.events', {
+      expectedHost: { hostID: 'host-1', lease: 'lease-1' },
+      key: 'global',
+      items: [JSON.stringify({ type: 'vcs.updated' }), JSON.stringify({ type: 'other.ignored' })],
+    });
+    expect(received).toEqual(['vcs.updated', 'vcs.updated']);
+
+    // Stale host batches are rejected.
+    hoisted.rt!.host.emit('runtime.events', {
+      expectedHost: { hostID: 'host-stale', lease: 'lease-old' },
+      key: 'global',
+      items: [JSON.stringify({ type: 'vcs.updated' })],
+    });
+    expect(received).toEqual(['vcs.updated', 'vcs.updated']);
   });
 
   it('createForm tracks fine-grained fields, dirty state, validation, and discard confirm', async () => {

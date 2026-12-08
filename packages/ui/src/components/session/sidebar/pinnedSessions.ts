@@ -6,6 +6,7 @@ import type { WorktreeMetadata } from '@/types/worktree';
 import type { DirectoryOwner } from './sessionOwnership';
 
 export const PINNED_SESSION_ORDER_SCOPE = '__pinned__';
+export const TASK_SESSION_ORDER_SCOPE = '__tasks__';
 
 const getSessionCreatedAt = (session: Session): number => {
   const created = session.time?.created;

@@ -10,7 +10,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { androidFlatSurface } from './glass-surface';
 import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
-import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
+import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
 import { query, sessionPath } from './runtime';
 import { app, captureHostRequest, createSession, epoch, invalidateSessionHistoryValidation, sessionWork } from './state';
 import { createReadSWR } from './read-swr';
@@ -35,7 +35,7 @@ import { NativeWorktreeFields } from './projects-worktree-fields';
 import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
 import { createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
-import { applyTransientOrder, EMPTY_TRANSIENT_ORDER, moveInTransientOrder, type TransientOrder, type TransientRowState } from '../ui/src/components/session/sidebar/taskTransientOrder';
+import { orderTaskSessions, PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
@@ -119,11 +119,12 @@ function orderSnapshot(payload: unknown): OrderSnapshot {
   return v as OrderSnapshot;
 }
 export function orderedProjectSessions(rows: ProjectSession[], scope: string, snapshot: OrderSnapshot | null, pinned: string[]): ProjectSession[] {
-  const saved = snapshot?.sessionOrderByScope[scope], baseAct = snapshot?.sessionOrderActivityByScope[scope], act = (r: ProjectSession) => r.activity ?? r.updated, pinSet = new Set(pinned);
-  const natural = [...rows].sort((a, b) => scope === '__pinned__' ? (b.created ?? 0) - (a.created ?? 0) : Number(pinSet.has(b.id)) - Number(pinSet.has(a.id)) || act(b) - act(a));
+  const saved = snapshot?.sessionOrderByScope[scope], baseAct = snapshot?.sessionOrderActivityByScope[scope], act = (r: ProjectSession) => r.activity ?? sessionActivityAt(r), pinSet = new Set(pinned);
+  if (scope === TASK_SESSION_ORDER_SCOPE) return orderTaskSessions(rows, snapshot, act);
+  const natural = [...rows].sort((a, b) => scope === PINNED_SESSION_ORDER_SCOPE ? (b.created ?? 0) - (a.created ?? 0) : Number(pinSet.has(b.id)) - Number(pinSet.has(a.id)) || act(b) - act(a));
   if (!saved?.length) return natural;
   const ranks = new Map(saved.map((id, i) => [id, i])), base = [...natural].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
-  if (scope === '__pinned__' || !baseAct) return base;
+  if (scope === PINNED_SESSION_ORDER_SCOPE || !baseAct) return base;
   const bumped = (r: ProjectSession) => baseAct[r.id] === undefined ? !ranks.has(r.id) : act(r) > baseAct[r.id]!;
   return [...base.filter(bumped).sort((a, b) => act(b) - act(a)), ...base.filter(r => !bumped(r))];
 }
@@ -231,7 +232,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
   const byDirectory = computed(() => {
     const idx = new Map<string, ProjectSession[]>();
     for (const r of sessions()) (idx.get(r.directory) ?? idx.set(r.directory, []).get(r.directory)!).push(r);
-    for (const [dir, rows] of idx) idx.set(dir, orderedProjectSessions(rows, dir, order(), pins()));
+    for (const [dir, rows] of idx) idx.set(dir, orderedProjectSessions(rows, normalizePath(dir), order(), pins()));
     return idx;
   });
   const projectRegistry = computed(() => app.projects().map(p => ({ id: p.id, normalizedPath: p.path, paths: p.paths })));
@@ -277,13 +278,45 @@ export function createProjectsController(active: () => boolean = () => true, tra
   async function loadOrder() { const lane = ops.capture(), val = orderSnapshot(await lane.request('/api/session-folders/order')); if (alive && lane.current() && (!order() || val.revision >= order()!.revision)) order.set(val); }
   const reorder = (scopeKey: string, activeID: string, overID: string, visibleIDs?: readonly string[], projectID?: string) =>
     activeID === overID ? Promise.resolve() : withPending(`order:${scopeKey}`, async (req, valid) => {
-      await loadOrder(); if (!valid()) return;
-      const rows = projectID ? orderedProjectSessions(projectOwnership().sessionsByProject.get(projectID) ?? [], scopeKey, order(), pins()) : scopeKey === '__pinned__' ? orderedProjectSessions(sessions().filter(r => pins().includes(r.id)), scopeKey, order(), pins()) : byDirectory().get(scopeKey) ?? [];
-      const ids = visibleIDs ? [...visibleIDs] : rows.map(r => r.id), from = ids.indexOf(activeID), to = ids.indexOf(overID); if (from < 0 || to < 0) return;
-      ids.splice(from, 1); ids.splice(to, 0, activeID);
-      const hidden = [...(order()?.sessionOrderByScope[scopeKey] ?? []), ...rows.map(r => r.id)].filter((id, i, a) => !ids.includes(id) && a.indexOf(id) === i);
-      const res = orderSnapshot(await req('/api/session-folders/order', 'POST', { scopeKey, order: [...ids, ...hidden], activity: Object.fromEntries(rows.map(r => [r.id, r.activity ?? r.updated])), onlyIfAbsent: false }));
-      if (valid() && (!order() || res.revision >= order()!.revision)) order.set(res);
+      const resolveRows = (snap: OrderSnapshot | null) => {
+        if (projectID) return orderedProjectSessions(projectOwnership().sessionsByProject.get(projectID) ?? [], scopeKey, snap, pins());
+        if (scopeKey === PINNED_SESSION_ORDER_SCOPE) { const pinSet = new Set(pins()); return orderedProjectSessions(sessions().filter(r => pinSet.has(r.id)), scopeKey, snap, pins()); }
+        if (scopeKey === TASK_SESSION_ORDER_SCOPE) { const pinSet = new Set(pins()); return orderedProjectSessions(sessions().filter(r => !pinSet.has(r.id) && !r.archived), scopeKey, snap, pins()); }
+        const norm = normalizePath(scopeKey);
+        return orderedProjectSessions(sessions().filter(r => normalizePath(r.directory) === norm), norm, snap, pins());
+      };
+      const buildOrder = (snap: OrderSnapshot | null, rows: ProjectSession[]) => {
+        const rowIds = rows.map(r => r.id), allowed = new Set(rowIds);
+        if (!allowed.has(activeID) || !allowed.has(overID)) return null;
+        const ids = visibleIDs ? visibleIDs.filter(id => allowed.has(id)) : [...rowIds];
+        const from = ids.indexOf(activeID), to = ids.indexOf(overID);
+        if (from < 0 || to < 0 || from === to) return null;
+        ids.splice(from, 1); ids.splice(to, 0, activeID);
+        const seen = new Set(ids), hidden: string[] = [];
+        for (const id of snap?.sessionOrderByScope[scopeKey] ?? []) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
+        for (const id of rowIds) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
+        const activity = Object.fromEntries(rows.map((r, i) => [rowIds[i]!, r.activity ?? sessionActivityAt(r)]));
+        return { order: [...ids, ...hidden], activity };
+      };
+      const confirmedBefore = order(), initialRows = resolveRows(confirmedBefore), initial = buildOrder(confirmedBefore, initialRows);
+      if (!initial) return;
+      order.set({
+        revision: confirmedBefore?.revision ?? 0,
+        sessionOrderByScope: { ...(confirmedBefore?.sessionOrderByScope ?? {}), [scopeKey]: initial.order },
+        sessionOrderActivityByScope: { ...(confirmedBefore?.sessionOrderActivityByScope ?? {}), [scopeKey]: initial.activity },
+      });
+      let latest = confirmedBefore;
+      try {
+        latest = orderSnapshot(await req('/api/session-folders/order'));
+        if (!valid()) return;
+        const rows = resolveRows(latest), payload = buildOrder(latest, rows);
+        if (!payload) { order.set(latest); return; }
+        const res = orderSnapshot(await req('/api/session-folders/order', 'POST', { scopeKey, order: payload.order, activity: payload.activity, onlyIfAbsent: false }));
+        if (valid() && (!order() || res.revision >= (latest?.revision ?? 0))) order.set(res);
+      } catch (failure) {
+        if (valid()) order.set(latest ?? confirmedBefore);
+        throw failure;
+      }
     });
 
   const patchBuckets = (fn: (rows: ProjectSession[]) => ProjectSession[]) => buckets.set(Object.fromEntries(Object.entries(buckets()).map(([p, b]) => [p, { ...b, sessions: fn(b.sessions) }])));
@@ -870,11 +903,10 @@ export type TaskListViewport = { measure: () => ReturnType<ScrollRef['measure']>
 export function ProjectsTaskList(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter?: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; selected?: (target: ChatTarget) => boolean; onArchive?: () => void; onNewSession?: () => void; archiveRefresh?: number; inset?: number; viewport: TaskListViewport; scroll?: ProjectsScroll; remote?: RemoteList; onOpenRemoteSession?: RemoteProjectNavigation['onOpenRemoteSession']; hideEmpty?: boolean }) {
   const { controller } = props, archiveLane = createScopeLane({ active: () => props.active && props.filter === 'archived' }), taskLane = createScopeLane({ active: () => props.active });
   type Target = { row: ProjectSession; revision: number; operation: ScopeLane };
-  const [st, setSt] = createStore({ revealed: null as string | null, archives: null as Page | null, archiveBusy: false, archiveFailure: null as 'refresh' | 'more' | null, restoring: null as string | null, retryRestore: new Set<string>() as ReadonlySet<string>, taskLimit: taskPageSize, archiveLimit: taskPageSize, viewRevision: 0, menu: null as Target | null, menuOpen: false, menuHeight: 0, renaming: null as Target | null, draft: '', transientOrder: EMPTY_TRANSIENT_ORDER as TransientOrder });
+  const [st, setSt] = createStore({ revealed: null as string | null, archives: null as Page | null, archiveBusy: false, archiveFailure: null as 'refresh' | 'more' | null, restoring: null as string | null, retryRestore: new Set<string>() as ReadonlySet<string>, taskLimit: taskPageSize, archiveLimit: taskPageSize, viewRevision: 0, menu: null as Target | null, menuOpen: false, menuHeight: 0, renaming: null as Target | null, draft: '' });
   const restoreArchived = createSettingsArchiveRestore(async () => { throw new Error('page_operation_stale'); }, () => false), windowLimit = () => props.filter === 'archived' ? st.archiveLimit() : st.taskLimit();
   let picked: (() => void) | undefined, refreshed = props.archiveRefresh, displayRows: ProjectSession[] = [], endMarker: ViewRef | undefined, measuringEnd = false;
   archiveLane.onRetire(() => { setSt({ archiveBusy: false, restoring: null }); restoreArchived.replaceLane(null); });
-  taskLane.onRetire(() => { setSt('transientOrder', EMPTY_TRANSIENT_ORDER); });
   effect(() => { restoreArchived.replaceLane(archiveLane.lane()); });
 
   async function restoreArchive(row: ProjectSession) {
@@ -913,23 +945,26 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
       if (filter === 'archived' || (filter === 'unread' && !isUnread)) continue;
       if (blocked) pendingReqs.add(row.id); active.push(row);
     }
-    const byAct = (a: ProjectSession, b: ProjectSession) => (b.activity ?? b.updated) - (a.activity ?? a.updated);
+    const byAct = (a: ProjectSession, b: ProjectSession) => (b.activity ?? sessionActivityAt(b)) - (a.activity ?? sessionActivityAt(a));
+    const activeNatural = active.sort((a, b) => Number(pendingReqs.has(b.id)) - Number(pendingReqs.has(a.id)) || byAct(a, b));
+    const orderedActive = filter === 'active'
+      ? orderedProjectSessions(activeNatural, TASK_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet])
+      : activeNatural;
     return displayRows = filter === 'archived' ? merge(settled, st.archives()?.sessions ?? []).sort((a, b) => (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byAct(a, b))
-      : [...orderedProjectSessions(pinnedRows, '__pinned__', controller.order(), [...pinnedSet]), ...active.sort((a, b) => Number(pendingReqs.has(b.id)) - Number(pendingReqs.has(a.id)) || byAct(a, b))];
+      : [...orderedProjectSessions(pinnedRows, PINNED_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet]), ...orderedActive];
   });
   const remotePage = computed(() => props.active && props.remote?.entries().find(e => { const s = props.remote!.state(e.key); return s.online && !s.loading && s.hasMore; }));
   const taskRows = computed(() => {
     const filter = props.filter, pinnedSet = new Set(controller.pins()), reqs = taskBlocking(), liveSet = new Set([...controller.running(), ...sessionWork().running]);
-    const local = rows().map(row => { const b = readProjectsBlocking(reqs, row.directory, row.id); return { key: taskArchiveKey(row), id: row.id, local: row, remote: undefined, pinned: pinnedSet.has(row.id), running: liveSet.has(row.id), pending: b.hasPendingQuestion || b.hasPendingPermission, created: row.created ?? 0, activity: row.activity ?? row.updated, archivedAt: row.archivedAt ?? row.settledAt ?? 0 }; });
+    const local = rows().map(row => { const b = readProjectsBlocking(reqs, row.directory, row.id); return { key: taskArchiveKey(row), id: row.id, local: row, remote: undefined, pinned: pinnedSet.has(row.id), running: liveSet.has(row.id), pending: b.hasPendingQuestion || b.hasPendingPermission, created: row.created ?? 0, activity: row.activity ?? sessionActivityAt(row), archivedAt: row.archivedAt ?? row.settledAt ?? 0 }; });
     const remote = (props.active ? props.remote?.taskRows() ?? [] : []).filter(i => i.row.archived === (filter === 'archived') && (filter !== 'unread' || i.unread)).map(i => ({ key: i.key, id: i.key, local: undefined, remote: i, pinned: i.pinned, running: false, pending: false, created: i.row.created, activity: i.row.activity, archivedAt: i.row.archivedAt }));
-    const order = new Map(controller.order()?.sessionOrderByScope.__pinned__?.map((id, i) => [id, i]));
-    const combined = remote.length
-      ? [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity))
-      : local;
+    if (!remote.length) return local;
+    const order = new Map(controller.order()?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]?.map((id, i) => [id, i]));
+    const combined = [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity));
     if (filter !== 'active') return combined;
     const pinnedPart = combined.filter(i => i.pinned), activePart = combined.filter(i => !i.pinned);
-    const rankedActive = applyTransientOrder(activePart, i => i.key, (i): TransientRowState => ({ activityAt: i.activity, running: i.running, attention: i.pending }), st.transientOrder());
-    return rankedActive === activePart ? combined : [...pinnedPart, ...rankedActive];
+    const rankedActive = orderTaskSessions(activePart.map(i => ({ ...i, updated: i.activity })), controller.order(), i => i.activity);
+    return [...pinnedPart, ...rankedActive];
   });
   const display = computed(() => taskRows().slice(0, windowLimit())), visible = computed(() => display().flatMap(i => i.local ? [i.local] : []));
   const hasMore = () => taskRows().length > windowLimit() || (props.filter === 'archived' && !!st.archives()?.cursor && !st.archiveFailure()) || !!remotePage();
@@ -1008,14 +1043,16 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
   const allDone = computed(() => props.active && props.filter === 'active' && shelfReady() && rows().every(r => pins().has(r.id)));
   const taskGeometry: ProjectsSessionGeometry = new Map();
   const taskDragOverlay = signal<ProjectsSessionDragProjection | null>(null), taskDraggedKey = signal<string | null>(null), taskDragShifts = signal<ReadonlyMap<string, number>>(new Map());
-  let taskDragScope: '__pinned__' | '__tasks__' | null = null;
-  const taskDragIds = (scope: '__pinned__' | '__tasks__' | null): string[] => {
+  let taskDragScope: typeof PINNED_SESSION_ORDER_SCOPE | typeof TASK_SESSION_ORDER_SCOPE | null = null;
+  const taskDragIds = (scope: typeof PINNED_SESSION_ORDER_SCOPE | typeof TASK_SESSION_ORDER_SCOPE | null): string[] => {
     if (!scope || props.filter !== 'active') return [];
-    return scope === '__pinned__'
+    return scope === PINNED_SESSION_ORDER_SCOPE
       ? display().filter(i => i.pinned && !!i.local).map(i => i.key)
-      : display().filter(i => !i.pinned).map(i => i.key);
+      : display().filter(i => !i.pinned && !!i.local).map(i => i.key);
   };
-  const taskDragAdmitted = () => props.active && props.filter === 'active' && current() && !st.menuOpen() && !st.renaming() && !controller.pending().includes('order:__pinned__');
+  const taskDragAdmitted = () => props.active && props.filter === 'active' && current() && !st.menuOpen() && !st.renaming()
+    && !controller.pending().includes(`order:${PINNED_SESSION_ORDER_SCOPE}`)
+    && !controller.pending().includes(`order:${TASK_SESSION_ORDER_SCOPE}`);
   const taskDrag = props.scroll && createProjectsSessionDrag({
     ids: () => taskDragIds(taskDragScope),
     geometry: taskGeometry,
@@ -1032,18 +1069,12 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
       taskDragScope = null;
       if (!scope) return;
       taskMotion.suppressNext();
-      if (scope === '__pinned__') {
-        const byKey = new Map(display().filter(i => i.pinned && !!i.local).map(i => [i.key, i.local!.id]));
-        const activeId = byKey.get(activeKey), overId = byKey.get(overKey), visibleIds = visibleKeys.map(k => byKey.get(k)).filter((id): id is string => !!id);
-        if (activeId && overId && visibleIds.length > 1) void controller.reorder('__pinned__', activeId, overId, visibleIds);
-        return;
-      }
-      const byKey = new Map(display().filter(i => !i.pinned).map(i => [i.key, i]));
-      const next = moveInTransientOrder(visibleKeys, activeKey, overKey, k => {
-        const entry = byKey.get(k);
-        return entry ? { activityAt: entry.activity, running: entry.running, attention: entry.pending } : undefined;
-      });
-      if (next) setSt('transientOrder', next);
+      const entries = scope === PINNED_SESSION_ORDER_SCOPE
+        ? display().filter(i => i.pinned && !!i.local)
+        : display().filter(i => !i.pinned && !!i.local);
+      const byKey = new Map(entries.map(i => [i.key, i.local!.id]));
+      const activeId = byKey.get(activeKey), overId = byKey.get(overKey), visibleIds = visibleKeys.map(k => byKey.get(k)).filter((id): id is string => !!id);
+      if (activeId && overId && visibleIds.length > 1) void controller.reorder(scope, activeId, overId, visibleIds);
     },
   });
   const taskDraggedTitle = computed(() => {
@@ -1087,7 +1118,7 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
     <If when={props.onFilter}><View class="flex-row items-center" accessibilityLabel={t('mobile.tasks.status.aria')}><Each of={taskFilters}>{(opt, index) => <Button testID={`projects-task-filter-${opt().id}`} class="relative flex-1 flex-row items-center justify-center gap-1 active:bg-accent" style={{ height: 36 }} selected={props.filter === opt().id} accessibilityLabel={t(opt().label)} onPress={() => { setSt('revealed', null); props.onFilter?.(opt().id); }}><If when={index() > 0}><View class="absolute left-0 bg-foreground" style={{ width: 1, height: 12, top: 12, opacity: .14, pointerEvents: 'none' }} /></If><Icon name={opt().icon} size={14} color={String(token(props.filter === opt().id ? 'foreground' : 'muted-foreground'))} /><Text class={props.filter === opt().id ? 'text-foreground font-medium' : 'text-muted-foreground'} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{t(opt().label)}</Text></Button>}</Each></View></If>
     <View class="flex-col" style={{ marginHorizontal: -(props.inset ?? geometry.pageInset) }}><Each of={taskMotion.entries()} key={e => e.key}>{entry => {
       const item = () => entry().item, itemKey = () => entry().key;
-      const scope = () => props.filter !== 'active' ? null : item().pinned ? (item().local ? '__pinned__' as const : null) : '__tasks__' as const;
+      const scope = () => props.filter !== 'active' || !item().local ? null : item().pinned ? PINNED_SESSION_ORDER_SCOPE : TASK_SESSION_ORDER_SCOPE;
       const taskDragProps = { dragHandlers: taskDragHandlersFor(scope, itemKey), dragActive: () => taskDraggedKey() === itemKey(), dragMoved: () => taskDrag?.moved(itemKey()) ?? false, consumeDragClick: () => taskDrag?.consumeClick(itemKey()) ?? false, cancelDrag: () => { taskDragScope = null; taskDrag?.cancel(); } };
       const content = item().remote && props.remote && props.onOpenRemoteSession
         ? <RemoteProjectCard entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} onOpenRemoteSession={props.onOpenRemoteSession} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} selected={target => props.selected?.({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }) === true} taskDrag={taskDragProps} />

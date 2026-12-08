@@ -63,6 +63,12 @@ function extractRemoteHelpers(): {
     sessionId: string,
     directory: string,
   ) => boolean;
+  selectVisibleRemoteProjectRows: (
+    rows: readonly RemoteSidebarSessionRow[],
+    visibleLimit: number,
+    runningSessionIds: ReadonlySet<string>,
+    isActive: (row: RemoteSidebarSessionRow) => boolean,
+  ) => RemoteSidebarSessionRow[];
 } {
   const start = remoteSource.indexOf('export function parseRemoteCatalogSnapshot');
   const end = remoteSource.indexOf('\nfunction remoteProjectIconColor', start);
@@ -92,6 +98,7 @@ const {
   projectRemoteTaskItems,
   buildRemoteSessionChatTarget,
   isRemoteSessionActive,
+  selectVisibleRemoteProjectRows,
 } = extractRemoteHelpers();
 
 const makeHost = (
@@ -174,7 +181,7 @@ describe('desktop-sidebar-remote Hub capability detection and status resolution'
     expect(parseRemoteCatalogSnapshot({ supported: true, hosts: 'bad', projects: [] })).toBeNull();
   });
 
-  it('determines remote section visibility strictly from supported flag and non-empty hosts/projects', () => {
+  it('determines remote section visibility strictly from supported flag and non-empty remote projects', () => {
     const hostA = makeHost('a', 'connected');
     const { entries } = remoteProjectEntries({
       supported: true,
@@ -185,7 +192,7 @@ describe('desktop-sidebar-remote Hub capability detection and status resolution'
 
     expect(shouldShowRemoteSection({ supported: false, hosts: [hostA], entries })).toBe(false);
     expect(shouldShowRemoteSection({ supported: true, hosts: [], entries: [] })).toBe(false);
-    expect(shouldShowRemoteSection({ supported: true, hosts: [hostA], entries: [] })).toBe(true);
+    expect(shouldShowRemoteSection({ supported: true, hosts: [hostA], entries: [] })).toBe(false);
     expect(shouldShowRemoteSection({ supported: true, hosts: [], entries })).toBe(true);
   });
 
@@ -318,7 +325,7 @@ describe('desktop-sidebar-remote grouping, task projection, and search filtering
   const stateFor = (entry: RemoteProjectEntry) =>
     stateByProject.get(entry.project.id) ?? makeState([], { online: entry.online });
 
-  it('groups remote projects by host, orders pinned and recent sessions, and retains offline/unauthorized hosts', () => {
+  it('groups remote projects by host, orders pinned and recent sessions, and omits hosts with no remote projects', () => {
     const groups = groupRemoteProjectsByHost({
       supported: true,
       hosts: [hostA, hostB, hostC],
@@ -330,7 +337,6 @@ describe('desktop-sidebar-remote grouping, task projection, and search filtering
     expect(groups.map(g => [g.hostId, g.hostName, g.status.state, g.projects.length])).toEqual([
       ['host-a', 'Build Box', 'connected', 2],
       ['host-b', 'GPU Rig', 'offline', 1],
-      ['host-c', 'Lab Mini', 'unauthorized', 0],
     ]);
 
     const apiProj = groups[0]!.projects[0]!;
@@ -546,5 +552,27 @@ describe('desktop-sidebar-remote catalog fault isolation and sidebar wiring', ()
     expect(sidebarSource).toContain('onOpenFiles?: (directory: string) => void;');
     expect(sidebarSource).toContain('onOpenChanges?: (directory: string) => void;');
     expect(sidebarSource).toContain('onOpenMiniChat?: (session: Session) => void;');
+  });
+
+  it('keeps running and active remote project rows visible past the Show-more fold boundary', () => {
+    const rows = Array.from({ length: 7 }, (_, idx) =>
+      makeRow(`r${idx + 1}`, `Remote ${idx + 1}`, '/srv/api', 700 - idx * 10),
+    );
+    const visible = selectVisibleRemoteProjectRows(
+      rows,
+      5,
+      new Set(['r2', 'r6']),
+      row => row.id === 'r7',
+    );
+    expect(visible.map(r => r.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7']);
+
+    const withFoldedIdle = selectVisibleRemoteProjectRows(
+      rows,
+      5,
+      new Set(['r7']),
+      () => false,
+    );
+    expect(withFoldedIdle.map(r => r.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r7']);
+    expect(remoteSource).toContain('selectVisibleRemoteProjectRows(rows, visibleLimit(), runningIds');
   });
 });

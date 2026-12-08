@@ -3,6 +3,9 @@ import { record, sessionActivityAt, type Row } from './model';
 /** Matches Electron `PINNED_SESSION_ORDER_SCOPE` (`packages/ui/src/components/session/sidebar/pinnedSessions.ts`). */
 export const PINNED_SESSION_ORDER_SCOPE = '__pinned__';
 
+/** Shared persistent scope for active task-view session ordering across desktop, mobile, and web. */
+export const TASK_SESSION_ORDER_SCOPE = '__tasks__';
+
 export type SessionOrderSnapshot = {
   revision: number;
   sessionOrderByScope: Record<string, string[]>;
@@ -90,8 +93,11 @@ export function orderScopedSessions<T extends OrderableSession>(
   scopeKey: string,
   snapshot: SessionOrderSnapshot | null | undefined,
   getActivity: (item: T) => number = sessionActivityAt,
+  options?: { preserveNaturalOrder?: boolean },
 ): T[] {
-  const natural = [...sessions].sort((a, b) => getActivity(b) - getActivity(a));
+  const natural = options?.preserveNaturalOrder
+    ? [...sessions]
+    : [...sessions].sort((a, b) => getActivity(b) - getActivity(a));
   const saved = snapshot?.sessionOrderByScope[scopeKey];
   if (!saved || saved.length === 0) return natural;
 
@@ -123,6 +129,18 @@ export function orderScopedSessions<T extends OrderableSession>(
     return (baseIndex.get(left.id) ?? 0) - (baseIndex.get(right.id) ?? 0);
   });
   return [...bumped, ...stable];
+}
+
+/**
+ * Applies persisted `__tasks__` order over already-ranked active task sessions
+ * (preserving attention-first natural ranking for unranked/fallback rows).
+ */
+export function orderTaskSessions<T extends OrderableSession>(
+  sessions: readonly T[],
+  snapshot: SessionOrderSnapshot | null | undefined,
+  getActivity: (item: T) => number = sessionActivityAt,
+): T[] {
+  return orderScopedSessions(sessions, TASK_SESSION_ORDER_SCOPE, snapshot, getActivity, { preserveNaturalOrder: true });
 }
 
 export function buildSessionReorderMutation(input: {

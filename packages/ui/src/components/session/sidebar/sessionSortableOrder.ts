@@ -88,6 +88,30 @@ export const buildEffectiveSessionOrderIndex = (
   return new Map(effectiveOrder.map((id, index) => [id, index]));
 };
 
+/**
+ * Applies persisted `__tasks__` order over already-ranked active task sessions
+ * while promoting rows whose activity advanced past the saved baseline.
+ */
+export const orderTaskSessions = (
+  sessions: readonly Session[],
+  sessionOrder: readonly string[] | undefined,
+  savedActivity: Readonly<Record<string, number>> | undefined,
+): Session[] => {
+  if (!sessionOrder || sessionOrder.length === 0) return [...sessions];
+  const activity = buildSessionActivitySnapshot(sessions);
+  const effectiveOrder = buildEffectiveSessionOrder(
+    sessions.map((session) => session.id),
+    sessionOrder,
+    activity,
+    savedActivity,
+  );
+  if (effectiveOrder.length === 0) return [...sessions];
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  return effectiveOrder
+    .map((id) => byId.get(id))
+    .filter((session): session is Session => session !== undefined);
+};
+
 export const createSessionNodeComparator = (
   nodes: readonly SessionNodeLike[],
   sessionOrder: readonly string[] | undefined,

@@ -260,6 +260,15 @@ function createFilesTreeFixture(options: {
       desktopPalette: () => palette,
     },
     './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
+    './projects-collapsible': { projectChevronStyle: () => ({}) },
+    './session-list-motion': {
+      createSessionListMotion: <T,>(motion: { items: () => readonly T[]; keyOf: (item: T) => string }) => ({
+        get entries() {
+          return () => motion.items().map(item => ({ key: motion.keyOf(item), item, exiting: false }));
+        },
+      }),
+      SessionListAnimatedRow: (props: { children: unknown }) => props.children,
+    },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key },
     './kit': {

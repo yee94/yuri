@@ -81,6 +81,7 @@ function loadDesktopMotion(reduced: () => boolean) {
       if (id === 'nsh') return nsh;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './error-notice') return { UndoCountdown: 'UndoCountdown' };
       if (id === './i18n') return { t: (k: string) => k };
       if (id === './desktop-theme') {
         return {

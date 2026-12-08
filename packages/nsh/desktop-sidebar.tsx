@@ -3,13 +3,6 @@ import { Button, Input, Popover, Tab, Tabs } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
-import {
-  applyTransientOrder,
-  EMPTY_TRANSIENT_ORDER,
-  moveInTransientOrder,
-  type TransientOrder,
-  type TransientRowState,
-} from '../ui/src/components/session/sidebar/taskTransientOrder';
 import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
 import { buildSessionWorkspaceMetadataPatch, getWorkspacePaths, readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import {
@@ -107,12 +100,22 @@ import { NativeShimmerText } from './text-motion';
 import { createSessionTitleGeneratingSignal as createTitleGeneratingSignal } from './session-title-generation';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import {
+  archiveDesktopSessions,
+  collectDesktopSessionDescendants,
+  deleteDesktopSessionsWithUndo,
+  desktopPendingDeletedSessionIds,
+  unarchiveDesktopSession,
+} from './desktop-session-mutations';
+import { projectChevronStyle } from './projects-collapsible';
+import {
   buildSessionReorderMutation,
   EMPTY_SESSION_ORDER_SNAPSHOT,
   orderPinnedSessions,
   orderScopedSessions,
+  orderTaskSessions,
   parseSessionOrderSnapshot,
   PINNED_SESSION_ORDER_SCOPE,
+  TASK_SESSION_ORDER_SCOPE,
   type SessionOrderSnapshot,
 } from './session-order';
 import { createDesktopSidebarDrag } from './desktop-sidebar-drag';
@@ -122,7 +125,7 @@ import {
   type DesktopSidebarFocusScope,
 } from './desktop-sidebar-focus';
 import { cachedCatalogFor } from './desktop-model-catalog';
-import { nativeUserCopyText } from './composer-restoration';
+import { nativeUserCopyText } from './transcript-body-model';
 import { resolveDesktopSessionHoverModel, type DesktopSessionHoverModel } from './desktop-session-hover-core';
 import { createSessionHoverCardController, DesktopSessionHoverCard } from './desktop-session-hover';
 
@@ -742,9 +745,37 @@ const DESKTOP_HOVER_ACTION_GAP = 2;
 const DESKTOP_HOVER_ACTION_RIGHT_INSET = 4;
 const DESKTOP_HOVER_ACTION_BREATHING_GAP = 4;
 const DESKTOP_HOVER_ACTION_FADE_WIDTH = 20;
+const DESKTOP_SLOT_BADGE_WIDTH_MACOS = 54;
+const DESKTOP_SLOT_BADGE_WIDTH_DEFAULT = 66;
 
 function desktopSupportsHoverActionMask(): boolean {
   return platform.os === 'macos' || platform.os === 'ios' || platform.os === 'web';
+}
+
+function buildDesktopRightOverlayMaskStyle(input: {
+  active: boolean;
+  overlayWidth: number;
+  rightInset: number;
+  rowPadRight: number;
+  supportsMask: boolean;
+}): ViewStyle {
+  if (!input.active || input.overlayWidth <= 0) return {};
+  const clipPx = Math.max(
+    0,
+    input.rightInset +
+      input.overlayWidth +
+      DESKTOP_HOVER_ACTION_BREATHING_GAP -
+      input.rowPadRight,
+  );
+  if (clipPx <= 0) return {};
+  if (!input.supportsMask) {
+    return { paddingRight: clipPx };
+  }
+  const fadeStartPx = clipPx + DESKTOP_HOVER_ACTION_FADE_WIDTH;
+  return {
+    maskImage: `linear-gradient(to left, #00000000 0px, #00000000 ${clipPx}px, #000000ff ${fadeStartPx}px, #000000ff 100%)`,
+    clipPath: `inset(0 ${clipPx}px 0 0)`,
+  };
 }
 
 /**
@@ -765,22 +796,31 @@ export function buildDesktopHoverActionMaskStyle(input: {
   const actionsWidth =
     input.actionCount * DESKTOP_HOVER_ACTION_BTN_SIZE +
     Math.max(0, input.actionCount - 1) * DESKTOP_HOVER_ACTION_GAP;
-  const clipPx = Math.max(
-    0,
-    DESKTOP_HOVER_ACTION_RIGHT_INSET +
-      actionsWidth +
-      DESKTOP_HOVER_ACTION_BREATHING_GAP -
-      input.rowPadRight,
-  );
-  if (clipPx <= 0) return {};
-  if (!input.supportsMask) {
-    return { paddingRight: clipPx };
-  }
-  const fadeStartPx = clipPx + DESKTOP_HOVER_ACTION_FADE_WIDTH;
-  return {
-    maskImage: `linear-gradient(to left, #00000000 0px, #00000000 ${clipPx}px, #000000ff ${fadeStartPx}px, #000000ff 100%)`,
-    clipPath: `inset(0 ${clipPx}px 0 0)`,
-  };
+  return buildDesktopRightOverlayMaskStyle({
+    active: true,
+    overlayWidth: actionsWidth,
+    rightInset: DESKTOP_HOVER_ACTION_RIGHT_INSET,
+    rowPadRight: input.rowPadRight,
+    supportsMask: input.supportsMask,
+  });
+}
+
+export function buildDesktopSlotBadgeMaskStyle(input: {
+  active: boolean;
+  badgeRight: number;
+  rowPadRight: number;
+  supportsMask: boolean;
+  isMacOS?: boolean;
+}): ViewStyle {
+  if (!input.active) return {};
+  const isMac = input.isMacOS ?? platform?.os === 'macos';
+  return buildDesktopRightOverlayMaskStyle({
+    active: true,
+    overlayWidth: isMac ? DESKTOP_SLOT_BADGE_WIDTH_MACOS : DESKTOP_SLOT_BADGE_WIDTH_DEFAULT,
+    rightInset: input.badgeRight,
+    rowPadRight: input.rowPadRight,
+    supportsMask: input.supportsMask,
+  });
 }
 
 const DESKTOP_FOOTER_ICON_STROKE = 1.5;
@@ -1133,7 +1173,6 @@ export function DesktopSidebar(props: {
     foldersPayload: EMPTY_FOLDERS_PAYLOAD as DesktopFoldersPayload,
     sessionOrder: EMPTY_SESSION_ORDER_SNAPSHOT as SessionOrderSnapshot,
     confirmedSessionOrder: EMPTY_SESSION_ORDER_SNAPSHOT as SessionOrderSnapshot,
-    taskTransientOrder: EMPTY_TRANSIENT_ORDER as TransientOrder,
     optimisticProjectOrder: null as readonly string[] | null,
     newFolderTarget: null as Session | null,
     newFolderName: '',
@@ -1154,6 +1193,23 @@ export function DesktopSidebar(props: {
     return buildDesktopHoverActionMaskStyle({
       active: true,
       actionCount,
+      rowPadRight,
+      supportsMask: desktopSupportsHoverActionMask(),
+    });
+  };
+
+  const sessionOverlayMask = (
+    hoverActive: boolean,
+    slotActive: boolean,
+    actionCount: number,
+    rowPadRight: number,
+    badgeRight: number,
+  ): ViewStyle => {
+    if (hoverActive) return hoverActionMask(true, actionCount, rowPadRight);
+    if (!slotActive) return {};
+    return buildDesktopSlotBadgeMaskStyle({
+      active: true,
+      badgeRight,
       rowPadRight,
       supportsMask: desktopSupportsHoverActionMask(),
     });
@@ -1188,8 +1244,13 @@ export function DesktopSidebar(props: {
   let revealedFocusToken: string | null = null;
   let focusScrollSeq = 0;
 
+  const connectionIdentity = computed(() => {
+    const conn = app.connection();
+    return conn ? `${conn.id}\0${conn.url}\0${conn.authorizationID ?? ''}` : '';
+  });
+
   effect(() => {
-    app.connection();
+    connectionIdentity();
     sessionDoubleClick.reset();
     observedRunStarts.clear();
     loadedDirBranches.clear();
@@ -1210,7 +1271,6 @@ export function DesktopSidebar(props: {
         blockingByDirectory: {},
         sessionOrder: EMPTY_SESSION_ORDER_SNAPSHOT,
         confirmedSessionOrder: EMPTY_SESSION_ORDER_SNAPSHOT,
-        taskTransientOrder: EMPTY_TRANSIENT_ORDER,
         optimisticProjectOrder: null,
       });
     });
@@ -1267,7 +1327,6 @@ export function DesktopSidebar(props: {
         foldersPayload: EMPTY_FOLDERS_PAYLOAD,
         sessionOrder: EMPTY_SESSION_ORDER_SNAPSHOT,
         confirmedSessionOrder: EMPTY_SESSION_ORDER_SNAPSHOT,
-        taskTransientOrder: EMPTY_TRANSIENT_ORDER,
         optimisticProjectOrder: null,
       });
       return;
@@ -1407,9 +1466,12 @@ export function DesktopSidebar(props: {
   );
 
   // Sort once on app.sessions() change using activityUpdatedAt (matching Electron `sessionActivity.ts`).
-  const allSortedSessions = computed(() =>
-    [...app.sessions()].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a)),
-  );
+  const allSortedSessions = computed(() => {
+    const deleted = desktopPendingDeletedSessionIds();
+    return app.sessions()
+      .filter(session => !deleted.has(session.id))
+      .sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
+  });
 
   const sortedSessions = computed(() => {
     const q = searchQuery();
@@ -1438,22 +1500,11 @@ export function DesktopSidebar(props: {
     }),
   );
 
-  const readTaskRowState = (session: Session): TransientRowState => ({
-    activityAt: sessionActivityAt(session),
-    running: runningSessionIds().has(session.id),
-    attention: pendingRequestSessionIds().has(session.id),
-  });
-
   const pinnedSessions = computed(() =>
     orderPinnedSessions(taskBuckets().pinned, sidebar.sessionOrder()),
   );
   const activeTaskSessions = computed(() =>
-    applyTransientOrder(
-      taskBuckets().active,
-      session => session.id,
-      readTaskRowState,
-      sidebar.taskTransientOrder(),
-    ) as Session[],
+    orderTaskSessions(taskBuckets().active, sidebar.sessionOrder()),
   );
   const settledTaskSessions = computed(() => taskBuckets().settled);
 
@@ -1629,7 +1680,7 @@ export function DesktopSidebar(props: {
         kind: 'task-card' as const,
         key: `task:${s.id}`,
         session: s,
-        dragScope: '__tasks__',
+        dragScope: TASK_SESSION_ORDER_SCOPE,
       })),
     ];
   });
@@ -1696,15 +1747,6 @@ export function DesktopSidebar(props: {
           desktopShowToast(t('sessions.order.saveFailed'), 'error');
         }
       });
-  }
-
-  function commitTaskTransientOrder(visibleIds: readonly string[], activeId: string, overId: string) {
-    const byId = new Map(untracked(activeTaskSessions).map(session => [session.id, session]));
-    const next = moveInTransientOrder(visibleIds, activeId, overId, id => {
-      const session = byId.get(id);
-      return session ? readTaskRowState(session) : undefined;
-    });
-    if (next) setSidebar('taskTransientOrder', next);
   }
 
   function commitProjectReorder(visibleProjectIds: readonly string[], activeProjectId: string, overProjectId: string) {
@@ -1801,7 +1843,10 @@ export function DesktopSidebar(props: {
   const sidebarDrag = createDesktopSidebarDrag({
     current: () => alive() && desktopState.sidebarOpen() && !desktopState.renamingSessionId(),
     generation: epoch,
-    onBeforeCommit: () => sidebarListMotion.suppressNext(),
+    // Session drags already show the shifted order; project drags only show a drop line.
+    onBeforeCommit: ({ computeShifts }) => {
+      if (computeShifts) sidebarListMotion.suppressNext();
+    },
     resolveScope(scopeKey) {
       const items = untracked(sidebarItems);
       if (scopeKey === PINNED_SESSION_ORDER_SCOPE) {
@@ -1835,17 +1880,26 @@ export function DesktopSidebar(props: {
         };
       }
 
-      if (scopeKey === '__tasks__') {
+      if (scopeKey === TASK_SESSION_ORDER_SCOPE) {
         const readKeys = () =>
           untracked(sidebarItems)
-            .filter((item): item is Extract<SidebarListItem, { kind: 'task-card' }> => item.kind === 'task-card' && item.dragScope === '__tasks__')
+            .filter(
+              (item): item is Extract<SidebarListItem, { kind: 'task-card' }> =>
+                item.kind === 'task-card' && item.dragScope === TASK_SESSION_ORDER_SCOPE,
+            )
             .map(item => item.key);
         if (readKeys().length < 2) return null;
         return {
           ids: readKeys,
           onCommit(activeKey, overKey, visibleKeys) {
             const strip = (k: string) => k.replace(/^task:/, '');
-            commitTaskTransientOrder(visibleKeys.map(strip), strip(activeKey), strip(overKey));
+            commitSessionOrder(
+              TASK_SESSION_ORDER_SCOPE,
+              untracked(activeTaskSessions),
+              visibleKeys.map(strip),
+              strip(activeKey),
+              strip(overKey),
+            );
           },
         };
       }
@@ -1931,7 +1985,7 @@ export function DesktopSidebar(props: {
     resetKey: () => `${desktopState.sidebarView()}\0${hostLane.lane()?.scope?.hostID ?? ''}\0${hostLane.lane()?.scope?.lease ?? ''}\0${searchQuery()}`,
     disabled: () => !desktopState.sidebarOpen() || sidebarDrag.dragging(),
     rowStep: () => (desktopState.sidebarView() === 'tasks' ? 60 : 34),
-    exitMode: 'compositor',
+    exitMode: 'collapse',
     canAnimateItem: item => item.kind !== 'empty-projects' && item.kind !== 'empty-tasks',
     canExitItem: item => item.kind === 'project-session' || item.kind === 'task-card',
   });
@@ -1942,7 +1996,7 @@ export function DesktopSidebar(props: {
     resetKey: () => `${desktopState.sidebarView()}\0${hostLane.lane()?.scope?.hostID ?? ''}\0${hostLane.lane()?.scope?.lease ?? ''}\0${desktopState.settledShelfOpen() ? '1' : '0'}`,
     disabled: () => !desktopState.sidebarOpen() || !desktopState.settledShelfOpen(),
     rowStep: DESKTOP_SETTLED_ROW_STEP,
-    exitMode: 'compositor',
+    exitMode: 'collapse',
   });
 
   // Auto-reveal & scroll focused session or draft project into view on Cmd+E view switches
@@ -2311,52 +2365,55 @@ export function DesktopSidebar(props: {
     }
   }
 
-  function removeSessionFromView(sessionId: string) {
-    app.sessions.set(app.sessions().filter(s => s.id !== sessionId));
-    const cur = desktopState.activeChat();
-    if (cur?.kind === 'session' && cur.id === sessionId) desktopOpenNewSession();
+  async function archiveSession(session: Session) {
+    const lane = hostLane.lane();
+    if (!lane?.current()) return;
+    // Electron cascades archive to subagents that are not archived yet.
+    await archiveDesktopSessions(lane, [session, ...collectDesktopSessionDescendants(app.sessions(), session.id)]);
   }
 
-  async function archiveSession(session: Session, unarchive = false) {
-    await runOnLane(async lane => {
-      await lane.request(`/api/yuri/sessions/${encodeURIComponent(session.id)}/archive`, 'PUT', {
-        directory: session.directory,
-        archivedAt: unarchive ? 0 : Date.now(),
-      });
-      if (!lane.current()) return;
-      if (!unarchive) removeSessionFromView(session.id);
-      void refresh();
-    });
+  function openNextTaskAfterSettle(sessionId: string, preferredId: string | undefined) {
+    const chat = desktopState.activeChat();
+    if (desktopState.activeMainTab() !== 'chat' || chat?.kind !== 'session' || chat.remote || chat.id !== sessionId) return;
+    const remaining = [...pinnedSessions(), ...activeTaskSessions()].filter(item => item.id !== sessionId);
+    const next = remaining.find(item => item.id === preferredId) ?? remaining[0];
+    if (next) desktopOpenSession(next);
+    else desktopOpenNewSession();
   }
 
   async function setTaskSessionSettled(session: Session, nextSettled: boolean) {
+    const lane = hostLane.lane();
+    if (!lane?.current()) return;
     if (!nextSettled && session.archivedAt && session.archivedAt > 0) {
-      await archiveSession(session, true);
+      await unarchiveDesktopSession(lane, session);
       return;
     }
     if (!sessionIndexSupportsTaskSettle()) {
-      await archiveSession(session, !nextSettled);
+      if (nextSettled) await archiveSession(session);
+      else await unarchiveDesktopSession(lane, session);
       return;
     }
+    const ordered = [...pinnedSessions(), ...activeTaskSessions()];
+    const index = ordered.findIndex(item => item.id === session.id);
+    const preferredId = (ordered[index + 1] ?? ordered[index - 1])?.id;
+    const applySettledAt = (settledAt: number | undefined) =>
+      app.sessions.set(app.sessions().map(item => (item.id === session.id ? { ...item, settledAt } : item)));
+    applySettledAt(nextSettled ? Date.now() : undefined);
     try {
-      const lane = hostLane.capture();
       await lane.request(
         `/api/yuri/session-index/session/${encodeURIComponent(session.id)}/settle`,
         nextSettled ? 'POST' : 'DELETE',
       );
       if (!lane.current()) return;
-      const now = Date.now();
-      app.sessions.set(
-        app.sessions().map(item => (item.id === session.id ? { ...item, settledAt: nextSettled ? now : undefined } : item)),
-      );
+      if (nextSettled && desktopState.sidebarView() === 'tasks') openNextTaskAfterSettle(session.id, preferredId);
       void refresh();
     } catch {
-      if (alive()) {
-        desktopShowToast(
-          t(nextSettled ? 'sessions.sidebar.session.archive.error' : 'sessions.sidebar.session.unsettle.error'),
-          'error',
-        );
-      }
+      if (!lane.current()) return;
+      applySettledAt(session.settledAt);
+      desktopShowToast(
+        t(nextSettled ? 'sessions.sidebar.session.archive.error' : 'sessions.sidebar.session.unsettle.error'),
+        'error',
+      );
     }
   }
 
@@ -2370,10 +2427,9 @@ export function DesktopSidebar(props: {
       ],
     });
     if (!alive() || result.action !== 'delete') return;
-    await runOnLane(async lane => {
-      await lane.request(`/api/session/${encodeURIComponent(session.id)}?${query(session.directory)}`, 'DELETE');
-      if (lane.current()) removeSessionFromView(session.id);
-    });
+    const lane = hostLane.lane();
+    if (!lane?.current()) return;
+    deleteDesktopSessionsWithUndo(lane, [session, ...collectDesktopSessionDescendants(app.sessions(), session.id)]);
   }
 
   function handleSessionRowPress(
@@ -2517,7 +2573,7 @@ export function DesktopSidebar(props: {
             icon: menuIcon('inbox-archive'),
             onSelect: () => {
               if (isTaskView && sessionIndexSupportsTaskSettle()) void setTaskSessionSettled(session, true);
-              else void archiveSession(session, false);
+              else void archiveSession(session);
             },
           },
       {
@@ -2548,7 +2604,6 @@ export function DesktopSidebar(props: {
   }
 
   function setCollapsedProjects(next: Set<string>) {
-    sidebarListMotion.suppressNext();
     desktopState.collapsedProjects.set(next);
     schedulePersistDesktopLayout();
   }
@@ -2580,10 +2635,7 @@ export function DesktopSidebar(props: {
     }
     try {
       const send = bindRemoteRequest(scope, draft.remote);
-      const metadata =
-        draft.project.paths && draft.project.paths.length > 1
-          ? buildSessionWorkspaceMetadataPatch(draft.project.id)
-          : undefined;
+      const metadata = buildSessionWorkspaceMetadataPatch(draft.project.id);
       const created = record(
         unwrap(
           await send('/api/session', 'POST', {
@@ -2814,7 +2866,7 @@ export function DesktopSidebar(props: {
             actionProps.onAction?.();
             if (actionProps.settled) void setTaskSessionSettled(actionProps.session(), false);
             else if (actionProps.taskView && sessionIndexSupportsTaskSettle()) void setTaskSessionSettled(actionProps.session(), true);
-            else void archiveSession(actionProps.session(), false);
+            else void archiveSession(actionProps.session());
           }}
         >
           <Icon name={actionProps.settled ? 'undo-2' : 'inbox-archive'} size={12} color={p().mutedForeground} />
@@ -2919,7 +2971,7 @@ export function DesktopSidebar(props: {
             flexDirection: 'row',
             alignItems: 'center',
             gap: 4,
-            ...hoverActionMask(showHoverActions(), 3, 8),
+            ...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 6),
           }}
         >
           <View
@@ -2963,7 +3015,7 @@ export function DesktopSidebar(props: {
             </Text>
           </View>
 
-          <If when={desktopSupportsHoverActionMask() || !showHoverActions()}>
+          <If when={desktopSupportsHoverActionMask() || (!showHoverActions() && slot() === null)}>
             <View
               style={{
                 flexShrink: 0,
@@ -3174,7 +3226,7 @@ export function DesktopSidebar(props: {
               overflow: 'hidden',
               flexDirection: 'row',
               alignItems: 'center',
-              ...hoverActionMask(showHoverActions(), 3, 10),
+              ...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 10, 6),
             }}
           >
             <View
@@ -3214,7 +3266,7 @@ export function DesktopSidebar(props: {
                   textOverflow: 'ellipsis',
                 }}
               />
-              <If when={desktopSupportsHoverActionMask() || !showHoverActions()}>
+              <If when={desktopSupportsHoverActionMask() || (!showHoverActions() && slot() === null)}>
                 <View
                   style={{
                     flexShrink: 0,
@@ -3340,7 +3392,7 @@ export function DesktopSidebar(props: {
               overflow: 'hidden',
               flexDirection: 'row',
               alignItems: 'center',
-              ...hoverActionMask(showHoverActions(), 3, 8),
+              ...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 8),
             }}
           >
             <View
@@ -3413,7 +3465,7 @@ export function DesktopSidebar(props: {
                   </View>
                 </If>
               </View>
-              <If when={desktopSupportsHoverActionMask() || !showHoverActions()}>
+              <If when={desktopSupportsHoverActionMask() || (!showHoverActions() && slot() === null)}>
                 <View
                   style={{
                     flexShrink: 0,
@@ -3479,6 +3531,13 @@ export function DesktopSidebar(props: {
     const projectId = computed(() => rowProps.project().id);
     const [hovered, setHovered] = createRowHover(projectId);
     const collapsed = computed(() => collapsedProjectFlags.has(projectId()));
+    let lastChevronProjectId: string | null = null;
+    const chevronStyle = () => {
+      const id = projectId();
+      const animate = lastChevronProjectId === id;
+      lastChevronProjectId = id;
+      return { flexShrink: 0, ...projectChevronStyle(!collapsed(), animate) };
+    };
     const showHoverActions = () => hovered() && !sidebarDrag.dragging();
     const dropEdge = () => sidebarDrag.dropEdgeFor(rowProps.rowKey());
     const dragHandlers = sidebarDrag.rowHandlers(
@@ -3571,8 +3630,8 @@ export function DesktopSidebar(props: {
               toggleProjectCollapsed(id);
             }}
           >
-            <View style={{ flexShrink: 0 }}>
-              <Icon name={collapsed() ? 'arrow-right-s' : 'arrow-down-s'} size={14} color={p().mutedForeground} />
+            <View style={chevronStyle()}>
+              <Icon name="arrow-down-s" size={14} color={p().mutedForeground} />
             </View>
             <View style={{ flexShrink: 0 }}>
               <DesktopProjectBadgeIcon project={rowProps.project} size={15} fallbackSize={14} />
@@ -4067,7 +4126,6 @@ export function DesktopSidebar(props: {
                     hoverStyle={{ backgroundColor: p().hover }}
                     onPress={() => {
                       const pid = row().projectId;
-                      sidebarListMotion.suppressNext();
                       setSidebar('projectVisibleLimits', prev => ({ ...prev, [pid]: (prev[pid] ?? 5) + 10 }));
                     }}
                   >

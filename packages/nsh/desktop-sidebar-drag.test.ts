@@ -13,8 +13,10 @@ import {
   buildSessionReorderMutation,
   orderPinnedSessions,
   orderScopedSessions,
+  orderTaskSessions,
   parseSessionOrderSnapshot,
   PINNED_SESSION_ORDER_SCOPE,
+  TASK_SESSION_ORDER_SCOPE,
 } from './session-order';
 import { createDesktopSidebarDrag } from './desktop-sidebar-drag';
 import type { GestureResponderEvent, ListRef, ViewRef } from 'nsh';
@@ -166,6 +168,47 @@ describe('session-order (Electron parity)', () => {
     expect(projectMutation?.order).toEqual(['b', 'e', 'a', 'c', 'd']);
     expect(projectMutation?.activity).toEqual({ a: 5, b: 4, c: 3, d: 2, e: 1 });
     expect(projectMutation?.optimistic.sessionOrderByScope['/repo']).toEqual(['b', 'e', 'a', 'c', 'd']);
+  });
+
+  it('persists __tasks__ order while preserving attention-first natural fallback and bumping newer activity', () => {
+    // Natural task order places an older attention-pending task ahead of a newer idle task.
+    const rankedNatural = [
+      { id: 'pending-old', updated: 50 },
+      { id: 't1', updated: 300 },
+      { id: 't2', updated: 200 },
+    ];
+    expect(orderTaskSessions(rankedNatural, null).map(s => s.id)).toEqual(['pending-old', 't1', 't2']);
+
+    const mutation = buildSessionReorderMutation({
+      snapshot: null,
+      scopeKey: TASK_SESSION_ORDER_SCOPE,
+      visibleIds: ['pending-old', 't1', 't2'],
+      allScopeIds: ['pending-old', 't1', 't2'],
+      activityById: { 'pending-old': 50, t1: 300, t2: 200 },
+      activeId: 't2',
+      overId: 'pending-old',
+    });
+    expect(mutation?.order).toEqual(['t2', 'pending-old', 't1']);
+    expect(mutation?.activity).toEqual({ 'pending-old': 50, t1: 300, t2: 200 });
+
+    // Immediate refresh returns the exact dragged order.
+    expect(orderTaskSessions(rankedNatural, mutation!.optimistic).map(s => s.id)).toEqual([
+      't2',
+      'pending-old',
+      't1',
+    ]);
+
+    // Later activity on t1 promotes t1 above unchanged dragged rows.
+    const withNewActivity = [
+      { id: 'pending-old', updated: 50 },
+      { id: 't1', updated: 450 },
+      { id: 't2', updated: 200 },
+    ];
+    expect(orderTaskSessions(withNewActivity, mutation!.optimistic).map(s => s.id)).toEqual([
+      't1',
+      't2',
+      'pending-old',
+    ]);
   });
 });
 

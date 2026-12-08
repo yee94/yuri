@@ -312,6 +312,9 @@ export function subscribeRawRuntimeEvents(handler: RuntimeEventSubscriber): () =
     }
   };
 }
+export function hasActiveHostRuntime(): boolean {
+  return resolveActiveHostRuntime() !== null;
+}
 export function subscribeRuntimeEvents(handler: RuntimeEventSubscriber): () => void {
   const rt = resolveActiveHostRuntime();
   return rt ? rt.subscribeEvents(handler) : subscribeRawRuntimeEvents(handler);

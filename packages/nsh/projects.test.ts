@@ -21,7 +21,7 @@ import * as worktreeSourcePreference from '../ui/src/lib/worktrees/worktreeSourc
 import * as branchNameGenerator from '../ui/src/lib/git/branchNameGenerator';
 import * as sessionMenuModel from '../ui/src/mobile/sessionMenuModel';
 import * as sessionOwnership from '../ui/src/components/session/sidebar/sessionOwnership';
-import * as taskTransientOrder from '../ui/src/components/session/sidebar/taskTransientOrder';
+import * as sessionOrder from './session-order';
 import * as workspacePaths from '../ui/src/lib/workspacePaths';
 import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import * as archiveProtocol from './settings-protocol';
@@ -83,7 +83,7 @@ beforeEach(() => {
       '../ui/src/lib/git/branchNameGenerator': branchNameGenerator,
        '../ui/src/mobile/sessionMenuModel': sessionMenuModel,
        '../ui/src/components/session/sidebar/sessionOwnership': sessionOwnership,
-       '../ui/src/components/session/sidebar/taskTransientOrder': taskTransientOrder,
+       './session-order': sessionOrder,
        '../ui/src/lib/workspacePaths': workspacePaths,
        '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata,
        './projects-worktree-fields': {},
@@ -912,5 +912,56 @@ describe('native projects authority', () => {
     emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-metadata', properties: { sessionID: 'head', metadata: { yuri: { titleRefresh: {} } } } }) });
     expect(controller.sessions()[0]?.title).toBe('AI 摘要标题');
     expect(textMotionModel.readSessionTitleGeneration(controller.sessions()[0]?.metadata)).toEqual({ active: false, expiresAt: 0 });
+  });
+  it('persists __tasks__ reorder, applies optimistic order with rollback on failure, and syncs live on yuri:session-order-changed', async () => {
+    const controller = module.createProjectsController();
+    app.sessions.set([
+      { id: 't1', title: 'Task 1', directory: '/repo', updated: 300 },
+      { id: 't2', title: 'Task 2', directory: '/repo', updated: 200 },
+      { id: 't3', title: 'Task 3', directory: '/other', updated: 100 },
+    ]);
+    let snapshot = { revision: 1, sessionOrderByScope: {} as Record<string, string[]>, sessionOrderActivityByScope: {} as Record<string, Record<string, number>> };
+    const gate = deferred();
+    handle = (_path, method, body) => {
+      if (method === 'POST') {
+        const input = body as { scopeKey: string; order: string[]; activity: Record<string, number> };
+        snapshot = {
+          revision: snapshot.revision + 1,
+          sessionOrderByScope: { ...snapshot.sessionOrderByScope, [input.scopeKey]: input.order },
+          sessionOrderActivityByScope: { ...snapshot.sessionOrderActivityByScope, [input.scopeKey]: input.activity },
+        };
+        return snapshot;
+      }
+      return gate.promise;
+    };
+    const pendingReorder = controller.reorder('__tasks__', 't3', 't1', ['t1', 't2', 't3']);
+    // Optimistic order takes effect before the network round-trip completes.
+    expect(controller.order()?.sessionOrderByScope.__tasks__).toEqual(['t3', 't1', 't2']);
+    gate.resolve(snapshot);
+    await pendingReorder;
+    expect(request).toHaveBeenLastCalledWith('/api/session-folders/order', 'POST', {
+      scopeKey: '__tasks__',
+      order: ['t3', 't1', 't2'],
+      activity: { t1: 300, t2: 200, t3: 100 },
+      onlyIfAbsent: false,
+    });
+    expect(controller.order()?.revision).toBe(2);
+
+    // Failed write rolls back to the last confirmed snapshot.
+    handle = (_path, method) => { if (method === 'POST') throw new Error('disk full'); return snapshot; };
+    await controller.reorder('__tasks__', 't2', 't3', ['t3', 't1', 't2']);
+    expect(controller.order()?.sessionOrderByScope.__tasks__).toEqual(['t3', 't1', 't2']);
+
+    // Remote/PC reorder event triggers immediate reload and applies the updated __tasks__ order.
+    snapshot = {
+      revision: 3,
+      sessionOrderByScope: { __tasks__: ['t2', 't3', 't1'] },
+      sessionOrderActivityByScope: { __tasks__: { t1: 300, t2: 200, t3: 100 } },
+    };
+    handle = () => snapshot;
+    emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-order-changed', properties: { occurredAt: 999 } }) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.order()?.revision).toBe(3);
+    expect(module.orderedProjectSessions(controller.sessions(), '__tasks__', controller.order(), []).map(r => r.id)).toEqual(['t2', 't3', 't1']);
   });
 });

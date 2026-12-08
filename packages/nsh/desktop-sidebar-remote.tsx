@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, Scroll, signal, Text, untracked, View, type Point } from 'nsh';
+import { cleanup, colorScheme, computed, effect, Overlay, reduceMotion, Scroll, signal, Text, untracked, View, type GestureResponderEvent, type Point, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -13,11 +13,18 @@ import {
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { nativeAppearance } from './appearance';
+import { nativeWebThemeForVariant } from './appearance-core';
 import {
   DESKTOP_BTN_TRANSITION,
   DesktopBusyRing,
-  desktopConfigureDisclosureLayout,
 } from './desktop-motion';
+import { desktopShowToast } from './desktop-state';
+import {
+  resolveRemoteSidebarFocusPlan,
+  scrollDesktopSidebarScrollRowIntoView,
+} from './desktop-sidebar-focus';
+import { resolveDesktopSessionHoverModel } from './desktop-session-hover-core';
+import { createSessionHoverCardController, DesktopSessionHoverCard } from './desktop-session-hover';
 import {
   desktopColorWithAlpha,
   desktopGlassTaskCardHoverBg,
@@ -38,6 +45,13 @@ import {
 } from './kit';
 import { nameOf, record, text, type ChatTarget, type RemoteProjectDraftTarget } from './model';
 import { NativeProjectIcon } from './projects-icon';
+import {
+  createProjectsSessionDrag,
+  sessionDragHandlers,
+  type ProjectsOrderScroll,
+  type ProjectsSessionDragProjection,
+  type ProjectsSessionGeometry,
+} from './projects-order-touch';
 import { configuredProjectIcon } from './projects-presentation';
 import {
   createRemoteProjectCatalog,
@@ -47,12 +61,22 @@ import {
 } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } from './runtime';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
-import { app } from './state';
+import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
+import { createSessionTitleGeneratingSignal } from './session-title-generation';
+import { NativeShimmerText } from './text-motion';
+import {
+  buildSessionReorderMutation,
+  orderScopedSessions,
+  parseSessionOrderSnapshot,
+  type SessionOrderSnapshot,
+} from './session-order';
+import { app, epoch } from './state';
 
 export type DesktopSidebarRemoteSectionProps = {
   viewMode: () => 'projects' | 'tasks';
   searchQuery: () => string;
   activeChat: () => ChatTarget | null;
+  focusRevision?: () => number;
   onOpenRemoteSession: (target: RemoteProjectSessionTarget, entry: RemoteProjectEntry) => void;
   onNewRemoteSession: (draft: RemoteProjectDraftTarget) => void;
   active?: () => boolean;
@@ -82,6 +106,9 @@ export type RemoteSidebarSessionRow = Readonly<{
   archived: boolean;
   archivedAt: number;
   hasChildren?: boolean;
+  branch?: string;
+  model?: { providerID: string; id: string; variant?: string };
+  metadata?: Record<string, unknown>;
 }>;
 
 export type RemoteProjectStateLike = Readonly<{
@@ -155,7 +182,7 @@ export function shouldShowRemoteSection(input: {
   hosts: readonly RemoteHost[];
   entries: readonly RemoteProjectEntry[];
 }): boolean {
-  return input.supported && (input.hosts.length > 0 || input.entries.length > 0);
+  return input.supported && input.entries.length > 0;
 }
 
 export function resolveRemoteHostStatus(
@@ -376,7 +403,7 @@ export function groupRemoteProjectsByHost(input: {
       });
     }
 
-    if (q && !hostMatches && projects.length === 0) continue;
+    if (projects.length === 0) continue;
     groups.push({ hostId, hostName, host, status: hostStatus, projects });
   }
 
@@ -488,10 +515,29 @@ export function isRemoteSessionActive(
   );
 }
 
+/**
+ * Selects the compact visible slice for an expanded remote project and appends
+ * any running or currently active sessions past the Show-more fold boundary.
+ */
+export function selectVisibleRemoteProjectRows(
+  rows: readonly RemoteSidebarSessionRow[],
+  visibleLimit: number,
+  runningSessionIds: ReadonlySet<string>,
+  isActive: (row: RemoteSidebarSessionRow) => boolean,
+): RemoteSidebarSessionRow[] {
+  const boundary = Math.min(rows.length, Math.max(0, visibleLimit));
+  const visible = rows.slice(0, boundary);
+  for (let i = boundary; i < rows.length; i++) {
+    const row = rows[i];
+    if (row && (runningSessionIds.has(row.id) || isActive(row))) visible.push(row);
+  }
+  return visible;
+}
+
 function remoteProjectIconColor(key: string | null | undefined): string {
   const p = desktopPalette();
   if (!key) return p.mutedForeground;
-  const colors = nativeAppearance.current()?.webTheme?.[colorScheme()]?.colors;
+  const colors = nativeWebThemeForVariant(nativeAppearance.current(), colorScheme())?.colors;
   if (colors) {
     if (key === 'keyword' || key === 'string' || key === 'number' || key === 'type' || key === 'comment') {
       return colors.syntax.base[key];
@@ -501,14 +547,6 @@ function remoteProjectIconColor(key: string | null | undefined): string {
     if (key === 'primary') return colors.primary.base;
   }
   return key === 'error' ? p.error : key === 'success' ? p.success : key === 'primary' ? p.primary : p.mutedForeground;
-}
-
-function statusDotColor(tone: RemoteHostStatusTone): string {
-  const p = desktopPalette();
-  if (tone === 'online') return p.success;
-  if (tone === 'connecting') return p.info;
-  if (tone === 'warning') return p.warning;
-  return p.mutedForeground;
 }
 
 /** Connection-aware ScopeLane wrapper so the persistent desktop sidebar survives Host switches. */
@@ -571,11 +609,69 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
   const revision = signal(0);
   const catalogMeta = signal<RemoteCatalogMeta | null>(null);
   const collapsedProjects = createKeySet<string>();
-  const reconnectingHosts = createKeySet<string>();
   const [ui, setUi] = createStore({
     sectionOpen: true,
-    refreshing: false,
     visibleLimits: {} as Record<string, number>,
+    orderOverrides: {} as Record<string, SessionOrderSnapshot>,
+  });
+
+  const remoteDragging = signal(false);
+  let remoteScrollNode: ScrollRef | null = null;
+  let remoteScrollOffset = 0;
+  let remoteScrollMax = 0;
+  const remoteRowNodes = new Map<string, ViewRef>();
+  const remoteFocusReady = signal(0);
+  let pendingRemoteFocusRowKey: string | null = null;
+  let lastRemoteFocusView: 'projects' | 'tasks' | null = null;
+  let remoteFocusViewCycle = 0;
+  let expandedRemoteAncestorToken: string | null = null;
+  let revealedRemoteFocusToken: string | null = null;
+  let remoteFocusScrollSeq = 0;
+  const bindRemoteRowNode = (key: string, node: ViewRef | null) => {
+    if (node) {
+      remoteRowNodes.set(key, node);
+      if (pendingRemoteFocusRowKey === key) remoteFocusReady.update(v => v + 1);
+    } else {
+      remoteRowNodes.delete(key);
+    }
+  };
+  const remoteDragCancels = new Set<() => void>();
+  const cancelAllRemoteDrags = () => {
+    remoteDragCancels.forEach(fn => fn());
+  };
+  const remoteScroll: ProjectsOrderScroll = {
+    async viewport() {
+      const m = await remoteScrollNode?.measure();
+      return m ? { top: m.pagePosition.y, height: m.bounds.size.height } : null;
+    },
+    offset: () => remoteScrollOffset,
+    max: () => remoteScrollMax,
+    scrollTo: y => remoteScrollNode?.scrollTo({ y, animated: false }),
+    claim() {
+      if (untracked(remoteDragging)) return null;
+      remoteDragging.set(true);
+      let released = false;
+      return () => {
+        if (!released) {
+          released = true;
+          remoteDragging.set(false);
+        }
+      };
+    },
+  };
+  const registerRemoteDrag = (cancel: () => void) => {
+    remoteDragCancels.add(cancel);
+    return () => {
+      remoteDragCancels.delete(cancel);
+    };
+  };
+  cleanup(() => {
+    cancelAllRemoteDrags();
+    remoteDragCancels.clear();
+    remoteFocusScrollSeq++;
+    pendingRemoteFocusRowKey = null;
+    remoteRowNodes.clear();
+    remoteScrollNode = null;
   });
 
   let seq = 0;
@@ -612,8 +708,13 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     const scope = op?.scope;
     untracked(() => {
       scheduleRefresh.cancel();
+      cancelAllRemoteDrags();
       projectStateCache.clear();
-      reconnectingHosts.clear();
+      expandedRemoteAncestorToken = null;
+      revealedRemoteFocusToken = null;
+      pendingRemoteFocusRowKey = null;
+      remoteFocusScrollSeq++;
+      setUi('orderOverrides', {});
       if (!op || !scope) {
         catalogMeta.set(null);
         catalog.bind(undefined);
@@ -666,7 +767,6 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     catalog.bind(undefined);
     projectStateCache.clear();
     collapsedProjects.clear();
-    reconnectingHosts.clear();
   });
 
   const orderedEntries = computed<readonly RemoteProjectEntry[]>(() => {
@@ -739,36 +839,6 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     return hostGroups().length > 0;
   });
 
-  async function refreshCatalog() {
-    if (ui.refreshing() || !hostLane.current()) return;
-    setUi('refreshing', true);
-    try {
-      catalog.invalidate();
-      await catalog.refresh(true);
-    } catch {
-      // Degrade silently; never surface raw network errors in sidebar layout.
-    } finally {
-      if (alive()) setUi('refreshing', false);
-    }
-  }
-
-  async function retryHost(hostId: string) {
-    const op = hostLane.lane();
-    if (!op?.current() || reconnectingHosts.peekHas(hostId)) return;
-    reconnectingHosts.add(hostId);
-    try {
-      await op.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST').catch(() => {});
-      if (op.current()) {
-        catalog.invalidate();
-        await catalog.refresh(true);
-      }
-    } catch {
-      // Degrade silently and retain existing state.
-    } finally {
-      reconnectingHosts.delete(hostId);
-    }
-  }
-
   function remoteUnreadEntry(entryKey: string, sessionId: string) {
     return catalog.projectState(entryKey).summary?.unread?.sessions[sessionId];
   }
@@ -824,13 +894,10 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
   }
 
   function toggleProject(projectId: string) {
-    desktopConfigureDisclosureLayout(180);
     collapsedProjects.toggle(projectId);
   }
 
   const resolvedMaxHeight = () => props.maxHeight?.() ?? 300;
-  const sectionCount = () =>
-    props.viewMode() === 'tasks' ? remoteTasks().length : hostGroups().length;
   const remoteTasksMotion = createSessionListMotion<RemoteTaskItem>({
     items: remoteTasks,
     keyOf: item => item.key,
@@ -840,22 +907,297 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     exitMode: 'layout',
   });
 
-  function RemoteProjectRow(rowProps: { item: () => RemoteSidebarProjectItem }) {
+  // Auto-reveal & scroll focused remote session row on Cmd+E view switches and external navigation.
+  effect(() => {
+    const view = props.viewMode();
+    const chat = props.activeChat();
+    const focusRev = props.focusRevision?.() ?? 0;
+    const q = props.searchQuery().trim();
+    const sectionOpen = ui.sectionOpen();
+    const visible = sectionVisible();
+    const groups = hostGroups();
+    const tasks = remoteTasks();
+    const dragging = remoteDragging();
+    remoteFocusReady();
+
+    if (lastRemoteFocusView !== null && lastRemoteFocusView !== view) {
+      remoteFocusViewCycle++;
+      if (view === 'tasks') expandedRemoteAncestorToken = null;
+    }
+    lastRemoteFocusView = view;
+
+    if (!alive() || !visible || q.length > 0 || dragging) return;
+    if (!chat || chat.kind !== 'session' || !chat.remote) {
+      pendingRemoteFocusRowKey = null;
+      return;
+    }
+
+    const requestToken = `${view}:${remoteFocusViewCycle}:${focusRev}:${chat.remote.hostId}:${chat.directory}:${chat.id}`;
+    if (revealedRemoteFocusToken === requestToken) return;
+
+    untracked(() => {
+      let activeSessionKey: string | null = null;
+      let activeProjectKey: string | null = null;
+      let sessionIndexInProject = -1;
+      let hasTaskRow = false;
+
+      if (view === 'tasks') {
+        const matchedTask = tasks.find(task =>
+          isRemoteSessionActive(chat, task.entry.target, task.session.id, task.session.directory),
+        );
+        if (matchedTask) {
+          hasTaskRow = true;
+          activeSessionKey = `remote-task:${matchedTask.key}`;
+        }
+      } else {
+        for (const hostGroup of groups) {
+          for (const projectItem of hostGroup.projects) {
+            const proj = projectItem.entry.project;
+            const orderScope = proj.path.replace(/\\/g, '/').replace(/\/+$/, '') || proj.id;
+            const snap = ui.orderOverrides()[projectItem.entry.key] ?? catalog.projectState(projectItem.entry.key).summary?.order ?? null;
+            const ordered = orderScopedSessions(projectItem.rows, orderScope, snap, r => Math.max(r.activity, r.updated));
+            const idx = ordered.findIndex(r => isRemoteSessionActive(chat, projectItem.entry.target, r.id, r.directory));
+            if (idx >= 0) {
+              const matchedRow = ordered[idx]!;
+              activeProjectKey = proj.id;
+              sessionIndexInProject = idx;
+              activeSessionKey = `remote-ses:${proj.id}:${matchedRow.directory}\0${matchedRow.id}`;
+              break;
+            }
+          }
+          if (activeSessionKey) break;
+        }
+      }
+
+      const currentLimit = activeProjectKey
+        ? (ui.visibleLimits()[activeProjectKey] ?? DEFAULT_VISIBLE_SESSIONS)
+        : DEFAULT_VISIBLE_SESSIONS;
+      const plan = resolveRemoteSidebarFocusPlan({
+        view,
+        sectionOpen,
+        allowAncestorExpand: expandedRemoteAncestorToken !== requestToken,
+        activeSessionKey,
+        activeProjectKey,
+        sessionIndexInProject,
+        projectCollapsed: activeProjectKey ? collapsedProjects.peekHas(activeProjectKey) : false,
+        currentVisibleLimit: currentLimit,
+        hasTaskRow,
+      });
+
+      if (plan.kind === 'reveal-ancestors') {
+        expandedRemoteAncestorToken = requestToken;
+        if (plan.openSection) setUi('sectionOpen', true);
+        if (plan.expandProjectKey) collapsedProjects.delete(plan.expandProjectKey);
+        if (plan.expandProjectKey && plan.requiredVisibleCount !== null) {
+          setUi('visibleLimits', prev => ({
+            ...prev,
+            [plan.expandProjectKey!]: Math.max(prev[plan.expandProjectKey!] ?? DEFAULT_VISIBLE_SESSIONS, plan.requiredVisibleCount!),
+          }));
+        } else if (activeProjectKey && plan.requiredVisibleCount !== null) {
+          setUi('visibleLimits', prev => ({
+            ...prev,
+            [activeProjectKey!]: Math.max(prev[activeProjectKey!] ?? DEFAULT_VISIBLE_SESSIONS, plan.requiredVisibleCount!),
+          }));
+        }
+        return;
+      }
+
+      if (plan.kind === 'scroll') {
+        const scrollNode = remoteScrollNode;
+        const rowNode = remoteRowNodes.get(plan.rowKey) ?? null;
+        if (!scrollNode || !rowNode) {
+          pendingRemoteFocusRowKey = plan.rowKey;
+          return;
+        }
+        pendingRemoteFocusRowKey = null;
+        revealedRemoteFocusToken = requestToken;
+        expandedRemoteAncestorToken = requestToken;
+        const mySeq = ++remoteFocusScrollSeq;
+        void scrollDesktopSidebarScrollRowIntoView({
+          scroll: scrollNode,
+          row: rowNode,
+          getScrollOffset: () => remoteScrollOffset,
+          getScrollMax: () => remoteScrollMax,
+          animated: !untracked(reduceMotion),
+          isCurrent: () =>
+            alive() &&
+            mySeq === remoteFocusScrollSeq &&
+            untracked(ui.sectionOpen) &&
+            !untracked(remoteDragging),
+        });
+      }
+    });
+  });
+
+  function renderRemoteHoverProjectBadge(entry: RemoteProjectEntry) {
+    const iconImage = entry.project.iconImage;
+    const remote = entry.target;
+    const iconMark = iconImage && remote
+      ? { id: entry.project.remoteProjectId, iconImage, remote }
+      : undefined;
+    const fallbackIcon =
+      configuredProjectIcon(entry.project.icon ?? undefined) ??
+      (getWorkspacePaths(entry.project).length > 1 ? 'folders' : 'folder-open');
+    return (
+      <NativeProjectIcon
+        project={iconMark}
+        active={alive()}
+        size={14}
+        fallback={<Icon name={fallbackIcon} size={14} color={remoteProjectIconColor(entry.project.color)} />}
+      />
+    );
+  }
+
+  function resolveRemoteSessionHoverDetails(
+    entry: RemoteProjectEntry,
+    row: RemoteSidebarSessionRow,
+    hostName: string,
+    projectLabel: string,
+  ) {
+    const stamp = row.activity || row.updated;
+    const wtBranch = catalog.worktree(entry.key, row.directory)?.branch?.trim();
+    const workspacePaths = getWorkspacePaths(entry.project);
+    return resolveDesktopSessionHoverModel({
+      sessionId: row.id,
+      title: row.title || t('sessions.switcher.draftTitle'),
+      time: stamp > 0 ? formatRelativeShort(stamp) : '',
+      directory: row.directory,
+      projectLabel,
+      branch: wtBranch || row.branch || null,
+      model: row.model ?? null,
+      remoteHostLabel: hostName,
+      remoteWorkspacePaths: workspacePaths.length > 1 ? workspacePaths : null,
+      localHostLabel: t('desktopHostSwitcher.instance.local'),
+      detachedHeadLabel: t('gitView.branch.detachedHead'),
+    });
+  }
+
+  function RemoteProjectRow(rowProps: { item: () => RemoteSidebarProjectItem; hostName: () => string }) {
     const project = () => rowProps.item().entry.project;
     const entry = () => rowProps.item().entry;
     const projectId = () => project().id;
     const collapsed = () => collapsedProjects.has(projectId());
+    // Only a press animates the fold; auto-reveal and Host switches commit immediately.
+    const toggleSeq = signal(0);
     const visibleLimit = () => ui.visibleLimits()[projectId()] ?? DEFAULT_VISIBLE_SESSIONS;
+    const orderScopeKey = () => project().path.replace(/\\/g, '/').replace(/\/+$/, '') || project().id;
+    const orderedRows = computed(() => {
+      const key = entry().key;
+      const snap = ui.orderOverrides()[key] ?? catalog.projectState(key).summary?.order ?? null;
+      return orderScopedSessions(rowProps.item().rows, orderScopeKey(), snap, r => Math.max(r.activity, r.updated));
+    });
     const visibleRows = computed(() => {
       const q = props.searchQuery().trim();
-      const rows = rowProps.item().rows;
-      return q ? rows : rows.slice(0, visibleLimit());
+      const rows = orderedRows();
+      if (q) return rows;
+      const runningIds = rowProps.item().runningSessionIds;
+      const chat = props.activeChat();
+      const target = entry().target;
+      return selectVisibleRemoteProjectRows(rows, visibleLimit(), runningIds, row =>
+        isRemoteSessionActive(chat, target, row.id, row.directory),
+      );
     });
+    const geometry: ProjectsSessionGeometry = new Map();
+    const dragOverlay = signal<ProjectsSessionDragProjection | null>(null);
+    const draggedKey = signal<string | null>(null);
+    const dragShifts = signal<ReadonlyMap<string, number>>(new Map());
+    const dragRowKeys = computed(() => visibleRows().map(r => `${r.directory}\0${r.id}`));
+    const dragCurrent = () => alive() && hostLane.current() && rowProps.item().online && !collapsed() && ui.sectionOpen();
+
+    async function commitRemoteOrder(activeKey: string, overKey: string, visibleKeys: readonly string[]) {
+      const op = hostLane.lane();
+      const curEntry = entry();
+      const remote = curEntry.target;
+      if (!op?.scope || !op.current() || !remote) return;
+      const allRows = untracked(orderedRows);
+      const keyToId = new Map(allRows.map(r => [`${r.directory}\0${r.id}`, r.id]));
+      const activeId = keyToId.get(activeKey);
+      const overId = keyToId.get(overKey);
+      const visibleIds = visibleKeys.map(k => keyToId.get(k)).filter((id): id is string => !!id);
+      if (!activeId || !overId) return;
+      const scope = orderScopeKey();
+      const prevSnap = untracked(ui.orderOverrides)[curEntry.key] ?? catalog.projectState(curEntry.key).summary?.order ?? null;
+      const mutation = buildSessionReorderMutation({
+        snapshot: prevSnap,
+        scopeKey: scope,
+        visibleIds,
+        allScopeIds: allRows.map(r => r.id),
+        activityById: Object.fromEntries(allRows.map(r => [r.id, Math.max(r.activity, r.updated)])),
+        activeId,
+        overId,
+      });
+      if (!mutation) return;
+      setUi('orderOverrides', prev => ({ ...prev, [curEntry.key]: mutation.optimistic }));
+      try {
+        const raw = await bindRemoteRequest(op.scope, remote)('/api/session-folders/order', 'POST', {
+          scopeKey: scope,
+          order: mutation.order,
+          activity: mutation.activity,
+          onlyIfAbsent: false,
+        });
+        if (!op.current()) return;
+        const confirmed = parseSessionOrderSnapshot(raw);
+        setUi('orderOverrides', prev => ({ ...prev, [curEntry.key]: confirmed }));
+        invalidate();
+      } catch {
+        if (!op.current()) return;
+        setUi('orderOverrides', prev => {
+          const next = { ...prev };
+          if (prevSnap) next[curEntry.key] = prevSnap;
+          else delete next[curEntry.key];
+          return next;
+        });
+        desktopShowToast(t('sessions.order.saveFailed'), 'error');
+      }
+    }
+
+    const drag = createProjectsSessionDrag({
+      ids: dragRowKeys,
+      geometry,
+      scroll: remoteScroll,
+      generation: epoch,
+      current: dragCurrent,
+      activation: 'auto',
+      distancePx: 8,
+      changed(v) {
+        dragOverlay.set(v);
+        if (draggedKey() !== (v?.id ?? null)) draggedKey.set(v?.id ?? null);
+        if (dragShifts() !== v?.shifts) dragShifts.set(v?.shifts ?? new Map());
+      },
+      commit(activeKey, overKey, visibleKeys) {
+        rowsMotion.suppressNext();
+        void commitRemoteOrder(activeKey, overKey, visibleKeys);
+      },
+    });
+    const draggedTitle = computed(() => {
+      const k = draggedKey();
+      if (!k) return '';
+      const found = visibleRows().find(r => `${r.directory}\0${r.id}` === k);
+      return found?.title || t('sessions.switcher.draftTitle');
+    });
+    const unregisterDrag = registerRemoteDrag(drag.cancel);
+    effect(() => {
+      const keys = dragRowKeys();
+      const ok = dragCurrent();
+      epoch();
+      untracked(() => {
+        const keep = new Set(keys);
+        for (const k of geometry.keys()) if (!keep.has(k)) geometry.delete(k);
+        if (!ok) drag.cancel();
+        else drag.reconcile(keys);
+      });
+    });
+    cleanup(() => {
+      unregisterDrag();
+      drag.dispose();
+      geometry.clear();
+    });
+
     const rowsMotion = createSessionListMotion<RemoteSidebarSessionRow>({
       items: visibleRows,
       keyOf: r => `${r.directory}\0${r.id}`,
-      resetKey: () => `${entry().key}\0${props.searchQuery().trim()}\0${visibleLimit()}`,
-      disabled: () => !alive() || collapsed() || !ui.sectionOpen(),
+      resetKey: () => `${entry().key}\0${props.searchQuery().trim()}`,
+      disabled: () => !alive() || collapsed() || !ui.sectionOpen() || draggedKey() !== null,
       rowStep: 32,
       exitMode: 'layout',
     });
@@ -898,11 +1240,11 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
               alignItems: 'center',
               gap: 6,
             }}
-            onPress={() => toggleProject(projectId())}
+            onPress={() => { toggleSeq.update(value => value + 1); toggleProject(projectId()); }}
           >
-            <View style={{ flexShrink: 0 }}>
+            <View style={{ flexShrink: 0, ...projectChevronStyle(!collapsed(), toggleSeq() > 0) }}>
               <Icon
-                name={collapsed() ? 'arrow-right-s' : 'arrow-down-s'}
+                name="arrow-down-s"
                 size={13}
                 color={p().mutedForeground}
               />
@@ -937,12 +1279,28 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
             >
               {rowProps.item().label}
             </Text>
+            <View
+              style={{
+                flexShrink: 0,
+                maxWidth: 96,
+                paddingHorizontal: 5,
+                paddingVertical: 1,
+                borderRadius: 4,
+                backgroundColor: desktopColorWithAlpha(p().sidebarInk, 0.06),
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: p().sidebarMutedForeground,
+                  numberOfLines: 1,
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {rowProps.hostName()}
+              </Text>
+            </View>
           </Button>
-          <If when={project().remoteState !== 'ok'}>
-            <Text style={{ fontSize: 10, color: p().mutedForeground, flexShrink: 0 }}>
-              {t(rowProps.item().status.labelKey)}
-            </Text>
-          </If>
           <If when={rowProps.item().online}>
             <Button
               testID={`desktop-remote-project-new-${projectId()}`}
@@ -967,7 +1325,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
           </If>
         </View>
 
-        <If when={!collapsed()}>
+        <ProjectsCollapsible expanded={() => !collapsed()} animateToken={toggleSeq}>{() => (
           <View style={{ width: '100%', minWidth: 0 }}>
             <Each of={rowsMotion.entries()} key={r => r.key}>
               {animated => {
@@ -978,12 +1336,11 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                 const unread = () => rowProps.item().unreadSessionIds.has(row().id);
                 const pinned = () => rowProps.item().pinnedSessionIds.has(row().id);
                 const stamp = () => row().activity || row().updated;
-                return (
-                  <SessionListAnimatedRow
-                    controller={rowsMotion}
-                    itemKey={() => animated().key}
-                    exiting={() => animated().exiting}
-                  >
+                const isTitleGenerating = createSessionTitleGeneratingSignal(() => row().metadata);
+                const hoverDisabled = () => !alive() || draggedKey() !== null;
+                const hoverCard = createSessionHoverCardController(() => `${entry().key}:${row().id}`, hoverDisabled);
+                const trigger = () => (
+                    <View {...sessionDragHandlers(drag, animated().key)} style={{ width: '100%', minWidth: 0 }}>
                     <Button
                       testID={`desktop-remote-session-${projectId()}-${row().id}`}
                       disabled={!rowProps.item().online}
@@ -1000,16 +1357,26 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                         ...desktopGlassTaskCardStyle(active(), 8),
                       }}
                       hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(active()) }}
-                      onContextMenu={e => showRemoteSessionContextMenu(entry(), row(), e.pagePosition)}
-                      onPress={() => handleOpenSession(entry(), row(), rowProps.item().rows)}
+                      onContextMenu={e => {
+                        drag.cancel();
+                        hoverCard.close();
+                        showRemoteSessionContextMenu(entry(), row(), e.pagePosition);
+                      }}
+                      onPress={() => {
+                        hoverCard.close();
+                        if (drag.consumeClick(animated().key)) return;
+                        handleOpenSession(entry(), row(), orderedRows());
+                      }}
                     >
                       <If when={!busy() && unread()}>
                         <View
+                          testID={`desktop-remote-session-unread-dot-${row().id}`}
+                          accessibilityLabel={t('sessions.sidebar.session.status.unread')}
                           style={{
-                            width: 6,
-                            height: 6,
-                            borderRadius: 3,
-                            backgroundColor: p().primary,
+                            width: 8,
+                            height: 8,
+                            borderRadius: 4,
+                            backgroundColor: p().sessionUnread,
                             flexShrink: 0,
                           }}
                         />
@@ -1019,7 +1386,11 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                           <Icon name="pushpin" size={11} color={p().mutedForeground} />
                         </View>
                       </If>
-                      <Text
+                      <NativeShimmerText
+                        active={isTitleGenerating()}
+                        text={row().title || t('sessions.switcher.draftTitle')}
+                        shimmerBaseColor={p().sidebarMutedForeground}
+                        highlightColor={p().sidebarInk}
                         style={{
                           flex: 1,
                           minWidth: 0,
@@ -1029,9 +1400,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                           numberOfLines: 1,
                           textOverflow: 'ellipsis',
                         }}
-                      >
-                        {row().title || t('sessions.switcher.draftTitle')}
-                      </Text>
+                      />
                       <If
                         when={busy()}
                         else={() => (
@@ -1052,10 +1421,86 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                         <DesktopBusyRing size={12} color={p().primary} active={alive()} />
                       </If>
                     </Button>
+                    </View>
+                );
+                return (
+                  <SessionListAnimatedRow
+                    controller={rowsMotion}
+                    itemKey={() => animated().key}
+                    exiting={() => animated().exiting}
+                    slotRef={ref => {
+                      const k = untracked(() => animated().key);
+                      const focusKey = `remote-ses:${untracked(projectId)}:${k}`;
+                      if (ref) geometry.set(k, ref);
+                      else geometry.delete(k);
+                      bindRemoteRowNode(focusKey, ref);
+                    }}
+                    style={() => {
+                      const currentDragged = draggedKey();
+                      if (!currentDragged) return undefined;
+                      const k = animated().key;
+                      if (currentDragged === k) return { opacity: 0.3 };
+                      return {
+                        transform: [{ translateY: dragShifts().get(k) ?? 0 }],
+                        transitionProperty: 'transform',
+                        transitionDuration: 180,
+                      };
+                    }}
+                  >
+                    <DesktopSessionHoverCard
+                      controller={hoverCard}
+                      trigger={trigger()}
+                      details={() =>
+                        resolveRemoteSessionHoverDetails(entry(), row(), rowProps.hostName(), rowProps.item().label)
+                      }
+                      projectBadge={() => renderRemoteHoverProjectBadge(entry())}
+                    />
                   </SessionListAnimatedRow>
                 );
               }}
             </Each>
+            <If when={dragOverlay() !== null}>
+              <Overlay
+                testID={`desktop-remote-drag-overlay-${projectId()}`}
+                onCancel={drag.cancel}
+                style={{
+                  position: 'absolute',
+                  top: dragOverlay()?.y ?? 0,
+                  left: dragOverlay()?.x ?? 0,
+                  width: dragOverlay()?.width ?? 0,
+                  height: dragOverlay()?.height ?? 0,
+                  pointerEvents: 'none',
+                }}
+              >
+                <View
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingHorizontal: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: p().border,
+                    backgroundColor: p().elevated,
+                  }}
+                >
+                  <Icon name="chat-thread" size={14} color={p().mutedForeground} />
+                  <Text
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: 13,
+                      color: p().foreground,
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {draggedTitle()}
+                  </Text>
+                </View>
+              </Overlay>
+            </If>
 
             <If when={showMore()}>
               <Button
@@ -1092,7 +1537,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
               </Text>
             </If>
           </View>
-        </If>
+        )}</ProjectsCollapsible>
       </View>
     );
   }
@@ -1104,100 +1549,36 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
         style={{
           flexShrink: 0,
           width: '100%',
-          borderTopWidth: 1,
-          borderTopColor: p().divider,
-          paddingTop: 6,
+          paddingTop: 2,
           paddingBottom: 4,
         }}
       >
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            paddingHorizontal: 10,
-            paddingBottom: 2,
-            gap: 4,
-          }}
-        >
-          <Button
-            testID="desktop-sidebar-remote-toggle"
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: 26,
-              paddingHorizontal: 6,
-              borderRadius: 6,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 6,
-              ...DESKTOP_BTN_TRANSITION,
+        <Scroll
+          testID="desktop-sidebar-remote-scroll"
+            ref={node => {
+              const becameReady = !remoteScrollNode && !!node;
+              remoteScrollNode = node;
+              if (becameReady) remoteFocusReady.update(v => v + 1);
             }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            onPress={() => {
-              desktopConfigureDisclosureLayout(180);
-              setUi('sectionOpen', !ui.sectionOpen());
+            scrollable={!remoteDragging()}
+            scrollEventThrottle={16}
+            onScroll={(e: ScrollEvent) => {
+              remoteScrollOffset = Math.max(0, e.offset.y);
+              remoteScrollMax = Math.max(0, e.contentSize.height - e.size.height);
             }}
-          >
-            <Icon
-              name={ui.sectionOpen() ? 'arrow-down-s' : 'arrow-right-s'}
-              size={13}
-              color={p().mutedForeground}
-            />
-            <Icon name="server" size={12} color={p().mutedForeground} />
-            <Text
-              style={{
-                flex: 1,
-                minWidth: 0,
-                fontSize: 11,
-                fontWeight: '500',
-                color: p().mutedForeground,
-                numberOfLines: 1,
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {t('remoteProjects.machine')}
-            </Text>
-            <Text
-              style={{
-                fontSize: 11,
-                color: p().mutedForeground,
-                fontVariant: ['tabular-nums'],
-                flexShrink: 0,
-              }}
-            >
-              {String(sectionCount())}
-            </Text>
-          </Button>
-          <Button
-            testID="desktop-sidebar-remote-refresh"
-            accessibilityLabel={t('remoteProjects.retry')}
-            disabled={ui.refreshing()}
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: 6,
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-              ...DESKTOP_BTN_TRANSITION,
+            onScrollDragStart={() => {
+              if (!untracked(remoteDragging)) cancelAllRemoteDrags();
             }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            onPress={() => { void refreshCatalog(); }}
-          >
-            <Icon name="refresh" size={12} color={p().mutedForeground} />
-          </Button>
-        </View>
-
-        <If when={ui.sectionOpen()}>
-          <Scroll
-            testID="desktop-sidebar-remote-scroll"
+            onTouchStartCapture={(e: GestureResponderEvent) => {
+              if (e.touches.length > 1) cancelAllRemoteDrags();
+            }}
             style={{ maxHeight: resolvedMaxHeight(), width: '100%' }}
             contentStyle={{ paddingHorizontal: 10, paddingBottom: 4, gap: 2 }}
           >
             <If
               when={props.viewMode() === 'projects'}
               else={() => (
-                <View testID="desktop-sidebar-remote-tasks" style={{ width: '100%', gap: 2 }}>
+                <View testID="desktop-sidebar-remote-tasks" style={{ width: '100%' }}>
                   <Each of={remoteTasksMotion.entries()} key={entry => entry.key}>
                     {animated => {
                       const task = () => animated().item;
@@ -1209,6 +1590,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                           task().session.directory,
                         );
                       const stamp = () => task().session.activity || task().session.updated;
+                      const isTitleGenerating = createSessionTitleGeneratingSignal(() => task().session.metadata);
                       const iconMark = () => {
                         const iconImage = task().entry.project.iconImage;
                         const remote = task().entry.target;
@@ -1216,12 +1598,12 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                           ? { id: task().entry.project.remoteProjectId, iconImage, remote }
                           : undefined;
                       };
-                      return (
-                        <SessionListAnimatedRow
-                          controller={remoteTasksMotion}
-                          itemKey={() => animated().key}
-                          exiting={() => animated().exiting}
-                        >
+                      const hoverDisabled = () => !alive();
+                      const hoverCard = createSessionHoverCardController(
+                        () => `${task().entry.key}:${task().session.id}`,
+                        hoverDisabled,
+                      );
+                      const trigger = () => (
                         <Button
                           testID={`desktop-remote-task-${task().entry.project.id}-${task().session.id}`}
                           disabled={!task().entry.online}
@@ -1230,14 +1612,20 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                             minWidth: 0,
                             paddingHorizontal: 8,
                             paddingVertical: 4,
-                            marginVertical: 1,
+                            marginVertical: 2,
                             flexDirection: 'column',
                             gap: 1,
                             ...desktopGlassTaskCardStyle(active(), 8),
                           }}
                           hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(active()) }}
-                          onContextMenu={e => showRemoteSessionContextMenu(task().entry, task().session, e.pagePosition)}
-                          onPress={() => handleOpenSession(task().entry, task().session)}
+                          onContextMenu={e => {
+                             hoverCard.close();
+                            showRemoteSessionContextMenu(task().entry, task().session, e.pagePosition);
+                          }}
+                           onPress={() => {
+                             hoverCard.close();
+                             handleOpenSession(task().entry, task().session);
+                           }}
                         >
                           <View style={{ height: 17, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                             <View style={{ flexShrink: 0 }}>
@@ -1257,6 +1645,19 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                                 }
                               />
                             </View>
+                            <If when={!task().running && task().unread}>
+                              <View
+                                testID={`desktop-remote-task-unread-dot-${task().session.id}`}
+                                accessibilityLabel={t('sessions.sidebar.session.status.unread')}
+                                style={{
+                                  width: 8,
+                                  height: 8,
+                                  borderRadius: 4,
+                                  backgroundColor: p().sessionUnread,
+                                  flexShrink: 0,
+                                }}
+                              />
+                            </If>
                             <Text
                               style={{
                                 flex: 1,
@@ -1321,18 +1722,11 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                           </View>
 
                           <View style={{ width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                            <If when={!task().running && task().unread}>
-                              <View
-                                style={{
-                                  width: 6,
-                                  height: 6,
-                                  borderRadius: 3,
-                                  backgroundColor: p().unreadBadge,
-                                  flexShrink: 0,
-                                }}
-                              />
-                            </If>
-                            <Text
+                            <NativeShimmerText
+                              active={isTitleGenerating()}
+                              text={task().session.title || t('sessions.switcher.draftTitle')}
+                              shimmerBaseColor={p().sidebarMutedForeground}
+                              highlightColor={p().sidebarInk}
                               style={{
                                 flex: 1,
                                 minWidth: 0,
@@ -1343,9 +1737,7 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                                 numberOfLines: 1,
                                 textOverflow: 'ellipsis',
                               }}
-                            >
-                              {task().session.title || t('sessions.switcher.draftTitle')}
-                            </Text>
+                            />
                           </View>
 
                           <If when={!!task().branch}>
@@ -1375,6 +1767,29 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                             </View>
                           </If>
                         </Button>
+                      );
+                      return (
+                        <SessionListAnimatedRow
+                          controller={remoteTasksMotion}
+                          itemKey={() => animated().key}
+                          exiting={() => animated().exiting}
+                          slotRef={ref => {
+                            bindRemoteRowNode(`remote-task:${untracked(() => animated().key)}`, ref);
+                          }}
+                        >
+                          <DesktopSessionHoverCard
+                            controller={hoverCard}
+                            trigger={trigger()}
+                            details={() =>
+                              resolveRemoteSessionHoverDetails(
+                                task().entry,
+                                { ...task().session, branch: task().branch || task().session.branch },
+                                task().hostName,
+                                task().projectLabel,
+                              )
+                            }
+                            projectBadge={() => renderRemoteHoverProjectBadge(task().entry)}
+                          />
                         </SessionListAnimatedRow>
                       );
                     }}
@@ -1382,84 +1797,15 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
                 </View>
               )}
             >
-              <View testID="desktop-sidebar-remote-hosts" style={{ width: '100%', gap: 4 }}>
+              <View testID="desktop-sidebar-remote-hosts" style={{ width: '100%', gap: 2 }}>
                 <Each of={hostGroups()} key={group => group.hostId}>
                   {group => (
                     <View
                       testID={`desktop-remote-host-${group().hostId}`}
                       style={{ width: '100%', minWidth: 0, gap: 1 }}
                     >
-                      <View
-                        style={{
-                          width: '100%',
-                          minWidth: 0,
-                          height: 24,
-                          paddingHorizontal: 6,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 6,
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: 6,
-                            height: 6,
-                            borderRadius: 3,
-                            backgroundColor: statusDotColor(group().status.tone),
-                            flexShrink: 0,
-                          }}
-                        />
-                        <Text
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            fontSize: 11,
-                            fontWeight: '600',
-                            color: p().sidebarMutedForeground,
-                            numberOfLines: 1,
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {group().hostName}
-                        </Text>
-                        <If when={!group().status.online}>
-                          <Text
-                            style={{
-                              fontSize: 10,
-                              color:
-                                group().status.tone === 'warning'
-                                  ? p().warning
-                                  : p().mutedForeground,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {t(group().status.labelKey)}
-                          </Text>
-                        </If>
-                        <If when={group().status.canRetry}>
-                          <Button
-                            testID={`desktop-remote-host-retry-${group().hostId}`}
-                            accessibilityLabel={t('remoteProjects.retry')}
-                            disabled={reconnectingHosts.has(group().hostId)}
-                            style={{
-                              width: 18,
-                              height: 18,
-                              borderRadius: 4,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                              ...DESKTOP_BTN_TRANSITION,
-                            }}
-                            hoverStyle={{ backgroundColor: p().hover }}
-                            onPress={() => { void retryHost(group().hostId); }}
-                          >
-                            <Icon name="refresh" size={11} color={p().mutedForeground} />
-                          </Button>
-                        </If>
-                      </View>
-
                       <Each of={group().projects} key={item => item.entry.key}>
-                        {item => <RemoteProjectRow item={item} />}
+                        {item => <RemoteProjectRow item={item} hostName={() => group().hostName} />}
                       </Each>
                     </View>
                   )}
@@ -1467,7 +1813,6 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
               </View>
             </If>
           </Scroll>
-        </If>
       </View>
     </If>
   );

@@ -89,7 +89,8 @@ import {
   type SessionFocusScope,
 } from '@/stores/useSessionFocusStore';
 import { type SessionGroup, type SessionNode } from './sidebar/types';
-import { derivePinnedSessions, rankByManualOrder, resolveTopSectionSecondaryMeta, PINNED_SESSION_ORDER_SCOPE } from './sidebar/pinnedSessions';
+import { derivePinnedSessions, rankByManualOrder, resolveTopSectionSecondaryMeta, PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './sidebar/pinnedSessions';
+import { buildSessionActivitySnapshot, orderTaskSessions } from './sidebar/sessionSortableOrder';
 import { usePinnedSessionIds, useTogglePinnedSession } from '@/queries/sessionIndexPinQueries';
 import { useSetSessionSettled, useSettledSessionIds, useTaskIndexMembership } from '@/queries/sessionIndexSettleQueries';
 import { unarchiveSession } from '@/sync/session-actions';
@@ -98,13 +99,6 @@ import { SidebarSettledShelf, SidebarTaskList } from './sidebar/SidebarTaskList'
 import { withoutRemovedRows } from './sidebar/SidebarAnimatedRows';
 import type { TaskProjectMark } from './sidebar/TaskCardParts';
 import { useRunStartTimes } from './sidebar/taskRunElapsed';
-import {
-  EMPTY_TRANSIENT_ORDER,
-  applyTransientOrder,
-  moveInTransientOrder,
-  type TransientOrder,
-  type TransientRowState,
-} from './sidebar/taskTransientOrder';
 import {
   DEFAULT_SIDEBAR_VIEW,
   SETTLED_SHELF_PAGE_SIZE,
@@ -1769,12 +1763,9 @@ export const SessionSidebar = React.memo(function SessionSidebar({
 
   const runStartTimes = useRunStartTimes(runningSessionIds, isVisible && taskViewAvailable);
 
-  // Dragging rows in the active list only reorders them in memory. The order
-  // holds until a moved row's state changes, then the normal ranking returns.
   const taskRunningSessionIds = React.useMemo(
     () => remoteTaskState.running.size ? new Set([...runningSessionIds, ...remoteTaskState.running]) : runningSessionIds,
     [remoteTaskState.running, runningSessionIds]);
-  const [taskTransientOrder, setTaskTransientOrder] = React.useState<TransientOrder>(EMPTY_TRANSIENT_ORDER);
   const rankedTaskBuckets = React.useMemo(
     () => taskViewActive
       ? deriveTaskBuckets({
@@ -1795,34 +1786,23 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     const archived = rankedTaskBuckets?.settled.filter((session) => !settledSessionIds.has(session.id));
     return archived?.length ? new Set([...settledSessionIds, ...archived.map((session) => session.id)]) : settledSessionIds;
   }, [rankedTaskBuckets, settledSessionIds]);
-  const readTaskRowState = useEvent((session: Session): TransientRowState => ({
-    activityAt: getSessionActivityUpdatedAt(session),
-    running: taskRunningSessionIds.has(session.id),
-    attention: pendingRequestSessionIds.has(session.id),
-  }));
+  const taskSessionOrder = sessionOrderByScope[TASK_SESSION_ORDER_SCOPE];
+  const taskSessionOrderActivity = sessionOrderActivityByScope[TASK_SESSION_ORDER_SCOPE];
   const taskBuckets = React.useMemo(() => {
     if (!rankedTaskBuckets) return null;
-    const active = applyTransientOrder(
-      rankedTaskBuckets.active,
-      (session) => session.id,
-      readTaskRowState,
-      taskTransientOrder,
-    );
-    return active === rankedTaskBuckets.active ? rankedTaskBuckets : { ...rankedTaskBuckets, active: active as Session[] };
-  }, [rankedTaskBuckets, readTaskRowState, taskTransientOrder]);
+    if (!taskSessionOrder?.length) return rankedTaskBuckets;
+    const active = orderTaskSessions(rankedTaskBuckets.active, taskSessionOrder, taskSessionOrderActivity);
+    return { ...rankedTaskBuckets, active };
+  }, [rankedTaskBuckets, taskSessionOrder, taskSessionOrderActivity]);
   const handleTaskSessionsReordered = useEvent((activeSessionId: string, overSessionId: string) => {
     if (editingId || !taskBuckets) return;
-    const sessionsById = new Map(taskBuckets.active.map((session) => [session.id, session]));
-    const next = moveInTransientOrder(
+    void reorderSessions(
+      TASK_SESSION_ORDER_SCOPE,
       taskBuckets.active.map((session) => session.id),
       activeSessionId,
       overSessionId,
-      (id) => {
-        const session = sessionsById.get(id);
-        return session ? readTaskRowState(session) : undefined;
-      },
-    );
-    if (next) setTaskTransientOrder(next);
+      buildSessionActivitySnapshot(taskBuckets.active),
+    ).catch(() => toast.error(t('sessions.order.saveFailed')));
   });
 
   const handleTaskArchiveSuccess = useEvent((

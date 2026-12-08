@@ -26,7 +26,7 @@ export function createDesktopSidebarDrag(options: {
   resolveScope: (scopeKey: string) => DesktopDragScopeConfig | null;
   current: () => boolean;
   generation: () => number;
-  onBeforeCommit?: () => void;
+  onBeforeCommit?: (scope: { computeShifts: boolean }) => void;
 }) {
   const geometry: ProjectsSessionGeometry = new Map();
   const dragging = signal(false);
@@ -95,7 +95,7 @@ export function createDesktopSidebarDrag(options: {
       const scope = activeScope;
       activeScope = null;
       if (!scope) return;
-      options.onBeforeCommit?.();
+      options.onBeforeCommit?.({ computeShifts: scope.config.computeShifts !== false });
       scope.config.onCommit(activeId, overId, visibleIDs);
     },
   });

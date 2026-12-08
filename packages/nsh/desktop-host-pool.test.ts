@@ -198,6 +198,10 @@ const hoisted = vi.hoisted(() => {
   };
 });
 
+vi.mock('./confirm-dialog', () => ({
+  showNativeConfirm: vi.fn(async () => ({ action: 'cancel' })),
+}));
+
 vi.mock('nsh', () => ({
   signal: (...args: unknown[]) => (hoisted.rt.signal as any)(...args),
   computed: (...args: unknown[]) => (hoisted.rt.computed as any)(...args),
@@ -991,6 +995,51 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     expect((settled?.metadata?.yuri as { titleRefresh?: { isGenerating?: unknown } } | undefined)?.titleRefresh?.isGenerating).toBeUndefined();
 
     releaseLocal();
+  });
+
+  it('delivers global:<connectionId> yuri:session-order-changed and batched runtime.events to createRuntimeEvent on desktop', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+    const { createRuntimeEvent } = await import('./kit/primitives');
+    const localRt = desktopHostPool.getOrCreate('local');
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseLocal = localRt.acquire();
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks();
+
+    const received: string[] = [];
+    const activeHost = hoisted.rt.signal(localRt);
+    const unregister = registerDesktopHostRuntimeFallback(() => activeHost());
+    try {
+      createRuntimeEvent({ events: ['yuri:session-order-changed', 'reconnected'], debounceMs: 0 }, events => {
+        received.push(...events.map(e => e.type));
+      });
+
+      // Single runtime.event on global:local arrives normalized as 'global'.
+      hoisted.rt.host.emit('runtime.event', {
+        key: 'global:local',
+        expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+        data: JSON.stringify({ type: 'yuri:session-order-changed', properties: { occurredAt: 100 } }),
+      });
+      // Batched runtime.events on global:local also arrives.
+      hoisted.rt.host.emit('runtime.events', {
+        key: 'global:local',
+        expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+        items: [JSON.stringify({ type: 'yuri:session-order-changed', properties: { occurredAt: 200 } })],
+      });
+      // Another host's event is isolated and not delivered to the local window subscriber.
+      hoisted.rt.host.emit('runtime.event', {
+        key: 'global:ssh:prod',
+        expectedHost: { hostID: 'ssh:prod', lease: 'lease-ssh-1' },
+        data: JSON.stringify({ type: 'yuri:session-order-changed', properties: { occurredAt: 300 } }),
+      });
+
+      expect(received).toEqual(['yuri:session-order-changed', 'yuri:session-order-changed']);
+    } finally {
+      unregister();
+      releaseLocal();
+      releaseSsh();
+    }
   });
 
   it('hydrates persisted model/agent catalog into nativeCatalogCache when activating a desktop host', async () => {
