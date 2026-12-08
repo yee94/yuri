@@ -201,6 +201,8 @@ export const settingsDict = {
   'settings.voice.volcengine.loadFailed': 'Não foi possível carregar as configurações de voz deste servidor.',
   'settings.voice.volcengine.retry': 'Tentar novamente',
   'chat.dictation.error.microphoneNotFound': 'Nenhum microfone detectado. Conecte um e tente novamente.',
+  'chat.dictation.error.notConfigured': 'O ditado por voz ainda não está configurado. Defina sua chave de API ou URL do servidor em Configurações → Voz.',
+  'chat.messageBody.tts.notConfigured': 'A leitura em voz alta ainda não está configurada. Defina sua chave de API ou URL do servidor em Configurações → Voz.',
   'settings.voice.volcengine.name': 'Volcengine (Doubao)',
   'settings.voice.volcengine.providerOption': 'Volcengine Doubao (Recomendado | Pago)',
   'settings.voice.volcengine.keyHelp': 'Obtenha aqui:',

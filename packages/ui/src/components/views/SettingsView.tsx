@@ -1548,19 +1548,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Footer */}
-        <div
-          className={cn(
-            "overflow-hidden transition-opacity duration-150 opacity-100",
-            isMobile && "yuri-mobile-settings-footer",
-          )}
-        >
-          <div
-            className={cn(
-              "border-t-[0.5px] border-border/40 bg-sidebar px-2 py-1 space-y-0.5",
-              isMobile && "yuri-mobile-floating-surface yuri-mobile-settings-card",
-            )}
-          >
-            {!runtimeCtx.isVSCode && (
+        {!isMobile && !runtimeCtx.isVSCode && (
+          <div className="overflow-hidden transition-opacity duration-150 opacity-100">
+            <div className="border-t-[0.5px] border-border/40 bg-sidebar px-2 py-1 space-y-0.5">
               <Button
                 type="button"
                 variant="ghost"
@@ -1568,9 +1558,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled={reloadMutation.isPending}
                 aria-busy={reloadMutation.isPending}
                 className={cn(
-                  isMobile
-                    ? "yuri-mobile-settings-row"
-                    : "w-full justify-start overflow-hidden",
+                  "w-full justify-start overflow-hidden",
                   "text-sm font-semibold text-sidebar-foreground/90",
                   "hover:text-sidebar-foreground hover:bg-interactive-hover",
                 )}
@@ -1582,9 +1570,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
                 <span>{t("settings.view.actions.reloadOpenCode")}</span>
               </Button>
-            )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     );
   };

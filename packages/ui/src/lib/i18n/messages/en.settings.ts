@@ -201,6 +201,8 @@ export const settingsDict = {
   'settings.voice.volcengine.loadFailed': 'Could not load speech settings from this server.',
   'settings.voice.volcengine.retry': 'Retry',
   'chat.dictation.error.microphoneNotFound': 'No microphone detected. Connect one and try again.',
+  'chat.dictation.error.notConfigured': 'Speech recognition is not configured yet. Set up your API key or server URL in Settings → Voice.',
+  'chat.messageBody.tts.notConfigured': 'Read aloud is not configured yet. Set up your API key or server URL in Settings → Voice.',
   'settings.voice.volcengine.name': 'Volcengine (Doubao)',
   'settings.voice.volcengine.providerOption': 'Volcengine Doubao (Recommended | Paid)',
   'settings.voice.volcengine.keyHelp': 'Get it here:',

@@ -201,6 +201,8 @@ export const settingsDict = {
   'settings.voice.volcengine.loadFailed': '无法读取此服务的语音设置。',
   'settings.voice.volcengine.retry': '重试',
   'chat.dictation.error.microphoneNotFound': '未检测到麦克风，请连接后重试。',
+  'chat.dictation.error.notConfigured': '语音识别尚未配置，请先在「设置 → 语音」中填写 API Key 或服务地址。',
+  'chat.messageBody.tts.notConfigured': '语音朗读尚未配置，请先在「设置 → 语音」中填写 API Key 或服务地址。',
   'settings.voice.volcengine.name': '火山引擎（豆包）',
   'settings.voice.volcengine.providerOption': '火山豆包（推荐|付费）',
   'settings.voice.volcengine.keyHelp': '在这里获得：',

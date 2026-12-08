@@ -201,6 +201,8 @@ export const settingsDict = {
   'settings.voice.volcengine.loadFailed': 'Impossible de charger les paramètres vocaux de ce serveur.',
   'settings.voice.volcengine.retry': 'Réessayer',
   'chat.dictation.error.microphoneNotFound': 'Aucun microphone détecté. Branchez-en un et réessayez.',
+  'chat.dictation.error.notConfigured': 'La dictée vocale n’est pas encore configurée. Renseignez votre clé API ou l’URL du serveur dans Paramètres → Voix.',
+  'chat.messageBody.tts.notConfigured': 'La lecture vocale n’est pas encore configurée. Renseignez votre clé API ou l’URL du serveur dans Paramètres → Voix.',
   'settings.voice.volcengine.name': 'Volcengine (Doubao)',
   'settings.voice.volcengine.providerOption': 'Volcengine Doubao (Recommandé | Payant)',
   'settings.voice.volcengine.keyHelp': 'Obtenir ici :',

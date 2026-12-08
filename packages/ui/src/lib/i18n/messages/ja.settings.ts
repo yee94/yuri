@@ -201,6 +201,8 @@ export const settingsDict = {
   'settings.voice.volcengine.loadFailed': 'このサーバーの音声設定を読み込めませんでした。',
   'settings.voice.volcengine.retry': '再試行',
   'chat.dictation.error.microphoneNotFound': 'マイクが見つかりません。接続して再試行してください。',
+  'chat.dictation.error.notConfigured': '音声入力が未設定です。「設定 → 音声」で API キーまたはサーバー URL を設定してください。',
+  'chat.messageBody.tts.notConfigured': '読み上げが未設定です。「設定 → 音声」で API キーまたはサーバー URL を設定してください。',
   'settings.voice.volcengine.name': 'Volcengine (Doubao)',
   'settings.voice.volcengine.providerOption': 'Volcengine Doubao（推奨|有料）',
   'settings.voice.volcengine.keyHelp': '取得はこちら：',

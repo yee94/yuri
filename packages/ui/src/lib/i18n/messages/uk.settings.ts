@@ -201,6 +201,8 @@ export const settingsDict = {
   'settings.voice.volcengine.loadFailed': 'Не вдалося завантажити налаштування голосу з цього сервера.',
   'settings.voice.volcengine.retry': 'Повторити',
   'chat.dictation.error.microphoneNotFound': 'Мікрофон не виявлено. Підключіть його та спробуйте знову.',
+  'chat.dictation.error.notConfigured': 'Голосове введення ще не налаштовано. Вкажіть API-ключ або URL сервера в Налаштування → Голос.',
+  'chat.messageBody.tts.notConfigured': 'Озвучення ще не налаштовано. Вкажіть API-ключ або URL сервера в Налаштування → Голос.',
   'settings.voice.volcengine.name': 'Volcengine (Doubao)',
   'settings.voice.volcengine.providerOption': 'Volcengine Doubao (Рекомендовано | Платно)',
   'settings.voice.volcengine.keyHelp': 'Отримайте тут:',

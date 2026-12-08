@@ -201,6 +201,8 @@ export const settingsDict = {
   'settings.voice.volcengine.loadFailed': '이 서버의 음성 설정을 불러올 수 없습니다.',
   'settings.voice.volcengine.retry': '다시 시도',
   'chat.dictation.error.microphoneNotFound': '마이크를 찾을 수 없습니다. 연결 후 다시 시도하세요.',
+  'chat.dictation.error.notConfigured': '음성 인식이 아직 설정되지 않았습니다. 설정 → 음성에서 API 키 또는 서버 URL을 설정해 주세요.',
+  'chat.messageBody.tts.notConfigured': '소리 내어 읽기가 아직 설정되지 않았습니다. 설정 → 음성에서 API 키 또는 서버 URL을 설정해 주세요.',
   'settings.voice.volcengine.name': 'Volcengine (Doubao)',
   'settings.voice.volcengine.providerOption': 'Volcengine Doubao (추천 | 유료)',
   'settings.voice.volcengine.keyHelp': '발급받기:',

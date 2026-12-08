@@ -201,6 +201,8 @@
   'settings.voice.volcengine.loadFailed': '無法讀取此伺服器的語音設定。',
   'settings.voice.volcengine.retry': '重試',
   'chat.dictation.error.microphoneNotFound': '未偵測到麥克風，請連接後重試。',
+  'chat.dictation.error.notConfigured': '語音辨識尚未設定，請先在「設定 → 語音」中填寫 API Key 或服務網址。',
+  'chat.messageBody.tts.notConfigured': '語音朗讀尚未設定，請先在「設定 → 語音」中填寫 API Key 或服務網址。',
   'settings.voice.volcengine.name': '火山引擎（豆包）',
   'settings.voice.volcengine.providerOption': '火山豆包（推薦|付費）',
   'settings.voice.volcengine.keyHelp': '在這裡取得：',
