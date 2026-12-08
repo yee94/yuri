@@ -1,4 +1,5 @@
 import {
+  Canvas,
   cleanup,
   colorScheme,
   computed,
@@ -40,11 +41,22 @@ import {
   DesktopSpringRefreshIcon,
 } from './desktop-motion';
 import { desktopCurrentDirectory, desktopOpenSettings, desktopState } from './desktop-state';
-import { desktopPalette } from './desktop-theme';
+import {
+  desktopGlassCardStyle,
+  desktopGlassHoverFill,
+  desktopGlassInsetFill,
+  desktopGlassPillStyle,
+  desktopGlassPopoverStyle,
+  desktopGlassSegmentThumbStyle,
+  desktopGlassSegmentTrackStyle,
+  desktopGlassToolbarCapsuleStyle,
+  desktopPalette,
+} from './desktop-theme';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { createActive, createKeySet, createScopeLane, createStore, createTimeout } from './kit';
+import { usageValueLabel } from './settings-usage-core';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
 import { UsageBrandTile } from './usage-brand-mark';
@@ -64,9 +76,11 @@ import {
   formatInsightsDelta,
   formatInsightsShare,
   magpieRefreshKey,
+  partitionQuotaWindowRows,
   rankQuotaProviders,
   resolveHeatmapGridCell,
   resolveMagpieRefreshTarget,
+  summarizeSeriesShares,
   type MagpieRefreshTarget,
   type NshRankedProviderCard,
   type NshRankedWindow,
@@ -94,41 +108,45 @@ export function rankDesktopQuotaProviders(results: readonly ProviderResult[]): D
 }
 
 /**
- * Dedicated Apple macOS Usage & Limits palette ported 1:1 from Web
- * `packages/ui/src/components/usage-insights/usage-insights.css`.
+ * Apple macOS 26 Liquid Glass Usage & Limits palette harmonizing NSH Mobile
+ * (`usage-insights.tsx`) luminous washes with macOS translucent glass surfaces.
  */
 const USAGE_LIGHT = {
-  card: '#ffffff',
-  cardBd: 'rgba(15, 23, 42, 0.09)',
-  cardUrgentBd: 'rgba(194, 124, 0, 0.38)',
-  cardShadow: '0 1px 3px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.03)',
+  card: 'rgba(255, 255, 255, 0.84)',
+  cardBd: 'rgba(15, 23, 42, 0.08)',
+  cardUrgentBd: 'rgba(194, 124, 0, 0.42)',
+  cardShadow: '0 10px 30px rgba(15, 23, 42, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.78)',
+  tileBg: 'rgba(15, 23, 42, 0.032)',
+  tileBd: 'rgba(15, 23, 42, 0.068)',
+  tileLowBg: 'rgba(255, 199, 61, 0.09)',
+  tileLowBd: 'rgba(194, 124, 0, 0.28)',
   popoverBg: '#ffffff',
   popoverBd: 'rgba(15, 23, 42, 0.10)',
   popoverShadow: '0 10px 30px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)',
   l1: '#16181f',
-  l2: 'rgba(22, 24, 31, 0.60)',
-  l3: 'rgba(22, 24, 31, 0.38)',
-  sep: 'rgba(15, 23, 42, 0.08)',
+  l2: 'rgba(22, 24, 31, 0.62)',
+  l3: 'rgba(22, 24, 31, 0.40)',
+  sep: 'rgba(15, 23, 42, 0.075)',
   fill: 'rgba(15, 23, 42, 0.045)',
   fill2: 'rgba(15, 23, 42, 0.075)',
   fill3: 'rgba(15, 23, 42, 0.12)',
-  segBg: 'rgba(15, 23, 42, 0.06)',
-  segThumb: '#ffffff',
-  segThumbShadow: '0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(15, 23, 42, 0.05)',
-  chipThumbShadow: '0 1px 2px rgba(0, 0, 0, 0.12)',
+  segBg: 'rgba(15, 23, 42, 0.055)',
+  segThumb: 'rgba(255, 255, 255, 0.94)',
+  segThumbShadow: '0 2px 8px rgba(15, 23, 42, 0.09), 0 0.5px 1px rgba(15, 23, 42, 0.05)',
+  chipThumbShadow: '0 1px 4px rgba(15, 23, 42, 0.10)',
   accent: '#1677e5',
   accent2: '#3b9eff',
   accentText: '#0f63c4',
-  accentBg: 'rgba(22, 119, 229, 0.10)',
+  accentBg: 'rgba(22, 119, 229, 0.11)',
   accentRing: 'rgba(22, 119, 229, 0.45)',
   good: '#16a34a',
   goodBg: 'rgba(22, 163, 74, 0.11)',
   warn: '#c27c00',
   warnBg: 'rgba(255, 199, 61, 0.18)',
   crit: '#e0384b',
-  critBg: 'rgba(224, 56, 75, 0.10)',
-  barMuted: 'rgba(100, 116, 139, 0.30)',
-  barHover: 'rgba(100, 116, 139, 0.60)',
+  critBg: 'rgba(224, 56, 75, 0.11)',
+  barMuted: 'rgba(100, 116, 139, 0.28)',
+  barHover: 'rgba(100, 116, 139, 0.56)',
   hm: ['#ebedf0', '#c6dcf7', '#86b7ef', '#2f86e6', '#0b5cc0'] as readonly [string, string, string, string, string],
   hmRing: 'rgba(11, 92, 192, 0.55)',
   tipBg: '#282a2e',
@@ -136,42 +154,60 @@ const USAGE_LIGHT = {
   tipFg: '#f4f4f5',
   tipSub: '#bfc2ca',
   series: ['#1677e5', '#f07a2a', '#16a34a', '#9b4dff', '#d6a100', '#64748b'] as readonly string[],
+  gradients: [
+    ['#5aa9ff', '#1f6fe5'],
+    ['#ffb067', '#f06a1f'],
+    ['#5be08a', '#16a34a'],
+    ['#c08bff', '#8b45f0'],
+    ['#ffd45c', '#d69a00'],
+    ['#a5afc0', '#64748b'],
+  ] as readonly (readonly [string, string])[],
+  pageAmbient:
+    'linear-gradient(155deg, rgba(90, 169, 255, 0.11) 0%, rgba(255, 255, 255, 0) 48%, rgba(255, 176, 103, 0.08) 100%)',
+  heroWash:
+    'linear-gradient(155deg, rgba(90, 169, 255, 0.16) 0%, rgba(255, 255, 255, 0) 48%, rgba(255, 176, 103, 0.11) 100%)',
+  heatWash: 'linear-gradient(160deg, rgba(22, 119, 229, 0.08) 0%, rgba(255, 255, 255, 0) 56%)',
+  urgentWash: 'linear-gradient(195deg, rgba(224, 56, 75, 0.09) 0%, rgba(255, 199, 61, 0.05) 28%, rgba(255, 255, 255, 0) 56%)',
 };
 
 type UsageTheme = typeof USAGE_LIGHT;
 
 const USAGE_DARK: UsageTheme = {
-  card: 'rgba(255, 255, 255, 0.036)',
-  cardBd: 'rgba(255, 255, 255, 0.08)',
-  cardUrgentBd: 'rgba(255, 199, 61, 0.38)',
-  cardShadow: '0 4px 18px rgba(0, 0, 0, 0.22)',
+  card: 'rgba(32, 34, 42, 0.74)',
+  cardBd: 'rgba(255, 255, 255, 0.10)',
+  cardUrgentBd: 'rgba(255, 199, 61, 0.42)',
+  cardShadow: '0 14px 36px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+  tileBg: 'rgba(255, 255, 255, 0.042)',
+  tileBd: 'rgba(255, 255, 255, 0.08)',
+  tileLowBg: 'rgba(255, 199, 61, 0.085)',
+  tileLowBd: 'rgba(255, 199, 61, 0.28)',
   popoverBg: '#242529',
   popoverBd: 'rgba(255, 255, 255, 0.11)',
   popoverShadow: '0 14px 36px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.24)',
   l1: '#eef0f6',
-  l2: 'rgba(238, 240, 246, 0.58)',
-  l3: 'rgba(238, 240, 246, 0.34)',
+  l2: 'rgba(238, 240, 246, 0.60)',
+  l3: 'rgba(238, 240, 246, 0.36)',
   sep: 'rgba(255, 255, 255, 0.08)',
-  fill: 'rgba(255, 255, 255, 0.05)',
-  fill2: 'rgba(255, 255, 255, 0.08)',
-  fill3: 'rgba(255, 255, 255, 0.13)',
-  segBg: 'rgba(255, 255, 255, 0.055)',
-  segThumb: 'rgba(255, 255, 255, 0.115)',
-  segThumbShadow: '0 1px 4px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(255, 255, 255, 0.06)',
-  chipThumbShadow: '0 1px 2px rgba(0, 0, 0, 0.18)',
+  fill: 'rgba(255, 255, 255, 0.055)',
+  fill2: 'rgba(255, 255, 255, 0.085)',
+  fill3: 'rgba(255, 255, 255, 0.135)',
+  segBg: 'rgba(255, 255, 255, 0.06)',
+  segThumb: 'rgba(255, 255, 255, 0.14)',
+  segThumbShadow: '0 2px 10px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.10)',
+  chipThumbShadow: '0 1px 4px rgba(0, 0, 0, 0.22)',
   accent: '#3b9eff',
   accent2: '#68b5ff',
   accentText: '#68b5ff',
-  accentBg: 'rgba(59, 158, 255, 0.14)',
+  accentBg: 'rgba(59, 158, 255, 0.15)',
   accentRing: 'rgba(59, 158, 255, 0.45)',
   good: '#45de6b',
   goodBg: 'rgba(69, 222, 107, 0.13)',
   warn: '#ffc73d',
-  warnBg: 'rgba(255, 199, 61, 0.14)',
+  warnBg: 'rgba(255, 199, 61, 0.15)',
   crit: '#ff6b7a',
-  critBg: 'rgba(255, 107, 122, 0.14)',
-  barMuted: 'rgba(184, 194, 214, 0.30)',
-  barHover: 'rgba(184, 194, 214, 0.60)',
+  critBg: 'rgba(255, 107, 122, 0.15)',
+  barMuted: 'rgba(184, 194, 214, 0.28)',
+  barHover: 'rgba(184, 194, 214, 0.56)',
   hm: ['#2b2d31', '#0b3765', '#07539c', '#1685e9', '#68b5ff'],
   hmRing: 'rgba(184, 220, 255, 0.53)',
   tipBg: '#282a2e',
@@ -179,13 +215,27 @@ const USAGE_DARK: UsageTheme = {
   tipFg: '#f4f4f5',
   tipSub: '#bfc2ca',
   series: ['#3b9eff', '#ff9a4d', '#4ade80', '#b86dff', '#ffc73d', '#8b93a8'],
+  gradients: [
+    ['#7cc0ff', '#2f8bff'],
+    ['#ffc08a', '#ff8a3d'],
+    ['#7af0a2', '#2fc766'],
+    ['#d3a8ff', '#a863ff'],
+    ['#ffe07a', '#f2b300'],
+    ['#b8c2d6', '#7c879c'],
+  ],
+  pageAmbient:
+    'linear-gradient(155deg, rgba(47, 139, 255, 0.14) 0%, rgba(20, 22, 28, 0) 48%, rgba(168, 99, 255, 0.10) 100%)',
+  heroWash:
+    'linear-gradient(155deg, rgba(47, 139, 255, 0.22) 0%, rgba(28, 28, 30, 0) 50%, rgba(168, 99, 255, 0.16) 100%)',
+  heatWash: 'linear-gradient(160deg, rgba(59, 158, 255, 0.14) 0%, rgba(28, 28, 30, 0) 56%)',
+  urgentWash: 'linear-gradient(195deg, rgba(255, 107, 122, 0.15) 0%, rgba(255, 199, 61, 0.08) 28%, rgba(28, 28, 30, 0) 56%)',
 };
 
 const isDark = () => colorScheme() === 'dark';
 const u = (): UsageTheme => (isDark() ? USAGE_DARK : USAGE_LIGHT);
 
 const HEATMAP_LEGEND_LEVELS: readonly (0 | 1 | 2 | 3 | 4)[] = [0, 1, 2, 3, 4];
-const REFRESH_TOAST_MS = 2800;
+const REFRESH_TOAST_MS = 3000;
 let rememberedDesktopUsageTab: UsageInsightsSegment = 'overview';
 
 const TABULAR: TextStyle = { fontVariant: ['tabular-nums'] };
@@ -196,20 +246,42 @@ const ROW_WRAP: ViewStyle = { ...ROW, flexWrap: 'wrap' };
 const CENTER: ViewStyle = { alignItems: 'center', justifyContent: 'center' };
 
 const txt = (size: number, color: string, extra?: TextStyle): TextStyle => ({ fontSize: size, color, ...extra });
+const linear = (pair: readonly [string, string], angle = '90deg') => `linear-gradient(${angle}, ${pair[0]}, ${pair[1]})`;
 
-const appleCard = (extra?: ViewStyle, urgent = false): ViewStyle => ({
-  backgroundColor: u().card,
-  borderWidth: 1,
-  borderColor: urgent ? u().cardUrgentBd : u().cardBd,
-  borderRadius: 16,
-  ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
-  ...(platform.os !== 'android' ? { boxShadow: u().cardShadow } : {}),
+const appleCard = (extra?: ViewStyle, urgent = false, radius = 22): ViewStyle => ({
+  ...desktopGlassCardStyle(radius),
+  ...(urgent ? { borderWidth: 1, borderColor: u().cardUrgentBd } : {}),
+  position: 'relative',
+  overflow: 'hidden',
   ...extra,
 });
+
+const CardWash = (props: { wash: () => string | null }) => (
+  <If when={Boolean(props.wash())}>
+    <View
+      accessible={false}
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        backgroundImage: props.wash() ?? undefined,
+        pointerEvents: 'none',
+      }}
+    />
+  </If>
+);
 
 const seriesColor = (index: number, key?: string): string => {
   const palette = u().series;
   if (key === '__other__') return palette[palette.length - 1]!;
+  return palette[index % (palette.length - 1)]!;
+};
+
+const seriesGradient = (index: number, key?: string): readonly [string, string] => {
+  const palette = u().gradients;
+  if (key === '__other__' || index < 0) return palette[palette.length - 1]!;
   return palette[index % (palette.length - 1)]!;
 };
 
@@ -302,10 +374,11 @@ interface SegmentOption<T extends string> {
   value: T;
   label: string;
   dot?: boolean;
+  badge?: { count: number; warn?: boolean } | null;
   testID?: string;
 }
 
-/** Apple macOS top-level segmented control (`us-seg-mac`, 204×30, radius 9/7). */
+/** Floating Apple macOS 26 Liquid Glass top-level segmented pill (228×36). */
 function AppleMacSegmentedControl<T extends string>(props: {
   options: () => readonly SegmentOption<T>[];
   value: () => T;
@@ -317,19 +390,16 @@ function AppleMacSegmentedControl<T extends string>(props: {
       orientation="horizontal"
       accessibilityLabel={props.ariaLabel}
       style={{
-        width: 204,
-        height: 30,
-        padding: 2.5,
-        borderRadius: 9,
-        backgroundColor: u().segBg,
+        ...desktopGlassToolbarCapsuleStyle(999),
+        width: 228,
+        height: 36,
+        padding: 3,
         flexDirection: 'row',
         alignItems: 'center',
       }}
-      indicatorClass="inset-y-[2.5px]"
+      indicatorClass="inset-y-[3px]"
       indicatorStyle={{
-        borderRadius: 7,
-        backgroundColor: u().segThumb,
-        ...(platform.os !== 'android' ? { boxShadow: u().segThumbShadow } : {}),
+        ...desktopGlassSegmentThumbStyle(999),
       }}
     >
       <Each of={props.options()} key={opt => opt.value}>
@@ -342,11 +412,11 @@ function AppleMacSegmentedControl<T extends string>(props: {
               style={{
                 flex: 1,
                 height: '100%',
-                borderRadius: 7,
+                borderRadius: 999,
                 backgroundColor: 'transparent',
                 ...ROW,
                 justifyContent: 'center',
-                gap: 5,
+                gap: 6,
               }}
               onPress={() => props.onChange(opt().value)}
             >
@@ -368,7 +438,7 @@ function AppleMacSegmentedControl<T extends string>(props: {
   );
 }
 
-/** Compact inline Apple chip group (`us-pill-group` / `us-mini-seg`, radius 8/6). */
+/** Compact inline Apple Liquid Glass pill group (supports optional count badges). */
 function AppleInlineSeg<T extends string>(props: {
   options: () => readonly SegmentOption<T>[];
   value: () => T;
@@ -380,30 +450,33 @@ function AppleInlineSeg<T extends string>(props: {
     <View
       accessibilityLabel={props.ariaLabel}
       style={{
-        ...ROW,
-        padding: 2,
-        borderRadius: 8,
-        backgroundColor: props.track === 'fill2' ? u().fill2 : u().fill,
-        gap: 1,
+        ...desktopGlassSegmentTrackStyle(999),
+        padding: 2.5,
+        gap: 2,
+        ...(props.track === 'fill2' ? { backgroundColor: u().fill2 } : {}),
       }}
     >
       <Each of={props.options()} key={opt => opt.value}>
         {opt => {
           const active = computed(() => props.value() === opt().value);
+          const badge = () => opt().badge ?? null;
           return (
             <Button
               testID={opt().testID}
               accessibilityState={{ selected: active() }}
               style={{
-                height: 24,
-                paddingHorizontal: 9,
-                borderRadius: 6,
-                backgroundColor: active() ? u().segThumb : 'transparent',
-                ...(active() && platform.os !== 'android' ? { boxShadow: u().chipThumbShadow } : {}),
-                ...CENTER,
+                height: 25,
+                paddingHorizontal: 10,
+                borderRadius: 999,
+                ...(active()
+                  ? desktopGlassSegmentThumbStyle(999)
+                  : { backgroundColor: 'transparent', borderWidth: 0.5, borderColor: 'transparent' }),
+                ...ROW,
+                justifyContent: 'center',
+                gap: 5,
                 ...DESKTOP_BTN_TRANSITION,
               }}
-              hoverStyle={active() ? undefined : { backgroundColor: u().fill }}
+              hoverStyle={active() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
               onPress={() => props.onChange(opt().value)}
             >
               <Text
@@ -413,6 +486,22 @@ function AppleInlineSeg<T extends string>(props: {
               >
                 {opt().label}
               </Text>
+              <If when={Boolean(badge()) && (badge()?.count ?? 0) > 0}>
+                <View
+                  style={{
+                    minWidth: 16,
+                    height: 16,
+                    paddingHorizontal: 4.5,
+                    borderRadius: 999,
+                    backgroundColor: badge()?.warn ? u().warnBg : u().fill2,
+                    ...CENTER,
+                  }}
+                >
+                  <Text style={txt(10, badge()?.warn ? u().warn : u().l2, { fontWeight: '600', ...TABULAR })}>
+                    {String(badge()?.count ?? 0)}
+                  </Text>
+                </View>
+              </If>
             </Button>
           );
         }}
@@ -421,7 +510,7 @@ function AppleInlineSeg<T extends string>(props: {
   );
 }
 
-/** Clean Apple dropdown select pill (`us-select-pill`, height 28, radius 8). */
+/** Clean Apple Liquid Glass dropdown select pill (height 30, pill radius + glass popover). */
 function AppleFilterSelect(props: {
   testID: string;
   label: string;
@@ -443,15 +532,11 @@ function AppleFilterSelect(props: {
       closeOnPressOutside
       onOpenChange={e => setPop('open', e.open)}
       popupStyle={{
-        backgroundColor: u().popoverBg,
-        borderWidth: 1,
-        borderColor: u().popoverBd,
-        borderRadius: 12,
-        ...(platform.os !== 'android' ? { boxShadow: u().popoverShadow } : {}),
-        minWidth: 192,
-        maxWidth: 272,
+        ...desktopGlassPopoverStyle(14),
+        minWidth: 196,
+        maxWidth: 276,
         maxHeight: 280,
-        padding: 5,
+        padding: 6,
         ...popoverTransition('top left'),
       }}
       popupStartingClass="opacity-0 scale-95"
@@ -461,17 +546,19 @@ function AppleFilterSelect(props: {
           testID={props.testID}
           accessibilityLabel={props.label}
           style={{
-            height: 28,
-            maxWidth: 190,
-            paddingLeft: 10,
-            paddingRight: 8,
-            borderRadius: 8,
-            backgroundColor: props.hasSelection() ? u().accentBg : u().fill2,
+            height: 30,
+            maxWidth: 196,
+            paddingLeft: 12,
+            paddingRight: 9,
+            borderRadius: 999,
+            borderWidth: 0.5,
+            borderColor: props.hasSelection() ? u().accentRing : u().tileBd,
+            backgroundColor: props.hasSelection() ? u().accentBg : u().fill,
             ...ROW,
             gap: 5,
             ...DESKTOP_BTN_TRANSITION,
           }}
-          hoverStyle={{ backgroundColor: props.hasSelection() ? u().accentBg : u().fill3 }}
+          hoverStyle={{ backgroundColor: props.hasSelection() ? u().accentBg : u().fill2 }}
           activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
           onPress={() => setPop('open', prev => !prev)}
         >
@@ -497,15 +584,15 @@ function AppleFilterSelect(props: {
                 <Button
                   style={{
                     minHeight: 28,
-                    paddingHorizontal: 9,
+                    paddingHorizontal: 10,
                     paddingVertical: 5,
-                    borderRadius: 7,
+                    borderRadius: 9,
                     backgroundColor: selected() ? u().accentBg : 'transparent',
                     ...ROW_BETWEEN,
                     gap: 8,
                     ...DESKTOP_BTN_TRANSITION,
                   }}
-                  hoverStyle={{ backgroundColor: selected() ? u().accentBg : u().fill }}
+                  hoverStyle={{ backgroundColor: selected() ? u().accentBg : desktopGlassHoverFill() }}
                   onPress={() => { props.onSelect(item().value); setPop('open', false); }}
                 >
                   <Text style={txt(12.5, selected() ? u().accentText : u().l1, { flex: 1, fontWeight: selected() ? '600' : '400', ...ELLIPSIS })}>
@@ -544,7 +631,7 @@ function DeltaLine(props: { delta: () => number | null | undefined; label: () =>
 
 function SkeletonStack(props: { height: number; twoCol?: () => boolean }) {
   const card = () => (
-    <View style={{ flex: 1, height: props.height, borderRadius: 16, backgroundColor: u().fill, ...CENTER }}>
+    <View style={appleCard({ flex: 1, height: props.height, ...CENTER })}>
       <DesktopSpinner name="loader-4" size={18} color={u().l3} />
     </View>
   );
@@ -564,10 +651,10 @@ function EmptyCard(props: {
 }) {
   return (
     <View style={appleCard({ paddingVertical: 56, paddingHorizontal: 24, alignItems: 'center', gap: 8 })}>
-      <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: u().fill2, ...CENTER }}>
+      <View style={{ width: 46, height: 46, borderRadius: 15, backgroundColor: u().fill2, ...CENTER }}>
         <Icon name={props.icon} size={20} color={u().l2} />
       </View>
-      <Text style={txt(14, u().l1, { fontWeight: '600', marginTop: 4, textAlign: 'center' })}>{props.title}</Text>
+      <Text style={txt(14.5, u().l1, { fontWeight: '600', marginTop: 4, textAlign: 'center' })}>{props.title}</Text>
       <Text style={txt(12, u().l2, { textAlign: 'center', maxWidth: 420 })}>{props.description}</Text>
       {props.action}
     </View>
@@ -969,13 +1056,16 @@ interface MeasureFact {
 }
 
 /**
- * Full-width horizontal Apple Measure Card (`us-card us-measure`), matching Web 1:1.
+ * Full-width horizontal Apple Liquid Glass Measure Card (`us-card us-measure`),
+ * featuring subtle NSH mobile-inspired ambient wash and optional gradient share ribbon.
  */
 function AppleMeasureCard(props: {
   cardTestID: string;
   valueTestID: string;
   eyebrow: string;
   metaTag?: () => string;
+  wash?: () => string | null;
+  ribbon?: () => Array<{ key: string; share: number; gradient: readonly [string, string] }>;
   primaryValue: () => string;
   secondaryValue: () => string;
   delta: () => number | null | undefined;
@@ -991,16 +1081,18 @@ function AppleMeasureCard(props: {
       style={appleCard({
         flexDirection: props.horizontal() ? 'row' : 'column',
         gap: props.horizontal() ? 28 : 16,
-        paddingTop: 18,
-        paddingBottom: 16,
-        paddingHorizontal: 20,
+        paddingTop: 20,
+        paddingBottom: 18,
+        paddingHorizontal: 22,
         opacity: props.refreshing() ? 0.88 : 1,
       })}
     >
+      <CardWash wash={() => props.wash?.() ?? null} />
+
       {/* Left Lead Column */}
       <View
         style={{
-          width: props.horizontal() ? 248 : '100%',
+          width: props.horizontal() ? 256 : '100%',
           flexShrink: 0,
           flexDirection: 'column',
           justifyContent: 'space-between',
@@ -1010,8 +1102,8 @@ function AppleMeasureCard(props: {
           <View style={{ ...ROW_BETWEEN, gap: 8 }}>
             <Text style={txt(12.5, u().l2, { fontWeight: '600' })}>{props.eyebrow}</Text>
             <If when={Boolean(props.metaTag?.())}>
-              <View style={{ borderRadius: 999, backgroundColor: u().fill, paddingHorizontal: 7, paddingVertical: 2 }}>
-                <Text style={txt(11, u().l3, { fontWeight: '500' })}>{props.metaTag?.() ?? ''}</Text>
+              <View style={{ borderRadius: 999, backgroundColor: u().fill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                <Text style={txt(11, u().l2, { fontWeight: '500' })}>{props.metaTag?.() ?? ''}</Text>
               </View>
             </If>
           </View>
@@ -1032,6 +1124,34 @@ function AppleMeasureCard(props: {
           </View>
 
           <DeltaLine delta={props.delta} label={props.deltaLabel} />
+
+          {/* Gradient Share Ribbon ported from NSH Mobile UsageInsightsPage */}
+          <If when={(props.ribbon?.().length ?? 0) > 1}>
+            <View
+              style={{
+                flexDirection: 'row',
+                height: 6,
+                borderRadius: 999,
+                overflow: 'hidden',
+                gap: 2,
+                marginTop: 12,
+                backgroundColor: u().fill,
+              }}
+            >
+              <Each of={props.ribbon?.() ?? []} key={seg => seg.key}>
+                {seg => (
+                  <View
+                    style={{
+                      flex: Math.max(0.03, seg().share),
+                      height: '100%',
+                      borderRadius: 999,
+                      backgroundImage: linear(seg().gradient, '90deg'),
+                    }}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
         </View>
 
         {/* Bottom Facts */}
@@ -1065,14 +1185,14 @@ interface RankRow {
   costText: string;
   metaText: string;
   share: number;
-  barColor: string;
+  barGradient: readonly [string, string];
   providerId?: string;
   selected: boolean;
   disabled?: boolean;
   onPress: () => void;
 }
 
-/** Apple-style Leaderboard Card (`us-list-card`, matching Web 1:1). */
+/** Apple Liquid Glass Leaderboard Card (`us-list-card`) with gradient share bars. */
 function AppleLeaderboardCard(props: {
   testID: string;
   title: string;
@@ -1080,10 +1200,10 @@ function AppleLeaderboardCard(props: {
   entries: () => readonly RankRow[];
 }) {
   return (
-    <View testID={props.testID} style={appleCard({ flex: 1, minWidth: 0, paddingTop: 16, paddingBottom: 14, paddingHorizontal: 18 })}>
+    <View testID={props.testID} style={appleCard({ flex: 1, minWidth: 0, paddingTop: 18, paddingBottom: 16, paddingHorizontal: 20 })}>
       <View style={{ ...ROW_BETWEEN, gap: 10, marginBottom: 12 }}>
         <Text style={txt(15, u().l1, { fontWeight: '700' })}>{props.title}</Text>
-        <View style={{ borderRadius: 999, backgroundColor: u().fill, paddingHorizontal: 8, paddingVertical: 2 }}>
+        <View style={{ borderRadius: 999, backgroundColor: u().fill, paddingHorizontal: 8.5, paddingVertical: 2.5 }}>
           <Text style={txt(11, u().l2, TABULAR)}>{props.countLabel()}</Text>
         </View>
       </View>
@@ -1105,15 +1225,15 @@ function AppleLeaderboardCard(props: {
                   disabled={row().disabled}
                   style={{
                     width: '100%',
-                    borderRadius: 10,
-                    paddingHorizontal: 9,
-                    paddingVertical: 8,
+                    borderRadius: 12,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8.5,
                     backgroundColor: row().selected ? u().accentBg : 'transparent',
                     borderWidth: row().selected ? 1 : 0,
                     borderColor: row().selected ? u().accentRing : 'transparent',
                     ...DESKTOP_BTN_TRANSITION,
                   }}
-                  hoverStyle={row().disabled || row().selected ? undefined : { backgroundColor: u().fill }}
+                  hoverStyle={row().disabled || row().selected ? undefined : { backgroundColor: desktopGlassHoverFill() }}
                   onPress={() => row().onPress()}
                 >
                   <View style={{ ...ROW_BETWEEN, gap: 10 }}>
@@ -1121,7 +1241,7 @@ function AppleLeaderboardCard(props: {
                       <If
                         when={Boolean(row().providerId)}
                         else={
-                          <View style={{ width: 26, height: 26, borderRadius: 7, backgroundColor: u().fill2, ...CENTER, flexShrink: 0 }}>
+                          <View style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: u().fill2, ...CENTER, flexShrink: 0 }}>
                             <Icon name="folder" size={13} color={u().l2} />
                           </View>
                         }
@@ -1139,8 +1259,8 @@ function AppleLeaderboardCard(props: {
                     </View>
                   </View>
 
-                  <View style={{ height: 4, borderRadius: 99, backgroundColor: u().fill2, marginTop: 7, overflow: 'hidden' }}>
-                    <View style={{ height: '100%', width: sharePct(), borderRadius: 99, backgroundColor: row().barColor }} />
+                  <View style={{ height: 4.5, borderRadius: 99, backgroundColor: u().fill2, marginTop: 7, overflow: 'hidden' }}>
+                    <View style={{ height: '100%', width: sharePct(), borderRadius: 99, backgroundImage: linear(row().barGradient, '90deg') }} />
                   </View>
                 </Button>
               );
@@ -1250,22 +1370,37 @@ function AppleActivityHeatmap(props: {
   });
 
   const statChip = (label: string, value: () => string) => (
-    <View style={{ ...ROW, gap: 5, height: 26, paddingHorizontal: 9, borderRadius: 7, backgroundColor: u().fill }}>
+    <View style={{ ...ROW, gap: 5, height: 26, paddingHorizontal: 10, borderRadius: 999, backgroundColor: u().fill }}>
       <Text style={txt(12, u().l2)}>{label}</Text>
       <Text style={txt(12, u().l1, { fontWeight: '600', ...TABULAR })}>{value()}</Text>
     </View>
   );
 
   return (
-    <View testID="desktop-usage-heatmap-card" style={appleCard({ paddingTop: 22, paddingBottom: 18, paddingHorizontal: 26, gap: 16 })}>
+    <View testID="desktop-usage-heatmap-card" style={appleCard({ paddingTop: 22, paddingBottom: 18, paddingHorizontal: 24, gap: 16 })}>
+      <CardWash wash={() => u().heatWash} />
+
       {/* Header */}
       <View style={{ ...ROW_BETWEEN, flexWrap: 'wrap', gap: 12 }}>
-        <Text style={txt(16, u().l1, { fontWeight: '700' })}>{t('usageInsights.heatmap.title')}</Text>
+        <View style={{ ...ROW, gap: 10 }}>
+          <View
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 9,
+              backgroundImage: linear(u().gradients[0]!, '145deg'),
+              ...CENTER,
+            }}
+          >
+            <Icon name="fire" size={15} color="#ffffff" />
+          </View>
+          <Text style={txt(16, u().l1, { fontWeight: '700' })}>{t('usageInsights.heatmap.title')}</Text>
+        </View>
         <View style={{ ...ROW_WRAP, gap: 6 }}>
           {statChip(t('usageInsights.heatmap.activeDays'), () => String(props.activeDays()))}
           {statChip(t('usageInsights.heatmap.currentStreak'), () => `${props.currentStreakDays()}d`)}
           <If when={props.backfilling()}>
-            <View style={{ ...ROW, gap: 5, height: 26, paddingHorizontal: 9, borderRadius: 7, backgroundColor: u().fill }}>
+            <View style={{ ...ROW, gap: 5, height: 26, paddingHorizontal: 10, borderRadius: 999, backgroundColor: u().accentBg }}>
               <DesktopSpinner name="refresh" size={11} color={u().accentText} />
               <Text style={txt(12, u().accentText, { fontWeight: '500' })}>{t('usageInsights.status.backfilling')}</Text>
             </View>
@@ -1363,19 +1498,22 @@ function AppleActivityHeatmap(props: {
 }
 
 /**
- * Single quota window matching Web `UsageLimitsPanel.tsx` (`QuotaWindow` / `.us-qw`).
- * Big 34px tabular percentage, crisp Apple Blue / Warn vertical tick meter,
- * elapsed-time hairline underneath, and reset clock + countdown.
+ * Single quota window tile styled with Apple macOS 26 Liquid Glass frosted depth
+ * and NSH Mobile's unified Canvas tick-meter + vertical time-progress needle.
  */
 function AppleQuotaWindow(props: {
   entry: DesktopRankedWindow;
   mode: () => 'remaining' | 'usage';
   now: () => number;
   reveal: () => number;
+  singleTile?: boolean;
 }) {
-  const [barW, setBarW] = createStore({ width: 240 });
   const win = () => props.entry.window;
   const shownPercent = computed(() => shownPercentOf(props.entry, props.mode()));
+  const animatedPercent = computed(() => {
+    const pct = shownPercent();
+    return pct === null ? null : Math.round(pct * props.reveal());
+  });
   const isLow = computed(() => props.entry.remainingPercent !== null && props.entry.remainingPercent <= 20);
   const label = () => quotaHelpers.formatWindowLabel(props.entry.label);
 
@@ -1428,148 +1566,151 @@ function AppleQuotaWindow(props: {
     const v = pace();
     if (!v) return null;
     const ratio = props.mode() === 'remaining' ? 1 - v.elapsedRatio : v.elapsedRatio;
-    return Math.max(0, Math.min(100, Math.round(ratio * 100)));
-  });
-
-  const tickSvg = computed(() => {
-    const pct = shownPercent();
-    if (pct === null) return '';
-    const w = Math.max(80, barW.width());
-    const h = 15;
-    const pitch = 6.5;
-    const tickW = 3.5;
-    const count = Math.max(1, Math.floor((w + 3) / pitch));
-    const filledW = (Math.max(0, Math.min(100, pct)) / 100) * w;
-    const pal = u();
-    const cStart = isLow() ? pal.crit : pal.accent;
-    const cEnd = isLow() ? pal.warn : pal.accent2;
-    let baseRects = '';
-    let fillRects = '';
-    for (let i = 0; i < count; i++) {
-      const x = i * pitch;
-      const rw = Math.min(tickW, w - x);
-      if (rw <= 0) break;
-      baseRects += `<rect x="${x.toFixed(1)}" y="0" width="${rw.toFixed(1)}" height="${h}" rx="1.2" fill="${pal.fill2}"/>`;
-      if (filledW > x) {
-        const fw = Math.min(rw, filledW - x);
-        fillRects += `<rect x="${x.toFixed(1)}" y="0" width="${fw.toFixed(1)}" height="${h}" rx="1.2"/>`;
-      }
-    }
-    return 'data:image/svg+xml,' + encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="tg" x1="0" y1="0" x2="${w}" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${cStart}"/><stop offset="100%" stop-color="${cEnd}"/></linearGradient></defs>${baseRects}<g fill="url(#tg)">${fillRects}</g></svg>`,
-    );
+    return Math.max(0, Math.min(100, Math.round(ratio * 100 * props.reveal())));
   });
 
   const modeShort = () => (props.mode() === 'remaining' ? t('usageInsights.limits.leftShort') : t('usageInsights.limits.usedShort'));
+  const balanceOnlyHorizontal = () => Boolean(props.singleTile) && shownPercent() === null;
 
   return (
-    <View style={{ flex: 1, minWidth: 0 }}>
-      {/* Window Label + Pace Pill */}
-      <View style={{ ...ROW_BETWEEN, gap: 8 }}>
-        <Text style={txt(12, u().l2, { fontWeight: '600', flex: 1, minWidth: 0, ...ELLIPSIS })}>{label()}</Text>
-        <If when={paceBadge()}>
-          {badge => (
-            <View style={{ borderRadius: 999, backgroundColor: badge().bg, paddingHorizontal: 7, paddingVertical: 2, flexShrink: 0 }}>
-              <Text style={txt(10.5, badge().fg, { fontWeight: '600', ...TABULAR })}>{badge().text}</Text>
-            </View>
-          )}
-        </If>
-      </View>
-
-      {/* Hero Number or Balance */}
+    <View
+      style={{
+        flex: 1,
+        minWidth: 0,
+        borderRadius: 15,
+        ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
+        borderWidth: 0.5,
+        borderColor: isLow() ? u().tileLowBd : u().tileBd,
+        backgroundColor: isLow() ? u().tileLowBg : u().tileBg,
+        paddingHorizontal: 14,
+        paddingVertical: balanceOnlyHorizontal() ? 13 : 12,
+        justifyContent: 'space-between',
+        gap: 8,
+      }}
+    >
       <If
-        when={shownPercent() !== null}
+        when={!balanceOnlyHorizontal()}
         else={
-          <View style={{ marginTop: 8 }}>
-            <Text style={txt(24, u().l1, { fontWeight: '700', ...TABULAR, ...ELLIPSIS })}>
-              {win().valueLabel ? formatCompactQuotaValueLabel(win().valueLabel!) : '—'}
+          <View style={{ ...ROW_BETWEEN, flexWrap: 'wrap', gap: 12 }}>
+            <View style={{ gap: 2, minWidth: 0 }}>
+              <Text style={txt(12, u().l2, { fontWeight: '600', ...ELLIPSIS })}>{label()}</Text>
+              <If when={Boolean(resetClock() || resetCountdown())}>
+                <View style={{ ...ROW_WRAP, gap: 4 }}>
+                  <If when={Boolean(resetClock())}>
+                    <Text style={txt(11, u().l3, TABULAR)}>{resetClock() ?? ''}</Text>
+                  </If>
+                  <If when={Boolean(resetCountdown())}>
+                    <Text style={txt(11, u().l3, TABULAR)}>
+                      {`${resetClock() ? '· ' : ''}${resetCountdown() === t('usageInsights.limits.resettingSoon') ? resetCountdown()! : t('usageInsights.limits.resetsIn', { time: resetCountdown()! })}`}
+                    </Text>
+                  </If>
+                </View>
+              </If>
+            </View>
+            <Text style={txt(24, u().l1, { fontWeight: '700', letterSpacing: -0.4, ...TABULAR, ...ELLIPSIS })}>
+              {formatCompactQuotaValueLabel(usageValueLabel(win(), props.mode()))}
             </Text>
           </View>
         }
       >
-        <View style={{ flexDirection: 'row', alignItems: 'baseline', marginTop: 4 }}>
-          <Text style={txt(34, isLow() ? u().warn : u().l1, { fontWeight: '700', lineHeight: 36, letterSpacing: -0.7, ...TABULAR })}>
-            {String(Math.round(shownPercent() ?? 0))}
-          </Text>
-          <Text style={txt(16, isLow() ? u().warn : u().l1, { fontWeight: '600', marginLeft: 2, ...TABULAR })}>%</Text>
-          <Text style={txt(12, u().l2, { marginLeft: 6, flexShrink: 1, ...TABULAR, ...ELLIPSIS })}>
-            {`${modeShort()}${win().valueLabel ? ` · ${formatCompactQuotaValueLabel(win().valueLabel!)}` : ''}`}
-          </Text>
-        </View>
+        <View style={{ gap: 6 }}>
+          {/* Window Label + Pace Pill */}
+          <View style={{ ...ROW_BETWEEN, gap: 8 }}>
+            <Text style={txt(12, u().l2, { fontWeight: '600', flex: 1, minWidth: 0, ...ELLIPSIS })}>{label()}</Text>
+            <If when={paceBadge()}>
+              {badge => (
+                <View style={{ borderRadius: 999, backgroundColor: badge().bg, paddingHorizontal: 7, paddingVertical: 2, flexShrink: 0 }}>
+                  <Text style={txt(10.5, badge().fg, { fontWeight: '600', ...TABULAR, ...ELLIPSIS })}>{badge().text}</Text>
+                </View>
+              )}
+            </If>
+          </View>
 
-        {/* Dual Track: Tick Bar + Time Progress */}
-        <View style={{ marginTop: 10, gap: 6 }}>
-          <View style={{ ...ROW, gap: 9 }}>
-            <Text style={txt(10.5, u().l3, { minWidth: 24 })}>{modeShort()}</Text>
+          {/* Hero Number or Balance */}
+          <If
+            when={animatedPercent() !== null}
+            else={
+              <View style={{ paddingTop: 4 }}>
+                <Text style={txt(24, u().l1, { fontWeight: '700', letterSpacing: -0.4, ...TABULAR, ...ELLIPSIS })}>
+                  {formatCompactQuotaValueLabel(usageValueLabel(win(), props.mode()))}
+                </Text>
+              </View>
+            }
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
+              <Text style={txt(30, isLow() ? u().warn : u().l1, { fontWeight: '700', lineHeight: 33, letterSpacing: -0.6, ...TABULAR })}>
+                {String(animatedPercent() ?? 0)}
+              </Text>
+              <Text style={txt(15, isLow() ? u().warn : u().l1, { fontWeight: '600', marginLeft: 2, ...TABULAR })}>%</Text>
+              <Text style={txt(11.5, u().l2, { marginLeft: 5, flexShrink: 1, ...TABULAR, ...ELLIPSIS })}>
+                {`${modeShort()}${win().valueLabel ? ` · ${formatCompactQuotaValueLabel(win().valueLabel!)}` : ''}`}
+              </Text>
+            </View>
+
+            {/* Unified Canvas Tick Meter + Crisp Vertical Time Needle (aligned with NSH Mobile) */}
             <View
               role="progressbar"
               accessibilityLabel={label()}
-              accessibilityValue={{ min: 0, max: 100, now: shownPercent() ?? 0 }}
-              style={{ flex: 1, height: 15, overflow: 'hidden' }}
-              onLayout={e => {
-                const nw = e.bounds?.size?.width;
-                if (typeof nw === 'number' && nw > 60) {
-                  const q = Math.round(nw / 12) * 12;
-                  if (q !== untracked(barW.width)) setBarW('width', q);
-                }
-              }}
+              accessibilityValue={{ min: 0, max: 100, now: animatedPercent() ?? 0 }}
+              tooltip={timeFill() !== null ? t('usageInsights.limits.elapsedCycleHint') : undefined}
+              style={{ width: '100%', height: 20, marginTop: 2 }}
             >
-              <View
-                style={{
-                  width: '100%',
-                  height: 15,
-                  transformOrigin: 'left center',
-                  transform: [{ scaleX: props.reveal() }],
-                  transitionProperty: 'transform',
-                  transitionDuration: reduceMotion() ? '10ms' : '320ms',
-                  transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              <Canvas
+                accessible={false}
+                style={{ width: '100%', height: 20 }}
+                draw={(cx, { width, height }) => {
+                  const pal = u();
+                  const step = 6.5;
+                  const tickWidth = 3.5;
+                  const inset = 3;
+                  const barH = Math.max(2, height - inset * 2);
+                  const count = Math.max(1, Math.ceil(width / step));
+                  const filled = ((animatedPercent() ?? 0) * width) / 100;
+                  const fill = cx.createLinearGradient(0, 0, Math.max(1, width), 0);
+                  fill.addColorStop(0, isLow() ? pal.crit : pal.accent);
+                  fill.addColorStop(1, isLow() ? pal.warn : pal.accent2);
+                  for (let tick = 0; tick < count; tick++) {
+                    const x = tick * step;
+                    const w = Math.min(tickWidth, width - x);
+                    if (w <= 0) break;
+                    cx.fillStyle = pal.fill2;
+                    cx.beginPath();
+                    cx.roundRect(x, inset, w, barH, 1.3);
+                    cx.fill();
+                    if (filled > x) {
+                      const fw = Math.min(filled - x, w);
+                      cx.fillStyle = fill;
+                      cx.beginPath();
+                      cx.roundRect(x, inset, fw, barH, 1.3);
+                      cx.fill();
+                    }
+                  }
+                  const time = timeFill();
+                  if (time !== null) {
+                    cx.fillStyle = pal.l1;
+                    cx.beginPath();
+                    cx.roundRect(Math.max(0, Math.min(width - 2, (time * width) / 100 - 1)), 0, 2, height, 1);
+                    cx.fill();
+                  }
                 }}
-              >
-                <If when={Boolean(tickSvg())}>
-                  <Image src={tickSvg()} fadeDuration={0} style={{ width: '100%', height: 15, objectFit: 'fill' }} />
-                </If>
-              </View>
+              />
             </View>
+          </If>
+        </View>
+
+        {/* Reset Clock + Countdown */}
+        <If when={Boolean(resetClock() || resetCountdown())}>
+          <View style={{ ...ROW_WRAP, gap: 4 }}>
+            <If when={Boolean(resetClock())}>
+              <Text style={txt(11, u().l2, TABULAR)}>{resetClock() ?? ''}</Text>
+            </If>
+            <If when={Boolean(resetCountdown())}>
+              <Text style={txt(11, u().l3, TABULAR)}>
+                {`${resetClock() ? '· ' : ''}${resetCountdown() === t('usageInsights.limits.resettingSoon') ? resetCountdown()! : t('usageInsights.limits.resetsIn', { time: resetCountdown()! })}`}
+              </Text>
+            </If>
           </View>
-
-          <If when={timeFill() !== null}>
-            <View style={{ ...ROW, gap: 9 }}>
-              <Text style={txt(10.5, u().l3, { minWidth: 24 })}>{t('usageInsights.limits.trackTime')}</Text>
-              <View
-                tooltip={t('usageInsights.limits.elapsedCycleHint')}
-                style={{ flex: 1, height: 3.5, borderRadius: 99, backgroundColor: u().fill2, overflow: 'hidden' }}
-              >
-                <View
-                  style={{
-                    height: '100%',
-                    width: `${timeFill() ?? 0}%`,
-                    borderRadius: 99,
-                    backgroundColor: u().l3,
-                    transformOrigin: 'left center',
-                    transform: [{ scaleX: props.reveal() }],
-                    transitionProperty: 'transform',
-                    transitionDuration: reduceMotion() ? '10ms' : '360ms',
-                    transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                  }}
-                />
-              </View>
-            </View>
-          </If>
-        </View>
-      </If>
-
-      {/* Reset Clock + Countdown */}
-      <If when={Boolean(resetClock() || resetCountdown())}>
-        <View style={{ ...ROW_WRAP, gap: 5, marginTop: 8 }}>
-          <If when={Boolean(resetClock())}>
-            <Text style={txt(11.5, u().l2, TABULAR)}>{resetClock() ?? ''}</Text>
-          </If>
-          <If when={Boolean(resetCountdown())}>
-            <Text style={txt(11.5, u().l3, TABULAR)}>
-              {`${resetClock() ? '· ' : ''}${resetCountdown() === t('usageInsights.limits.resettingSoon') ? resetCountdown()! : t('usageInsights.limits.resetsIn', { time: resetCountdown()! })}`}
-            </Text>
-          </If>
-        </View>
+        </If>
       </If>
     </View>
   );
@@ -1580,21 +1721,26 @@ function QuotaWindowGrid(props: {
   mode: () => 'remaining' | 'usage';
   now: () => number;
   reveal: () => number;
+  contentWidth: () => number;
 }) {
-  const rows = computed(() => {
-    const list = props.windows();
-    const out: DesktopRankedWindow[][] = [];
-    for (let i = 0; i < list.length; i += 2) out.push(list.slice(i, i + 2));
-    return out;
-  });
+  const rows = computed(() => partitionQuotaWindowRows(props.windows(), props.contentWidth()));
+  const singleTile = computed(() => props.windows().length === 1);
 
   return (
-    <View style={{ gap: 18 }}>
+    <View style={{ gap: 10 }}>
       <Each of={rows()} key={r => r.map(w => w.key).join('|')}>
-        {pair => (
-          <View style={{ flexDirection: 'row', gap: 24 }}>
-            <Each of={pair()} key={w => w.key}>
-              {entry => <AppleQuotaWindow entry={entry()} mode={props.mode} now={props.now} reveal={props.reveal} />}
+        {row => (
+          <View style={{ flexDirection: 'row', alignItems: 'stretch', gap: 10 }}>
+            <Each of={row()} key={w => w.key}>
+              {entry => (
+                <AppleQuotaWindow
+                  entry={entry()}
+                  mode={props.mode}
+                  now={props.now}
+                  reveal={props.reveal}
+                  singleTile={singleTile()}
+                />
+              )}
             </Each>
           </View>
         )}
@@ -1604,7 +1750,9 @@ function QuotaWindowGrid(props: {
 }
 
 /**
- * Apple Quota Provider Card (`us-card us-quota-card`), aligned with Web `UsageLimitsPanel` 1:1.
+ * Full-width Apple macOS 26 Liquid Glass Quota Provider Card.
+ * Single-column stacked layout prevents ragged heights between multi-account
+ * providers and compact single-balance providers while keeping window tiles balanced.
  */
 function AppleQuotaCard(props: {
   card: () => DesktopRankedProviderCard;
@@ -1613,21 +1761,22 @@ function AppleQuotaCard(props: {
   mode: () => 'remaining' | 'usage';
   now: () => number;
   reveal: () => number;
+  contentWidth: () => number;
   refreshingItems: () => Record<string, boolean>;
   onRefreshMagpie: (target: MagpieRefreshTarget) => void;
 }) {
   const canExpand = computed(() => props.card().modelCount > 0);
-  const modelEntries = computed(() => Object.entries(props.card().result.usage?.models ?? {}).slice(0, 8));
+  const modelEntries = computed(() => Object.entries(props.card().result.usage?.models ?? {}).slice(0, 12));
+  const modelRows = computed(() => {
+    const entries = modelEntries();
+    const cols = props.contentWidth() >= 760 ? 2 : 1;
+    const out: Array<typeof entries> = [];
+    for (let i = 0; i < entries.length; i += cols) out.push(entries.slice(i, i + cols));
+    return out;
+  });
   const accountsWithWindows = computed(() =>
     props.card().accounts.map(account => ({ account, windows: collectWindows(account.windows) })),
   );
-  const sourceLabel = computed(() => {
-    const parts = [
-      props.card().isMagpie ? 'Magpie' : null,
-      props.card().accounts.length > 1 ? t('usageInsights.limits.accountCount', { count: props.card().accounts.length }) : null,
-    ].filter(Boolean);
-    return parts.join(' · ');
-  });
   const updatedText = computed(() => {
     const ts = props.card().result.fetchedAt;
     return ts ? formatTimeForLocale(ts, nativeTimeFormat() ?? 'auto', intlLocale(), { fallback: '' }) : '';
@@ -1658,87 +1807,107 @@ function AppleQuotaCard(props: {
   return (
     <View
       testID={`desktop-usage-limit-card-${props.card().result.providerId}`}
-      style={appleCard({ flex: 1, minWidth: 0, overflow: 'hidden' }, props.card().hasLowQuota)}
+      style={appleCard({ width: '100%' }, props.card().hasLowQuota, 22)}
     >
-      <View style={{ paddingHorizontal: 20, paddingVertical: 18, gap: 18 }}>
+      <CardWash wash={() => (props.card().hasLowQuota ? u().urgentWash : null)} />
+
+      <View style={{ paddingHorizontal: 20, paddingVertical: 18, gap: 14 }}>
         {/* Provider Identity Row */}
-        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
-          <UsageBrandTile
-            providerID={props.card().result.providerId.replace(/^magpie:/, '')}
-            size={38}
-            dark={isDark()}
-            ink={u().l1}
-            border={u().cardBd}
-          />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={txt(15, u().l1, { fontWeight: '700', letterSpacing: -0.15, ...ELLIPSIS })}>
-              {props.card().result.providerName}
-            </Text>
-            <If when={Boolean(sourceLabel())}>
-              <Text style={txt(11.5, u().l2, { marginTop: 2, ...ELLIPSIS })}>{sourceLabel()}</Text>
-            </If>
-            <View style={{ ...ROW_WRAP, gap: 5, marginTop: 7 }}>
+        <View style={{ ...ROW_BETWEEN, gap: 12 }}>
+          <View style={{ ...ROW, gap: 12, flex: 1, minWidth: 0 }}>
+            <UsageBrandTile
+              providerID={props.card().result.providerId.replace(/^magpie:/, '')}
+              size={40}
+              dark={isDark()}
+              ink={u().l1}
+              border={u().cardBd}
+            />
+            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+              <View style={{ ...ROW_WRAP, gap: 6 }}>
+                <Text style={txt(15.5, u().l1, { fontWeight: '700', letterSpacing: -0.2, ...ELLIPSIS })}>
+                  {props.card().result.providerName}
+                </Text>
+                <If when={props.card().isMagpie}>
+                  <View style={{ height: 19, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().accentBg, ...CENTER }}>
+                    <Text style={txt(10.5, u().accentText, { fontWeight: '600' })}>Magpie</Text>
+                  </View>
+                </If>
+                <If when={props.card().accounts.length > 1}>
+                  <View style={{ height: 19, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().fill, ...CENTER }}>
+                    <Text style={txt(10.5, u().l2, { fontWeight: '500', ...TABULAR })}>
+                      {t('usageInsights.limits.accountCount', { count: props.card().accounts.length })}
+                    </Text>
+                  </View>
+                </If>
+              </View>
               <If when={Boolean(updatedText())}>
                 <View style={{ ...ROW, gap: 4 }}>
                   <Icon name="time" size={11} color={u().l3} />
                   <Text style={txt(11, u().l3, TABULAR)}>{t('usageInsights.status.updatedAt', { time: updatedText() })}</Text>
                 </View>
               </If>
-              <If when={canExpand()}>
-                <Button
-                  testID={`desktop-usage-limit-expand-${props.card().result.providerId}`}
-                  style={{
-                    height: 20,
-                    paddingHorizontal: 7,
-                    borderRadius: 6,
-                    backgroundColor: u().fill,
-                    marginLeft: updatedText() ? 4 : 0,
-                    ...ROW,
-                    gap: 2,
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: u().fill2 }}
-                  onPress={props.onToggleExpanded}
-                >
-                  <Text style={txt(11, u().accentText, { fontWeight: '500' })}>
-                    {props.expanded()
-                      ? t('usageInsights.limits.collapse')
-                      : t('usageInsights.limits.viewModels', { count: props.card().modelCount })}
-                  </Text>
-                  <Icon name={props.expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={12} color={u().accentText} />
-                </Button>
-              </If>
             </View>
           </View>
 
-          <If when={showCardRefresh() && cardRefreshTarget() !== null}>
-            {() => {
-              const target = cardRefreshTarget()!;
-              const busy = computed(() => isTargetRefreshing(target));
-              return (
-                <Button
-                  disabled={busy()}
-                  tooltip={t('usageInsights.actions.refreshProvider', { provider: props.card().result.providerName })}
-                  accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: props.card().result.providerName })}
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: 999,
-                    backgroundColor: u().fill,
-                    opacity: busy() ? 0.45 : 1,
-                    ...CENTER,
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={busy() ? undefined : { backgroundColor: u().fill2 }}
-                  onPress={() => props.onRefreshMagpie(target)}
-                >
-                  <If when={busy()} else={<Icon name="refresh" size={13.5} color={u().l2} />}>
-                    <DesktopSpinner name="refresh" size={13.5} color={u().l2} />
-                  </If>
-                </Button>
-              );
-            }}
-          </If>
+          <View style={{ ...ROW, gap: 8, flexShrink: 0 }}>
+            <If when={canExpand()}>
+              <Button
+                testID={`desktop-usage-limit-expand-${props.card().result.providerId}`}
+                style={{
+                  height: 28,
+                  paddingHorizontal: 10,
+                  borderRadius: 999,
+                  borderWidth: 0.5,
+                  borderColor: u().tileBd,
+                  backgroundColor: u().fill,
+                  ...ROW,
+                  gap: 3,
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: u().fill2 }}
+                onPress={props.onToggleExpanded}
+              >
+                <Text style={txt(11.5, u().accentText, { fontWeight: '600' })}>
+                  {props.expanded()
+                    ? t('usageInsights.limits.collapse')
+                    : t('usageInsights.limits.viewModels', { count: props.card().modelCount })}
+                </Text>
+                <Icon name={props.expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={13} color={u().accentText} />
+              </Button>
+            </If>
+
+            <If when={showCardRefresh() && cardRefreshTarget() !== null}>
+              {() => {
+                const target = cardRefreshTarget()!;
+                const busy = computed(() => isTargetRefreshing(target));
+                return (
+                  <Button
+                    testID={`desktop-usage-limit-refresh-${props.card().result.providerId}`}
+                    disabled={busy()}
+                    tooltip={t('usageInsights.actions.refreshProvider', { provider: props.card().result.providerName })}
+                    accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: props.card().result.providerName })}
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 999,
+                      borderWidth: 0.5,
+                      borderColor: u().tileBd,
+                      backgroundColor: u().fill,
+                      opacity: busy() ? 0.45 : 1,
+                      ...CENTER,
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={busy() ? undefined : { backgroundColor: u().fill2 }}
+                    onPress={() => props.onRefreshMagpie(target)}
+                  >
+                    <If when={busy()} else={<Icon name="refresh" size={14} color={u().l2} />}>
+                      <DesktopSpinner name="refresh" size={14} color={u().l2} />
+                    </If>
+                  </Button>
+                );
+              }}
+            </If>
+          </View>
         </View>
 
         {/* Accounts or Primary Windows */}
@@ -1750,21 +1919,29 @@ function AppleQuotaCard(props: {
               else={
                 <If
                   when={props.card().primaryWindows.length === 0}
-                  else={<QuotaWindowGrid windows={() => props.card().primaryWindows} mode={props.mode} now={props.now} reveal={props.reveal} />}
+                  else={
+                    <QuotaWindowGrid
+                      windows={() => props.card().primaryWindows}
+                      mode={props.mode}
+                      now={props.now}
+                      reveal={props.reveal}
+                      contentWidth={props.contentWidth}
+                    />
+                  }
                 >
-                  <View style={{ paddingVertical: 14, paddingHorizontal: 12, borderRadius: 10, borderWidth: 0.5, borderStyle: 'dashed', borderColor: u().sep, alignItems: 'center' }}>
+                  <View style={{ paddingVertical: 14, paddingHorizontal: 14, borderRadius: 13, borderWidth: 0.5, borderStyle: 'dashed', borderColor: u().sep, alignItems: 'center' }}>
                     <Text style={txt(12, u().l3)}>{t('usageInsights.limits.noActiveWindow')}</Text>
                   </View>
                 </If>
               }
             >
-              <View style={{ paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: u().critBg }}>
+              <View style={{ paddingVertical: 10, paddingHorizontal: 13, borderRadius: 12, backgroundColor: u().critBg }}>
                 <Text style={txt(12, u().crit)}>{props.card().result.error || t('usageInsights.limits.fetchFailed')}</Text>
               </View>
             </If>
           }
         >
-          <View style={{ gap: 16 }}>
+          <View style={{ gap: 14 }}>
             <Each of={accountsWithWindows()} key={(item, idx) => `${item.account.id}:${idx}`}>
               {(item, idx) => {
                 const acc = (): QuotaAccount => item().account;
@@ -1775,50 +1952,57 @@ function AppleQuotaCard(props: {
                 return (
                   <View
                     style={{
-                      gap: 12,
-                      ...(idx() > 0 ? { borderTopWidth: 1, borderTopColor: u().sep, paddingTop: 16 } : {}),
+                      gap: 10,
+                      ...(idx() > 0 ? { borderTopWidth: 0.5, borderTopColor: u().sep, paddingTop: 14 } : {}),
                     }}
                   >
-                    <View style={{ ...ROW_WRAP, gap: 8 }}>
-                      <Text style={txt(13, u().l1, { fontWeight: '600' })}>{name()}</Text>
-                      <If when={Boolean(user())}>
-                        <Text style={txt(11.5, u().l2)}>{user() ?? ''}</Text>
-                      </If>
-                      <If when={Boolean(acc().plan && acc().plan !== name())}>
-                        <View style={{ height: 17, paddingHorizontal: 7, borderRadius: 999, backgroundColor: u().fill2, ...CENTER }}>
-                          <Text style={txt(10, u().l2, { fontWeight: '600' })}>{acc().plan ?? ''}</Text>
-                        </View>
-                      </If>
-                      <If when={Boolean(acc().stale)}>
-                        <Text style={txt(11, u().l2)}>{t('settings.usage.magpie.cached')}</Text>
-                      </If>
+                    <View style={{ ...ROW_BETWEEN, gap: 10 }}>
+                      <View style={{ ...ROW_WRAP, gap: 7, flex: 1, minWidth: 0 }}>
+                        <Text style={txt(13, u().l1, { fontWeight: '600', ...ELLIPSIS })}>{name()}</Text>
+                        <If when={Boolean(user())}>
+                          <Text style={txt(11.5, u().l2, ELLIPSIS)}>{user() ?? ''}</Text>
+                        </If>
+                        <If when={Boolean(acc().plan && acc().plan !== name())}>
+                          <View style={{ height: 18, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().fill2, ...CENTER }}>
+                            <Text style={txt(10, u().l2, { fontWeight: '600' })}>{acc().plan ?? ''}</Text>
+                          </View>
+                        </If>
+                        <If when={Boolean(acc().stale)}>
+                          <View style={{ height: 18, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().fill, ...CENTER }}>
+                            <Text style={txt(10.5, u().l2)}>{t('settings.usage.magpie.cached')}</Text>
+                          </View>
+                        </If>
+                      </View>
                       <If when={accTarget() !== null}>
                         <Button
+                          testID={`desktop-usage-limit-refresh-${props.card().result.providerId}-${acc().id}`}
                           disabled={accBusy()}
                           tooltip={t('usageInsights.actions.refreshAccount', { account: name() })}
                           accessibilityLabel={t('usageInsights.actions.refreshAccount', { account: name() })}
                           style={{
-                            marginLeft: 'auto',
-                            width: 24,
-                            height: 24,
+                            width: 26,
+                            height: 26,
                             borderRadius: 999,
+                            borderWidth: 0.5,
+                            borderColor: u().tileBd,
                             backgroundColor: u().fill,
                             opacity: accBusy() ? 0.45 : 1,
+                            flexShrink: 0,
                             ...CENTER,
                             ...DESKTOP_BTN_TRANSITION,
                           }}
                           hoverStyle={accBusy() ? undefined : { backgroundColor: u().fill2 }}
                           onPress={() => { const t0 = accTarget(); if (t0) props.onRefreshMagpie(t0); }}
                         >
-                          <If when={accBusy()} else={<Icon name="refresh" size={12} color={u().l2} />}>
-                            <DesktopSpinner name="refresh" size={12} color={u().l2} />
+                          <If when={accBusy()} else={<Icon name="refresh" size={12.5} color={u().l2} />}>
+                            <DesktopSpinner name="refresh" size={12.5} color={u().l2} />
                           </If>
                         </Button>
                       </If>
                     </View>
 
                     <If when={Boolean(acc().error)}>
-                      <View style={{ paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: u().critBg }}>
+                      <View style={{ paddingVertical: 10, paddingHorizontal: 13, borderRadius: 12, backgroundColor: u().critBg }}>
                         <Text style={txt(12, u().crit)}>{t('usageInsights.limits.fetchFailed')}</Text>
                       </View>
                     </If>
@@ -1826,13 +2010,19 @@ function AppleQuotaCard(props: {
                       when={item().windows.length > 0}
                       else={
                         <If when={!acc().error}>
-                          <View style={{ paddingVertical: 14, paddingHorizontal: 12, borderRadius: 10, borderWidth: 0.5, borderStyle: 'dashed', borderColor: u().sep, alignItems: 'center' }}>
+                          <View style={{ paddingVertical: 14, paddingHorizontal: 14, borderRadius: 13, borderWidth: 0.5, borderStyle: 'dashed', borderColor: u().sep, alignItems: 'center' }}>
                             <Text style={txt(12, u().l3)}>{t('usageInsights.limits.noActiveWindow')}</Text>
                           </View>
                         </If>
                       }
                     >
-                      <QuotaWindowGrid windows={() => item().windows} mode={props.mode} now={props.now} reveal={props.reveal} />
+                      <QuotaWindowGrid
+                        windows={() => item().windows}
+                        mode={props.mode}
+                        now={props.now}
+                        reveal={props.reveal}
+                        contentWidth={props.contentWidth}
+                      />
                     </If>
                   </View>
                 );
@@ -1844,14 +2034,33 @@ function AppleQuotaCard(props: {
 
       {/* Expandable Per-Model Quotas Drawer */}
       <If when={canExpand() && props.expanded()}>
-        <View style={{ borderTopWidth: 0.5, borderTopColor: u().sep, backgroundColor: u().fill, paddingHorizontal: 20, paddingVertical: 12, gap: 7 }}>
-          <Each of={modelEntries()} key={pair => pair[0]}>
-            {pair => (
-              <View style={{ ...ROW_BETWEEN, flexWrap: 'wrap', gap: 10 }}>
-                <Text style={txt(12, u().l1, { fontWeight: '600' })}>{pair()[0]}</Text>
-                <Text style={txt(11.5, u().l2, TABULAR)}>
-                  {describeModelWindows(pair()[1].windows, props.mode(), leftLabel(), usedLabel())}
-                </Text>
+        <View style={{ borderTopWidth: 0.5, borderTopColor: u().sep, backgroundColor: desktopGlassInsetFill(), paddingHorizontal: 20, paddingVertical: 14, gap: 8 }}>
+          <Each of={modelRows()} key={r => r.map(pair => pair[0]).join('|')}>
+            {pairRow => (
+              <View style={{ flexDirection: props.contentWidth() >= 760 ? 'row' : 'column', gap: 12 }}>
+                <Each of={pairRow()} key={pair => pair[0]}>
+                  {pair => (
+                    <View
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        ...ROW_BETWEEN,
+                        gap: 10,
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 11,
+                        backgroundColor: u().tileBg,
+                        borderWidth: 0.5,
+                        borderColor: u().tileBd,
+                      }}
+                    >
+                      <Text style={txt(12, u().l1, { fontWeight: '600', flexShrink: 1, ...ELLIPSIS })}>{pair()[0]}</Text>
+                      <Text style={txt(11.5, u().l2, { flexShrink: 0, ...TABULAR })}>
+                        {describeModelWindows(pair()[1].windows, props.mode(), leftLabel(), usedLabel())}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
               </View>
             )}
           </Each>
@@ -1862,8 +2071,8 @@ function AppleQuotaCard(props: {
 }
 
 /**
- * Apple macOS Desktop Usage & Limits view (`用量统计` + `套餐额度`),
- * aligned 1:1 with Web `packages/ui/src/components/usage-insights/` without fake glass effects.
+ * Apple macOS 26 Liquid Glass Desktop Usage & Limits view (`用量统计` + `套餐额度`),
+ * combining NSH Mobile's luminous single-column hierarchy with macOS floating glass chrome.
  */
 export function DesktopUsageView() {
   const p = () => desktopPalette();
@@ -1900,6 +2109,8 @@ export function DesktopUsageView() {
   const [ui, setUi] = createStore({
     manualRefreshing: false,
     toastVisible: false,
+    toastKind: 'success' as 'success' | 'error',
+    toastText: '',
     reveal: reduceMotion() ? 1 : 0.08,
     soloKey: null as string | null,
     hoveredKey: null as string | null,
@@ -1909,6 +2120,12 @@ export function DesktopUsageView() {
   const revealTimer = createTimeout();
   const toastTimer = createTimeout();
   let scroll!: ScrollRef;
+
+  function showToast(kind: 'success' | 'error', message: string) {
+    toastTimer.clear();
+    setUi({ toastVisible: true, toastKind: kind, toastText: message });
+    toastTimer.schedule(() => setUi('toastVisible', false), REFRESH_TOAST_MS);
+  }
 
   function triggerReveal() {
     revealTimer.clear();
@@ -1934,10 +2151,23 @@ export function DesktopUsageView() {
     triggerReveal();
     try {
       await owner.refreshAll();
-      setUi('toastVisible', true);
-      toastTimer.schedule(() => setUi('toastVisible', false), REFRESH_TOAST_MS);
+      const { usage: curUsage } = owner.state();
+      const quotaFailed =
+        s.segment() === 'limits' &&
+        (curUsage.settingsFailed || Boolean(curUsage.errors.magpie));
+      showToast(
+        quotaFailed ? 'error' : 'success',
+        t(quotaFailed ? 'settings.usage.page.state.refreshFailedTitle' : 'usageInsights.status.refreshed'),
+      );
     } finally {
       setUi('manualRefreshing', false);
+    }
+  }
+
+  async function handleRefreshMagpieItem(target: MagpieRefreshTarget) {
+    const ok = await owner.refreshMagpieItem(target);
+    if (!ok) {
+      showToast('error', t('settings.usage.page.state.refreshFailedTitle'));
     }
   }
 
@@ -1980,19 +2210,15 @@ export function DesktopUsageView() {
         ? rankedCards().filter(c => c.isMagpie)
         : rankedCards(),
   );
+  const quotaRefreshError = computed(() => {
+    const usage = s.usage();
+    return usage.settingsFailed || Boolean(usage.errors.magpie);
+  });
 
   const contentWidth = computed(() => Math.max(480, (windowSize().width || 1280) - (desktopState.sidebarOpen() ? desktopState.sidebarWidth() : 0)));
+  const limitsCardWidth = computed(() => Math.min(1080, Math.max(420, contentWidth() - 52)));
   const isHorizontalMeasure = computed(() => contentWidth() >= 760);
   const isTwoColSplit = computed(() => contentWidth() >= 820);
-  const isTwoColLimits = computed(() => contentWidth() >= 860);
-
-  const quotaCardRows = computed(() => {
-    const list = visibleQuotaCards();
-    if (!isTwoColLimits()) return list.map(card => [card]);
-    const rows: DesktopRankedProviderCard[][] = [];
-    for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2));
-    return rows;
-  });
 
   const isRefreshing = computed(() => ui.manualRefreshing() || s.analyticsRefreshing() || s.analyticsLoading() || s.usage().refreshing);
 
@@ -2013,9 +2239,28 @@ export function DesktopUsageView() {
     { value: 'project', label: t('usageInsights.groupBy.project'), testID: 'desktop-usage-groupby-project' },
   ]);
   const limitsFilterOptions = computed<readonly SegmentOption<UsageLimitsFilter>[]>(() => [
-    { value: 'all', label: t('usageInsights.limits.filterAll'), testID: 'desktop-usage-limits-filter-all' },
-    { value: 'low', label: t('usageInsights.limits.filterLow'), testID: 'desktop-usage-limits-filter-low' },
-    ...(magpieCount() > 0 ? [{ value: 'magpie' as const, label: 'Magpie', testID: 'desktop-usage-limits-filter-magpie' }] : []),
+    {
+      value: 'all',
+      label: t('usageInsights.limits.filterAll'),
+      badge: { count: rankedCards().length },
+      testID: 'desktop-usage-limits-filter-all',
+    },
+    {
+      value: 'low',
+      label: t('usageInsights.limits.filterLow'),
+      badge: { count: lowQuotaCount(), warn: true },
+      testID: 'desktop-usage-limits-filter-low',
+    },
+    ...(magpieCount() > 0
+      ? [
+          {
+            value: 'magpie' as const,
+            label: 'Magpie',
+            badge: { count: magpieCount() },
+            testID: 'desktop-usage-limits-filter-magpie',
+          },
+        ]
+      : []),
   ]);
   const limitsModeOptions = computed<readonly SegmentOption<'remaining' | 'usage'>[]>(() => [
     { value: 'remaining', label: t('usageInsights.limits.modeRemaining'), testID: 'desktop-usage-limits-mode-remaining' },
@@ -2040,6 +2285,16 @@ export function DesktopUsageView() {
 
   const formatCost = (v: number) => formatInsightsCurrency(v, s.currency());
   const deltaLabel = () => t('usageInsights.delta.vsPreviousShort');
+
+  const spendRibbon = computed(() => {
+    const data = s.analytics();
+    if (!data || s.groupBy() === 'total') return [];
+    return summarizeSeriesShares(data.buckets, data.series).map((item, idx) => ({
+      key: item.key,
+      share: item.share,
+      gradient: seriesGradient(idx, item.key),
+    }));
+  });
 
   const spendFacts = computed<readonly MeasureFact[]>(() => {
     const sum = s.analytics()?.summary;
@@ -2075,7 +2330,7 @@ export function DesktopUsageView() {
         costText: formatCost(row.costUsd),
         metaText: `${formatInsightsCompact(row.totalTokens)} · ${formatInsightsShare(row.share)}`,
         share: row.share,
-        barColor: seriesColor(idx),
+        barGradient: seriesGradient(idx),
         providerId: row.providerId,
         selected,
         onPress: () => { owner.setModel(selected ? null : row.id); triggerReveal(); },
@@ -2093,7 +2348,7 @@ export function DesktopUsageView() {
         costText: formatCost(row.costUsd),
         metaText: `${formatInsightsCompact(row.totalTokens)} · ${formatInsightsShare(row.share)}`,
         share: row.share,
-        barColor: seriesColor(idx + 2),
+        barGradient: seriesGradient(idx + 2),
         selected,
         disabled: !row.dir,
         onPress: () => { if (!row.dir) return; owner.setProject(selected ? null : row.dir); triggerReveal(); },
@@ -2113,11 +2368,25 @@ export function DesktopUsageView() {
 
   return (
     <View testID="desktop-usage-view" style={{ flex: 1, position: 'relative', flexDirection: 'column', backgroundColor: p().background, overflow: 'hidden' }}>
-      {/* Clean Flat Apple macOS Header (`us-mac-header`) */}
+      {/* Soft macOS 26 Liquid Glass Ambient Backdrop */}
+      <View
+        accessible={false}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 360,
+          backgroundImage: u().pageAmbient,
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* Floating Apple macOS 26 Liquid Glass Header */}
       <View
         desktop={{ windowDrag: true }}
         style={{
-          paddingTop: 20,
+          paddingTop: 18,
           paddingBottom: 14,
           paddingLeft: desktopState.sidebarOpen() ? 26 : desktopLeftControlsClearance() + 14,
           paddingRight: 26,
@@ -2133,7 +2402,7 @@ export function DesktopUsageView() {
           </Text>
         </View>
 
-        <View desktop={{ windowDrag: false }} style={{ ...ROW, gap: 8 }}>
+        <View desktop={{ windowDrag: false }} style={{ ...ROW, gap: 10 }}>
           <AppleMacSegmentedControl<UsageInsightsSegment>
             options={tabOptions}
             value={s.segment}
@@ -2141,45 +2410,56 @@ export function DesktopUsageView() {
             ariaLabel={t('usageInsights.tabs.ariaLabel')}
           />
 
-          <Button
-            testID="desktop-usage-refresh"
-            tooltip={t('usageInsights.actions.refresh')}
-            accessibilityLabel={t('usageInsights.actions.refresh')}
-            style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: u().fill, ...CENTER, ...DESKTOP_BTN_TRANSITION }}
-            hoverStyle={{ backgroundColor: u().fill2 }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => { void handleRefresh(); }}
+          {/* Grouped Floating Liquid Glass Action Capsule */}
+          <View
+            style={{
+              ...desktopGlassToolbarCapsuleStyle(999),
+              height: 36,
+              padding: 3,
+              ...ROW,
+              gap: 2,
+            }}
           >
-            <DesktopSpringRefreshIcon
-              size={15}
-              color={isRefreshing() ? u().l1 : u().l2}
-              spinning={isRefreshing}
-              spinTrigger={refreshSpin}
-            />
-          </Button>
+            <Button
+              testID="desktop-usage-refresh"
+              tooltip={t('usageInsights.actions.refresh')}
+              accessibilityLabel={t('usageInsights.actions.refresh')}
+              style={{ width: 30, height: 30, borderRadius: 999, backgroundColor: 'transparent', ...CENTER, ...DESKTOP_BTN_TRANSITION }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              onPress={() => { void handleRefresh(); }}
+            >
+              <DesktopSpringRefreshIcon
+                size={15}
+                color={isRefreshing() ? u().l1 : u().l2}
+                spinning={isRefreshing}
+                spinTrigger={refreshSpin}
+              />
+            </Button>
 
-          <Button
-            testID="desktop-usage-settings"
-            tooltip={t('usageInsights.actions.settings')}
-            accessibilityLabel={t('usageInsights.actions.settings')}
-            style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: u().fill, ...CENTER, ...DESKTOP_BTN_TRANSITION }}
-            hoverStyle={{ backgroundColor: u().fill2 }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => desktopOpenSettings({ page: 'usage' })}
-          >
-            <Icon name="settings-3" size={15} color={u().l2} />
-          </Button>
+            <Button
+              testID="desktop-usage-settings"
+              tooltip={t('usageInsights.actions.settings')}
+              accessibilityLabel={t('usageInsights.actions.settings')}
+              style={{ width: 30, height: 30, borderRadius: 999, backgroundColor: 'transparent', ...CENTER, ...DESKTOP_BTN_TRANSITION }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              onPress={() => desktopOpenSettings({ page: 'usage' })}
+            >
+              <Icon name="settings-3" size={15} color={u().l2} />
+            </Button>
+          </View>
 
           <DesktopWindowsWindowControls />
         </View>
       </View>
 
-      {/* Refresh Toast */}
+      {/* Floating Liquid Glass Refresh / Error Toast */}
       <If when={ui.toastVisible()}>
         <View
           style={{
             position: 'absolute',
-            top: 14,
+            top: 16,
             left: 0,
             right: 0,
             alignItems: 'center',
@@ -2188,18 +2468,23 @@ export function DesktopUsageView() {
           }}
         >
           <View
+            testID="desktop-usage-toast"
             style={{
-              height: 30,
-              paddingHorizontal: 12,
-              borderRadius: 999,
-              backgroundColor: u().tipBg,
+              ...desktopGlassPillStyle(999),
+              height: 32,
+              paddingHorizontal: 14,
               ...ROW,
-              gap: 6,
-              ...(platform.os !== 'android' ? { boxShadow: '0 8px 24px rgba(0, 0, 0, 0.25)' } : {}),
+              gap: 7,
             }}
           >
-            <Icon name="check" size={13} color={u().tipFg} />
-            <Text style={txt(12, u().tipFg, { fontWeight: '500' })}>{t('usageInsights.status.refreshed')}</Text>
+            <Icon
+              name={ui.toastKind() === 'error' ? 'error-warning' : 'check'}
+              size={14}
+              color={ui.toastKind() === 'error' ? u().crit : u().good}
+            />
+            <Text style={txt(12, ui.toastKind() === 'error' ? u().crit : u().l1, { fontWeight: '600' })}>
+              {ui.toastText() || t('usageInsights.status.refreshed')}
+            </Text>
           </View>
         </View>
       </If>
@@ -2209,9 +2494,9 @@ export function DesktopUsageView() {
         ref={r => { scroll = r; }}
         testID="desktop-usage-scroll"
         style={{ flex: 1 }}
-        contentStyle={{ paddingHorizontal: 26, paddingTop: 4, paddingBottom: 32, alignItems: 'center' }}
+        contentStyle={{ paddingHorizontal: 26, paddingTop: 4, paddingBottom: 36, alignItems: 'center' }}
       >
-        <View style={{ width: '100%', maxWidth: 1180, gap: 14 }}>
+        <View style={{ width: '100%', maxWidth: s.segment() === 'limits' ? 1080 : 1180, gap: 14 }}>
           {/* ============================================================== */}
           {/* TAB 1: USAGE ANALYTICS (用量统计)                              */}
           {/* ============================================================== */}
@@ -2219,7 +2504,7 @@ export function DesktopUsageView() {
             <View testID="desktop-usage-overview-panel" style={{ gap: 14 }}>
               {/* Controls Strip directly on canvas (`us-controls`, NO card box) */}
               <View style={{ ...ROW_BETWEEN, flexWrap: 'wrap', gap: 10 }}>
-                <View style={{ ...ROW_WRAP, gap: 6 }}>
+                <View style={{ ...ROW_WRAP, gap: 7 }}>
                   <AppleInlineSeg<UsageAnalyticsRange>
                     options={rangeOptions}
                     value={s.range}
@@ -2251,15 +2536,17 @@ export function DesktopUsageView() {
                     testID={s.currency() === 'USD' ? 'desktop-usage-currency-cny' : 'desktop-usage-currency-usd'}
                     accessibilityLabel={t('usageInsights.filters.currency')}
                     style={{
-                      height: 28,
-                      paddingHorizontal: 9,
-                      borderRadius: 8,
-                      backgroundColor: u().fill2,
+                      height: 30,
+                      paddingHorizontal: 11,
+                      borderRadius: 999,
+                      borderWidth: 0.5,
+                      borderColor: u().tileBd,
+                      backgroundColor: u().fill,
                       ...ROW,
                       gap: 5,
                       ...DESKTOP_BTN_TRANSITION,
                     }}
-                    hoverStyle={{ backgroundColor: u().fill3 }}
+                    hoverStyle={{ backgroundColor: u().fill2 }}
                     activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                     onPress={() => setUsageDisplayCurrency(s.currency() === 'USD' ? 'CNY' : 'USD')}
                   >
@@ -2273,9 +2560,9 @@ export function DesktopUsageView() {
                     <Button
                       testID="desktop-usage-reset-filters"
                       style={{
-                        height: 28,
-                        paddingHorizontal: 9,
-                        borderRadius: 8,
+                        height: 30,
+                        paddingHorizontal: 11,
+                        borderRadius: 999,
                         backgroundColor: u().warnBg,
                         ...ROW,
                         gap: 4,
@@ -2304,7 +2591,7 @@ export function DesktopUsageView() {
 
               {/* Active Model Filter Banner */}
               <If when={Boolean(s.model())}>
-                <View style={{ ...ROW_BETWEEN, gap: 10, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: u().accentBg }}>
+                <View style={{ ...ROW_BETWEEN, gap: 10, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, backgroundColor: u().accentBg }}>
                   <Text style={txt(12, u().accentText)}>{t('usageInsights.filters.modelOnly', { model: s.model() ?? '' })}</Text>
                   <Button
                     testID="desktop-usage-clear-model"
@@ -2320,10 +2607,10 @@ export function DesktopUsageView() {
 
               {/* Analytics Error Banner */}
               <If when={s.analyticsError()}>
-                <View role="alert" style={{ ...ROW_BETWEEN, gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: u().critBg }}>
+                <View role="alert" style={{ ...ROW_BETWEEN, gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, backgroundColor: u().critBg }}>
                   <Text style={txt(12, u().crit, { flex: 1 })}>{t('usageInsights.error.analyticsFailed')}</Text>
                   <Button
-                    style={{ height: 26, paddingHorizontal: 10, borderRadius: 7, backgroundColor: u().fill2, ...CENTER }}
+                    style={{ height: 26, paddingHorizontal: 11, borderRadius: 999, backgroundColor: u().fill2, ...CENTER }}
                     hoverStyle={{ backgroundColor: u().fill3 }}
                     onPress={() => { void owner.fetchAnalytics(true); }}
                   >
@@ -2354,6 +2641,8 @@ export function DesktopUsageView() {
                     cardTestID="desktop-usage-hero-spend-card"
                     valueTestID="desktop-usage-hero-spend"
                     eyebrow={t('usageInsights.cards.spendAndTokens')}
+                    wash={() => u().heroWash}
+                    ribbon={spendRibbon}
                     metaTag={() => {
                       const r = s.range();
                       return t(r === '24h' ? 'usageInsights.range.24h' : r === '7d' ? 'usageInsights.range.7d' : r === '30d' ? 'usageInsights.range.30d' : 'usageInsights.range.90d');
@@ -2418,7 +2707,7 @@ export function DesktopUsageView() {
                   />
 
                   {/* 2-Column Leaderboards: Models & Projects */}
-                  <View style={{ flexDirection: isTwoColSplit() ? 'row' : 'column', gap: 14 }}>
+                  <View style={{ flexDirection: isTwoColSplit() ? 'row' : 'column', alignItems: 'stretch', gap: 14 }}>
                     <AppleLeaderboardCard
                       testID="desktop-usage-models-card"
                       title={t('usageInsights.leaderboards.models')}
@@ -2451,18 +2740,38 @@ export function DesktopUsageView() {
           {/* ============================================================== */}
           <If when={s.segment() === 'limits'}>
             <View testID="desktop-usage-limits-panel" style={{ gap: 14 }}>
-              {/* Controls Strip directly on canvas (`us-controls`, NO card box) */}
+              {/* Controls Strip directly on canvas */}
               <View style={{ ...ROW_BETWEEN, flexWrap: 'wrap', gap: 10 }}>
-                <View style={{ ...ROW_WRAP, gap: 6 }}>
-                  <View style={{ ...ROW, gap: 6, height: 28, paddingHorizontal: 10, borderRadius: 999, backgroundColor: u().fill }}>
+                <View style={{ ...ROW_WRAP, gap: 7 }}>
+                  <View
+                    style={{
+                      ...ROW,
+                      gap: 6,
+                      height: 30,
+                      paddingHorizontal: 11,
+                      borderRadius: 999,
+                      borderWidth: 0.5,
+                      borderColor: u().tileBd,
+                      backgroundColor: u().fill,
+                    }}
+                  >
                     <Icon name="dashboard-3" size={13} color={u().l2} />
                     <Text style={txt(12, u().l2, TABULAR)}>{t('usageInsights.limits.connectedCount', { count: rankedCards().length })}</Text>
                   </View>
 
                   <If when={lowQuotaCount() > 0}>
-                    <View style={{ ...ROW, gap: 6, height: 28, paddingHorizontal: 10, borderRadius: 999, backgroundColor: u().warnBg }}>
+                    <View
+                      style={{
+                        ...ROW,
+                        gap: 6,
+                        height: 30,
+                        paddingHorizontal: 11,
+                        borderRadius: 999,
+                        backgroundColor: u().warnBg,
+                      }}
+                    >
                       <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: u().warn }} />
-                      <Text style={txt(12, u().warn, { fontWeight: '500', ...TABULAR })}>
+                      <Text style={txt(12, u().warn, { fontWeight: '600', ...TABULAR })}>
                         {t('usageInsights.limits.lowBanner', { count: lowQuotaCount() })}
                       </Text>
                     </View>
@@ -2485,9 +2794,26 @@ export function DesktopUsageView() {
                 />
               </View>
 
+              {/* Top-level Quota Refresh Error Banner */}
+              <If when={quotaRefreshError()}>
+                <View role="alert" style={{ ...ROW_BETWEEN, gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, backgroundColor: u().critBg }}>
+                  <View style={{ ...ROW, gap: 8, flex: 1, minWidth: 0 }}>
+                    <Icon name="error-warning" size={14} color={u().crit} />
+                    <Text style={txt(12, u().crit, { flex: 1 })}>{t('settings.usage.page.state.refreshFailedTitle')}</Text>
+                  </View>
+                  <Button
+                    style={{ height: 26, paddingHorizontal: 11, borderRadius: 999, backgroundColor: u().fill2, ...CENTER }}
+                    hoverStyle={{ backgroundColor: u().fill3 }}
+                    onPress={() => { void handleRefresh(); }}
+                  >
+                    <Text style={txt(12, u().l1, { fontWeight: '600' })}>{t('usageInsights.actions.retry')}</Text>
+                  </Button>
+                </View>
+              </If>
+
               {/* Loading Skeleton */}
               <If when={s.usage().refreshing && rankedCards().length === 0}>
-                <SkeletonStack height={200} twoCol={isTwoColLimits} />
+                <SkeletonStack height={180} />
               </If>
 
               {/* Empty State: No Quotas Connected */}
@@ -2501,8 +2827,8 @@ export function DesktopUsageView() {
                       testID="desktop-usage-configure-providers"
                       style={{
                         marginTop: 6,
-                        height: 30,
-                        paddingHorizontal: 12,
+                        height: 32,
+                        paddingHorizontal: 14,
                         borderRadius: 999,
                         backgroundColor: u().accentBg,
                         ...ROW,
@@ -2526,36 +2852,28 @@ export function DesktopUsageView() {
                 </View>
               </If>
 
-              {/* 2-Column Apple Quota Cards Grid */}
+              {/* Single-Column Full-Width Liquid Glass Quota Cards Stack */}
               <If when={visibleQuotaCards().length > 0}>
-                <View style={{ gap: 12 }}>
-                  <Each of={quotaCardRows()} key={row => row.map(c => c.result.providerId).join('|')}>
-                    {row => (
-                      <View style={{ flexDirection: isTwoColLimits() ? 'row' : 'column', alignItems: 'flex-start', gap: 12 }}>
-                        <Each of={row()} key={card => card.result.providerId}>
-                          {card => (
-                            <AppleQuotaCard
-                              card={card}
-                              expanded={() => expandedProviders.has(card().result.providerId)}
-                              onToggleExpanded={() => toggleExpanded(card().result.providerId)}
-                              mode={s.limitsDisplayMode}
-                              now={() => s.usage().now}
-                              reveal={ui.reveal}
-                              refreshingItems={() => s.usage().refreshingItems}
-                              onRefreshMagpie={target => { void owner.refreshMagpieItem(target); }}
-                            />
-                          )}
-                        </Each>
-                        <If when={isTwoColLimits() && row().length === 1}>
-                          <View style={{ flex: 1 }} />
-                        </If>
-                      </View>
+                <View style={{ gap: 14 }}>
+                  <Each of={visibleQuotaCards()} key={card => card.result.providerId}>
+                    {card => (
+                      <AppleQuotaCard
+                        card={card}
+                        expanded={() => expandedProviders.has(card().result.providerId)}
+                        onToggleExpanded={() => toggleExpanded(card().result.providerId)}
+                        mode={s.limitsDisplayMode}
+                        now={() => s.usage().now}
+                        reveal={ui.reveal}
+                        contentWidth={limitsCardWidth}
+                        refreshingItems={() => s.usage().refreshingItems}
+                        onRefreshMagpie={target => { void handleRefreshMagpieItem(target); }}
+                      />
                     )}
                   </Each>
 
-                  <View style={{ ...ROW, gap: 6, paddingTop: 2 }}>
+                  <View style={{ ...ROW, gap: 6, paddingTop: 2, paddingHorizontal: 4 }}>
                     <Icon name="information" size={13} color={u().l3} />
-                    <Text style={txt(11.5, u().l3)}>{t('usageInsights.limits.footnote')}</Text>
+                    <Text style={txt(11.5, u().l3, { flex: 1 })}>{t('usageInsights.limits.footnoteMarker')}</Text>
                   </View>
                 </View>
               </If>

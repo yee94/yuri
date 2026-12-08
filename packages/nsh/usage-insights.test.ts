@@ -37,11 +37,13 @@ import {
   interpolateUsageHeaderScrollY,
   magpieRefreshKey,
   orderQuotaCards,
+  partitionQuotaWindowRows,
   publishUsageHeroSummary,
   readCachedUsageHeroSummary,
   resolveHeatmapGridCell,
   resolveHeatmapWeekDay,
   resolveMagpieRefreshTarget,
+  resolveQuotaWindowColumns,
   resolveScrubSlotIndex,
   resolveUsageDisplayCurrency,
   resolveUsageOrbTone,
@@ -632,5 +634,42 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(interpolateUsageHeaderScrollY(120, 0, -50, 400)).toBe(120);
     expect(interpolateUsageHeaderScrollY(120, 0, 500, 400)).toBe(0);
     expect(interpolateUsageHeaderScrollY(-20, 80, 200, 400)).toBe(40);
+  });
+
+  it('partitions desktop quota window tiles into balanced horizontal rows by width and count', () => {
+    expect(resolveQuotaWindowColumns(0, 1080)).toBe(1);
+    expect(resolveQuotaWindowColumns(1, 1080)).toBe(1);
+    expect(resolveQuotaWindowColumns(2, 1080)).toBe(2);
+    expect(resolveQuotaWindowColumns(2, 480)).toBe(1);
+    expect(resolveQuotaWindowColumns(3, 1080)).toBe(3);
+    expect(resolveQuotaWindowColumns(3, 640)).toBe(2);
+    expect(resolveQuotaWindowColumns(4, 1080)).toBe(4);
+    expect(resolveQuotaWindowColumns(4, 840)).toBe(2);
+    expect(resolveQuotaWindowColumns(5, 1080)).toBe(3);
+    expect(resolveQuotaWindowColumns(6, 1080)).toBe(3);
+    expect(resolveQuotaWindowColumns(8, 1080)).toBe(4);
+
+    expect(partitionQuotaWindowRows(['a', 'b', 'c', 'd'], 1020)).toEqual([['a', 'b', 'c', 'd']]);
+    expect(partitionQuotaWindowRows(['a', 'b', 'c', 'd'], 780)).toEqual([['a', 'b'], ['c', 'd']]);
+    expect(partitionQuotaWindowRows(['a', 'b', 'c', 'd', 'e'], 900)).toEqual([['a', 'b', 'c'], ['d', 'e']]);
+    expect(partitionQuotaWindowRows([], 1020)).toEqual([]);
+  });
+
+  it('wires Magpie manual refresh in desktop Services Popover and Liquid Glass single-column Limits in desktop-usage', () => {
+    const titlebar = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
+    expect(titlebar).toContain('write: (path, method, body) => lane.request(path, method, body)');
+    expect(titlebar).toContain('refreshMagpieItem');
+    expect(titlebar).toContain('desktop-services-quota-refresh-');
+    expect(titlebar).toContain('onRefreshSection');
+    expect(titlebar).toContain('formatTitlebarQuotaWindowLabel(row.label)');
+    expect(titlebar).toContain('desktop-services-quota-item-error');
+
+    const desktopUsage = readFileSync(path.join(root, 'desktop-usage.tsx'), 'utf8');
+    expect(desktopUsage).toContain('desktopGlassToolbarCapsuleStyle(999)');
+    expect(desktopUsage).toContain('desktopGlassCardStyle(radius)');
+    expect(desktopUsage).toContain('partitionQuotaWindowRows');
+    expect(desktopUsage).toContain('usageInsights.limits.footnoteMarker');
+    expect(desktopUsage).toContain('handleRefreshMagpieItem');
+    expect(desktopUsage).not.toContain('quotaCardRows');
   });
 });

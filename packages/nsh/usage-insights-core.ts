@@ -415,3 +415,23 @@ export function rankQuotaProviders(results: readonly ProviderResult[]): NshRanke
 
   return cards;
 }
+
+/** Choose balanced column count for horizontal quota window tiles inside a full-width card. */
+export function resolveQuotaWindowColumns(windowCount: number, contentWidth: number): number {
+  if (windowCount <= 1) return 1;
+  if (windowCount === 2) return contentWidth >= 560 ? 2 : 1;
+  if (windowCount === 3 || windowCount === 5 || windowCount === 6) {
+    return contentWidth >= 780 ? 3 : contentWidth >= 560 ? 2 : 1;
+  }
+  if (windowCount === 4) return contentWidth >= 960 ? 4 : contentWidth >= 560 ? 2 : 1;
+  return contentWidth >= 960 ? 4 : contentWidth >= 760 ? 3 : contentWidth >= 560 ? 2 : 1;
+}
+
+/** Partition quota windows into balanced horizontal rows for single-column desktop cards. */
+export function partitionQuotaWindowRows<T>(items: readonly T[], contentWidth: number): T[][] {
+  if (items.length === 0) return [];
+  const cols = resolveQuotaWindowColumns(items.length, contentWidth);
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += cols) rows.push(items.slice(i, i + cols));
+  return rows;
+}

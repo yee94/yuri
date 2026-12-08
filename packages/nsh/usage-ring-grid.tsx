@@ -47,8 +47,9 @@ export function UsageRingGrid(props: {
                     <Text class="text-xs text-foreground" style={{ flexShrink: 1, numberOfLines: 1 }}>{section().heading}</Text>
                     <If when={!!props.onRefreshSection && (props.canRefreshSection?.(section()) ?? false)}>
                       <Button testID={props.testIDPrefix ? `${props.testIDPrefix}-refresh-${sectionIndex()}` : undefined}
-                        class="items-center justify-center rounded-full active:bg-accent disabled:opacity-45"
+                        class="items-center justify-center rounded-full hover:bg-accent active:bg-accent disabled:opacity-45"
                         style={{ width: 22, height: 22, flexShrink: 0 }} disabled={refreshing()}
+                        tooltip={props.sectionRefreshLabel?.(section()) ?? section().heading ?? ''}
                         accessibilityLabel={props.sectionRefreshLabel?.(section()) ?? section().heading ?? ''}
                         onPress={() => props.onRefreshSection?.(section())}>
                         <View class={refreshing() && canAnimate() ? 'animate-spin' : undefined}>
