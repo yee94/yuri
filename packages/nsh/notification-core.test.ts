@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createNotificationDelivery, createNotificationOnboarding, createNotificationOnboardingEnable, notificationAuthorized, notificationConfiguration, notificationLanguage, notificationOnboardingStorageKey, notificationStatus, notificationTarget, requestNotificationEnable, type NotificationLiveEvent, type NotificationScope } from './notification-core';
 import { notificationMessageKeys } from './notification-messages';
-import { createNotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import { createNotificationAdmission } from '../web/shared/notification-admission-event.js';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
 import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
 import { dict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW';

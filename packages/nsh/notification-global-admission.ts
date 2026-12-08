@@ -1,4 +1,4 @@
-import { notificationAdmission, type NotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import { notificationAdmission, type NotificationAdmission } from '../web/shared/notification-admission-event.js';
 import { notificationPreferenceValue, type NotificationPreferences } from './notification-preferences-core';
 import { boundedAdd, createCoalescedFlight, notificationEventMap, sameNotificationScope, type NotificationLanguage, type NotificationScope, type NotificationTarget, type NotificationLiveEvent } from './notification-core';
 import type { RuntimeEvent } from './model';

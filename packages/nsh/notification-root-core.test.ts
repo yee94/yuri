@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createNotificationRootController } from './notification-root-core';
 import { createNotificationSettingsTransport, type NotificationPreferences } from './notification-preferences-core';
 import { notificationSessionLookup, type NotificationCatalogEntry } from './notification-session-live';
-import { createNotificationAdmission, type NotificationAdmission, type NotificationAdmissionKind } from '../web/server/lib/notifications/admission-event.js';
+import { createNotificationAdmission, type NotificationAdmission, type NotificationAdmissionKind } from '../web/shared/notification-admission-event.js';
 import type { NotificationLanguage, NotificationScope } from './notification-core';
 import type { NotificationRecoveryRecord } from './notification-global-recovery';
 import type { RuntimeEvent, Session } from './model';

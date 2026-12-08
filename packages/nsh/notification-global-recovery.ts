@@ -1,5 +1,5 @@
 import { boundedSet, hasExactKeys, isNotificationAuthID, notificationIdentifier, notificationObject } from './notification-core';
-import { notificationAdmission, type NotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import { notificationAdmission, type NotificationAdmission } from '../web/shared/notification-admission-event.js';
 
 export type NotificationRecoveryRecord = {
   v: 1; receipt: string; revision: number; connectionID: string; authorizationID: string;

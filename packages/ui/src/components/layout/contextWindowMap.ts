@@ -1,5 +1,5 @@
-import type { Message, Part } from '@/lib/opencode/v2-types';
-import { deriveMessageRole } from '@/components/chat/message/messageRole';
+import type { Message, Part } from '../../lib/opencode/v2-types';
+import { deriveMessageRole } from '../chat/message/messageRole';
 
 type SessionMessage = { info: Message; parts: Part[] };
 

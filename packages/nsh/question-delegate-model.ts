@@ -1,6 +1,6 @@
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { QuestionDelegateData } from '../ui/src/lib/questionAutoDelegateData';
-import type { QuestionAutoDelegateRequestSnapshot, QuestionAutoDelegateSnapshot } from '../web/server/lib/question-auto-delegate/core';
+import type { QuestionAutoDelegateRequestSnapshot, QuestionAutoDelegateSnapshot } from '../web/shared/question-auto-delegate';
 import { record, text } from './model';
 import { isQuestionSubmissionClaimed } from './question-model';
 

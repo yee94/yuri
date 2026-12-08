@@ -1,4 +1,4 @@
-import type { QuestionAutoDelegateSnapshot } from '../../../web/server/lib/question-auto-delegate/core';
+import type { QuestionAutoDelegateSnapshot } from '../../../web/shared/question-auto-delegate';
 
 export interface QuestionDelegateData {
   snapshot: QuestionAutoDelegateSnapshot;

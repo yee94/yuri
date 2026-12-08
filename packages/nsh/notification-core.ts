@@ -1,4 +1,4 @@
-import { notificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import { notificationAdmission } from '../web/shared/notification-admission-event.js';
 
 export const notificationEventMap = {
   completion: 'notifyOnCompletion', subtask: 'notifyOnSubtasks', error: 'notifyOnError', question: 'notifyOnQuestion',

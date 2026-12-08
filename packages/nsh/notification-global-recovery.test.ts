@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createNotificationRecovery, notificationRecoveryRecord, type NotificationRecoveryRecord } from './notification-global-recovery';
-import { createNotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import { createNotificationAdmission } from '../web/shared/notification-admission-event.js';
 
 const receipt = '12345678-1234-1234-1234-123456789abc';
 const record: NotificationRecoveryRecord = { v: 1, receipt, revision: 1, connectionID: 'host-a', authorizationID: 'authorization-a', admission: createNotificationAdmission('completion', { kind: 'session', id: 'session-a' }, { type: 'session', sessionID: 'session-a', directory: '/project', parentID: null, boundaryID: 'execution' })!, createdAt: 1, expiresAt: 1000 };

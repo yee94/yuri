@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createNotificationAdmission, type NotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import { createNotificationAdmission, type NotificationAdmission } from '../web/shared/notification-admission-event.js';
 import { createNotificationGlobalAdmission } from './notification-global-admission';
 import { createNotificationAdmissionResolver, notificationSessionLookup } from './notification-session-live';
 import { runtimeEventFrom, type RuntimeEvent, type Session } from './model';

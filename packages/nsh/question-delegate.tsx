@@ -2,7 +2,7 @@ import { cleanup, computed, createAnimatedValue, effect, lifecycle, reduceMotion
 import { Button } from 'nsh/base';
 import { mergeQuestionDelegateData, type QuestionDelegateData } from '../ui/src/lib/questionAutoDelegateData';
 import type { QuestionRequest } from '../ui/src/types/question';
-import type { QuestionAutoDelegateSnapshot } from '../web/server/lib/question-auto-delegate/core';
+import type { QuestionAutoDelegateSnapshot } from '../web/shared/question-auto-delegate';
 import { t } from './i18n';
 import { createQueryClient, createTimeout } from './kit';
 import { record, type RuntimeEvent } from './model';

@@ -1,4 +1,4 @@
-import type { useI18n } from '@/lib/i18n';
+import type { useI18n } from '../../lib/i18n';
 import type { ContextItem, ContextPartKind } from './contextWindowMap';
 
 type Translate = ReturnType<typeof useI18n>['t'];

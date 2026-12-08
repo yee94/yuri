@@ -4,7 +4,7 @@ import { createNotificationGlobalAdmission } from './notification-global-admissi
 import { createNotificationIdentityResolver, type NotificationIdentityInput, type NotificationCatalogIdentity } from './notification-session-live';
 import { createNotificationRecovery, notificationRecoveryFingerprint, notificationRecoveryTap, type NotificationRecoveryRecord } from './notification-global-recovery';
 import type { createNotificationSettingsTransport } from './notification-preferences-core';
-import type { NotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import type { NotificationAdmission } from '../web/shared/notification-admission-event.js';
 import { createNotificationLaunchTransport } from './notification-launch-transport';
 
 export type { NotificationCatalogIdentity } from './notification-session-live';

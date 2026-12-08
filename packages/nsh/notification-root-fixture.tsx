@@ -2,7 +2,7 @@ import { mount, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { language } from './i18n';
 import { createNativeNotificationRoot } from './notification-root';
-import { notificationAdmission, createNotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import { notificationAdmission, createNotificationAdmission } from '../web/shared/notification-admission-event.js';
 import type { NotificationCall, NotificationScope } from './notification-core';
 import type { NotificationRecoveryRecord } from './notification-global-recovery';
 

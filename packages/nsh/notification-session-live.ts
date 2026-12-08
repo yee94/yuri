@@ -1,6 +1,6 @@
 import { eventSessionID, record, unwrap, type RuntimeEvent, type Session } from './model';
 import { notificationIdentifier, type NotificationLiveEvent, type NotificationScope, type NotificationTarget } from './notification-core';
-import type { NotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
+import type { NotificationAdmission } from '../web/shared/notification-admission-event.js';
 
 /** Call only inside state’s already-fenced live event handler, after its directory/session relevance check. */
 export function sessionTerminalNotification(input: {
