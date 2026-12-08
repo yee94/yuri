@@ -33,39 +33,84 @@ type SignalBox<T> = (() => T) & {
   update: (updater: (prev: T) => T) => void;
 };
 
+type MockVNode = {
+  type: unknown;
+  props: Record<string, unknown>;
+  children: unknown[];
+};
+
 interface DesktopVoiceModule {
+  DESKTOP_COMPOSER_LEFT_GAP: number;
+  DesktopComposerAttachButton: (props: {
+    testID?: string;
+    label?: string;
+    disabled?: boolean;
+    dimmed?: boolean;
+    variant?: 'footer' | 'inline';
+    onPress: () => void;
+  }) => MockVNode;
+  DesktopDictationButton: (props: {
+    dictation: ReturnType<DesktopVoiceModule['createDesktopDictation']>;
+    disabled?: boolean;
+    testID?: string;
+    variant?: 'footer' | 'inline';
+  }) => MockVNode;
   mergeDictationTranscript: (base: string, transcript: string) => string;
-  desktopVoiceInputPlaceholder: (asrSupported: boolean) => string;
+  resolveDesktopDictationError: (cause: unknown) => { message: string; needsConfig: boolean };
+  desktopVoiceInputPlaceholder: (asrSupported: boolean, dictationActive?: boolean) => string;
   desktopDictationAvailable: () => boolean;
   createDesktopDictation: (options: {
     getText: () => string;
     setText: (next: string) => void;
     disabled?: () => boolean;
-    onError?: (message: string) => void;
+    hasSelection?: () => boolean;
+    getInputBoxRef?: () => { measure: () => Promise<{ pagePosition: { x: number; y: number }; bounds: { size: { width: number; height: number } } } | null> } | null | undefined;
+    surfaceActive?: () => boolean;
+    onBeforeStart?: () => void;
+    onError?: (message: string, meta?: { needsConfig?: boolean }) => void;
     onRecordingChange?: (recording: boolean) => void;
+    blurInput?: () => void;
+    focusInput?: () => void;
   }) => {
     status: () => 'idle' | 'starting' | 'recording' | 'processing' | 'error';
     level: () => number;
     errorMessage: () => string | null;
     heldMode: () => boolean;
+    cursorPos: () => { x: number; y: number } | null;
+    caretBounds: () => { x: number; y: number; height: number } | null;
+    transcriptPulse: () => number;
+    heldCursorVisible: () => boolean;
+    enabled: () => boolean;
+    configuredProvider: () => 'local' | 'volcengine' | 'openai-compatible' | null | undefined;
     recording: () => boolean;
     starting: () => boolean;
     processing: () => boolean;
     loading: () => boolean;
     active: () => boolean;
     start: (opts?: { held?: boolean }) => Promise<void>;
-    finish: () => Promise<void>;
+    finish: (opts?: { restoreFocus?: boolean }) => Promise<void>;
     cancel: () => void;
     toggle: () => void;
     onPressDown: () => void;
     onPressUp: () => void;
     onPress: () => void;
+    onInputPressDown: (e: {
+      clickCount: number;
+      pagePosition: { x: number; y: number };
+      modifiers: { platform: boolean; control: boolean; alt: boolean; shift: boolean };
+    }) => void;
+    onInputMouseMove: (e: { pagePosition: { x: number; y: number } }) => void;
+    onInputPressUp: () => void;
+    cancelPendingInputHold: () => void;
+    onCaretMove: (e: { bounds: { origin: { x: number; y: number }; size: { width: number; height: number } } }) => void;
   };
 }
 
 function loadDesktopVoice(options?: {
   locale?: string;
   hostAvailable?: boolean;
+  dictationProvider?: 'local' | 'volcengine' | 'openai-compatible' | null;
+  dictationConfigured?: boolean;
   nativeCall?: (name: string, input: Record<string, unknown>) => Promise<unknown>;
 }) {
   const activeLocale = options?.locale ?? 'zh-CN';
@@ -139,6 +184,15 @@ function loadDesktopVoice(options?: {
   };
   const dict = dicts[activeLocale] ?? en;
 
+  const lifecycleSignal = makeSignal<'active' | 'inactive' | 'background'>('active');
+  const voiceSettingsSignal = makeSignal<
+    { dictation?: 'local' | 'volcengine' | 'openai-compatible' | null; dictationConfigured?: boolean } | undefined
+  >(
+    options && 'dictationProvider' in options
+      ? { dictation: options.dictationProvider, dictationConfigured: options.dictationConfigured }
+      : { dictation: 'volcengine', dictationConfigured: options?.dictationConfigured ?? true },
+  );
+
   const customRequire = (id: string) => {
     if (id === 'nsh') {
       return {
@@ -159,6 +213,7 @@ function loadDesktopVoice(options?: {
           }
         },
         locale: () => activeLocale,
+        lifecycle: lifecycleSignal,
         host: {
           available: () => hostAvailable,
           on: (event: string, listener: (payload: unknown) => void) => {
@@ -183,6 +238,7 @@ function loadDesktopVoice(options?: {
         },
         createMotion: () => ({ style: {}, play: () => Promise.resolve(), stop: () => {}, reset: () => {} }),
         reduceMotion: () => false,
+        Overlay: 'Overlay',
         Text: 'Text',
         View: 'View',
       };
@@ -193,21 +249,24 @@ function loadDesktopVoice(options?: {
     if (id === './desktop-motion') {
       return {
         DESKTOP_BTN_TRANSITION: {},
-        DESKTOP_ICON_SPRING_ACTIVE_STYLE: {},
+        DESKTOP_ICON_SPRING_ACTIVE_STYLE: { transform: [{ scale: 0.96 }] },
         DESKTOP_SOLID_ACTIVE_STYLE: {},
         DesktopSpinner: 'DesktopSpinner',
-        desktopIconSpringHoverStyle: () => ({}),
+        desktopIconSpringHoverStyle: (bg?: string) => ({ backgroundColor: bg ?? 'rgba(255,255,255,0.06)' }),
         desktopSpringTransition: () => ({}),
       };
     }
     if (id === './desktop-theme') {
       return {
-        desktopColorWithAlpha: (color: string) => color,
+        desktopColorWithAlpha: (color: string, alpha: number) => `${color}@${alpha}`,
+        desktopGlassHoverFill: () => 'rgba(255,255,255,0.09)',
         desktopPalette: () => ({
           dark: true,
-          primary: '#0072C3',
-          error: '#DA1E28',
-          mutedForeground: '#8A8A8A',
+          foreground: '#DEDEDE',
+          primary: '#4C9DF3',
+          primaryForeground: '#191C22',
+          error: '#BF616A',
+          mutedForeground: '#848484',
           hover: 'rgba(255,255,255,0.06)',
           voiceActive: '#3BCC80',
         }),
@@ -230,6 +289,17 @@ function loadDesktopVoice(options?: {
         },
       };
     }
+    if (id === './desktop-shortcut-registry') {
+      return {
+        formatDesktopShortcutDisplay: () => '⌥V',
+        getEffectiveDesktopShortcutCombos: () => ['alt+v'],
+      };
+    }
+    if (id === './voice-settings') {
+      return {
+        observeNativeVoiceSettings: () => voiceSettingsSignal,
+      };
+    }
     if (id === './state') {
       return {
         app: {
@@ -240,16 +310,22 @@ function loadDesktopVoice(options?: {
     throw new Error(`Unexpected require in desktop-voice.test.ts: ${id}`);
   };
 
+  const jsxFactory = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): MockVNode => ({
+    type,
+    props: props ?? {},
+    children,
+  });
   const mod = { exports: {} as DesktopVoiceModule };
   const script = new vm.Script(
-    `(function(require, module, exports, jsx, setTimeout, clearTimeout) { ${compiledVoiceSource} })`,
+    `(function(require, module, exports, jsx, If, setTimeout, clearTimeout) { ${compiledVoiceSource} })`,
   );
   const runner = script.runInThisContext();
   runner(
     customRequire,
     mod,
     mod.exports,
-    () => null,
+    jsxFactory,
+    'If',
     (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
     (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   );
@@ -258,6 +334,8 @@ function loadDesktopVoice(options?: {
     voice: mod.exports,
     nativeCalls,
     keyBindings,
+    lifecycleSignal,
+    voiceSettingsSignal,
     emitHost(event: string, payload: unknown) {
       for (const listener of hostListeners.get(event) ?? []) {
         listener(payload);
@@ -303,6 +381,9 @@ describe('desktop-voice', () => {
       );
       expect(voice.desktopVoiceInputPlaceholder(true)).toBe(
         '输入消息，@ 添加引用，/ 选择命令，! 运行 Shell，按住鼠标语音输入文字',
+      );
+      expect(voice.desktopVoiceInputPlaceholder(true, true)).toBe(
+        zhCN['chat.dictation.recordingPlaceholder'],
       );
     });
 
@@ -431,6 +512,307 @@ describe('desktop-voice', () => {
       expect(dictation.status()).toBe('idle');
       expect(draft).toBe('held speech');
       expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.start')).toHaveLength(1);
+
+      env.dispose();
+    });
+
+    it('uses configured sttProvider and streaming from voice settings, and reacts to disable/provider switch', async () => {
+      const beforeStart = vi.fn();
+      const env = loadDesktopVoice({
+        dictationProvider: 'volcengine',
+        nativeCall: async (name, input) => {
+          if (name === 'voiceRecognition.capabilities') {
+            return {
+              supported: true,
+              providers: ['local', 'openai-compatible', 'volcengine'],
+              streaming: true,
+            };
+          }
+          if (name === 'voiceRecognition.start') {
+            return { owner: input.owner, revision: input.revision, provider: input.provider };
+          }
+          if (name === 'voiceRecognition.finish') return { text: '火山识别成功' };
+          return null;
+        },
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        onBeforeStart: beforeStart,
+      });
+      await flushMicrotasks();
+
+      expect(dictation.enabled()).toBe(true);
+      await dictation.start();
+      expect(beforeStart).toHaveBeenCalledTimes(1);
+      const startCall = env.nativeCalls.find(c => c.name === 'voiceRecognition.start');
+      expect(startCall?.input).toMatchObject({
+        provider: 'volcengine',
+        streaming: true,
+        expectedHost: { hostID: 'host-1', lease: 'lease-1' },
+      });
+
+      // Disabling dictation in Voice settings cancels active recording cleanly
+      env.voiceSettingsSignal.set({ dictation: null });
+      expect(dictation.enabled()).toBe(false);
+      expect(dictation.status()).toBe('idle');
+      expect(env.nativeCalls.some(c => c.name === 'voiceRecognition.cancel')).toBe(true);
+
+      env.dispose();
+    });
+
+    it('supports Electron-aligned 500ms press-and-hold on composer input with drag cancel and focus restoration', async () => {
+      vi.useFakeTimers();
+      const blurInput = vi.fn();
+      const focusInput = vi.fn();
+      const env = loadDesktopVoice({
+        dictationProvider: 'openai-compatible',
+        nativeCall: async (name, input) => {
+          if (name === 'voiceRecognition.capabilities') {
+            return { supported: true, providers: ['openai-compatible'], streaming: true };
+          }
+          if (name === 'voiceRecognition.start') {
+            return { owner: input.owner, revision: input.revision, provider: input.provider };
+          }
+          if (name === 'voiceRecognition.finish') return { text: 'input hold text' };
+          return null;
+        },
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        blurInput,
+        focusInput,
+      });
+      await flushMicrotasks();
+
+      const mods = { platform: false, control: false, alt: false, shift: false };
+
+      // Drag > 6px cancels pending hold
+      dictation.onInputPressDown({ clickCount: 1, pagePosition: { x: 100, y: 100 }, modifiers: mods });
+      dictation.onInputMouseMove({ pagePosition: { x: 110, y: 100 } });
+      vi.advanceTimersByTime(600);
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+      expect(blurInput).not.toHaveBeenCalled();
+
+      // Clean 500ms hold blurs input, starts held recording, and release confirms + restores focus
+      dictation.onInputPressDown({ clickCount: 1, pagePosition: { x: 100, y: 100 }, modifiers: mods });
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(blurInput).toHaveBeenCalledTimes(1);
+      expect(dictation.status()).toBe('recording');
+      expect(dictation.heldMode()).toBe(true);
+
+      dictation.onInputPressUp();
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+      expect(draft).toBe('input hold text');
+      expect(focusInput).toHaveBeenCalledTimes(1);
+
+      // Window blur while recording finalizes dictation cleanly
+      await dictation.start();
+      expect(dictation.status()).toBe('recording');
+      env.lifecycleSignal.set('inactive');
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+
+      env.dispose();
+    });
+
+    it('tracks macOS window-level desktop.pointer hold, cursor follow outside input, release confirm, and caret pulse', async () => {
+      vi.useFakeTimers();
+      const blurInput = vi.fn();
+      const focusInput = vi.fn();
+      let hasSel = false;
+      const env = loadDesktopVoice({
+        dictationProvider: 'volcengine',
+        nativeCall: async (name, input) => {
+          if (name === 'voiceRecognition.capabilities') {
+            return { supported: true, providers: ['volcengine'], streaming: true };
+          }
+          if (name === 'voiceRecognition.start') {
+            return { owner: input.owner, revision: input.revision, provider: input.provider };
+          }
+          if (name === 'voiceRecognition.finish') return { text: '全局长按确认' };
+          return null;
+        },
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        hasSelection: () => hasSel,
+        getInputBoxRef: () => ({
+          measure: async () => ({
+            pagePosition: { x: 200, y: 500 },
+            bounds: { size: { width: 400, height: 80 } },
+          }),
+        }),
+        blurInput,
+        focusInput,
+      });
+      await flushMicrotasks();
+
+      const mods = { platform: false, control: false, alt: false, shift: false };
+
+      // Press outside the input box must not trigger hold-to-talk
+      env.emitHost('desktop.pointer', { phase: 'down', x: 50, y: 50, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(600);
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+      expect(dictation.heldCursorVisible()).toBe(false);
+
+      // Press inside input box while text is selected must not trigger hold-to-talk
+      hasSel = true;
+      env.emitHost('desktop.pointer', { phase: 'down', x: 260, y: 530, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(600);
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+      hasSel = false;
+
+      // Press inside input box for 500ms -> activates held listening cursor and tracks move outside input
+      env.emitHost('desktop.pointer', { phase: 'down', x: 260, y: 530, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(blurInput).toHaveBeenCalledTimes(1);
+      expect(dictation.status()).toBe('recording');
+      expect(dictation.heldCursorVisible()).toBe(true);
+      expect(dictation.cursorPos()).toEqual({ x: 260, y: 530 });
+
+      // Drag far outside the input box — cursor follows and recording stays active
+      env.emitHost('desktop.pointer', { phase: 'move', x: 920, y: 120 });
+      expect(dictation.cursorPos()).toEqual({ x: 920, y: 120 });
+      expect(dictation.status()).toBe('recording');
+
+      // Partial transcript updates caret pulse + caretBounds
+      dictation.onCaretMove({ bounds: { origin: { x: 48, y: 4 }, size: { width: 2, height: 18 } } });
+      expect(dictation.caretBounds()).toEqual({ x: 48, y: 4, height: 18 });
+      const pulseBefore = dictation.transcriptPulse();
+      env.emitHost('voiceRecognition.partial', { text: '全局长按' });
+      expect(dictation.transcriptPulse()).toBe(pulseBefore + 1);
+
+      // Release anywhere in the window confirms dictation and hides listening cursor
+      env.emitHost('desktop.pointer', { phase: 'up', x: 920, y: 120 });
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+      expect(dictation.heldCursorVisible()).toBe(false);
+      expect(draft).toBe('全局长按确认');
+      expect(focusInput).toHaveBeenCalledTimes(1);
+
+      env.dispose();
+    });
+
+    it('guides user to configure voice instead of surfacing raw error codes when unconfigured', async () => {
+      const onError = vi.fn();
+      const env = loadDesktopVoice({
+        locale: 'zh-CN',
+        dictationProvider: 'volcengine',
+        dictationConfigured: false,
+      });
+
+      // Helper maps raw native codes to localized guidance and never leaks bare error codes.
+      expect(env.voice.resolveDesktopDictationError(new Error('voice_recognition_unavailable'))).toEqual({
+        message: zhCN['chat.dictation.error.notConfigured'],
+        needsConfig: true,
+      });
+      expect(env.voice.resolveDesktopDictationError(new Error('audio_queue_new_input_failed:-50'))).toEqual({
+        message: zhCN['chat.dictation.error.microphoneNotFound'],
+        needsConfig: false,
+      });
+      expect(env.voice.resolveDesktopDictationError(new Error('volcengine_asr_ws_closed'))).toEqual({
+        message: zhCN['chat.dictation.failed'],
+        needsConfig: false,
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        onError,
+      });
+      await flushMicrotasks();
+
+      // Proactive guard: short-circuits without calling voiceRecognition.start when unconfigured
+      await dictation.start();
+      expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.start')).toHaveLength(0);
+      expect(dictation.status()).toBe('error');
+      expect(onError).toHaveBeenCalledWith(zhCN['chat.dictation.error.notConfigured'], { needsConfig: true });
+
+      env.dispose();
+    });
+
+    it('aligns composer attach and dictation buttons with Electron geometry, stroke weight, and foreground colors', async () => {
+      const env = loadDesktopVoice({ locale: 'zh-CN' });
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+      });
+      await flushMicrotasks();
+
+      const findNode = (node: unknown, match: (v: MockVNode) => boolean): MockVNode | null => {
+        if (!node || typeof node !== 'object') return null;
+        const v = node as MockVNode;
+        if (match(v)) return v;
+        if (v.props?.else) {
+          const inElse = findNode(v.props.else, match);
+          if (inElse) return inElse;
+        }
+        for (const child of v.children ?? []) {
+          const found = findNode(child, match);
+          if (found) return found;
+        }
+        return null;
+      };
+
+      // Footer variant (Session / New Session composer): both 24x24 rounded-6, 18px icon, 1.5 stroke, foreground color, 6% foreground hover wash
+      const attachFooter = env.voice.DesktopComposerAttachButton({ testID: 'attach', onPress: () => {} });
+      const attachIcon = findNode(attachFooter, v => v.type === 'Icon')!;
+      const dictationFooter = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
+      const dictationBtn = findNode(dictationFooter, v => v.type === 'Button')!;
+      const micIcon = findNode(dictationFooter, v => v.type === 'NativeVoiceActivityIcon')!;
+
+      expect(attachFooter.props.style).toMatchObject({ width: 24, height: 24, borderRadius: 6 });
+      expect(dictationBtn.props.style).toMatchObject({ width: 24, height: 24, borderRadius: 6 });
+      expect(attachFooter.props.hoverStyle).toEqual({ backgroundColor: '#DEDEDE@0.06' });
+      expect(dictationBtn.props.hoverStyle).toEqual({ backgroundColor: '#DEDEDE@0.06' });
+      expect(attachIcon.props).toMatchObject({ name: 'attachment-2', size: 18, strokeWidth: 1.5, color: '#DEDEDE' });
+      expect(micIcon.props).toMatchObject({
+        kind: 'mic',
+        active: false,
+        size: 18,
+        strokeWidth: 1.5,
+        color: '#DEDEDE',
+        activeFill: '#3BCC80',
+        activeColor: '#191C22',
+      });
+      expect(attachFooter.props.tooltip).toBe(zhCN['chat.chatInput.actions.attachFiles']);
+
+      // Inline pill variant (Assistant Contact composer): both 30x30 circular pill controls with glass hover fill
+      const attachInline = env.voice.DesktopComposerAttachButton({ testID: 'attach', variant: 'inline', onPress: () => {} });
+      const dictationInline = env.voice.DesktopDictationButton({ testID: 'mic', variant: 'inline', dictation });
+      const dictationInlineBtn = findNode(dictationInline, v => v.type === 'Button')!;
+      expect(attachInline.props.style).toMatchObject({ width: 30, height: 30, borderRadius: 15 });
+      expect(dictationInlineBtn.props.style).toMatchObject({ width: 30, height: 30, borderRadius: 15 });
+      expect(attachInline.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
+      expect(dictationInlineBtn.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
+
+      // Recording state uses voiceActive fill + primaryForeground inner glyph and suppresses hover wash
+      await dictation.start();
+      const recordingTree = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
+      const recordingBtn = findNode(recordingTree, v => v.type === 'Button')!;
+      const recordingIcon = findNode(recordingTree, v => v.type === 'NativeVoiceActivityIcon')!;
+      expect(recordingBtn.props.hoverStyle).toBeUndefined();
+      expect(recordingIcon.props).toMatchObject({ active: true, activeFill: '#3BCC80', activeColor: '#191C22' });
 
       env.dispose();
     });

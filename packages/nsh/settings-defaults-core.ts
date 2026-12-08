@@ -1,5 +1,6 @@
 import { record, text, type Row } from './model';
-import { pickerModels, modelVariants, type PickerModel } from './chat-models-helpers';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
+import { pickerModels, modelVariants, rankPickerSearchEntries, type ModelRef, type PickerModel } from './chat-models-helpers';
 import { settingsObject, settingsRows, type SettingsRequest, readSettingsCollection } from './settings-protocol';
 
 /** Product prompt snapshots; tests compare these with the Web owner, never import its React runtime. */
@@ -41,3 +42,49 @@ export const settingsVisibleAgents = (value: unknown): Row[] =>
   settingsRows(Array.isArray(value) ? value : settingsObject(value).data).filter(a => text(a.name) && a.hidden !== true && record(a.options).hidden !== true);
 export const readSettingsModels = async (send: SettingsRequest, preferences: Row, directory?: string) =>
   settingsCatalogModels(await readSettingsCollection(send, 'providers', directory), preferences);
+
+export function rankSettingsModelSelectItems<T extends { value: string; title: string }>(
+  query: string,
+  items: readonly T[],
+  models: readonly PickerModel[],
+  preferences: Row,
+  selectedValue: string,
+): { items: T[] } {
+  const term = query.trim();
+  if (!term) return { items: [...items] };
+  const slash = selectedValue.indexOf('/');
+  const selectedModel: ModelRef | null = slash > 0
+    ? { providerID: selectedValue.slice(0, slash), modelID: selectedValue.slice(slash + 1) }
+    : null;
+  const byValue = new Map(items.map(item => [item.value, item]));
+  const rankedModels = rankPickerSearchEntries(models, term, preferences, selectedModel);
+  const rankedItems: T[] = [];
+  const seen = new Set<string>();
+  for (const entry of rankedModels) {
+    const value = settingsModelValue(entry);
+    const item = byValue.get(value);
+    if (item && !seen.has(value)) {
+      seen.add(value);
+      rankedItems.push(item);
+    }
+  }
+  const extra = items.filter(item => !seen.has(item.value));
+  const extraMatches = scoreByFuzzyQuery(extra, term, item => [item.title, item.value]).map(e => e.item);
+  return { items: [...rankedItems, ...extraMatches] };
+}
+
+export function rankSettingsAgentSelectItems<T extends { value: string; title: string }>(
+  query: string,
+  items: readonly T[],
+  agents: readonly Row[],
+): { items: T[] } {
+  const term = query.trim();
+  if (!term) return { items: [...items] };
+  const byName = new Map(agents.map(a => [text(a.name), a]));
+  return {
+    items: scoreByFuzzyQuery([...items], term, item => {
+      const agent = byName.get(item.value);
+      return agent ? [item.title, text(agent.displayName), text(agent.description)] : [item.title, item.value];
+    }).map(e => e.item),
+  };
+}

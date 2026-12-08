@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { record, text, type Row } from './model';
 import type { SettingsRoute } from './settings';
 import { modelLabel, modelVariants, type PickerModel } from './chat-models-helpers';
-import { readSettingsModels, settingsDefaultModelPatch, settingsDefaultVariantPatch, settingsModelValue, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
+import { rankSettingsAgentSelectItems, rankSettingsModelSelectItems, readSettingsModels, settingsDefaultModelPatch, settingsDefaultVariantPatch, settingsModelValue, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
 import { createStore, SettingsConfirmButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { SettingsTarget } from './settings-target';
@@ -60,7 +60,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
     const model = modelValue(), variant = text(s.settings().defaultVariant), agent = text(s.settings().defaultAgent);
     return `${t('settings.yuri.defaults.summaryPrefix')} ${model ? `${model}${variants().length ? ` (${variant || t('settings.yuri.defaults.option.defaultLowercase')})` : ''}` : t('settings.yuri.defaults.summaryOpenCodeDefault')}${agent ? ` / ${agent}` : ''}`;
   };
-  const modelPicker = () => <SettingsSelect testID="settings-defaults-model" label={modelLabelText()} value={modelValue()} items={modelOptions()} searchable disabled={busy() || !s.catalogReady() || s.catalogBusy()} onChange={v => { void savePatch(settingsDefaultModelPatch(v, s.models(), summary)); }} />;
+  const modelPicker = () => <SettingsSelect testID="settings-defaults-model" label={modelLabelText()} value={modelValue()} items={modelOptions()} searchable searchResults={(q, items) => rankSettingsModelSelectItems(q, items, s.models(), s.settings(), modelValue())} disabled={busy() || !s.catalogReady() || s.catalogBusy()} onChange={v => { void savePatch(settingsDefaultModelPatch(v, s.models(), summary)); }} />;
   const testConnection = () => { void state.perform(async op => { const r = record(await op.request('/api/small-model/test', 'POST', { mode: 'provider', providerID: text(s.settings().summaryProviderID), modelID: text(s.settings().summaryModelID) })); if (r.ok !== true) throw new Error(t('settings.yuri.defaults.summary.testError.provider', { code: text(r.code) || 'generation_failed' })); if (op.current()) state.notice.set(t('settings.yuri.defaults.summary.testConnectionOk')); }); };
 
   return <View class="gap-5">
@@ -71,7 +71,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
         <SettingsSelect testID="settings-defaults-variant" label={t('settings.yuri.defaults.field.defaultThinking')} value={text(s.settings().defaultVariant)} items={withFallback([{ value: '', title: t('chat.modelControls.default') }, ...variants().map(v => ({ value: v, title: v }))], text(s.settings().defaultVariant))} disabled={busy() || !s.catalogReady() || s.catalogBusy() || (!variants().length && !text(s.settings().defaultVariant))} onChange={v => { void savePatch(settingsDefaultVariantPatch(modelValue(), v, s.models())); }} />
       </SettingsRow></SettingsTarget>
       <SettingsTarget id="sessions.default-agent" target={props.target} onReveal={props.onReveal}><SettingsRow separated label={t('settings.yuri.defaults.field.defaultAgent')}>
-        <SettingsSelect testID="settings-defaults-agent" label={t('settings.yuri.defaults.field.defaultAgent')} value={text(s.settings().defaultAgent)} items={withFallback([{ value: '', title: t('chat.modelControls.default') }, ...s.agents().map(a => ({ value: text(a.name), title: text(a.name) }))], text(s.settings().defaultAgent))} searchable disabled={busy() || !s.agentsReady() || s.catalogBusy()} onChange={v => { if (!v || s.agents().some(a => a.name === v)) void savePatch({ defaultAgent: v }); }} />
+        <SettingsSelect testID="settings-defaults-agent" label={t('settings.yuri.defaults.field.defaultAgent')} value={text(s.settings().defaultAgent)} items={withFallback([{ value: '', title: t('chat.modelControls.default') }, ...s.agents().map(a => ({ value: text(a.name), title: text(a.name) }))], text(s.settings().defaultAgent))} searchable searchResults={(q, items) => rankSettingsAgentSelectItems(q, items, s.agents())} disabled={busy() || !s.agentsReady() || s.catalogBusy()} onChange={v => { if (!v || s.agents().some(a => a.name === v)) void savePatch({ defaultAgent: v }); }} />
       </SettingsRow></SettingsTarget>
     </SettingsGroup></If>
     <If when={state.ready() && summary}>

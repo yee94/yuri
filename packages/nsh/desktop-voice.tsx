@@ -1,47 +1,180 @@
-import { cleanup, computed, createMotion, effect, host, keymap, reduceMotion, signal, Text, untracked, View } from 'nsh';
+import {
+  cleanup,
+  computed,
+  createMotion,
+  effect,
+  host,
+  keymap,
+  lifecycle,
+  Overlay,
+  reduceMotion,
+  signal,
+  Text,
+  untracked,
+  View,
+  type CaretEvent,
+  type MotionFrame,
+  type MouseEvent,
+  type PressEvent,
+  type ViewRef,
+} from 'nsh';
 import { Button } from 'nsh/base';
 import {
-  DESKTOP_BTN_TRANSITION,
   DESKTOP_ICON_SPRING_ACTIVE_STYLE,
-  DesktopSpinner,
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopColorWithAlpha, desktopPalette } from './desktop-theme';
+import {
+  formatDesktopShortcutDisplay,
+  getEffectiveDesktopShortcutCombos,
+} from './desktop-shortcut-registry';
+import {
+  desktopColorWithAlpha,
+  desktopGlassHoverFill,
+  desktopPalette,
+} from './desktop-theme';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { native } from './runtime';
+import type { RuntimeScope } from './runtime-scope';
 import { app } from './state';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
+import { observeNativeVoiceSettings } from './voice-settings';
 
 export type DesktopDictationStatus = 'idle' | 'starting' | 'recording' | 'processing' | 'error';
+
+export type DesktopDictationCaretRect = { x: number; y: number; height: number };
+
+export type DesktopDictationErrorMeta = {
+  needsConfig?: boolean;
+};
 
 export type DesktopDictationOptions = {
   getText: () => string;
   setText: (next: string) => void;
+  scope?: () => RuntimeScope | null | undefined;
   disabled?: () => boolean;
-  onError?: (message: string) => void;
+  /** Returns true when the composer input currently has a non-collapsed text selection. */
+  hasSelection?: () => boolean;
+  /** Wrapper ViewRef around `<Input>` used to hit-test macOS window-level `desktop.pointer` presses. */
+  getInputBoxRef?: () => Pick<ViewRef, 'measure'> | null | undefined;
+  /** Optional active-surface gate so background tabs/views ignore global `desktop.pointer` events. */
+  surfaceActive?: () => boolean;
+  onBeforeStart?: () => void;
+  onError?: (message: string, meta?: DesktopDictationErrorMeta) => void;
   onRecordingChange?: (recording: boolean) => void;
+  blurInput?: () => void;
+  focusInput?: () => void;
 };
 
 type CaptureRef = { owner: string; revision: number };
 type AsrProvider = 'local' | 'volcengine' | 'openai-compatible';
 
 const HOLD_THRESHOLD_MS = 500;
-const WAVEFORM_BAR_SCALES = [0.75, 1.0, 0.65] as const;
+const HOLD_MOVE_TOLERANCE_PX = 6;
 const CJK_CHAR_RE = /[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+const B2_ORBIT_RADIUS = 6.5;
+const B2_DOT_PHASES_DEG = [0, 120, 240] as const;
+const LISTENING_BAR_DELAYS_MS = [0, 150, 300] as const;
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 
-const errorText = (cause: unknown) =>
-  cause instanceof Error && cause.message ? cause.message : t('chat.dictation.failed');
+const RAW_ERROR_CODE_RE = /^[a-z][a-z0-9_.-]*(?::\s*[-a-z0-9_]+)?$/i;
+
+const CONFIG_ERROR_CODES = new Set([
+  'voice_recognition_unavailable',
+  'voice_recognition_not_configured',
+  'volcengine_ticket_unavailable',
+  'invalid_voice_settings',
+  'speech_not_configured',
+]);
+
+/**
+ * Normalizes raw native/gateway dictation errors into user-facing localized copy
+ * and flags errors caused by missing Voice configuration so callers can offer
+ * a direct jump to Settings -> Voice.
+ */
+export function resolveDesktopDictationError(cause: unknown): {
+  message: string;
+  needsConfig: boolean;
+} {
+  const raw =
+    cause instanceof Error
+      ? cause.message
+      : typeof cause === 'string'
+        ? cause
+        : '';
+  const trimmed = raw.trim();
+  if (!trimmed) return { message: t('chat.dictation.failed'), needsConfig: false };
+
+  const lower = trimmed.toLowerCase();
+  if (
+    CONFIG_ERROR_CODES.has(lower) ||
+    lower.includes('api key') ||
+    lower.includes('not configured') ||
+    lower.includes('sttserverurl') ||
+    lower.includes('server url') ||
+    lower.includes('speech_not_configured')
+  ) {
+    return { message: t('chat.dictation.error.notConfigured'), needsConfig: true };
+  }
+
+  if (
+    lower.startsWith('audio_queue_new_input_failed') ||
+    lower.startsWith('audio_queue_start_failed') ||
+    lower.includes('microphone') ||
+    lower.includes('no audio input') ||
+    lower.includes('notfounderror')
+  ) {
+    return { message: t('chat.dictation.error.microphoneNotFound'), needsConfig: false };
+  }
+
+  if (
+    RAW_ERROR_CODE_RE.test(trimmed) ||
+    lower.startsWith('volcengine_asr_') ||
+    lower.startsWith('dictation_') ||
+    lower.startsWith('voice_recognition_') ||
+    lower.startsWith('voice_settings_') ||
+    lower.startsWith('speech_session_') ||
+    lower.startsWith('stt_')
+  ) {
+    return { message: t('chat.dictation.failed'), needsConfig: false };
+  }
+
+  return { message: trimmed, needsConfig: false };
+}
 
 const cancelNativeCapture = (cap: CaptureRef) => {
   void native('voiceRecognition.cancel', { owner: cap.owner, revision: cap.revision }).catch(() => {});
 };
+
+function interpolateOrbitMetric(deg: number, top: number, mid: number, bottom: number): number {
+  const norm = ((deg % 360) + 360) % 360;
+  if (norm <= 90) return top + ((mid - top) * norm) / 90;
+  if (norm <= 180) return mid + ((bottom - mid) * (norm - 90)) / 90;
+  if (norm <= 270) return bottom + ((mid - bottom) * (norm - 180)) / 90;
+  return mid + ((top - mid) * (norm - 270)) / 90;
+}
+
+function buildB2DotFrames(phaseDeg: number): MotionFrame[] {
+  const steps = 12;
+  const frames: MotionFrame[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const angleDeg = phaseDeg + (i * 360) / steps;
+    const rad = (angleDeg * Math.PI) / 180;
+    frames.push({
+      offset: i / steps,
+      translateX: Number((-B2_ORBIT_RADIUS * Math.sin(rad)).toFixed(2)),
+      translateY: Number((B2_ORBIT_RADIUS * Math.cos(rad)).toFixed(2)),
+      scale: Number(interpolateOrbitMetric(angleDeg, 1, 0.82, 0.66).toFixed(3)),
+      opacity: Number(interpolateOrbitMetric(angleDeg, 1, 0.55, 0.28).toFixed(3)),
+    });
+  }
+  return frames;
+}
 
 /**
  * Pure helper merging a voice dictation partial or final transcript onto the
@@ -59,10 +192,13 @@ export function mergeDictationTranscript(base: string, transcript: string): stri
 }
 
 /**
- * Electron-aligned composer placeholder that appends the voice dictation hint
- * when desktop ASR is available.
+ * Electron-aligned composer placeholder:
+ * - While dictating: shows the recording placeholder ("Start speaking, release to end").
+ * - While idle with ASR enabled: appends mouse hold-to-talk guidance inline.
+ * - Otherwise: base placeholder.
  */
-export function desktopVoiceInputPlaceholder(asrSupported: boolean): string {
+export function desktopVoiceInputPlaceholder(asrSupported: boolean, dictationActive = false): string {
+  if (dictationActive) return t('chat.dictation.recordingPlaceholder');
   const base = t('chat.chatInput.placeholder.chat');
   if (!asrSupported) return base;
   const active = effectiveLocale().toLowerCase();
@@ -71,7 +207,8 @@ export function desktopVoiceInputPlaceholder(asrSupported: boolean): string {
 }
 
 const asrAvailableSignal = signal(false);
-const asrProviderSignal = signal<AsrProvider>('local');
+const asrProvidersSignal = signal<readonly AsrProvider[]>([]);
+const asrStreamingSignal = signal(false);
 let capabilitiesProbed = false;
 
 function probeDesktopDictationCapabilities(): void {
@@ -80,10 +217,14 @@ function probeDesktopDictationCapabilities(): void {
   try {
     if (typeof host.available === 'function' && !host.available()) {
       asrAvailableSignal.set(false);
+      asrProvidersSignal.set([]);
+      asrStreamingSignal.set(false);
       return;
     }
   } catch {
     asrAvailableSignal.set(false);
+    asrProvidersSignal.set([]);
+    asrStreamingSignal.set(false);
     return;
   }
   void native('voiceRecognition.capabilities', {})
@@ -91,20 +232,24 @@ function probeDesktopDictationCapabilities(): void {
       const rec = asRecord(raw);
       if (!rec) {
         asrAvailableSignal.set(false);
+        asrProvidersSignal.set([]);
+        asrStreamingSignal.set(false);
         return;
       }
       const providers = Array.isArray(rec.providers)
-        ? rec.providers.filter((item): item is string => typeof item === 'string')
+        ? rec.providers.filter(
+            (item): item is AsrProvider =>
+              item === 'local' || item === 'volcengine' || item === 'openai-compatible',
+          )
         : [];
-      if (providers.includes('local')) {
-        asrProviderSignal.set('local');
-      } else if (providers[0] === 'volcengine' || providers[0] === 'openai-compatible') {
-        asrProviderSignal.set(providers[0]);
-      }
+      asrProvidersSignal.set(providers);
+      asrStreamingSignal.set(rec.streaming === true);
       asrAvailableSignal.set(rec.supported === true || providers.length > 0);
     })
     .catch(() => {
       asrAvailableSignal.set(false);
+      asrProvidersSignal.set([]);
+      asrStreamingSignal.set(false);
     });
 }
 
@@ -120,10 +265,38 @@ export function desktopDictationAvailable(): boolean {
 let dictationOwnerSeq = 0;
 
 export function createDesktopDictation(options: DesktopDictationOptions) {
+  probeDesktopDictationCapabilities();
+
   const status = signal<DesktopDictationStatus>('idle');
   const level = signal(0);
   const errorMessage = signal<string | null>(null);
   const heldMode = signal(false);
+  const cursorPos = signal<{ x: number; y: number } | null>(null);
+  const caretBounds = signal<DesktopDictationCaretRect | null>(null);
+  const transcriptPulse = signal(0);
+
+  const scopeAccessor = options.scope ?? (() => app.runtimeScope());
+  const voiceSettings = observeNativeVoiceSettings(scopeAccessor);
+
+  /**
+   * Configured ASR provider from authoritative `/api/voice/settings` (`dictationEnabled`).
+   * - `undefined`: voice settings not loaded yet
+   * - `null`: dictation explicitly disabled in settings
+   * - `'local' | 'volcengine' | 'openai-compatible'`: enabled provider
+   */
+  const configuredProvider = computed<AsrProvider | null | undefined>(() => voiceSettings()?.dictation);
+
+  /**
+   * True when native audio capture is available AND dictation is enabled in Voice settings
+   * with a provider supported by the desktop host.
+   */
+  const enabled = computed(() => {
+    if (!asrAvailableSignal()) return false;
+    const provider = configuredProvider();
+    if (!provider) return false;
+    const supported = asrProvidersSignal();
+    return supported.length === 0 || supported.includes(provider);
+  });
 
   const recording = computed(() => status() === 'recording');
   const starting = computed(() => status() === 'starting');
@@ -132,26 +305,36 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   const active = computed(
     () => status() === 'starting' || status() === 'recording' || status() === 'processing',
   );
+  const heldCursorVisible = computed(
+    () => heldMode() && (starting() || recording()) && cursorPos() !== null,
+  );
 
   const owner = `desktop-dictation-${Date.now()}-${++dictationOwnerSeq}`;
   const isAlive = signal(true);
   let revision = 0;
   let activeCapture: CaptureRef | null = null;
   let pendingFinish = false;
+  let restoreFocusOnFinish = false;
   let baseText = '';
   let expectedText = '';
   let lastPartial = '';
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   let holdTriggered = false;
+  let holdOrigin: { x: number; y: number } | null = null;
+  let pendingHoldTicket = 0;
+  let inputHoldActive = false;
   let suppressNextPress = false;
 
   const clearHoldTimer = () => {
+    pendingHoldTicket += 1;
     if (holdTimer !== undefined) {
       clearTimeout(holdTimer);
       holdTimer = undefined;
     }
+    holdOrigin = null;
   };
   const alive = () => untracked(isAlive);
+  const surfaceReady = () => options.surfaceActive?.() !== false;
 
   function matchesCapture(payload: Record<string, unknown> | null): boolean {
     if (!activeCapture) return false;
@@ -171,15 +354,72 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   function resetTo(next: DesktopDictationStatus, err: string | null = null) {
     activeCapture = null;
     pendingFinish = false;
+    restoreFocusOnFinish = false;
+    inputHoldActive = false;
     level.set(0);
     heldMode.set(false);
+    cursorPos.set(null);
     errorMessage.set(err);
     status.set(next);
   }
 
-  function failWith(message: string) {
-    resetTo('error', message);
-    options.onError?.(message);
+  function failWith(cause: unknown, forceNeedsConfig = false) {
+    const resolved =
+      typeof cause === 'string' && forceNeedsConfig
+        ? { message: cause, needsConfig: true }
+        : resolveDesktopDictationError(cause);
+    resetTo('error', resolved.message);
+    options.onError?.(resolved.message, resolved.needsConfig ? { needsConfig: true } : undefined);
+  }
+
+  function armInputHold(x: number, y: number, delayMs: number) {
+    if (holdOrigin || holdTimer !== undefined) return;
+    holdOrigin = { x, y };
+    cursorPos.set({ x, y });
+    inputHoldActive = false;
+    holdTimer = setTimeout(() => {
+      holdTimer = undefined;
+      holdOrigin = null;
+      if (
+        !alive() ||
+        !surfaceReady() ||
+        options.disabled?.() ||
+        options.hasSelection?.() ||
+        untracked(active) ||
+        !untracked(enabled)
+      ) {
+        cursorPos.set(null);
+        return;
+      }
+      inputHoldActive = true;
+      options.blurInput?.();
+      void start({ held: true });
+    }, Math.max(0, delayMs));
+  }
+
+  function handlePointerMoveCoords(x: number, y: number) {
+    if (holdOrigin) {
+      const dx = x - holdOrigin.x;
+      const dy = y - holdOrigin.y;
+      if (Math.hypot(dx, dy) > HOLD_MOVE_TOLERANCE_PX) {
+        clearHoldTimer();
+        if (!inputHoldActive) cursorPos.set(null);
+        return;
+      }
+    }
+    if (inputHoldActive || (untracked(heldMode) && (untracked(starting) || untracked(recording)))) {
+      cursorPos.set({ x, y });
+    }
+  }
+
+  function handlePointerUpRelease() {
+    clearHoldTimer();
+    if (!inputHoldActive) {
+      if (!untracked(heldMode)) cursorPos.set(null);
+      return;
+    }
+    inputHoldActive = false;
+    void finish({ restoreFocus: true });
   }
 
   const unsubscribers: Array<() => void> = [];
@@ -205,6 +445,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
           if (next !== expectedText) {
             expectedText = next;
             options.setText(next);
+            transcriptPulse.update(v => v + 1);
           }
         }
       });
@@ -219,6 +460,72 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         if (reason) failWith(reason);
         else resetTo('idle', untracked(errorMessage));
       });
+
+      // Window-level AppKit pointer monitor (handles macOS NSTextView press interception
+      // and dragging outside the input / window while holding).
+      unsubscribers.push(
+        host.on('desktop.pointer', raw => {
+          if (!alive()) return;
+          const payload = asRecord(raw);
+          const phase = typeof payload?.phase === 'string' ? payload.phase : '';
+          if (phase === 'down') {
+            if (
+              !surfaceReady() ||
+              options.disabled?.() ||
+              options.hasSelection?.() ||
+              untracked(active) ||
+              !untracked(enabled)
+            ) {
+              return;
+            }
+            const x = typeof payload?.x === 'number' ? payload.x : NaN;
+            const y = typeof payload?.y === 'number' ? payload.y : NaN;
+            const clickCount = typeof payload?.clickCount === 'number' ? payload.clickCount : 1;
+            const mods = asRecord(payload?.modifiers);
+            if (!Number.isFinite(x) || !Number.isFinite(y) || clickCount > 1) return;
+            if (mods?.platform || mods?.control || mods?.alt || mods?.shift) return;
+            const box = options.getInputBoxRef?.();
+            if (!box || typeof box.measure !== 'function') return;
+            const startedAt = Date.now();
+            const ticket = ++pendingHoldTicket;
+            holdOrigin = { x, y };
+            void box
+              .measure()
+              .then(layout => {
+                if (ticket !== pendingHoldTicket || !alive() || !surfaceReady() || !layout) return;
+                const left = layout.pagePosition.x;
+                const top = layout.pagePosition.y;
+                const right = left + layout.bounds.size.width;
+                const bottom = top + layout.bounds.size.height;
+                if (x < left || x > right || y < top || y > bottom) {
+                  if (ticket === pendingHoldTicket) holdOrigin = null;
+                  return;
+                }
+                const elapsed = Date.now() - startedAt;
+                // Re-arm with remaining threshold so the hold triggers at exact 500ms.
+                holdOrigin = null;
+                armInputHold(x, y, Math.max(0, HOLD_THRESHOLD_MS - elapsed));
+              })
+              .catch(() => {
+                if (ticket === pendingHoldTicket) holdOrigin = null;
+              });
+          } else if (phase === 'move') {
+            const x = typeof payload?.x === 'number' ? payload.x : NaN;
+            const y = typeof payload?.y === 'number' ? payload.y : NaN;
+            if (Number.isFinite(x) && Number.isFinite(y)) handlePointerMoveCoords(x, y);
+          } else if (phase === 'up') {
+            handlePointerUpRelease();
+          } else if (phase === 'key') {
+            clearHoldTimer();
+          } else if (phase === 'cancel') {
+            clearHoldTimer();
+            if (inputHoldActive) {
+              inputHoldActive = false;
+              cancel();
+            }
+          }
+        }),
+      );
     }
   } catch {
     // Graceful no-op when native event bridge is unavailable (e.g. headless tests).
@@ -228,10 +535,20 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     if (!alive() || options.disabled?.()) return;
     if (untracked(active)) return;
 
+    const configured = untracked(configuredProvider);
+    if (configured === null) return;
+    if (untracked(voiceSettings)?.dictationConfigured === false) {
+      failWith(t('chat.dictation.error.notConfigured'), true);
+      return;
+    }
+
+    options.onBeforeStart?.();
+
     baseText = options.getText();
     expectedText = baseText;
     lastPartial = '';
     pendingFinish = false;
+    restoreFocusOnFinish = false;
     errorMessage.set(null);
     level.set(0);
     heldMode.set(Boolean(opts?.held));
@@ -241,11 +558,15 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     activeCapture = cap;
 
     try {
-      const scope = untracked(() => app.runtimeScope());
+      const scope = untracked(scopeAccessor);
+      const supported = untracked(asrProvidersSignal);
+      const provider: AsrProvider | undefined =
+        configured ?? (supported.length > 0 ? supported[0] : undefined);
       const res = await native('voiceRecognition.start', {
         owner: cap.owner,
         revision: cap.revision,
-        provider: untracked(asrProviderSignal),
+        ...(provider ? { provider } : {}),
+        ...(untracked(asrStreamingSignal) ? { streaming: true } : {}),
         ...(scope ? { expectedHost: scope } : {}),
       });
       if (!alive() || activeCapture !== cap) {
@@ -264,27 +585,32 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
       status.set('recording');
       if (pendingFinish) {
         pendingFinish = false;
-        void finish();
+        const shouldFocus = restoreFocusOnFinish;
+        void finish({ restoreFocus: shouldFocus });
       }
     } catch (cause) {
       if (!alive() || activeCapture !== cap) return;
       restoreBaseIfUnmodified();
-      failWith(errorText(cause));
+      failWith(cause);
     }
   }
 
-  async function finish() {
+  async function finish(opts?: { restoreFocus?: boolean }) {
     if (!alive() || !activeCapture) return;
     const currentStatus = untracked(status);
     if (currentStatus === 'starting') {
       pendingFinish = true;
+      restoreFocusOnFinish = restoreFocusOnFinish || Boolean(opts?.restoreFocus);
       return;
     }
     if (currentStatus !== 'recording') return;
 
+    const shouldFocus = Boolean(opts?.restoreFocus) || restoreFocusOnFinish;
     const cap = activeCapture;
     status.set('processing');
     level.set(0);
+    heldMode.set(false);
+    cursorPos.set(null);
 
     try {
       const res = await native('voiceRecognition.finish', {
@@ -297,20 +623,30 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         typeof res === 'string' ? res : typeof rec?.text === 'string' ? rec.text : lastPartial;
       if (options.getText() === expectedText) {
         const next = mergeDictationTranscript(baseText, finalText);
-        expectedText = next;
-        options.setText(next);
+        if (next !== expectedText) {
+          expectedText = next;
+          options.setText(next);
+          transcriptPulse.update(v => v + 1);
+        }
       }
+      // Cleanly close native capture lease after successful finalization.
+      cancelNativeCapture(cap);
       resetTo('idle', untracked(errorMessage));
+      if (shouldFocus && alive() && !options.disabled?.()) {
+        options.focusInput?.();
+      }
     } catch (cause) {
       if (!alive() || activeCapture !== cap) return;
+      cancelNativeCapture(cap);
       restoreBaseIfUnmodified();
-      failWith(errorText(cause));
+      failWith(cause);
     }
   }
 
   function cancel() {
     clearHoldTimer();
     holdTriggered = false;
+    inputHoldActive = false;
     const cap = activeCapture;
     if (cap) {
       restoreBaseIfUnmodified();
@@ -325,10 +661,11 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     else if (currentStatus === 'idle' || currentStatus === 'error') void start({ held: false });
   }
 
-  function onPressDown() {
+  function onPressDown(e?: PressEvent) {
     if (!alive() || options.disabled?.() || untracked(active)) return;
     clearHoldTimer();
     holdTriggered = false;
+    if (e?.pagePosition) cursorPos.set({ x: e.pagePosition.x, y: e.pagePosition.y });
     holdTimer = setTimeout(() => {
       holdTimer = undefined;
       if (!alive() || options.disabled?.() || untracked(active)) return;
@@ -342,7 +679,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     if (!holdTriggered) return;
     holdTriggered = false;
     suppressNextPress = true;
-    void finish();
+    void finish({ restoreFocus: true });
   }
 
   function onPress() {
@@ -353,11 +690,95 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     toggle();
   }
 
-  // Bind Escape to cancel and Enter to confirm while recording.
+  /**
+   * JS fallback for non-macOS / headless environments: 500ms press-and-hold on the
+   * editable composer input field. Deduplicated with macOS `desktop.pointer`.
+   */
+  function onInputPressDown(e: PressEvent) {
+    if (
+      !alive() ||
+      !surfaceReady() ||
+      options.disabled?.() ||
+      options.hasSelection?.() ||
+      untracked(active) ||
+      !untracked(enabled)
+    ) {
+      return;
+    }
+    if (e.clickCount > 1) return;
+    if (e.modifiers.platform || e.modifiers.control || e.modifiers.alt || e.modifiers.shift) return;
+    if (holdOrigin || holdTimer !== undefined) return;
+    armInputHold(e.pagePosition.x, e.pagePosition.y, HOLD_THRESHOLD_MS);
+  }
+
+  function onInputMouseMove(e: MouseEvent) {
+    handlePointerMoveCoords(e.pagePosition.x, e.pagePosition.y);
+  }
+
+  function onInputPressUp() {
+    handlePointerUpRelease();
+  }
+
+  function onOverlayMouseMove(e: MouseEvent) {
+    handlePointerMoveCoords(e.pagePosition.x, e.pagePosition.y);
+  }
+
+  function onOverlayMouseUp() {
+    if (holdTriggered) {
+      onPressUp();
+      return;
+    }
+    handlePointerUpRelease();
+  }
+
+  function cancelPendingInputHold() {
+    clearHoldTimer();
+  }
+
+  function onCaretMove(e: CaretEvent) {
+    if (!e?.bounds) return;
+    const { x, y } = e.bounds.origin;
+    const height = e.bounds.size.height;
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(height) && height > 0) {
+      caretBounds.set({ x, y, height });
+    }
+  }
+
+  // Cancel active capture if Voice settings disable dictation or switch provider mid-session.
+  let previousProvider: AsrProvider | null | undefined;
+  effect(() => {
+    const next = configuredProvider();
+    if (previousProvider !== undefined && next !== previousProvider) {
+      untracked(() => {
+        if (untracked(active)) cancel();
+      });
+    }
+    previousProvider = next;
+  });
+
+  // Finalize dictation if the desktop window loses focus / moves to background (matches Electron blur/visibilitychange).
+  effect(() => {
+    if (typeof lifecycle !== 'function') return;
+    const state = lifecycle();
+    if (state !== 'active') {
+      untracked(() => {
+        clearHoldTimer();
+        if (untracked(recording)) {
+          inputHoldActive = false;
+          holdTriggered = false;
+          void finish();
+        } else if (!untracked(active)) {
+          cursorPos.set(null);
+        }
+      });
+    }
+  });
+
+  // Bind Escape to cancel and unmodified Enter to confirm while recording.
   effect(() => {
     if (!recording()) return;
     const unbindEscape = keymap.bind('escape', () => cancel(), { when: 'always', overFocused: true });
-    const unbindEnter = keymap.bind('enter', () => { void finish(); }, { when: 'always', overFocused: true });
+    const unbindEnter = keymap.bind('enter', () => { void finish({ restoreFocus: true }); }, { when: 'always', overFocused: true });
     cleanup(() => {
       unbindEscape();
       unbindEnter();
@@ -392,6 +813,12 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     level,
     errorMessage,
     heldMode,
+    cursorPos,
+    caretBounds,
+    transcriptPulse,
+    heldCursorVisible,
+    enabled,
+    configuredProvider,
     recording,
     starting,
     processing,
@@ -404,17 +831,362 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     onPressDown,
     onPressUp,
     onPress,
+    onInputPressDown,
+    onInputMouseMove,
+    onInputPressUp,
+    onOverlayMouseMove,
+    onOverlayMouseUp,
+    cancelPendingInputHold,
+    onCaretMove,
   };
 }
 
 export type DesktopDictation = ReturnType<typeof createDesktopDictation>;
 
+/**
+ * Native counterpart of WebView's B2 lens loading animation (`DictationLoading.tsx`):
+ * three orbiting theme-green dots with depth scale/opacity attenuation (3.3s linear loop),
+ * static triangle under reduced motion, no visible loading text.
+ */
+export function DesktopDictationLoading(props: { size?: number; testID?: string }) {
+  const p = () => desktopPalette();
+  const size = () => props.size ?? 20;
+  const scaleFactor = () => size() / 28;
+  const dots = B2_DOT_PHASES_DEG.map(phaseDeg => {
+    const rad = (phaseDeg * Math.PI) / 180;
+    const restX = Number((-B2_ORBIT_RADIUS * Math.sin(rad)).toFixed(2));
+    const restY = Number((B2_ORBIT_RADIUS * Math.cos(rad)).toFixed(2));
+    const motion = createMotion({
+      initial: { translateX: restX, translateY: restY, scale: 1, opacity: 1 },
+    });
+    const frames = buildB2DotFrames(phaseDeg);
+    effect(() => {
+      if (reduceMotion()) {
+        motion.stop();
+        motion.reset();
+        return;
+      }
+      void motion.play(
+        { keyframes: frames },
+        { duration: 3300, easing: 'linear', iterations: 'infinite' },
+      );
+    });
+    cleanup(() => motion.stop());
+    return motion;
+  });
+
+  return (
+    <View
+      testID={props.testID ?? 'desktop-dictation-loading'}
+      accessible={false}
+      style={{
+        width: size(),
+        height: size(),
+        position: 'relative',
+        overflow: 'hidden',
+        pointerEvents: 'none',
+      }}
+    >
+      <View
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: 28,
+          height: 28,
+          transformOrigin: 'top left',
+          transform: [{ scale: scaleFactor() }],
+        }}
+      >
+        {dots.map(dot => (
+          <View
+            style={{
+              ...dot.style,
+              position: 'absolute',
+              left: 10.5,
+              top: 10.5,
+              width: 7,
+              height: 7,
+              borderRadius: 3.5,
+              backgroundColor: p().voiceActive,
+            }}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Full-window listening cursor overlay shown during held dictation (matches Electron
+ * `DesktopDictationButton` `[data-listening-cursor]`):
+ * - Hides the system pointer (`cursor: 'none'`) and blocks drag selection across the window.
+ * - Shows B2 orbiting dots while initializing, then switches to 3 animated theme-green bars.
+ */
+function DesktopListeningCursorOverlay(props: { dictation: DesktopDictation }) {
+  const p = () => desktopPalette();
+  const visible = () => props.dictation.heldCursorVisible();
+  const isStarting = () => props.dictation.starting();
+  const bars = LISTENING_BAR_DELAYS_MS.map(delay => {
+    const motion = createMotion({ initial: { scaleY: 0.65 } });
+    effect(() => {
+      if (!visible() || isStarting() || reduceMotion()) {
+        motion.stop();
+        motion.reset();
+        return;
+      }
+      void motion.play(
+        { keyframes: [{ scaleY: 0.35 }, { scaleY: 1 }] },
+        {
+          duration: 450,
+          delay,
+          easing: 'easeInOut',
+          direction: 'alternate',
+          iterations: 'infinite',
+        },
+      );
+    });
+    cleanup(() => motion.stop());
+    return motion;
+  });
+
+  return (
+    <If when={visible()}>
+      <Overlay>
+        <View
+          testID="desktop-listening-cursor-backdrop"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            cursor: 'none',
+            pointerEvents: 'auto',
+          }}
+          onMouseMove={props.dictation.onOverlayMouseMove}
+          onMouseUp={props.dictation.onOverlayMouseUp}
+        >
+          <View
+            testID="desktop-listening-cursor"
+            accessible={false}
+            style={{
+              position: 'absolute',
+              left: (props.dictation.cursorPos()?.x ?? 0) - 20,
+              top: (props.dictation.cursorPos()?.y ?? 0) - 20,
+              width: 40,
+              height: 40,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              pointerEvents: 'none',
+            }}
+          >
+            <If
+              when={isStarting()}
+              else={
+                <>
+                  {bars.map(bar => (
+                    <View
+                      style={{
+                        ...bar.style,
+                        width: 3,
+                        height: 24,
+                        borderRadius: 999,
+                        backgroundColor: p().voiceActive,
+                      }}
+                    />
+                  ))}
+                </>
+              }
+            >
+              <DesktopDictationLoading size={20} />
+            </If>
+          </View>
+        </View>
+      </Overlay>
+    </If>
+  );
+}
+
+/**
+ * Electron-aligned green dictation caret + 1600ms trailing halo (`.yuri-dictation-caret` /
+ * `.yuri-dictation-caret-trail`):
+ * - Renders a 2px rounded theme-green caret at `<Input>`'s caret position while dictating.
+ * - Illuminates a blurred green trail behind the caret on each transcript update (80ms attack,
+ *   1600ms linear fade); stays static when idle and disabled under reduced motion.
+ */
+export function DesktopDictationCaret(props: {
+  dictation: DesktopDictation;
+  paddingTop?: number;
+  paddingLeft?: number;
+  lineHeight?: number;
+}) {
+  const p = () => desktopPalette();
+  const active = () => props.dictation.active();
+  const trail = createMotion({ initial: { opacity: 0, scaleX: 0.8 } });
+
+  let lastPulse = untracked(props.dictation.transcriptPulse);
+  effect(() => {
+    const pulse = props.dictation.transcriptPulse();
+    const isActive = active();
+    if (!isActive || reduceMotion()) {
+      trail.stop();
+      trail.reset();
+      lastPulse = pulse;
+      return;
+    }
+    if (pulse === lastPulse) return;
+    lastPulse = pulse;
+    trail.stop();
+    trail.reset();
+    void trail.play(
+      {
+        keyframes: [
+          { offset: 0, opacity: 0, scaleX: 0.8 },
+          { offset: 0.05, opacity: 0.6, scaleX: 1 },
+          { offset: 0.25, opacity: 0.45, scaleX: 1 },
+          { offset: 1, opacity: 0, scaleX: 0.9 },
+        ],
+      },
+      { duration: 1600, easing: 'linear' },
+    );
+  });
+  cleanup(() => trail.stop());
+
+  const rect = () => {
+    const measured = props.dictation.caretBounds();
+    if (measured) return measured;
+    return {
+      x: (props.paddingLeft ?? 2) + 1,
+      y: (props.paddingTop ?? 0) + 2,
+      height: Math.round((props.lineHeight ?? 22) * 0.82),
+    };
+  };
+
+  return (
+    <If when={active()}>
+      <View
+        testID="desktop-dictation-caret"
+        accessible={false}
+        style={{
+          position: 'absolute',
+          left: rect().x,
+          top: rect().y,
+          height: rect().height,
+          width: 2,
+          overflow: 'visible',
+          pointerEvents: 'none',
+        }}
+      >
+        <View
+          testID="desktop-dictation-caret-trail"
+          style={{
+            ...trail.style,
+            position: 'absolute',
+            left: -10,
+            top: 0,
+            width: 10,
+            height: rect().height,
+            borderRadius: 2,
+            backgroundImage: `linear-gradient(to left, ${p().voiceActive} 0%, ${p().voiceActive} 20%, transparent 100%)`,
+            filter: 'blur(2px)',
+            transformOrigin: 'right',
+          }}
+        />
+        <View
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width: 2,
+            height: rect().height,
+            borderRadius: 999,
+            backgroundColor: p().voiceActive,
+          }}
+        />
+      </View>
+    </If>
+  );
+}
+
+/** Electron-aligned composer left-rail icon button metrics (`ChatInput.tsx`: `h-6 w-6 rounded-md`, `size-[18px]`, `strokeWidth: 1.5`, `gap-x-1.5`). */
+const DESKTOP_COMPOSER_ICON_BUTTON_SIZE = 24;
+const DESKTOP_COMPOSER_ICON_BUTTON_RADIUS = 6;
+const DESKTOP_COMPOSER_INLINE_BUTTON_SIZE = 30;
+const DESKTOP_COMPOSER_INLINE_BUTTON_RADIUS = 15;
+const DESKTOP_COMPOSER_ICON_SIZE = 18;
+const DESKTOP_COMPOSER_ICON_STROKE_WIDTH = 1.5;
+export const DESKTOP_COMPOSER_LEFT_GAP = 6;
+
+type DesktopComposerIconVariant = 'footer' | 'inline';
+
+function desktopComposerIconMetrics(variant: DesktopComposerIconVariant = 'footer') {
+  return variant === 'inline'
+    ? { size: DESKTOP_COMPOSER_INLINE_BUTTON_SIZE, borderRadius: DESKTOP_COMPOSER_INLINE_BUTTON_RADIUS }
+    : { size: DESKTOP_COMPOSER_ICON_BUTTON_SIZE, borderRadius: DESKTOP_COMPOSER_ICON_BUTTON_RADIUS };
+}
+
+function desktopComposerIconHover(variant: DesktopComposerIconVariant = 'footer') {
+  const p = desktopPalette();
+  return desktopIconSpringHoverStyle(
+    variant === 'inline' ? desktopGlassHoverFill() : desktopColorWithAlpha(p.foreground, 0.06),
+  );
+}
+
+export function DesktopComposerAttachButton(props: {
+  testID?: string;
+  label?: string;
+  disabled?: boolean;
+  dimmed?: boolean;
+  variant?: DesktopComposerIconVariant;
+  onPress: () => void;
+}) {
+  const p = () => desktopPalette();
+  const variant = () => props.variant ?? 'footer';
+  const metrics = () => desktopComposerIconMetrics(variant());
+  const label = () => props.label ?? t('chat.chatInput.actions.attachFiles');
+
+  return (
+    <Button
+      testID={props.testID ?? 'desktop-composer-attach'}
+      accessibilityLabel={label()}
+      tooltip={label()}
+      disabled={Boolean(props.disabled)}
+      style={{
+        width: metrics().size,
+        height: metrics().size,
+        borderRadius: metrics().borderRadius,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'transparent',
+        opacity: props.disabled ? 0.5 : props.dimmed ? 0.4 : 1,
+        ...desktopSpringTransition(),
+      }}
+      hoverStyle={props.disabled ? undefined : desktopComposerIconHover(variant())}
+      activeStyle={props.disabled ? undefined : DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+      onPress={props.onPress}
+    >
+      <Icon
+        name="attachment-2"
+        size={DESKTOP_COMPOSER_ICON_SIZE}
+        strokeWidth={DESKTOP_COMPOSER_ICON_STROKE_WIDTH}
+        color={p().foreground}
+      />
+    </Button>
+  );
+}
+
 export function DesktopDictationButton(props: {
   dictation: DesktopDictation;
   disabled?: boolean;
   testID?: string;
+  variant?: DesktopComposerIconVariant;
 }) {
   const p = () => desktopPalette();
+  const variant = () => props.variant ?? 'footer';
+  const metrics = () => desktopComposerIconMetrics(variant());
   const status = () => props.dictation.status();
   const isRecording = () => status() === 'recording';
   const isProcessing = () => status() === 'processing';
@@ -429,120 +1201,69 @@ export function DesktopDictationButton(props: {
           ? 'chat.dictation.processing'
           : 'chat.dictation.start',
     );
+  const tooltipText = () => {
+    const err = props.dictation.errorMessage();
+    if (err) return err;
+    const combos = getEffectiveDesktopShortcutCombos('toggle_dictation');
+    const shortcut = combos[0] ? formatDesktopShortcutDisplay(combos[0]) : '';
+    return shortcut && !isRecording() && !isProcessing() ? `${label()} (${shortcut})` : label();
+  };
   const iconColor = () =>
-    status() === 'error' ? p().error : isRecording() ? p().primary : p().mutedForeground;
-  const barHeight = (scale: number) =>
-    Math.round(4 + Math.min(1, Math.max(0.12, props.dictation.level() * scale + 0.15)) * 10);
-
-  const pulse = createMotion({ initial: { scale: 1, opacity: 0 } });
-  effect(() => {
-    if (!isRecording() || reduceMotion()) {
-      pulse.stop();
-      pulse.reset();
-      return;
-    }
-    void pulse.play(
-      {
-        keyframes: [
-          { scale: 1, opacity: 0.42 },
-          { scale: 1.45, opacity: 0 },
-        ],
-      },
-      { duration: 1200, easing: 'easeOut', iterations: Infinity },
-    );
-  });
-  cleanup(() => pulse.stop());
+    status() === 'error' ? p().error : p().foreground;
 
   return (
     <View
       testID={props.testID ? `${props.testID}-group` : undefined}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}
     >
-      <View style={{ position: 'relative', width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}>
-        <If when={isRecording()}>
-          <View
-            accessible={false}
-            style={{
-              ...pulse.style,
-              position: 'absolute',
-              width: 28,
-              height: 28,
-              borderRadius: 14,
-              backgroundColor: desktopColorWithAlpha(p().voiceActive, p().dark ? 0.30 : 0.22),
-              pointerEvents: 'none',
-            }}
-          />
-        </If>
-        <Button
-          testID={props.testID ?? 'desktop-dictation-button'}
-          accessibilityLabel={label()}
-          selected={isRecording()}
-          busy={isLoading()}
-          disabled={isDisabled()}
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 7,
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: isRecording() ? desktopColorWithAlpha(p().voiceActive, p().dark ? 0.16 : 0.12) : 'transparent',
-            overflow: 'visible',
-            ...desktopSpringTransition(),
-          }}
-          hoverStyle={desktopIconSpringHoverStyle()}
-          activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
-          onPressDown={props.dictation.onPressDown}
-          onPressUp={props.dictation.onPressUp}
-          onPress={props.dictation.onPress}
+      <DesktopListeningCursorOverlay dictation={props.dictation} />
+
+      <Button
+        testID={props.testID ?? 'desktop-dictation-button'}
+        accessibilityLabel={label()}
+        tooltip={tooltipText()}
+        selected={isRecording()}
+        busy={isLoading()}
+        disabled={isDisabled()}
+        style={{
+          width: metrics().size,
+          height: metrics().size,
+          borderRadius: metrics().borderRadius,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'transparent',
+          opacity: isDisabled() ? 0.5 : 1,
+          overflow: 'visible',
+          ...desktopSpringTransition(),
+        }}
+        hoverStyle={isRecording() || isDisabled() ? undefined : desktopComposerIconHover(variant())}
+        activeStyle={isDisabled() ? undefined : DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+        onPressDown={props.dictation.onPressDown}
+        onPressUp={props.dictation.onPressUp}
+        onPress={props.dictation.onPress}
+      >
+        <If
+          when={isLoading()}
+          else={
+            <NativeVoiceActivityIcon
+              kind="mic"
+              active={isRecording()}
+              size={DESKTOP_COMPOSER_ICON_SIZE}
+              strokeWidth={DESKTOP_COMPOSER_ICON_STROKE_WIDTH}
+              color={iconColor()}
+              activeFill={p().voiceActive}
+              activeColor={p().primaryForeground}
+            />
+          }
         >
-          <If
-            when={isLoading()}
-            else={<NativeVoiceActivityIcon kind="mic" active={isRecording()} size={17} color={iconColor()} />}
-          >
-            <DesktopSpinner size={14} color={p().mutedForeground} />
-          </If>
-        </Button>
-      </View>
+          <DesktopDictationLoading size={20} />
+        </If>
+      </Button>
 
-      <If when={isRecording()}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, height: 14 }}>
-            {WAVEFORM_BAR_SCALES.map(scale => (
-              <View
-                style={{
-                  width: 2.5,
-                  height: barHeight(scale),
-                  borderRadius: 2,
-                  backgroundColor: p().voiceActive,
-                }}
-              />
-            ))}
-          </View>
-          <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-            {t(props.dictation.heldMode() ? 'chat.dictation.releaseConfirm' : 'chat.dictation.keyboardHint')}
-          </Text>
-          <Button
-            testID={props.testID ? `${props.testID}-cancel` : 'desktop-dictation-cancel'}
-            accessibilityLabel={t('settings.common.actions.cancel')}
-            style={{
-              width: 18,
-              height: 18,
-              borderRadius: 5,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
-            onPress={() => props.dictation.cancel()}
-          >
-            <Icon name="close" size={11} color={p().mutedForeground} />
-          </Button>
-        </View>
-      </If>
-
-      <If when={isProcessing()}>
-        <Text style={{ fontSize: 11, color: p().mutedForeground }}>{t('chat.dictation.processing')}</Text>
+      <If when={isRecording() && !isLoading()}>
+        <Text style={{ fontSize: 10.5, color: p().mutedForeground }}>
+          {t(props.dictation.heldMode() ? 'chat.dictation.releaseConfirm' : 'chat.dictation.keyboardHint')}
+        </Text>
       </If>
     </View>
   );

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { readSettingsModels, settingsCatalogModels, settingsDefaultModelPatch, settingsDefaultVariantPatch, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
+import { rankSettingsAgentSelectItems, rankSettingsModelSelectItems, readSettingsModels, settingsCatalogModels, settingsDefaultModelPatch, settingsDefaultVariantPatch, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
 import { createSettingsTransaction } from './settings-protocol';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -74,5 +74,58 @@ describe('Summary prompts and write failures', () => {
     fail = false; await write('/api/config/settings', 'PUT', patch);
     expect(saved).toEqual({ summaryCommitPrompt: 'draft', summarySessionTitlePrompt: 'title', unrelated: 7 });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Settings select scored ranking', () => {
+  it('ranks default/summary model select items with Electron scoreModelSearch tiers and recency', () => {
+    const catalogProviders = [
+      {
+        id: 'cursor',
+        name: 'Cursor',
+        models: {
+          fast: { id: 'fast', name: 'MegaSonnetLite' },
+          exact: { id: 'exact', name: 'Sonnet' },
+          prefix: { id: 'prefix', name: 'Sonnet Pro' },
+        },
+      },
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        models: {
+          glm: { id: 'glm', name: 'GLM-5.2' },
+        },
+      },
+    ];
+    const catalog = settingsCatalogModels(catalogProviders, {});
+    const items = [
+      { value: '', title: 'Not selected' },
+      ...catalog.map(m => ({ value: `${m.providerID}/${m.modelID}`, title: `${m.provider.name} / ${m.model.name}` })),
+    ];
+    const prefs = { recentModels: [{ providerID: 'cursor', modelID: 'fast' }] };
+    expect(rankSettingsModelSelectItems('', items, catalog, prefs, '').items).toEqual(items);
+    expect(rankSettingsModelSelectItems('sonnet', items, catalog, prefs, '').items.map(i => i.value)).toEqual([
+      'cursor/exact',
+      'cursor/fast',
+      'cursor/prefix',
+    ]);
+    expect(rankSettingsModelSelectItems('glm 5.2', items, catalog, prefs, '').items.map(i => i.value)).toEqual([
+      'anthropic/glm',
+    ]);
+  });
+
+  it('ranks default agent select items by exact/prefix/fuzzy relevance', () => {
+    const agentRows = [
+      { name: 'code-reviewer', displayName: 'Code Reviewer', description: 'Reviews PRs' },
+      { name: 'plan', displayName: 'Plan', description: 'Planning mode' },
+      { name: 'build', displayName: 'Build', description: 'Default builder' },
+    ];
+    const items = [
+      { value: '', title: 'Default' },
+      ...agentRows.map(a => ({ value: a.name, title: a.name })),
+    ];
+    expect(rankSettingsAgentSelectItems('', items, agentRows).items).toEqual(items);
+    expect(rankSettingsAgentSelectItems('plan', items, agentRows).items[0]?.value).toBe('plan');
+    expect(rankSettingsAgentSelectItems('buidl', items, agentRows).items[0]?.value).toBe('build');
   });
 });

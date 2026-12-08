@@ -12,13 +12,28 @@ import { desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme
 
 let owners = 0;
 export type NativeSpeech = ReturnType<typeof createNativeSpeech>;
+export type NativeSpeechErrorKey = 'chat.messageBody.tts.failed' | 'chat.messageBody.tts.notConfigured';
 const speechVisible = () => (platform.os === 'macos' || platform.os === 'windows') ? lifecycle() !== 'background' : lifecycle() === 'active';
 
+export function isSpeechNotConfiguredError(cause: unknown): boolean {
+  const raw = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower === 'speech_not_configured' ||
+    lower.includes('api key') ||
+    lower.includes('not configured') ||
+    lower.includes('server url') ||
+    lower.includes('select a server speech provider')
+  );
+}
+
 /** Create inside Chat's lifecycle scope; pass the same owner to every action row. */
-export function createNativeSpeech(input: { current: () => boolean; preferredModel?: () => { providerID?: string; modelID?: string }; operation?: () => PageOperation | null; settings?: () => SpeechSettings | undefined; onError?: (key: 'chat.messageBody.tts.failed') => void }) {
+export function createNativeSpeech(input: { current: () => boolean; preferredModel?: () => { providerID?: string; modelID?: string }; operation?: () => PageOperation | null; settings?: () => SpeechSettings | undefined; onError?: (key: NativeSpeechErrorKey) => void }) {
   const initialRequest = captureHostRequest();
   const scope = () => input.current() ? (input.operation ? input.operation()?.scope : app.runtimeScope()) : null;
-  const publicSettings = input.settings ?? (() => { const s = observeNativeVoiceSettings(scope); return () => s()?.playback; })();
+  const observedVoice = input.settings ? undefined : observeNativeVoiceSettings(scope);
+  const publicSettings = input.settings ?? (() => observedVoice?.()?.playback);
   const raw = signal<SpeechState>({ status: 'unloaded' }), passage = signal<SpeechPassage | null>(null), following = signal(true);
   const state = computed<SpeechState>(() => { const v = raw(), s = input.current() ? v.settings ?? publicSettings() : undefined; return s === v.settings ? v : { ...v, settings: s }; });
   const target = computed(() => ['loading', 'playing'].includes(state().status) ? state().messageID : undefined);
@@ -40,7 +55,12 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
         return name === 'speech.segment' ? native(name, body, { timeout: 0 }) : native(name, body);
       },
       changed: v => { if (controller === next && !disposed) raw.set(v); },
-      playbackFailed: src => { if (src === 'manual' && current() && speechVisible()) input.onError?.('chat.messageBody.tts.failed'); },
+      playbackFailed: (src, failure) => {
+        if (src === 'manual' && current() && speechVisible()) {
+          const notConfigured = observedVoice?.()?.playbackConfigured === false || isSpeechNotConfiguredError(failure);
+          input.onError?.(notConfigured ? 'chat.messageBody.tts.notConfigured' : 'chat.messageBody.tts.failed');
+        }
+      },
       passage: v => { if (controller === next && !disposed) passage.set(v); },
       summarize: async text => {
         const pref = input.preferredModel?.();
@@ -69,12 +89,31 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
   };
 }
 
+const speechProviderLabel = (provider?: string) =>
+  provider === 'browser'
+    ? t('settings.voice.page.provider.browser')
+    : provider === 'openai'
+      ? 'OpenAI'
+      : provider === 'openai-compatible'
+        ? t('settings.voice.page.provider.custom')
+        : provider === 'volcengine'
+          ? t('settings.voice.volcengine.name')
+          : provider === 'local'
+            ? t('settings.voice.page.provider.local')
+            : t('settings.voice.page.provider.say');
+
 /** No network, subscriptions or lifecycle ownership in a message row. */
 export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string; file?: boolean; current?: () => boolean }) {
   const active = () => props.speech.state().messageID === props.messageID && ['loading', 'playing'].includes(props.speech.state().status);
   const visible = () => props.speech.state().settings?.visible && !!props.text.trim();
   const label = () => t(props.file ? (active() ? 'filesView.tts.stopSpeaking' : 'filesView.tts.readAloud') : (active() ? 'chat.messageBody.tts.stopSpeaking' : 'chat.messageBody.tts.readAloud'));
+  const desktopTooltip = () => {
+    if (!platform.desktop) return undefined;
+    if (active() || props.file) return label();
+    return t('chat.messageBody.tts.readAloudWithProvider', { provider: speechProviderLabel(props.speech.state().settings?.provider) });
+  };
   const testID = () => `speech-${props.messageID}`, cls = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent', sty = { overflow: 'visible' } as const;
+  const desktopHover = () => platform.desktop && !active() ? { backgroundColor: desktopGlassHoverFill() } : undefined;
   const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} visible={props.current?.() !== false} size={platform.os === 'android' && !props.file ? 14 : 16} color={props.color} />;
   const menu = computed(() => { const c = !visible() || active() || props.current?.() === false ? undefined : props.speech.capture(); return c?.canResume(props.messageID, props.text) ? [{ controller: c, messageID: props.messageID, text: props.text, state: props.speech.state() }] : []; });
   const targetCurrent = (id: string, text: string) => props.current?.() !== false && id === props.messageID && text === props.text;
@@ -87,9 +126,9 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
     await c.play(messageID, text, false, 'manual', props.current ? () => targetCurrent(messageID, text) : undefined);
   };
   return <If when={visible()}><View class="flex-row items-center gap-1">
-    <If when={menu().length === 0}><Button testID={testID()} class={cls} style={sty} hitSlop={10} accessibilityLabel={label()} onPress={() => { void press().catch(() => {}); }}>{icon()}</Button></If>
+    <If when={menu().length === 0}><Button testID={testID()} class={cls} style={sty} hoverStyle={desktopHover()} hitSlop={10} tooltip={desktopTooltip()} accessibilityLabel={label()} onPress={() => { void press().catch(() => {}); }}>{icon()}</Button></If>
     <Each of={menu()}>{entry => {
-      const selected = entry(), items = () => [{ id: 'resume', label: t('chat.messageBody.tts.resume'), icon: 'play' }, { id: 'restart', label: t('chat.messageBody.tts.restart'), icon: 'arrow.counterclockwise' }];
+      const selected = entry(), items = () => [{ id: 'resume', label: t('chat.messageBody.tts.resume'), icon: 'play', sprite: 'play' as const }, { id: 'restart', label: t('chat.messageBody.tts.restart'), icon: 'arrow.counterclockwise', sprite: 'restart' as const }];
       const select = (id: string) => {
         const { controller: c, messageID, text, state } = selected;
         if ((id !== 'resume' && id !== 'restart') || props.speech.capture() !== c || props.speech.state() !== state || active() || !targetCurrent(messageID, text) || !c.canResume(messageID, text)) return;
@@ -97,8 +136,8 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
       };
       return platform.os === 'ios' || platform.os === 'android'
         ? <MenuButton testID={testID()} class={cls} style={sty} accessibilityLabel={label()} items={items()} onSelect={({ id }) => select(id)}>{icon()}</MenuButton>
-        : <Menu placement="top" align="end" offset={6} popupClass={platform.desktop ? 'min-w-40 p-1' : 'min-w-40 rounded-xl border border-border bg-card p-1 shadow-md android:shadow-none'} popupStyle={platform.desktop ? desktopGlassPopoverStyle(12) : undefined} trigger={<View testID={testID()} role="button" focusable class={cls} style={sty} hitSlop={10} accessibilityLabel={label()}>{icon()}</View>}>
-            <Each of={items()} key={i => i.id}>{item => <MenuItem class={platform.desktop ? 'min-h-8 justify-center rounded-lg px-2.5' : 'min-h-11 justify-center rounded-lg px-3 hover:bg-accent active:bg-accent'} hoverStyle={platform.desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} onSelect={() => select(item().id)}><Text class={platform.desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{item().label}</Text></MenuItem>}</Each>
+        : <Menu placement="top" align="end" offset={6} popupClass={platform.desktop ? 'min-w-40 p-1' : 'min-w-40 rounded-xl border border-border bg-card p-1 shadow-md android:shadow-none'} popupStyle={platform.desktop ? desktopGlassPopoverStyle(12) : undefined} trigger={<View testID={testID()} role="button" focusable class={cls} style={sty} hoverStyle={desktopHover()} hitSlop={10} tooltip={desktopTooltip()} accessibilityLabel={label()}>{icon()}</View>}>
+            <Each of={items()} key={i => i.id}>{item => <MenuItem class={platform.desktop ? 'min-h-8 flex-row items-center gap-2 rounded-lg px-2.5' : 'min-h-11 justify-center rounded-lg px-3 hover:bg-accent active:bg-accent'} hoverStyle={platform.desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined} onSelect={() => select(item().id)}><If when={platform.desktop}><Icon name={item().sprite} size={14} color={token('card-foreground')} /></If><Text class={platform.desktop ? 'text-xs text-card-foreground' : 'text-sm text-card-foreground'}>{item().label}</Text></MenuItem>}</Each>
           </Menu>;
     }}</Each>
   </View></If>;

@@ -59,9 +59,13 @@ export function SettingsVoiceModels(props: { stt: boolean; tts: boolean; selecte
     return dl ? { id: `voice-local-download-error-${dl.id}`, title: status(dl.id)?.downloadError ?? '' } : null;
   };
   return <View class="flex-col min-w-0" style={{ gap: nativeDensity().settings.page.gap }}>
-    <SettingsField layout="stacked" description={t('settings.voice.nativeModels.hostStorage')} descriptionPlacement="outside">
+    <If when={platform?.desktop === true} else={<SettingsField layout="stacked" description={t('settings.voice.nativeModels.hostStorage')} descriptionPlacement="outside">
       <SettingsActionButton testID="voice-local-refresh" label={t('chat.questionDelegate.refreshStatus')} disabled={snapshot().loading || !!snapshot().pending || !(props.active ?? true)} onPress={() => { void manager.refresh(); }} />
-    </SettingsField>
+    </SettingsField>}>
+      <SettingsGroup><SettingsRow description={t('settings.voice.nativeModels.hostStorage')}>
+        <SettingsActionButton compact icon="refresh" testID="voice-local-refresh" label={t('chat.questionDelegate.refreshStatus')} disabled={snapshot().loading || !!snapshot().pending || !(props.active ?? true)} onPress={() => { void manager.refresh(); }} />
+      </SettingsRow></SettingsGroup>
+    </If>
     <If when={props.stt}><SettingsTarget id="voice.sttLocalModel" target={props.target} onReveal={props.onReveal}><SettingsGroup label={t('settings.voice.page.field.model')}><RadioGroup><Each of={voiceLocalModels.filter(m => m.kind === 'stt')}>{(entry, i) => modelRow(entry(), i() > 0)}</Each></RadioGroup></SettingsGroup></SettingsTarget></If>
     <If when={props.tts}><SettingsGroup label={t('settings.voice.page.provider.local')}>
       <SettingsTarget id="voice.localTtsVoiceId" target={props.target} onReveal={props.onReveal}><SettingsSelectRow testID="voice-local-speaker" label={t('settings.voice.page.field.voice')} value={String(props.voice)} items={kokoroVoices.map((title, id) => ({ value: String(id), title }))} searchable disabled={props.disabled} onChange={v => props.onVoice(Number(v))} /></SettingsTarget>

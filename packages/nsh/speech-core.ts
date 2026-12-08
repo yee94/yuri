@@ -42,7 +42,7 @@ export const isSpeechCancellation = (failure: unknown) => (failure as { message?
 /** One page owner, no per-row IO. A checkpoint resumes at the interrupted segment. */
 export function createSpeechController(input: {
   owner: string; current: () => boolean; call: (name: string, data: Record<string, unknown>) => Promise<unknown>;
-  changed: (state: SpeechState) => void; playbackFailed?: (source: SpeechOperationSource) => void;
+  changed: (state: SpeechState) => void; playbackFailed?: (source: SpeechOperationSource, failure?: unknown) => void;
   passage?: (value: SpeechPassage | null) => void; summarize?: (text: string) => Promise<string | null>;
 }) {
   type Timed = { timeline: ReturnType<typeof createSpeechTimeline>; source: string; trackable: boolean; progress: Checkpoint; base: number; cue?: SpeechCue; lastCueStart: number; position?: number };
@@ -95,8 +95,8 @@ export function createSpeechController(input: {
     if (!current() || !targetCurrent()) return 'cancelled';
     notify('play', source);
     const request = generation + 1, valid = () => current() && request === generation && targetCurrent();
-    const fail = () => { set({ settings: state.settings, status: 'error', messageID: id, failed: true }); input.playbackFailed?.(source); return 'failed' as const; };
-    try { await halt(); } catch (failure) { return valid() && !isSpeechCancellation(failure) ? fail() : 'cancelled'; }
+    const fail = (failure?: unknown) => { set({ settings: state.settings, status: 'error', messageID: id, failed: true }); input.playbackFailed?.(source, failure); return 'failed' as const; };
+    try { await halt(); } catch (failure) { return valid() && !isSpeechCancellation(failure) ? fail(failure) : 'cancelled'; }
     if (!valid()) return 'cancelled';
     await prepare(); const settings = state.settings;
     if (!valid()) return 'cancelled';
@@ -130,7 +130,7 @@ export function createSpeechController(input: {
     } catch (failure) {
       if (!valid()) return 'cancelled';
       clearPassage();
-      if (!isSpeechCancellation(failure)) return fail();
+      if (!isSpeechCancellation(failure)) return fail(failure);
       set({ settings, status: 'idle' }); return 'cancelled';
     }
   }

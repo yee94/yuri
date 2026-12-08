@@ -97,9 +97,19 @@ async function productionFixture(initialActive = true) {
     return { type, props: observed, children };
   };
   const modules: Record<string, unknown> = {
-    nsh: { platform: { os: 'ios' }, signal: source, Scroll: 'Scroll', Text: 'Text', View: 'View', cleanup: (work: () => void) => cleanups.push(work),
+    nsh: { platform: { os: 'ios' }, signal: source, Scroll: 'Scroll', Text: 'Text', View: 'View', Image: 'Image', cleanup: (work: () => void) => cleanups.push(work),
       effect, untracked, lifecycle: () => foreground() ? 'active' : 'inactive',
       host: { available: () => true, call: native, on: (name: string, callback: (value: unknown) => void) => { const set = listeners.get(name) ?? new Set(); set.add(callback); listeners.set(name, set); return () => set.delete(callback); } } },
+    './desktop-theme': {
+      DESKTOP_BUTTON_ACTIVE_STYLE: {},
+      desktopButtonHoverStyle: () => ({}),
+      desktopButtonStyle: () => ({}),
+      desktopGlassDividerColor: () => 'rgba(0,0,0,0.08)',
+      desktopPalette: () => ({ dark: false, foreground: '#111111', primary: '#2E7CF6' }),
+    },
+    './desktop-illustrations': {
+      buildDesktopDictationRingArtworkUri: () => 'data:image/svg+xml,',
+    },
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Dialog', 'NavPage', 'NavStack', 'TextView'].map(name => [name, name])),
     './navigation-page': { NavPage: 'NavPage' },
     './native-sheet': { NativeSheet: 'Sheet' },

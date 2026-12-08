@@ -6,7 +6,13 @@ import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { retrySpeechSettingsRead, speechSettings, type SpeechSettings } from './speech-core';
 import { app, captureHostOperation } from './state';
 
-type VoiceSettings = { scope: RuntimeScope; dictation?: HostSpeechSettings['sttProvider'] | null; playback?: SpeechSettings };
+type VoiceSettings = {
+  scope: RuntimeScope;
+  dictation?: HostSpeechSettings['sttProvider'] | null;
+  dictationConfigured?: boolean;
+  playback?: SpeechSettings;
+  playbackConfigured?: boolean;
+};
 const snapshot = signal<VoiceSettings | undefined>(undefined), revision = signal(0);
 const read = createReadSWR(() => { const s = app.runtimeScope(); return s ? JSON.stringify([s.hostID, s.lease]) : null; });
 let recognitionOwner = 0;
@@ -36,8 +42,41 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
         if (dictation === undefined && !playback) return false;
         const prevPb = cached?.playback;
         if (playback && prevPb?.visible === playback.visible && prevPb.provider === playback.provider && prevPb.mode === playback.mode) playback = prevPb;
-        const next = { scope: expected, dictation: dictation === undefined ? cached?.dictation : dictation, playback: playback ?? prevPb };
-        if (!cached || cached.dictation !== next.dictation || cached.playback !== next.playback) snapshot.set(next);
+        const dictationConfigured =
+          dictation === undefined
+            ? cached?.dictationConfigured
+            : !dictation
+              ? undefined
+              : dictation === 'volcengine'
+                ? (typeof data.configured === 'boolean' ? data.configured : undefined)
+                : dictation === 'openai-compatible'
+                  ? (typeof data.sttServerUrl === 'string' ? data.sttServerUrl.trim().length > 0 : undefined)
+                  : true;
+        const playbackConfigured = playback
+          ? playback.provider === 'volcengine'
+            ? (typeof data.configured === 'boolean' ? data.configured : undefined)
+            : playback.provider === 'openai-compatible'
+              ? (typeof data.openaiCompatibleUrl === 'string' ? data.openaiCompatibleUrl.trim().length > 0 : undefined)
+              : playback.provider === 'openai'
+                ? (data.openaiApiKeyConfigured === true ? true : undefined)
+                : true
+          : cached?.playbackConfigured;
+        const next: VoiceSettings = {
+          scope: expected,
+          dictation: dictation === undefined ? cached?.dictation : dictation,
+          dictationConfigured,
+          playback: playback ?? prevPb,
+          playbackConfigured,
+        };
+        if (
+          !cached ||
+          cached.dictation !== next.dictation ||
+          cached.dictationConfigured !== next.dictationConfigured ||
+          cached.playback !== next.playback ||
+          cached.playbackConfigured !== next.playbackConfigured
+        ) {
+          snapshot.set(next);
+        }
         return true;
       }, false).catch(() => {});
     });
