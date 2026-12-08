@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { Effect, Exit, Fiber, Layer, Scope, Stream } from 'effect';
 import {
@@ -32,6 +33,7 @@ import {
   type AssistantsAndAutomationServices,
 } from './domains/assistants/index.ts';
 import { httpError } from './domains/auth/http.ts';
+import { isNetworkExposedBindHost } from './domains/auth/security.ts';
 import {
   assertSafeBindHost,
   AuthSecurityService,
@@ -200,6 +202,37 @@ function normalizeLoopbackHost(host: string): string {
   if (h === '::' || h === '[::]') return '[::1]';
   if (h.includes(':') && !h.startsWith('[')) return `[${h}]`;
   return h;
+}
+
+function isPrivateLanIpv4(address: string): boolean {
+  if (address.startsWith('192.168.') || address.startsWith('10.')) return true;
+  const match = /^172\.(\d+)\./.exec(address);
+  if (!match) return false;
+  const second = Number(match[1]);
+  return second >= 16 && second <= 31;
+}
+
+function resolveDirectCandidateUrls(bindHost: string, port: number): string[] {
+  if (!isNetworkExposedBindHost(bindHost) || !Number.isFinite(port) || port <= 0) {
+    return [];
+  }
+  const normalized = bindHost.trim().replace(/^\[|\]$/g, '');
+  if (normalized !== '0.0.0.0' && normalized !== '::' && normalized !== '') {
+    const hostPart = normalized.includes(':') ? `[${normalized}]` : normalized;
+    return [`http://${hostPart}:${port}`];
+  }
+  const privateIps: string[] = [];
+  const otherIps: string[] = [];
+  const interfaces = os.networkInterfaces();
+  for (const entries of Object.values(interfaces)) {
+    for (const entry of entries ?? []) {
+      if (entry.internal || entry.family !== 'IPv4' || !entry.address) continue;
+      if (entry.address.startsWith('169.254.')) continue;
+      if (isPrivateLanIpv4(entry.address)) privateIps.push(entry.address);
+      else otherIps.push(entry.address);
+    }
+  }
+  return [...new Set([...privateIps, ...otherIps])].map((ip) => `http://${ip}:${port}`);
 }
 
 function normalizeUpstreamApiPath(rawPath: string): string {
@@ -941,6 +974,7 @@ export async function startGatewayServer(
     trustProxy: options.trustProxy ?? false,
     // Return null when socket peer IP is unknown so noIpLimiter applies instead of polluting 127.0.0.1
     getClientIp: (req) => peerIps.get(req) ?? null,
+    getDirectCandidateUrls: () => resolveDirectCandidateUrls(config.host, activeListener?.port ?? config.port),
     getHealthSnapshot: () => {
       const ready =
         config.opencodeMode === 'shared-service'

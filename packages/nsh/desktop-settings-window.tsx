@@ -22,6 +22,12 @@ import type { QuotaCredentialProvider } from './settings-quota-credentials-core'
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import { app, loadConnections, refresh, run } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
+import {
+  DesktopAddDeviceDialog,
+  DesktopConnectedDevicesSection,
+  DesktopRenameDeviceDialog,
+  type DesktopRenameDeviceTarget,
+} from './desktop-device-pairing';
 import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -159,33 +165,88 @@ const desktopSettingsConnectionKey = () => {
 };
 
 export function DesktopSettingsWindow() {
-  const [shell, setShell] = createStore({ navWidth: 216 });
+  const [shell, setShell] = createStore({
+    navWidth: 216,
+    renamingDevice: null as DesktopRenameDeviceTarget | null,
+    devicesRefreshNonce: 0,
+  });
+
+  let suppressSettingsClose = false;
+  const dismissSubModal = (fn: () => void) => {
+    suppressSettingsClose = true;
+    fn();
+    queueMicrotask(() => {
+      suppressSettingsClose = false;
+    });
+  };
+
+  effect(() => {
+    if (!desktopState.settingsOpen()) {
+      untracked(() => {
+        if (shell.renamingDevice() !== null) setShell('renamingDevice', null);
+        if (desktopState.addDeviceDialogOpen()) desktopState.addDeviceDialogOpen.set(false);
+      });
+    }
+  });
+
+  const bumpDevicesRefresh = () => setShell('devicesRefreshNonce', shell.devicesRefreshNonce() + 1);
 
   return (
-    <DesktopModalOverlay
-      testID="desktop-settings-window"
-      open={() => desktopState.settingsOpen()}
-      onClose={() => desktopState.settingsOpen.set(false)}
-      zIndex={80}
-      padding={28}
-    >
-      {() => (
-        <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
-          {() => (
-            <DesktopSettingsWindowBody
-              navWidth={shell.navWidth}
-              setNavWidth={next => setShell('navWidth', next)}
+    <>
+      <DesktopModalOverlay
+        testID="desktop-settings-window"
+        open={() => desktopState.settingsOpen()}
+        onClose={() => {
+          if (suppressSettingsClose || desktopState.addDeviceDialogOpen() || shell.renamingDevice() !== null) {
+            return;
+          }
+          desktopState.settingsOpen.set(false);
+        }}
+        zIndex={80}
+        padding={28}
+      >
+        {() => (
+          <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
+            {() => (
+              <DesktopSettingsWindowBody
+                navWidth={shell.navWidth}
+                setNavWidth={next => setShell('navWidth', next)}
+                devicesRefreshNonce={shell.devicesRefreshNonce}
+                onAddDevice={() => desktopState.addDeviceDialogOpen.set(true)}
+                onRenameDevice={target => setShell('renamingDevice', target)}
+              />
+            )}
+          </Each>
+        )}
+      </DesktopModalOverlay>
+
+      <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
+        {() => (
+          <>
+            <DesktopAddDeviceDialog
+              open={() => desktopState.settingsOpen() && desktopState.addDeviceDialogOpen()}
+              onClose={() => dismissSubModal(() => desktopState.addDeviceDialogOpen.set(false))}
+              onClientsChanged={bumpDevicesRefresh}
             />
-          )}
-        </Each>
-      )}
-    </DesktopModalOverlay>
+
+            <DesktopRenameDeviceDialog
+              target={() => (desktopState.settingsOpen() ? shell.renamingDevice() : null)}
+              onClose={() => dismissSubModal(() => setShell('renamingDevice', null))}
+              onSaved={bumpDevicesRefresh}
+            />
+          </>
+        )}
+      </Each>
+    </>
   );
 }
 
 function DesktopSettingsWindowBody(props: {
   navWidth: () => number;
   setNavWidth: (next: number) => void;
+  devicesRefreshNonce: () => number;
+  onAddDevice: () => void;
+  onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
 }) {
   const p = () => desktopPalette();
   const [ui, setUi] = createStore({
@@ -546,6 +607,10 @@ function DesktopSettingsWindowBody(props: {
                 </If>
                 <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}>
                   <DesktopHostsSettingsPane
+                    active={() => desktopState.settingsOpen() && !isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}
+                    devicesRefreshNonce={props.devicesRefreshNonce}
+                    onAddDevice={props.onAddDevice}
+                    onRenameDevice={props.onRenameDevice}
                     onEdit={id => setUi('editingConnectionId', id)}
                     onAddHost={() => {
                       desktopState.settingsOpen.set(false);
@@ -1686,6 +1751,10 @@ function DesktopAssistantsSettingsPane(props: {
 }
 
 function DesktopHostsSettingsPane(props: {
+  active: () => boolean;
+  devicesRefreshNonce: () => number;
+  onAddDevice: () => void;
+  onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
   onEdit: (id: string) => void;
   onAddHost: () => void;
 }) {
@@ -1712,7 +1781,7 @@ function DesktopHostsSettingsPane(props: {
             textOverflow: 'ellipsis',
           }}
         >
-          {t('desktopHostSwitcher.title')}
+          {t('settings.page.remoteInstances.title')}
         </Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <Button
@@ -1740,21 +1809,35 @@ function DesktopHostsSettingsPane(props: {
 
       <Scroll
         style={{ flex: 1, backgroundColor: 'transparent' }}
-        contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 16, width: '100%' }}
+        contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 20, width: '100%' }}
       >
-        <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
-          {t('desktopHostSwitcher.description')}
-        </Text>
+        <DesktopConnectedDevicesSection
+          active={props.active}
+          refreshNonce={props.devicesRefreshNonce}
+          onAddDevice={props.onAddDevice}
+          onImportLink={props.onAddHost}
+          onRenameDevice={props.onRenameDevice}
+        />
 
-        <View
-          style={{
-            borderRadius: 12,
-            borderWidth: 0.5,
-            borderColor: desktopGlassDividerColor(),
-            backgroundColor: desktopGlassInsetFill(),
-            overflow: 'hidden',
-          }}
-        >
+        <View style={{ gap: 8 }}>
+          <View style={{ gap: 2 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>
+              {t('desktopHostSwitcher.title')}
+            </Text>
+            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+              {t('desktopHostSwitcher.description')}
+            </Text>
+          </View>
+
+          <View
+            style={{
+              borderRadius: 12,
+              borderWidth: 0.5,
+              borderColor: desktopGlassDividerColor(),
+              backgroundColor: desktopGlassInsetFill(),
+              overflow: 'hidden',
+            }}
+          >
           <Each of={app.connections()} key={c => c.id}>
             {(conn, idx) => {
               const isSelected = () => app.connection()?.id === conn().id;
@@ -1891,6 +1974,7 @@ function DesktopHostsSettingsPane(props: {
               );
             }}
           </Each>
+          </View>
         </View>
 
         <DesktopSshPanel

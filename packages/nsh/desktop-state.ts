@@ -274,6 +274,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     servicesTab: 'instance' as DesktopServicesTab,
     addProjectDialogOpen: false,
     addConnectionDialogOpen: false,
+    addDeviceDialogOpen: false,
     setupTourOpen: false,
     firstRunTourActive: false,
     sessionSwitcherOpen: false,
@@ -1729,7 +1730,8 @@ export function desktopHasOpenModal(): boolean {
     desktopState.commandPaletteOpen() ||
     desktopState.shortcutsHelpOpen() ||
     desktopState.addProjectDialogOpen() ||
-    desktopState.addConnectionDialogOpen()
+    desktopState.addConnectionDialogOpen() ||
+    desktopState.addDeviceDialogOpen()
   );
 }
 
@@ -1739,6 +1741,7 @@ const CLOSED_MODALS: Partial<DesktopStateFields> = {
   shortcutsHelpOpen: false,
   addProjectDialogOpen: false,
   addConnectionDialogOpen: false,
+  addDeviceDialogOpen: false,
   sessionSwitcherOpen: false,
   servicesMenuOpen: false,
 };
@@ -1776,6 +1779,17 @@ export function desktopOpenSettings(route: SettingsRoute = { page: 'appearance' 
     promptNavigatorPanelOpen: false,
     settingsRoute: route,
     settingsOpen: true,
+  });
+}
+
+export function desktopOpenAddDevice() {
+  setDesktopState({
+    ...CLOSED_MODALS,
+    workStatusOverlayOpen: false,
+    promptNavigatorPanelOpen: false,
+    settingsRoute: { page: 'instances' },
+    settingsOpen: true,
+    addDeviceDialogOpen: true,
   });
 }
 
