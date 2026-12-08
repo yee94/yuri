@@ -37,6 +37,14 @@ type PanelMotion = {
 function loadDesktopMotion(reduced: () => boolean) {
   const rt = createTestNshRuntime();
   const configureNext = vi.fn();
+  const motions: Array<{
+    initial?: Record<string, number>;
+    opacity: { value: number; set: (v: number) => void };
+    translateY: { value: number; set: (v: number) => void };
+    play: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    reset: ReturnType<typeof vi.fn>;
+  }> = [];
   const nsh = {
     ...rt,
     View: 'View',
@@ -44,7 +52,16 @@ function loadDesktopMotion(reduced: () => boolean) {
     reduceMotion: reduced,
     lifecycle: rt.signal('active'),
     keymap: { bind: () => () => {} },
-    createMotion: () => ({ style: {}, play: () => Promise.resolve(), stop: () => {}, reset: () => {} }),
+    createMotion: (opts?: { initial?: Record<string, number> }) => {
+      const opacity = { value: opts?.initial?.opacity ?? 1, set(v: number) { this.value = v; } };
+      const translateY = { value: opts?.initial?.translateY ?? 0, set(v: number) { this.value = v; } };
+      const play = vi.fn(() => Promise.resolve({ finished: true }));
+      const stop = vi.fn();
+      const reset = vi.fn();
+      const record = { initial: opts?.initial, opacity, translateY, play, stop, reset };
+      motions.push(record);
+      return { style: { opacity, translateY }, opacity, translateY, play, stop, reset };
+    },
     LayoutAnimation: {
       configureNext,
       create: (duration: number, type?: string, property?: string) => ({ duration, type, property }),
@@ -82,6 +99,7 @@ function loadDesktopMotion(reduced: () => boolean) {
     rt,
     exports,
     configureNext,
+    motions,
     createDesktopPanelMotion: exports.createDesktopPanelMotion as (options: {
       axis: 'horizontal' | 'vertical';
       open: () => boolean;
@@ -337,5 +355,102 @@ describe('createDesktopPanelMotion', () => {
     reduced.value = true;
     expect(springTransition()).toMatchObject({ transitionTimingFunction: 'ease-out', transitionDuration: '100ms' });
     expect(iconHover(undefined, 1.02).transform).toBeUndefined();
+  });
+
+  it('stages session entrance until list reveal settles, plays once on switch, and skips when reduced or disabled', () => {
+    const reduced = { value: false };
+    const { rt, exports, motions } = loadDesktopMotion(() => reduced.value);
+    const createEntrance = exports.createDesktopSessionEntranceMotion as (options: {
+      animate: boolean;
+      revealed?: () => boolean;
+    }) => unknown;
+
+    const revealed = rt.signal(false);
+    createEntrance({ animate: true, revealed });
+    const animated = motions.at(-1)!;
+    expect(animated.initial).toEqual({ opacity: 0, translateY: 10 });
+    expect(animated.play).not.toHaveBeenCalled();
+
+    revealed.set(true);
+    expect(animated.play).toHaveBeenCalledTimes(1);
+    expect(animated.play).toHaveBeenLastCalledWith(
+      { keyframes: [{ opacity: 0, translateY: 10 }, { opacity: 1, translateY: 0 }] },
+      { duration: 180, easing: [0.22, 1, 0.36, 1] },
+    );
+
+    // Non-animated mount still holds opacity 0 until revealed, then snaps to 1 without play().
+    const staticRevealed = rt.signal(false);
+    createEntrance({ animate: false, revealed: staticRevealed });
+    const nonAnimated = motions.at(-1)!;
+    expect(nonAnimated.initial).toEqual({ opacity: 0, translateY: 0 });
+    expect(nonAnimated.play).not.toHaveBeenCalled();
+    staticRevealed.set(true);
+    expect(nonAnimated.play).not.toHaveBeenCalled();
+    expect(nonAnimated.opacity.value).toBe(1);
+
+    // Reduced motion skips animation even when animate=true.
+    reduced.value = true;
+    createEntrance({ animate: true });
+    const reducedMotionRecord = motions.at(-1)!;
+    expect(reducedMotionRecord.play).not.toHaveBeenCalled();
+    expect(reducedMotionRecord.opacity.value).toBe(1);
+  });
+
+  it('plays header title micro-transition only when session identity changes', () => {
+    const { rt, exports, motions } = loadDesktopMotion(() => false);
+    const createTitleMotion = exports.createDesktopSessionTitleMotion as (identityKey: () => string) => unknown;
+    const identity = rt.signal('session:s1:/repo');
+
+    createTitleMotion(identity);
+    const titleMotion = motions.at(-1)!;
+    expect(titleMotion.play).not.toHaveBeenCalled();
+
+    identity.set('session:s2:/repo');
+    expect(titleMotion.play).toHaveBeenCalledTimes(1);
+    expect(titleMotion.play).toHaveBeenLastCalledWith(
+      { keyframes: [{ opacity: 0, translateY: 5 }, { opacity: 1, translateY: 0 }] },
+      { duration: 160, easing: [0.22, 1, 0.36, 1] },
+    );
+  });
+
+  it('replays entrance cleanly on warm-retained session reactivation and skips when returning with same token', () => {
+    const { rt, exports, motions } = loadDesktopMotion(() => false);
+    const createEntrance = exports.createDesktopSessionEntranceMotion as (options: {
+      animate: boolean;
+      revealed?: () => boolean;
+      active?: () => boolean;
+      transitionToken?: () => number;
+    }) => unknown;
+
+    const revealed = rt.signal(false);
+    const active = rt.signal(true);
+    const token = rt.signal(0);
+
+    // Initial boot mount (animate: false, token: 0) snaps visible on reveal without animating.
+    createEntrance({ animate: false, revealed, active, transitionToken: token });
+    const record = motions.at(-1)!;
+    revealed.set(true);
+    expect(record.play).not.toHaveBeenCalled();
+    expect(record.opacity.value).toBe(1);
+
+    // Switching away to another session stops motion and keeps steady values while hidden.
+    active.set(false);
+    expect(record.stop).toHaveBeenCalledTimes(1);
+    expect(record.opacity.value).toBe(1);
+    expect(record.translateY.value).toBe(0);
+
+    // Returning to this warm session with a new transition token replays the 180ms entrance.
+    token.set(2);
+    active.set(true);
+    expect(record.play).toHaveBeenCalledTimes(1);
+    expect(record.play).toHaveBeenLastCalledWith(
+      { keyframes: [{ opacity: 0, translateY: 10 }, { opacity: 1, translateY: 0 }] },
+      { duration: 180, easing: [0.22, 1, 0.36, 1] },
+    );
+
+    // Switching main tab away and back to the SAME session (unchanged token) does not replay.
+    active.set(false);
+    active.set(true);
+    expect(record.play).toHaveBeenCalledTimes(1);
   });
 });

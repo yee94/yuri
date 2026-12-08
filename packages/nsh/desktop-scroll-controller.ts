@@ -15,14 +15,14 @@ import type { TranscriptViewport } from './send-flight-plan';
 export const DESKTOP_FOLLOW_BOTTOM = Object.freeze({ autoscrollToBottomThreshold: 120, animated: false });
 export const DESKTOP_DETACHED_ANCHOR = Object.freeze({});
 
-/** Re-engage bottom-following once the user scrolls within 48px of the bottom. */
-export const BOTTOM_ENGAGE_THRESHOLD = 48;
+/** Re-engage bottom-following once the user scrolls back within 8px of the bottom (matches mobile NSH). */
+export const BOTTOM_ENGAGE_THRESHOLD = 8;
 
 /** Show the floating jump-to-bottom button only when detached AND >140px from bottom. */
 export const JUMP_BUTTON_THRESHOLD = 140;
 
-/** Upward delta required to detach on macOS mouse wheel / keyboard (no drag events). */
-export const WHEEL_UP_DETACH_DELTA = 18;
+/** Cumulative upward delta required to detach on macOS mouse wheel / keyboard (no drag events). */
+export const WHEEL_UP_DETACH_DELTA = 8;
 
 /**
  * Proactive lead distance from the top at which desktop automatically starts
@@ -40,6 +40,63 @@ export function resolveDesktopHistoryLoadThreshold(viewportHeight: number): numb
 const DRAG_UP_DETACH_DELTA = 4;
 const PIN_DRIFT_TOLERANCE = 4;
 const DEFAULT_PROGRAMMATIC_GUARD_MS = 650;
+const DEFAULT_ANCHOR_DEBOUNCE_MS = 120;
+const ANCHOR_Y_DRIFT_TOLERANCE = 4;
+
+/** Maximum number of per-session scroll snapshots retained in memory (LRU). */
+export const DESKTOP_SCROLL_SNAPSHOT_MAX_ENTRIES = 64;
+
+export type DesktopSessionScrollSnapshot = Readonly<{
+  following: boolean;
+  scrollY: number;
+  distanceFromBottom: number;
+  anchorKey?: string;
+  anchorOffset?: number;
+  visibleTailCount?: number;
+}>;
+
+export type DesktopScrollSnapshotStore = Readonly<{
+  get: (key: string) => DesktopSessionScrollSnapshot | undefined;
+  set: (key: string, snapshot: DesktopSessionScrollSnapshot) => void;
+  delete: (key: string) => void;
+  clear: () => void;
+  size: () => number;
+}>;
+
+/** Bounded in-memory LRU cache preserving per-session transcript reading positions across switches. */
+export function createDesktopScrollSnapshotStore(
+  maxEntries = DESKTOP_SCROLL_SNAPSHOT_MAX_ENTRIES,
+): DesktopScrollSnapshotStore {
+  const limit = Math.max(1, Math.floor(maxEntries));
+  const entries = new Map<string, DesktopSessionScrollSnapshot>();
+  return Object.freeze({
+    get(key: string) {
+      const found = entries.get(key);
+      if (!found) return undefined;
+      entries.delete(key);
+      entries.set(key, found);
+      return found;
+    },
+    set(key: string, snapshot: DesktopSessionScrollSnapshot) {
+      if (entries.has(key)) entries.delete(key);
+      entries.set(key, snapshot);
+      while (entries.size > limit) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    delete(key: string) {
+      entries.delete(key);
+    },
+    clear() {
+      entries.clear();
+    },
+    size: () => entries.size,
+  });
+}
+
+export const desktopScrollSnapshots = createDesktopScrollSnapshotStore();
 
 export type DesktopScrollMetrics = Readonly<{
   x: number;
@@ -57,6 +114,7 @@ export type DesktopScrollListRef = Readonly<{
   scrollToEnd: (options?: { animated?: boolean }) => void;
   measureScrollPosition: () => Promise<{ index: number; offset: number } | null>;
   scrollToIndex: (options: { index: number; viewOffset: number; animated: boolean }) => void;
+  scrollToOffset?: (options: { offset: number; animated?: boolean }) => void;
 }>;
 export type DesktopScrollControllerDeps = Readonly<{
   listRef: () => DesktopScrollListRef | null | undefined;
@@ -64,6 +122,8 @@ export type DesktopScrollControllerDeps = Readonly<{
   indexOf?: (key: string) => number | undefined;
   now?: () => number;
   programmaticGuardMs?: number;
+  anchorDebounceMs?: number;
+  initialSnapshot?: DesktopSessionScrollSnapshot | null;
   readingHoldFrame?: () => Promise<void>;
   readingHoldSettle?: () => Promise<void>;
   canLoadOlderHistory?: () => boolean;
@@ -86,6 +146,9 @@ export type DesktopScrollController = Readonly<{
   onScrollEnd: (event?: DesktopScrollEndInput) => void;
   resumeFollowing: (options?: { animated?: boolean }) => void;
   pinImmediately: () => void;
+  restoreSnapshot: (snapshot: DesktopSessionScrollSnapshot) => boolean;
+  captureSnapshot: (extra?: { visibleTailCount?: number }) => DesktopSessionScrollSnapshot | null;
+  hasUserInteracted: () => boolean;
   holdReadingPosition: () => Promise<() => void>;
   resetForNewSession: () => void;
   dispose: () => void;
@@ -116,23 +179,91 @@ const calcDist = (contentHeight: number, viewportHeight: number, y: number) =>
 export function createDesktopScrollController(deps: DesktopScrollControllerDeps): DesktopScrollController {
   const now = deps.now ?? (() => Date.now());
   const guardMs = deps.programmaticGuardMs ?? DEFAULT_PROGRAMMATIC_GUARD_MS;
+  const anchorDebounceMs = deps.anchorDebounceMs ?? DEFAULT_ANCHOR_DEBOUNCE_MS;
   const autoLoadCooldownMs = deps.autoLoadCooldownMs ?? HISTORY_AUTO_LOAD_COOLDOWN_MS;
-  const following = signal(true);
-  const distanceFromBottom = signal(0);
+  const seededDetached = deps.initialSnapshot && !deps.initialSnapshot.following ? deps.initialSnapshot : null;
+  const following = signal(!seededDetached);
+  const distanceFromBottom = signal(seededDetached ? Math.max(0, seededDetached.distanceFromBottom) : 0);
   const viewportMetrics = signal<TranscriptViewport | null>(null);
 
   const s = {
     dragging: false,
     momentum: false,
+    dragActiveSession: false,
     interaction: 0,
-    prevY: null as number | null,
+    hasObservedScroll: Boolean(seededDetached),
+    prevY: seededDetached ? Math.max(0, seededDetached.scrollY) : (null as number | null),
     prevContentHeight: null as number | null,
     prevViewportHeight: null as number | null,
-    programmaticTarget: null as 'end' | null,
+    wheelUpAccum: 0,
+    upwardFrames: 0,
+    sawUpwardSinceRest: false,
+    programmaticTarget: null as 'end' | 'restore' | null,
     programmaticUntilMs: 0,
     lastAutoLoadAt: -Infinity,
     lastViewport: null as TranscriptViewport | null,
+    anchorKey: seededDetached?.anchorKey as string | undefined,
+    anchorOffset: seededDetached?.anchorOffset as number | undefined,
+    anchorCapturedAtY: seededDetached ? Math.max(0, seededDetached.scrollY) : (null as number | null),
+    anchorEpoch: 0,
+    anchorTimer: null as ReturnType<typeof setTimeout> | null,
+    lastDetachedScrollAt: 0,
   };
+
+  function clearAnchorTimer() {
+    if (s.anchorTimer !== null) {
+      clearTimeout(s.anchorTimer);
+      s.anchorTimer = null;
+    }
+  }
+
+  function clearAnchor() {
+    clearAnchorTimer();
+    s.anchorEpoch += 1;
+    s.anchorKey = undefined;
+    s.anchorOffset = undefined;
+    s.anchorCapturedAtY = null;
+  }
+
+  function sampleAnchor() {
+    clearAnchorTimer();
+    if (untracked(following)) return;
+    const list = deps.listRef();
+    const readKeys = deps.keys;
+    if (!list || !readKeys) return;
+    const epoch = ++s.anchorEpoch;
+    const capturedAtY = s.prevY;
+    void list
+      .measureScrollPosition()
+      .then(pos => {
+        if (epoch !== s.anchorEpoch || untracked(following) || !pos) return;
+        const key = readKeys()[pos.index];
+        if (key === undefined || !Number.isFinite(pos.offset)) return;
+        s.anchorKey = key;
+        s.anchorOffset = pos.offset;
+        s.anchorCapturedAtY = s.prevY ?? capturedAtY;
+      })
+      .catch(() => {});
+  }
+
+  function scheduleAnchorSample() {
+    if (untracked(following) || !deps.keys) return;
+    // Trackpad drag / momentum settles via onScrollEnd, which samples once immediately
+    // — avoid allocating per-frame timers during 120Hz gesture scrolling.
+    if (s.dragging || s.momentum) return;
+    s.lastDetachedScrollAt = now();
+    if (s.anchorTimer !== null) return;
+    const tick = () => {
+      const remaining = anchorDebounceMs - (now() - s.lastDetachedScrollAt);
+      if (remaining > 0) {
+        s.anchorTimer = setTimeout(tick, Math.max(16, remaining));
+        return;
+      }
+      s.anchorTimer = null;
+      sampleAnchor();
+    };
+    s.anchorTimer = setTimeout(tick, anchorDebounceMs);
+  }
 
   const maintainVisibleContentPosition = computed(() =>
     following() ? DESKTOP_FOLLOW_BOTTOM : DESKTOP_DETACHED_ANCHOR,
@@ -160,13 +291,89 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     return true;
   }
 
+  function resetUpwardTrackers() {
+    s.wheelUpAccum = 0;
+    s.upwardFrames = 0;
+    s.sawUpwardSinceRest = false;
+  }
+
   function pinToEnd(animated: boolean) {
+    clearAnchor();
+    resetUpwardTrackers();
+    s.dragActiveSession = false;
     s.programmaticTarget = 'end';
     s.programmaticUntilMs = now() + (animated ? guardMs : Math.min(guardMs, 200));
     deps.listRef()?.scrollToEnd({ animated });
   }
 
+  function restoreSnapshot(snapshot: DesktopSessionScrollSnapshot): boolean {
+    if (snapshot.following) return false;
+    const list = deps.listRef();
+    if (!list) return false;
+    clearAnchorTimer();
+    resetUpwardTrackers();
+    s.dragActiveSession = false;
+    const targetY = Number.isFinite(snapshot.scrollY) ? Math.max(0, snapshot.scrollY) : 0;
+    const targetDist = Number.isFinite(snapshot.distanceFromBottom) ? Math.max(0, snapshot.distanceFromBottom) : 0;
+    s.programmaticTarget = 'restore';
+    s.programmaticUntilMs = now() + Math.min(guardMs, 260);
+    s.hasObservedScroll = true;
+    s.prevY = targetY;
+    s.anchorKey = snapshot.anchorKey;
+    s.anchorOffset = snapshot.anchorOffset;
+    s.anchorCapturedAtY = targetY;
+    following.set(false);
+    distanceFromBottom.set(targetDist);
+
+    const index = snapshot.anchorKey !== undefined ? deps.indexOf?.(snapshot.anchorKey) : undefined;
+    if (
+      index !== undefined &&
+      index >= 0 &&
+      typeof snapshot.anchorOffset === 'number' &&
+      Number.isFinite(snapshot.anchorOffset)
+    ) {
+      list.scrollToIndex({ index, viewOffset: -snapshot.anchorOffset, animated: false });
+      return true;
+    }
+    if (typeof list.scrollToOffset === 'function') {
+      list.scrollToOffset({ offset: targetY, animated: false });
+      return true;
+    }
+    return false;
+  }
+
+  function captureSnapshot(extra?: { visibleTailCount?: number }): DesktopSessionScrollSnapshot | null {
+    if (!s.hasObservedScroll) return null;
+    const tailCount =
+      typeof extra?.visibleTailCount === 'number' && Number.isFinite(extra.visibleTailCount) && extra.visibleTailCount > 0
+        ? Math.floor(extra.visibleTailCount)
+        : undefined;
+    const y = s.prevY !== null && Number.isFinite(s.prevY) ? Math.max(0, s.prevY) : 0;
+    if (untracked(following)) {
+      return {
+        following: true,
+        scrollY: y,
+        distanceFromBottom: 0,
+        ...(tailCount !== undefined ? { visibleTailCount: tailCount } : {}),
+      };
+    }
+    const anchorFresh =
+      s.anchorKey !== undefined &&
+      typeof s.anchorOffset === 'number' &&
+      Number.isFinite(s.anchorOffset) &&
+      s.anchorCapturedAtY !== null &&
+      Math.abs(y - s.anchorCapturedAtY) <= ANCHOR_Y_DRIFT_TOLERANCE;
+    return {
+      following: false,
+      scrollY: y,
+      distanceFromBottom: Math.max(0, untracked(distanceFromBottom)),
+      ...(anchorFresh ? { anchorKey: s.anchorKey, anchorOffset: s.anchorOffset } : {}),
+      ...(tailCount !== undefined ? { visibleTailCount: tailCount } : {}),
+    };
+  }
+
   function remember(y: number, contentHeight: number, viewportHeight: number) {
+    s.hasObservedScroll = true;
     s.prevY = y;
     s.prevContentHeight = contentHeight;
     s.prevViewportHeight = viewportHeight;
@@ -190,43 +397,90 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     const dist = calcDist(contentHeight, viewportHeight, y);
     distanceFromBottom.set(dist);
 
+    const prevMaxY =
+      s.prevContentHeight !== null && s.prevViewportHeight !== null
+        ? Math.max(0, s.prevContentHeight - s.prevViewportHeight)
+        : null;
+    const maxY = Math.max(0, contentHeight - viewportHeight);
+    const sameContent = s.prevContentHeight !== null && Math.abs(contentHeight - s.prevContentHeight) < 2;
+    const sameViewport = s.prevViewportHeight !== null && Math.abs(viewportHeight - s.prevViewportHeight) < 2;
+    const dy = s.prevY !== null ? s.prevY - y : 0;
+    const clampedByShrink = prevMaxY !== null && maxY < prevMaxY - 0.5 && dist <= BOTTOM_ENGAGE_THRESHOLD;
+
     if (isProgrammaticActive()) {
-      if (dist <= BOTTOM_ENGAGE_THRESHOLD) s.programmaticTarget = null;
-      remember(y, contentHeight, viewportHeight);
-      return;
+      // Allow a wheel/keyboard upward scroll to interrupt an in-flight programmatic scroll-to-end.
+      const interruptedEndByWheelUp =
+        s.programmaticTarget === 'end' &&
+        sameContent &&
+        sameViewport &&
+        dy > DRAG_UP_DETACH_DELTA &&
+        dist > BOTTOM_ENGAGE_THRESHOLD;
+      if (interruptedEndByWheelUp) {
+        s.programmaticTarget = null;
+      } else {
+        if (s.programmaticTarget === 'end' && dist <= BOTTOM_ENGAGE_THRESHOLD) s.programmaticTarget = null;
+        if (s.programmaticTarget === 'restore' && s.interaction === 0 && s.anchorKey !== undefined) {
+          s.anchorCapturedAtY = y;
+        }
+        remember(y, contentHeight, viewportHeight);
+        return;
+      }
     }
 
     const currentlyFollowing = untracked(following);
+    // Track cumulative upward travel across frames so smooth mouse-wheel / slow trackpad ticks
+    // and upward wheel scrolling during streaming growth reliably detach from bottom-following.
+    if (dy > 0.5 && !clampedByShrink) {
+      s.sawUpwardSinceRest = true;
+      if (sameViewport && (sameContent || contentHeight >= (s.prevContentHeight ?? contentHeight) - 1)) {
+        s.wheelUpAccum += dy;
+        s.upwardFrames += 1;
+      } else {
+        s.wheelUpAccum = 0;
+        s.upwardFrames = 0;
+      }
+    } else if (dy < -0.5) {
+      resetUpwardTrackers();
+    }
+
     // 1. Detect upward user scroll:
     //    a) Trackpad gesture or scrollbar thumb drag
-    //    b) macOS notched mouse wheel / keyboard PageUp/ArrowUp (never emits onScrollDragStart)
+    //    b) macOS mouse wheel (smooth or notched) / keyboard PageUp/ArrowUp (never emits onScrollDragStart)
     const dragUp =
       (s.dragging || s.momentum) &&
       s.prevY !== null &&
-      y < s.prevY - DRAG_UP_DETACH_DELTA &&
+      dy > DRAG_UP_DETACH_DELTA &&
       dist > BOTTOM_ENGAGE_THRESHOLD;
-    const wheelOrKeyUp =
+    const wheelOrKeyUpSteady =
       !s.dragging &&
       !s.momentum &&
-      s.prevY !== null &&
-      s.prevContentHeight !== null &&
-      s.prevViewportHeight !== null &&
-      y < s.prevY - WHEEL_UP_DETACH_DELTA &&
-      Math.abs(contentHeight - s.prevContentHeight) < 2 &&
-      Math.abs(viewportHeight - s.prevViewportHeight) < 2 &&
+      sameContent &&
+      sameViewport &&
+      s.wheelUpAccum >= WHEEL_UP_DETACH_DELTA &&
       dist > BOTTOM_ENGAGE_THRESHOLD;
+    const wheelOrKeyUpStreaming =
+      !s.dragging &&
+      !s.momentum &&
+      sameViewport &&
+      s.upwardFrames >= 2 &&
+      s.wheelUpAccum >= WHEEL_UP_DETACH_DELTA &&
+      dist > BOTTOM_ENGAGE_THRESHOLD;
+    const wheelOrKeyUp = wheelOrKeyUpSteady || wheelOrKeyUpStreaming;
 
     const scrolledUp =
       dragUp ||
       wheelOrKeyUp ||
-      (s.prevY !== null && y < s.prevY - DRAG_UP_DETACH_DELTA);
+      (s.prevY !== null && dy > DRAG_UP_DETACH_DELTA && !clampedByShrink);
+    const scrolledDown = s.prevY !== null && y > s.prevY + 0.5;
 
     if (dragUp || wheelOrKeyUp) {
       if (wheelOrKeyUp) s.interaction++;
       if (currentlyFollowing) following.set(false);
-    } else if (!currentlyFollowing && dist <= BOTTOM_ENGAGE_THRESHOLD) {
-      // 2. Re-engage following once user scrolls back within 48px of bottom.
+    } else if (!currentlyFollowing && !s.dragging && scrolledDown && dist <= BOTTOM_ENGAGE_THRESHOLD) {
+      // 2. Re-engage following only when the user actually scrolls back down to the bottom
+      //    (never passively when layout shrinkage brings dist inside the threshold, and never mid-drag).
       following.set(true);
+      clearAnchor();
     } else if (
       currentlyFollowing &&
       !s.dragging &&
@@ -257,31 +511,60 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     }
 
     remember(y, contentHeight, viewportHeight);
+    if (!untracked(following)) scheduleAnchorSample();
   }
 
   function onScrollEnd(raw?: DesktopScrollEndInput) {
+    const wasDraggingOrMomentum = s.dragActiveSession || s.dragging || s.momentum;
+    const sawUpward = s.sawUpwardSinceRest;
+    const prevYBeforeEnd = s.prevY;
     s.dragging = false;
     s.momentum = false;
+    s.dragActiveSession = false;
+    resetUpwardTrackers();
     s.programmaticTarget = null;
 
     let dist = untracked(distanceFromBottom);
     const y = raw && 'offset' in raw && raw.offset ? raw.offset.y : raw?.y;
     const contentHeight = raw?.contentHeight ?? s.prevContentHeight;
     const viewportHeight = raw?.viewportHeight ?? s.prevViewportHeight;
+    const finalMovedUp =
+      typeof y === 'number' &&
+      Number.isFinite(y) &&
+      prevYBeforeEnd !== null &&
+      y < prevYBeforeEnd - 0.5;
     if (typeof y === 'number' && Number.isFinite(y) && contentHeight !== null && viewportHeight !== null) {
       dist = calcDist(contentHeight, viewportHeight, y);
       distanceFromBottom.set(dist);
+      s.hasObservedScroll = true;
       s.prevY = y;
     }
 
-    if (untracked(following) && dist > PIN_DRIFT_TOLERANCE) pinToEnd(false);
+    if (untracked(following)) {
+      if ((sawUpward || finalMovedUp) && dist > BOTTOM_ENGAGE_THRESHOLD) {
+        s.interaction++;
+        following.set(false);
+        sampleAnchor();
+      } else if (dist > PIN_DRIFT_TOLERANCE) {
+        pinToEnd(false);
+      }
+    } else if (wasDraggingOrMomentum && dist <= BOTTOM_ENGAGE_THRESHOLD) {
+      following.set(true);
+      clearAnchor();
+    } else {
+      sampleAnchor();
+    }
   }
 
   function resetForNewSession() {
     readingHold.cancel();
+    clearAnchor();
+    resetUpwardTrackers();
     s.dragging = false;
     s.momentum = false;
+    s.dragActiveSession = false;
     s.interaction = 0;
+    s.hasObservedScroll = false;
     s.prevY = s.prevContentHeight = s.prevViewportHeight = null;
     s.programmaticTarget = null;
     s.programmaticUntilMs = 0;
@@ -301,15 +584,22 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     viewport: () => s.lastViewport,
     onScrollDragStart() {
       s.dragging = true;
+      s.dragActiveSession = true;
       s.interaction++;
+      s.wheelUpAccum = 0;
+      s.upwardFrames = 0;
       // User took direct control via trackpad gesture or scrollbar thumb.
+      // Immediately release native follow_end (aligned with mobile chat-scroll-controller)
+      // so streaming chunks arriving mid-drag cannot pull the reader back to the bottom.
       s.programmaticTarget = null;
+      if (untracked(following)) following.set(false);
     },
     onScrollDragEnd() {
       s.dragging = false;
     },
     onMomentumStart() {
       s.momentum = true;
+      s.dragActiveSession = true;
       s.interaction++;
     },
     onMomentumEnd() {
@@ -326,8 +616,14 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
       distanceFromBottom.set(0);
       pinToEnd(false);
     },
+    restoreSnapshot,
+    captureSnapshot,
+    hasUserInteracted: () => s.interaction > 0,
     holdReadingPosition: () => readingHold.prepare(),
     resetForNewSession,
-    dispose: () => readingHold.cancel(),
+    dispose() {
+      clearAnchor();
+      readingHold.cancel();
+    },
   });
 }

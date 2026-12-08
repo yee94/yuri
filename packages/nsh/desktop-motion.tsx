@@ -37,6 +37,136 @@ export const DESKTOP_BTN_TRANSITION = Object.freeze({
 /** Electron panel resize/toggle easing (`200ms cubic-bezier(0.22, 1, 0.36, 1)`). */
 export const DESKTOP_PANEL_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
+/** Crisp exponential deceleration shared by desktop session switch transitions. */
+export const DESKTOP_SESSION_SWITCH_EASING: [number, number, number, number] = [0.22, 1, 0.36, 1];
+export const DESKTOP_SESSION_SWITCH_DURATION_MS = 180;
+export const DESKTOP_SESSION_SWITCH_OFFSET_Y = 10;
+export const DESKTOP_SESSION_TITLE_DURATION_MS = 160;
+export const DESKTOP_SESSION_TITLE_OFFSET_Y = 5;
+
+/**
+ * Crisp entrance motion for desktop session switching (`opacity: 0 -> 1`,
+ * `translateY: 10 -> 0` over 180ms with strong deceleration).
+ *
+ * When `revealed` is supplied (e.g. `DesktopChat` waiting for bottom pin), the
+ * surface stays hidden at `opacity: 0` until `revealed()` flips to `true`, then
+ * plays once — preserving Frame-0 anti-flash while animating the reveal.
+ */
+export function createDesktopSessionEntranceMotion(options: {
+  animate: boolean;
+  revealed?: () => boolean;
+  active?: () => boolean;
+  transitionToken?: () => number;
+  offsetY?: number;
+  durationMs?: number;
+}) {
+  const offsetY = options.offsetY ?? DESKTOP_SESSION_SWITCH_OFFSET_Y;
+  const durationMs = options.durationMs ?? DESKTOP_SESSION_SWITCH_DURATION_MS;
+  const initialToken = options.transitionToken ? untracked(options.transitionToken) : 0;
+  const shouldAnimateInitial = (options.animate || initialToken > 0) && !untracked(reduceMotion);
+  const initiallyRevealed = options.revealed ? untracked(options.revealed) : true;
+  const motion = createMotion({
+    initial: {
+      opacity: !initiallyRevealed || shouldAnimateInitial ? 0 : 1,
+      translateY: shouldAnimateInitial ? offsetY : 0,
+    },
+  });
+
+  let initialPlayed = false;
+  let lastConsumedToken = 0;
+
+  effect(() => {
+    const active = options.active ? options.active() : true;
+    const ready = options.revealed ? options.revealed() : true;
+    const token = options.transitionToken ? options.transitionToken() : 0;
+
+    if (!active) {
+      untracked(() => {
+        motion.stop();
+        if (ready) {
+          motion.opacity.set(1);
+          motion.translateY.set(0);
+        }
+      });
+      return;
+    }
+
+    if (!ready) return;
+
+    untracked(() => {
+      if (!initialPlayed) {
+        initialPlayed = true;
+        lastConsumedToken = token;
+        if ((!options.animate && token <= 0) || reduceMotion()) {
+          motion.opacity.set(1);
+          motion.translateY.set(0);
+          return;
+        }
+        void motion.play(
+          {
+            keyframes: [
+              { opacity: 0, translateY: offsetY },
+              { opacity: 1, translateY: 0 },
+            ],
+          },
+          { duration: durationMs, easing: DESKTOP_SESSION_SWITCH_EASING },
+        );
+        return;
+      }
+
+      if (token > 0 && token !== lastConsumedToken) {
+        lastConsumedToken = token;
+        if (reduceMotion()) {
+          motion.opacity.set(1);
+          motion.translateY.set(0);
+          return;
+        }
+        void motion.play(
+          {
+            keyframes: [
+              { opacity: 0, translateY: offsetY },
+              { opacity: 1, translateY: 0 },
+            ],
+          },
+          { duration: durationMs, easing: DESKTOP_SESSION_SWITCH_EASING },
+        );
+      }
+    });
+  });
+
+  cleanup(() => motion.stop());
+  return motion;
+}
+
+/**
+ * Crisp title micro-transition for desktop header session switches.
+ * Plays only when the selected session identity changes (not on initial mount
+ * and not on in-place title renames).
+ */
+export function createDesktopSessionTitleMotion(identityKey: () => string) {
+  const motion = createMotion();
+  let previousKey = untracked(identityKey);
+
+  effect(() => {
+    const nextKey = identityKey();
+    if (nextKey === previousKey) return;
+    previousKey = nextKey;
+    if (reduceMotion()) return;
+    void motion.play(
+      {
+        keyframes: [
+          { opacity: 0, translateY: DESKTOP_SESSION_TITLE_OFFSET_Y },
+          { opacity: 1, translateY: 0 },
+        ],
+      },
+      { duration: DESKTOP_SESSION_TITLE_DURATION_MS, easing: DESKTOP_SESSION_SWITCH_EASING },
+    );
+  });
+
+  cleanup(() => motion.stop());
+  return motion;
+}
+
 /** Subtle press feedback for desktop solid buttons. */
 export const DESKTOP_SOLID_ACTIVE_STYLE: ViewStyle = Object.freeze({
   transform: [{ scale: 0.98 }],

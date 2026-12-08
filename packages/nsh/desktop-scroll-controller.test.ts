@@ -45,6 +45,7 @@ vi.mock('nsh', () => mockNsh);
 import {
   BOTTOM_ENGAGE_THRESHOLD,
   createDesktopScrollController,
+  createDesktopScrollSnapshotStore,
   DESKTOP_DETACHED_ANCHOR,
   DESKTOP_FOLLOW_BOTTOM,
   JUMP_BUTTON_THRESHOLD,
@@ -54,15 +55,17 @@ import {
 function makeListRef() {
   const scrollToEnd = vi.fn();
   const scrollToIndex = vi.fn();
+  const scrollToOffset = vi.fn();
   const measureScrollPosition = vi.fn<() => Promise<{ index: number; offset: number } | null>>(
     async () => ({ index: 2, offset: 36 }),
   );
   const ref: DesktopScrollListRef = {
     scrollToEnd,
     scrollToIndex,
+    scrollToOffset,
     measureScrollPosition,
   };
-  return { ref, scrollToEnd, scrollToIndex, measureScrollPosition };
+  return { ref, scrollToEnd, scrollToIndex, scrollToOffset, measureScrollPosition };
 }
 
 describe('createDesktopScrollController', () => {
@@ -585,5 +588,335 @@ describe('createDesktopScrollController', () => {
     expect(ctrl.following()).toBe(true);
     expect(onNeedOlderHistory).not.toHaveBeenCalled();
     expect(ctrl.viewportMetrics()).toEqual({ contentHeight: 1400, viewportHeight: 800 });
+  });
+
+  it('captures row-anchored detached scroll snapshots and restores exact reading position across session switches', async () => {
+    const keys = ['row-0', 'row-1', 'row-2', 'row-3'];
+    const first = makeListRef();
+    first.measureScrollPosition.mockResolvedValue({ index: 1, offset: 42 });
+    const ctrlA = createDesktopScrollController({
+      listRef: () => first.ref,
+      keys: () => keys,
+      indexOf: key => {
+        const idx = keys.indexOf(key);
+        return idx >= 0 ? idx : undefined;
+      },
+    });
+
+    // Establish bottom baseline, then scroll upward to read older turns and settle.
+    ctrlA.onScroll({ x: 0, y: 1200, contentWidth: 800, contentHeight: 1800, viewportWidth: 800, viewportHeight: 600 });
+    ctrlA.onScroll({ x: 0, y: 420, contentWidth: 800, contentHeight: 1800, viewportWidth: 800, viewportHeight: 600 });
+    ctrlA.onScrollEnd({ offset: { y: 420 } });
+    await Promise.resolve();
+
+    const snapshot = ctrlA.captureSnapshot({ visibleTailCount: 120 });
+    expect(snapshot).toEqual({
+      following: false,
+      scrollY: 420,
+      distanceFromBottom: 780,
+      anchorKey: 'row-1',
+      anchorOffset: 42,
+      visibleTailCount: 120,
+    });
+    ctrlA.dispose();
+
+    // Return to session: even if a newer row arrived at the end or earlier rows shifted index,
+    // restoreSnapshot restores by anchorKey + viewOffset while keeping following=false.
+    const nextKeys = ['older-0', ...keys, 'row-4'];
+    const second = makeListRef();
+    const onNeedOlderHistory = vi.fn();
+    const ctrlB = createDesktopScrollController({
+      listRef: () => second.ref,
+      keys: () => nextKeys,
+      indexOf: key => {
+        const idx = nextKeys.indexOf(key);
+        return idx >= 0 ? idx : undefined;
+      },
+      initialSnapshot: snapshot,
+      canLoadOlderHistory: () => true,
+      onNeedOlderHistory,
+    });
+
+    expect(ctrlB.following()).toBe(false);
+    expect(ctrlB.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+    expect(ctrlB.showJumpToBottom()).toBe(true);
+
+    expect(ctrlB.restoreSnapshot(snapshot!)).toBe(true);
+    expect(second.scrollToIndex).toHaveBeenCalledWith({ index: 2, viewOffset: -42, animated: false });
+    expect(second.scrollToOffset).not.toHaveBeenCalled();
+
+    // Synthetic onScroll during restore guard does not re-engage following or trigger older-history fetch.
+    ctrlB.onScroll({ x: 0, y: 430, contentWidth: 800, contentHeight: 1900, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrlB.following()).toBe(false);
+    expect(onNeedOlderHistory).not.toHaveBeenCalled();
+
+    // Leaving again without scrolling preserves the seeded anchor snapshot cleanly.
+    const reCaptured = ctrlB.captureSnapshot({ visibleTailCount: 120 });
+    expect(reCaptured?.anchorKey).toBe('row-1');
+    expect(reCaptured?.anchorOffset).toBe(42);
+    ctrlB.dispose();
+  });
+
+  it('falls back to scrollToOffset when anchor is stale after rapid scroll or missing from rows', async () => {
+    const keys = ['row-0', 'row-1', 'row-2'];
+    const first = makeListRef();
+    first.measureScrollPosition.mockResolvedValue({ index: 2, offset: 18 });
+    const ctrl = createDesktopScrollController({
+      listRef: () => first.ref,
+      keys: () => keys,
+      indexOf: key => {
+        const idx = keys.indexOf(key);
+        return idx >= 0 ? idx : undefined;
+      },
+    });
+
+    ctrl.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrl.onScroll({ x: 0, y: 600, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrl.onScrollEnd({ offset: { y: 600 } });
+    await Promise.resolve();
+
+    // User immediately scrolls far higher and switches session before the next anchor sample lands.
+    ctrl.onScroll({ x: 0, y: 95, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    const snapshot = ctrl.captureSnapshot();
+    expect(snapshot).toEqual({
+      following: false,
+      scrollY: 95,
+      distanceFromBottom: 905,
+    });
+    ctrl.dispose();
+
+    const second = makeListRef();
+    const restored = createDesktopScrollController({
+      listRef: () => second.ref,
+      keys: () => keys,
+      indexOf: () => undefined,
+      initialSnapshot: snapshot,
+    });
+    expect(restored.restoreSnapshot(snapshot!)).toBe(true);
+    expect(second.scrollToIndex).not.toHaveBeenCalled();
+    expect(second.scrollToOffset).toHaveBeenCalledWith({ offset: 95, animated: false });
+    restored.dispose();
+  });
+
+  it('retains snapshots in LRU order up to the configured cap', () => {
+    const store = createDesktopScrollSnapshotStore(2);
+    const snapA = { following: false, scrollY: 100, distanceFromBottom: 400 };
+    const snapB = { following: false, scrollY: 200, distanceFromBottom: 300 };
+    const snapC = { following: true, scrollY: 500, distanceFromBottom: 0 };
+
+    store.set('a', snapA);
+    store.set('b', snapB);
+    // Touch 'a' so 'b' becomes least-recently used.
+    expect(store.get('a')).toBe(snapA);
+    store.set('c', snapC);
+
+    expect(store.size()).toBe(2);
+    expect(store.get('b')).toBeUndefined();
+    expect(store.get('a')).toBe(snapA);
+    expect(store.get('c')).toBe(snapC);
+  });
+
+  it('detaches immediately on trackpad/scrollbar drag and stays detached when released slightly above bottom (within native 120px threshold)', () => {
+    const { ref, scrollToEnd } = makeListRef();
+    const ctrl = createDesktopScrollController({ listRef: () => ref });
+
+    // Resting at bottom (maxY = 1000)
+    ctrl.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(true);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_FOLLOW_BOTTOM);
+
+    // User starts trackpad/scrollbar drag: must immediately disable native follow_end
+    // so mid-drag streaming updates cannot fight the gesture or pull back to bottom.
+    ctrl.onScrollDragStart();
+    expect(ctrl.following()).toBe(false);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+
+    // Scroll slightly above bottom by 24px (inside old 48px threshold and native 120px threshold)
+    ctrl.onScroll({ x: 0, y: 976, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrl.onScrollDragEnd();
+    ctrl.onScrollEnd({ offset: { y: 976 } });
+
+    expect(ctrl.following()).toBe(false);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+
+    // New streaming content arrives while scrolled slightly up: must stay detached and never auto-scroll
+    ctrl.onScroll({ x: 0, y: 976, contentWidth: 800, contentHeight: 1760, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(false);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+
+    // Dragging back down to bottom re-engages following only on rest at bottom
+    ctrl.onScrollDragStart();
+    ctrl.onScroll({ x: 0, y: 1160, contentWidth: 800, contentHeight: 1760, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(false); // still dragging
+    ctrl.onScrollDragEnd();
+    ctrl.onScrollEnd({ offset: { y: 1160 } });
+    expect(ctrl.following()).toBe(true);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_FOLLOW_BOTTOM);
+  });
+
+  it('detaches on slow/smooth mouse-wheel upward scroll across multiple small-delta frames (no drag events)', () => {
+    const { ref, scrollToEnd } = makeListRef();
+    const ctrl = createDesktopScrollController({ listRef: () => ref });
+
+    ctrl.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+
+    // Smooth mouse wheel emits 5px steps per frame (each smaller than single-frame threshold)
+    for (const y of [995, 990, 985, 980, 975, 970]) {
+      ctrl.onScroll({ x: 0, y, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    }
+    expect(ctrl.following()).toBe(false);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+
+    // Wheel glide comes to rest 30px above bottom: must NOT snap back to bottom
+    ctrl.onScrollEnd({ offset: { y: 970 } });
+    expect(ctrl.following()).toBe(false);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+  });
+
+  it('detaches when user wheels upward during active streaming content growth (multi-frame and single-notch rest)', () => {
+    // Case 1: consecutive wheel-up frames while contentHeight grows every frame
+    const a = makeListRef();
+    const ctrlA = createDesktopScrollController({ listRef: () => a.ref });
+    ctrlA.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrlA.onScroll({ x: 0, y: 988, contentWidth: 800, contentHeight: 1624, viewportWidth: 800, viewportHeight: 600 });
+    ctrlA.onScroll({ x: 0, y: 976, contentWidth: 800, contentHeight: 1648, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrlA.following()).toBe(false);
+    expect(ctrlA.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+    ctrlA.onScrollEnd({ offset: { y: 976 } });
+    expect(a.scrollToEnd).not.toHaveBeenCalled();
+
+    // Case 2: single notched wheel-up step colliding with a streaming growth frame, followed by onScrollEnd
+    const b = makeListRef();
+    const ctrlB = createDesktopScrollController({ listRef: () => b.ref });
+    ctrlB.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrlB.onScroll({ x: 0, y: 970, contentWidth: 800, contentHeight: 1624, viewportWidth: 800, viewportHeight: 600 });
+    ctrlB.onScrollEnd({ offset: { y: 970 } });
+    expect(ctrlB.following()).toBe(false);
+    expect(ctrlB.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+    expect(b.scrollToEnd).not.toHaveBeenCalled();
+
+    // Case 3: small steady wheel-up tick (4px) followed immediately by a streaming growth frame with another 5px up
+    const c = makeListRef();
+    const ctrlC = createDesktopScrollController({ listRef: () => c.ref });
+    ctrlC.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrlC.onScroll({ x: 0, y: 996, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrlC.onScroll({ x: 0, y: 991, contentWidth: 800, contentHeight: 1620, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrlC.following()).toBe(false);
+    expect(ctrlC.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+  });
+
+  it('never passively re-engages following when layout shrinkage brings dist inside threshold without user downward scroll', () => {
+    const { ref } = makeListRef();
+    const ctrl = createDesktopScrollController({ listRef: () => ref });
+
+    ctrl.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrl.onScroll({ x: 0, y: 920, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(false);
+
+    // Collapsing a reasoning block or footer shrinks contentHeight so dist becomes 4px (<= threshold),
+    // while scrollY did NOT move downward -> must remain detached.
+    ctrl.onScroll({ x: 0, y: 920, contentWidth: 800, contentHeight: 1524, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(false);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+  });
+
+  it('interrupts animated resumeFollowing when the user wheels upward mid-flight and restores following on bottom-rest tap', () => {
+    let clock = 1000;
+    const { ref } = makeListRef();
+    const ctrl = createDesktopScrollController({ listRef: () => ref, now: () => clock });
+
+    ctrl.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrl.onScroll({ x: 0, y: 400, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(false);
+
+    ctrl.resumeFollowing({ animated: true });
+    clock += 16;
+    ctrl.onScroll({ x: 0, y: 600, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(true);
+
+    // User wheels upward during the animated scroll -> immediately cancels programmatic guard and detaches
+    clock += 16;
+    ctrl.onScroll({ x: 0, y: 560, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    expect(ctrl.following()).toBe(false);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_DETACHED_ANCHOR);
+
+    // Restoring at bottom after a trackpad touch that stayed at bottom
+    ctrl.pinImmediately();
+    clock += 300;
+    ctrl.onScroll({ x: 0, y: 1000, contentWidth: 800, contentHeight: 1600, viewportWidth: 800, viewportHeight: 600 });
+    ctrl.onScrollDragStart();
+    expect(ctrl.following()).toBe(false);
+    ctrl.onScrollDragEnd();
+    ctrl.onScrollEnd({ offset: { y: 1000 } });
+    expect(ctrl.following()).toBe(true);
+    expect(ctrl.maintainVisibleContentPosition()).toBe(DESKTOP_FOLLOW_BOTTOM);
+  });
+
+  it('avoids per-frame anchor timer churn during 120Hz drag/momentum gestures and coalesces wheel bursts', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 1000;
+      const keys = ['row-0', 'row-1', 'row-2', 'row-3'];
+      const { ref, measureScrollPosition } = makeListRef();
+      measureScrollPosition.mockResolvedValue({ index: 1, offset: 24 });
+
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const ctrl = createDesktopScrollController({
+        listRef: () => ref,
+        keys: () => keys,
+        indexOf: key => {
+          const idx = keys.indexOf(key);
+          return idx >= 0 ? idx : undefined;
+        },
+        now: () => clock,
+        anchorDebounceMs: 120,
+      });
+
+      // Establish bottom baseline
+      ctrl.onScroll({ x: 0, y: 2000, contentWidth: 800, contentHeight: 2600, viewportWidth: 800, viewportHeight: 600 });
+      setTimeoutSpy.mockClear();
+
+      // 120 frames of trackpad drag + momentum: zero anchor timers allocated and zero mid-gesture native queries.
+      ctrl.onScrollDragStart();
+      for (let i = 1; i <= 60; i += 1) {
+        clock += 8;
+        ctrl.onScroll({ x: 0, y: 2000 - i * 10, contentWidth: 800, contentHeight: 2600, viewportWidth: 800, viewportHeight: 600 });
+      }
+      ctrl.onScrollDragEnd();
+      ctrl.onMomentumStart();
+      for (let i = 61; i <= 120; i += 1) {
+        clock += 8;
+        ctrl.onScroll({ x: 0, y: 2000 - i * 10, contentWidth: 800, contentHeight: 2600, viewportWidth: 800, viewportHeight: 600 });
+      }
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(measureScrollPosition).not.toHaveBeenCalled();
+
+      // Gesture settles -> exactly 1 native anchor sample.
+      ctrl.onMomentumEnd();
+      ctrl.onScrollEnd({ offset: { y: 800 } });
+      await Promise.resolve();
+      expect(measureScrollPosition).toHaveBeenCalledTimes(1);
+
+      // Mouse-wheel burst (40 frames over 320ms without drag flags): coalesces into minimal trailing ticks, not 40 timers.
+      setTimeoutSpy.mockClear();
+      measureScrollPosition.mockClear();
+      for (let i = 1; i <= 40; i += 1) {
+        clock += 8;
+        ctrl.onScroll({ x: 0, y: 800 - i * 5, contentWidth: 800, contentHeight: 2600, viewportWidth: 800, viewportHeight: 600 });
+      }
+      expect(setTimeoutSpy.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(measureScrollPosition).not.toHaveBeenCalled();
+
+      clock += 140;
+      vi.advanceTimersByTime(140);
+      await Promise.resolve();
+      expect(measureScrollPosition).toHaveBeenCalledTimes(1);
+      ctrl.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
