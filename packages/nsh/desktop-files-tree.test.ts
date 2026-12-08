@@ -249,9 +249,13 @@ function createFilesTreeFixture(options: {
       desktopOpenContextTab: (tab: Record<string, unknown>) => { openedTabs.push(tab); },
       desktopShowToast: (title: string, kind: string) => { toasts.push({ title, kind }); },
       desktopState: {
+        activeChat: () => null,
         activeContextTabId: () => 'file:/repo/README.md',
         contextTabs,
       },
+    },
+    './desktop-file-preview': {
+      isDesktopLocalMachineConnection: () => true,
     },
     './desktop-theme': {
       desktopGlassDividerColor: () => '#333333',
@@ -295,6 +299,9 @@ function createFilesTreeFixture(options: {
     },
     './runtime': {
       native: async () => ({}),
+    },
+    './state': {
+      app: { connection: () => ({ id: 'local', url: 'http://127.0.0.1:41234', transport: 'direct' }) },
     },
   };
 

@@ -32,6 +32,7 @@ import { projectsFrom, record, unwrap, type Connection, type Session } from './m
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { NativeAppearanceSync } from './appearance';
 import { assistantChatTarget } from './assistants';
+import { orderedAssistants } from './assistants-core';
 import { deepLinkSettingsPage, findDeepLinkSession, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
@@ -1096,8 +1097,7 @@ function YuriDesktopShell(props: {
   const switchAssistantBySlot = (index: number) => {
     clearDesktopModHints();
     if (!app.connection() || desktopHasOpenModal()) return;
-    const bots = app.bots();
-    const target = bots[index];
+    const target = orderedAssistants(app.bots())[index];
     if (!target) return;
     const botId = String(target.id ?? '');
     if (!botId) return;

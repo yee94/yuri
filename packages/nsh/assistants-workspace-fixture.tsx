@@ -4,7 +4,6 @@ import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { AssistantConversationHeader, AssistantWallpaper, AssistantIdentity, AssistantTranscriptRow, assistantTranscriptTopInset } from './assistants-workspace';
 import { AssistantComposerField } from './assistants-composer-field';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
-import { assistantQueueFrom, queuedAssistantMessage } from './assistants-presentation';
 import { AssistantSwipeRow } from './assistants-swipe';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { NativeTranscriptBody } from './transcript-body';
@@ -186,14 +185,12 @@ function TailFixture() {
 
 function Fixture() {
   setColorScheme('light');
-  const turns = [{ turnID: 'first', messageID: 'question', status: 'running', admittedAt: 1 }, { turnID: 'second', messageID: 'follow-up', status: 'queued', admittedAt: 2 }];
-  const [st, setSt] = createStore({ chat: false, edited: false, suffix: '', revealed: null as string | null, draft: '测试发送动画', sent: false, flew: false, pendingTurns: turns });
+  const [st, setSt] = createStore({ chat: false, edited: false, suffix: '', revealed: null as string | null, draft: '测试发送动画', sent: false, flew: false });
   const lane = { scope: null, generation: 0, current: () => true, request: async (p: string) => { if (p !== '/api/git/branches?directory=%2Fworkspace%2Fproject') throw new Error('Unexpected directory'); return { current: 'review-branch' }; } };
   const branches = createContactCardBranches(() => lane), flight = createNativeSendFlight(true);
   // @send-benchmark assistant
   effect(() => { if (flight.moving()) setSt('flew', true); });
   let editor: InputRef | null = null;
-  const queue = computed(() => assistantQueueFrom({ activeContactTurns: st.pendingTurns() }));
   const rows = computed(() => nativeBodyRows([
     messageFrom({ id: 'question', role: 'user', assistantID: bot.id, turnID: 'first', createdAt: new Date(2027, 0, 15, 0, 5).getTime(), text: '帮我整理一下今天的进展。' })!,
     messageFrom({ id: 'follow-up', role: 'user', assistantID: bot.id, turnID: 'second', createdAt: new Date(2027, 0, 15, 0, 6).getTime(), text: '明天的安排也帮我看看。' })!,
@@ -207,7 +204,6 @@ function Fixture() {
       <Button testID="workspace-mode" class={pill} onPress={() => setSt('chat', !st.chat())}><Text class="text-foreground">{st.chat() ? 'Catalog' : 'Conversation'}</Text></Button>
       {btn('workspace-theme', 'Theme', () => setColorScheme(colorScheme() === 'dark' ? 'light' : 'dark'), pill)}
       {btn('workspace-replace', 'Replace', () => setSt('suffix', '\n\n内容已更新，原文保留。'), pill)}
-      {btn('workspace-settle', 'Settle', () => setSt('pendingTurns', turns.slice(1)), pill)}
     </View>
     <If when={st.chat()} else={<View class="p-5 gap-3">
       {btn('workspace-open-header', 'Header preview', () => nav.push('header'), 'min-h-11 justify-center')}
@@ -226,7 +222,7 @@ function Fixture() {
       <View class="py-4"><AssistantIdentity bot={{ ...bot, working: st.sent() }} active={true} pauseAvatar={!!flight.pending()} onPress={() => setSt('edited', true)} /></View>
       <List ref={flight.transcriptRef} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentClass="px-6 gap-4 py-4" each={rows().map(r => r.key)} keyExtractor={k => k}>{key => {
         const row = () => rows().find(r => r.key === key())!;
-        return <If when={row()}>{row => <NativeSendFlightRow flight={flight} id={row().head.id} render={measure => <View style={{ flexShrink: 0 }} onLayout={e => measure(e.bounds.size.height)}><AssistantTranscriptRow enabled outgoing={row().head.role === 'user'} bot={bot} active={false} queued={queuedAssistantMessage(queue(), row().head, bot.id)} date={row().contact?.date}><NativeTranscriptBody row={row()} sendFlight={flight} contactBot={bot} target={{ kind: 'assistant', id: bot.id, title: bot.name, directory: '/workspace' }} current={() => true} renderCard={() => null} /></AssistantTranscriptRow></View>} />}</If>;
+        return <If when={row()}>{row => <NativeSendFlightRow flight={flight} id={row().head.id} render={measure => <View style={{ flexShrink: 0 }} onLayout={e => measure(e.bounds.size.height)}><AssistantTranscriptRow enabled outgoing={row().head.role === 'user'} bot={bot} active={false} date={row().contact?.date}><NativeTranscriptBody row={row()} sendFlight={flight} contactBot={bot} target={{ kind: 'assistant', id: bot.id, title: bot.name, directory: '/workspace' }} current={() => true} renderCard={() => null} /></AssistantTranscriptRow></View>} />}</If>;
       }}</List>
       <View class="flex-row px-6 pb-6 items-center gap-2"><Input testID="workspace-draft" ref={v => { editor = v; }} class="flex-1" value={st.draft()} onChange={e => setSt('draft', e.value)} />
         {btn('workspace-send', 'Send', () => { if (!editor) return; const source = editor.measure(); batch(() => { flight.begin('sent', source, { reserveRow: true }); setSt({ draft: '', sent: true }); }); })}

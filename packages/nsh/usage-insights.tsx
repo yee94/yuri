@@ -15,6 +15,7 @@ import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
 import { mobileTabHeader, mobileTabHeaderMotion } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import { formatCompactQuotaValueLabel } from '../ui/src/lib/quota/compactValueLabel';
+import { buildModelProviderIndex, resolveUsageSeriesSwatch, type UsageSeriesColorInput } from '../ui/src/lib/usage/seriesColors';
 import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
 import type { UsageWindow } from '../ui/src/types/quota';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
@@ -67,7 +68,7 @@ const cardSurface = (radius: number, urgent = false): ViewStyle => ({
   backgroundColor: u().card, borderWidth: urgent ? 1 : 0.5, borderColor: urgent ? u().cardUrgentBd : u().cardBd, borderRadius: isDesktop() && radius >= 20 ? 12 : radius,
   ...(platform.os === 'android' || isDesktop() ? {} : { borderCurve: 'continuous' as const, boxShadow: u().cardShadow }),
 });
-const seriesGradient = (index: number, key?: string): readonly [string, string] => (key === '__other__' || index < 0 ? u().gradients[5] : u().gradients[index % 5]);
+const seriesGradient = (input: UsageSeriesColorInput): readonly [string, string] => resolveUsageSeriesSwatch(input, isDark()).gradient;
 const resolveWindowPercent = (win: UsageWindow, mode: 'remaining' | 'usage'): number | null => {
   const rem = clampUsagePercent(win.remainingPercent), used = clampUsagePercent(win.usedPercent);
   return mode === 'remaining' ? (rem ?? (used !== null ? 100 - used : null)) : (used ?? (rem !== null ? 100 - rem : null));
@@ -446,8 +447,17 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
   const formatCost = (usd: number) => formatInsightsCurrency(usd, s.currency()), formatAxis = (usd: number) => formatInsightsCompactOrbCurrency(usd, s.currency());
   const breakdownDimension = computed<(typeof BREAKDOWN_KEYS)[number]>(() => (s.groupBy() === 'model' || s.groupBy() === 'project' ? s.groupBy() as 'model' | 'project' : 'provider'));
-  const chartSeries = computed<ChartSeries[]>(() => { const d = s.analytics(); return d ? summarizeSeriesShares(d.buckets, d.series).map((item, i) => ({ ...item, gradient: seriesGradient(i, item.key) })) : []; });
-  const ribbon = computed(() => chartSeries().filter((item) => item.share > 0)), gradientFor = (key: string, index: number) => chartSeries().find((item) => item.key === key)?.gradient ?? seriesGradient(chartSeries().length > 0 ? -1 : index);
+  const modelProviders = computed(() => buildModelProviderIndex(s.analytics()?.models));
+  const chartSeries = computed<ChartSeries[]>(() => {
+    const d = s.analytics(); if (!d) return [];
+    const dim = d.meta.groupBy, providers = modelProviders();
+    return summarizeSeriesShares(d.buckets, d.series).map((item) => ({
+      ...item,
+      gradient: seriesGradient({ key: item.key, label: item.label, providerId: dim === 'model' ? providers.get(item.key) : undefined, dimension: dim }),
+    }));
+  });
+  const ribbon = computed(() => chartSeries().filter((item) => item.share > 0));
+  const gradientForRow = (row: BreakdownRow) => seriesGradient({ key: row.seriesKey, label: row.label, providerId: row.providerId, dimension: breakdownDimension() });
   const selectedBucket = computed(() => (ui.selectedBucketTs() === null ? null : s.analytics()?.buckets.find((b) => b.ts === ui.selectedBucketTs()) ?? null));
   const tokenStats = computed(() => {
     const b = selectedBucket(), sum = s.analytics()?.summary, base = b ? b.inputTokens + b.cacheReadTokens : 0;
@@ -604,7 +614,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               <If when={breakdownRows().length > 0} else={<Text style={txt(12, u().l3, { paddingVertical: 28, textAlign: 'center' })}>{t('usageInsights.empty.noRangeData')}</Text>}>
                 <View>
                   <Each of={breakdownRows()} key={r => r.key}>{(row, index) => {
-                    const grad = () => gradientFor(row().seriesKey, index());
+                    const grad = () => gradientForRow(row());
                     return <Button class="flex-row items-center" disabled={row().disabled} accessibilityState={{ selected: row().selected }} style={{ paddingVertical: 11, gap: 12, borderTopWidth: index() === 0 ? 0 : 0.5, borderTopColor: u().sep, opacity: breakdownRows().some((r) => r.selected) && !row().selected ? 0.4 : 1 }} onPress={() => row().onPress()}>
                       <If when={row().providerId} else={<View class="items-center justify-center" style={{ width: 36, height: 36, borderRadius: 11, flexShrink: 0, backgroundImage: linear(grad(), '145deg') }}><Icon name="folder-3" size={16} color="#ffffff" /></View>}>{(pid) => <UsageBrandTile providerID={pid()} size={36} dark={isDark()} ink={u().l1} border={u().cardBd} />}</If>
                       <View class="flex-1 min-w-0" style={{ gap: 6 }}>

@@ -38,6 +38,7 @@ import { DesktopFilePreviewError, DesktopGuiPreviewLoading } from './desktop-ill
 import {
   createDesktopGuiSwrCache,
   createDesktopGuiWireCache,
+  createDesktopGuiWorkStatusHeightCache,
   decodeUtf8Base64,
 } from './desktop-gui-cache';
 import {
@@ -235,6 +236,7 @@ async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
 
 const desktopGuiWireCache = createDesktopGuiWireCache();
 const desktopGuiSwrCache = createDesktopGuiSwrCache();
+const desktopGuiWorkStatusHeightCache = createDesktopGuiWorkStatusHeightCache();
 
 async function sendGuiWireRequestRaw(
   wire: GuiPluginWireRequest,
@@ -392,16 +394,36 @@ export function DesktopGuiPluginSurface(props: {
   const windowState = useDesktopWindowState();
   const hostRuntime = useHostRuntime();
   const readScope = hostRuntime?.runtimeScope ?? app.runtimeScope;
+  const workStatusPluginIdsKey = isWorkStatus
+    ? (props.intent.kind === 'work-status' ? (props.intent.pluginIds ?? []).join(',') : '')
+    : '';
+  const workStatusDirectory = props.intent.kind === 'work-status' ? props.intent.directory : '';
+  const readWorkStatusHeightKey = () => {
+    const input = props.workStatus ? untracked(props.workStatus) : undefined;
+    return {
+      directory: workStatusDirectory,
+      sessionId: input?.sessionId ?? '',
+      pluginIdsKey: workStatusPluginIdsKey,
+      placement: input?.placement ?? 'inline',
+    };
+  };
+  const readReservedWorkStatusHeight = (scope: RuntimeScope | null) =>
+    isWorkStatus && scope ? desktopGuiWorkStatusHeightCache.read(scope, readWorkStatusHeightKey()) : 0;
+
   const [st, setSt] = createStore<{
     phase: DesktopGuiPluginPhase;
     serverInfo: DesktopGuiServerInfo | null;
     localReload: number;
     height: number;
+    measured: boolean;
+    reservedHeight: number;
   }>({
     phase: 'loading',
     serverInfo: untracked(guiServer.serverInfo),
     localReload: 0,
     height: 0,
+    measured: false,
+    reservedHeight: readReservedWorkStatusHeight(untracked(readScope)),
   });
   const alive = createActive(undefined, false);
   const surfaceId = `desktop_gui_${++surfaceCounter}`;
@@ -454,6 +476,7 @@ export function DesktopGuiPluginSurface(props: {
       currentHandler = undefined;
       if (!scope || !url) return;
       setPhase('loading');
+      setSt({ measured: false, reservedHeight: readReservedWorkStatusHeight(scope) });
       lastWorkStatus = '';
       lastWorkStatusAppearance = undefined;
       currentHandler = createDesktopGuiPluginBridgeHandler({
@@ -477,7 +500,13 @@ export function DesktopGuiPluginSurface(props: {
           if (alive()) setPhase(next);
         },
         onResize: height => {
-          if (alive() && height !== untracked(st.height)) setSt('height', height);
+          if (!alive()) return;
+          if (isWorkStatus) {
+            desktopGuiWorkStatusHeightCache.write(scope, readWorkStatusHeightKey(), height);
+          }
+          if (height !== untracked(st.height) || !untracked(st.measured)) {
+            setSt({ height, measured: true });
+          }
         },
         ...(isWorkStatus
           ? {
@@ -552,7 +581,13 @@ export function DesktopGuiPluginSurface(props: {
     });
   }
 
-  const workStatusHeight = () => st.phase() === 'mounted' ? st.height() : 0;
+  const workStatusMounted = () => st.phase() === 'mounted' && st.height() > 0;
+  const workStatusHeight = () => {
+    const phase = st.phase();
+    if (phase === 'mounted') return st.measured() ? st.height() : st.reservedHeight();
+    if (phase === 'loading') return st.reservedHeight();
+    return 0;
+  };
 
   // Live theme / appearance sync to mounted WebView without reloading plugin state
   effect(() => {
@@ -590,7 +625,10 @@ export function DesktopGuiPluginSurface(props: {
             flexShrink: 0,
             overflow: 'hidden',
             ...(workStatusHeight() > 0
-              ? { position: 'relative' as const }
+              ? {
+                  position: 'relative' as const,
+                  ...(workStatusMounted() ? {} : { pointerEvents: 'none' as const }),
+                }
               : { position: 'absolute' as const, opacity: 0, pointerEvents: 'none' as const }),
             backgroundColor: 'transparent',
           }
@@ -605,7 +643,13 @@ export function DesktopGuiPluginSurface(props: {
           allowOrigin={st.serverInfo()?.origin}
           scrollable={isWorkStatus ? st.height() >= 600 : true}
           style={isWorkStatus
-            ? { width: '100%', height: Math.max(1, st.height()), flexShrink: 0, backgroundColor: 'transparent' }
+            ? {
+                width: '100%',
+                height: Math.max(1, st.height() || workStatusHeight()),
+                flexShrink: 0,
+                backgroundColor: 'transparent',
+                opacity: workStatusMounted() ? 1 : 0,
+              }
             : { flex: 1, width: '100%', height: '100%' }}
           onMessage={event => forwardBridgeMessage(currentHandler, event.data, alive, () => webViewRef)}
           onError={() => {
@@ -729,6 +773,7 @@ function DesktopGuiPluginCatalogProbeHost() {
         if (prevHostId) {
           desktopGuiWireCache.purgeHost(prevHostId);
           desktopGuiSwrCache.purgeHost(prevHostId);
+          desktopGuiWorkStatusHeightCache.purgeHost(prevHostId);
         }
         activeDiscoveryKey = '';
         stopProbe();

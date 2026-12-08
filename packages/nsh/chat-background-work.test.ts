@@ -143,6 +143,23 @@ function loadBackgroundWork(options: {
     },
   });
 
+  const fadeSkipHistory: boolean[] = [];
+  const scheduledTimers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+  const makeTimer = () => {
+    let active: { fn: () => void; ms: number; cleared: boolean } | null = null;
+    return {
+      schedule: (fn: () => void, ms: number) => {
+        if (active) active.cleared = true;
+        active = { fn, ms, cleared: false };
+        scheduledTimers.push(active);
+      },
+      clear: () => {
+        if (active) active.cleared = true;
+        active = null;
+      },
+    };
+  };
+
   const exportsObj = {} as Record<string, unknown>;
   vm.runInNewContext(backgroundWorkCode, {
     exports: exportsObj,
@@ -170,9 +187,12 @@ function loadBackgroundWork(options: {
           DESKTOP_GLASS_PILL_ACTIVE_STYLE: {},
           DESKTOP_ICON_SPRING_ACTIVE_STYLE: {},
           DESKTOP_SOLID_ACTIVE_STYLE: {},
-          DesktopFadeSlide: (p: { open: () => boolean; children: unknown }) => {
+          DesktopFadeSlide: (p: { open: () => boolean; skipAnimation?: () => boolean; children: unknown }) => {
             rt.effect(() => {
-              if (p.open()) fadeEnterCount();
+              if (p.open()) {
+                fadeEnterCount();
+                fadeSkipHistory.push(Boolean(p.skipAnimation?.()));
+              }
             });
             return () => (p.open() ? p.children : null);
           },
@@ -233,7 +253,7 @@ function loadBackgroundWork(options: {
               request: laneRequest,
             }),
           }),
-          createTimeout: () => ({ schedule: () => {}, clear: () => {} }),
+          createTimeout: makeTimer,
         };
       }
       if (id === './model') {
@@ -246,7 +266,11 @@ function loadBackgroundWork(options: {
       if (id === './native-sheet') return { NativeSheet: 'NativeSheet' };
       if (id === './state') return { sessionWork: workState };
       if (id === './text-motion') return { NativeShimmerText: 'NativeShimmerText' };
-      if (id === './transcript-body-model') return { nativeMessageEntry: () => ({ parts: [] }) };
+      if (id === './transcript-body-model') {
+        return {
+          nativeMessageEntry: (m: { parts?: unknown[] }) => ({ parts: Array.isArray(m?.parts) ? m.parts : [] }),
+        };
+      }
       throw new Error(`Unexpected require: ${id}`);
     },
   });
@@ -259,6 +283,17 @@ function loadBackgroundWork(options: {
     openShellLogTab,
     laneRequest,
     fadeEnterCount,
+    fadeSkipHistory,
+    workState,
+    flushTimers: (minMs?: number) => {
+      for (const timer of [...scheduledTimers]) {
+        if (timer.cleared) continue;
+        if (minMs !== undefined && timer.ms !== minMs) continue;
+        timer.cleared = true;
+        timer.fn();
+      }
+    },
+    pendingTimers: () => scheduledTimers.filter(t => !t.cleared),
     setLifecycle: (next: 'active' | 'inactive' | 'background') => { lifeState.set(next); },
   };
 }
@@ -661,5 +696,165 @@ describe('chat-background-work PC design', () => {
       zIndex: 1,
       marginLeft: -8,
     });
+  });
+
+  it('shows live sessionWork immediately on cold session open before historyReady and drops blocking foreground items once messages arrive', () => {
+    // Seeded messages (e.g. from memory historyCache) with historyReady: false immediately exclude blocking foreground tools.
+    const seededCtx = loadBackgroundWork({
+      desktop: true,
+      executing: ['ses_bg_1', 'ses_fg_1'],
+      identities: [
+        { id: 'ses_bg_1', title: 'Background worker', directory: '/repo', parentID: 'ses_main' },
+        { id: 'ses_fg_1', title: 'Blocking worker', directory: '/repo', parentID: 'ses_main' },
+      ],
+      shells: [
+        { id: 'sh_bg', sessionID: 'ses_main', directory: '/repo', command: 'bun run watch' },
+        { id: 'sh_fg', sessionID: 'ses_main', directory: '/repo', command: 'blocking cmd' },
+      ],
+    });
+    const seededTree = seededCtx.exports.NativeChatBackgroundWork({
+      sessionID: 'ses_main',
+      directory: '/repo',
+      active: true,
+      expanded: true,
+      historyReady: false,
+      messages: () => [
+        {
+          id: 'm1',
+          role: 'assistant',
+          parts: [
+            {
+              id: 'p_task_bg',
+              type: 'tool',
+              tool: 'task',
+              state: { status: 'completed', input: { description: 'Background worker' }, metadata: { sessionID: 'ses_bg_1' } },
+            },
+            {
+              id: 'p_task_fg',
+              type: 'tool',
+              tool: 'task',
+              state: { status: 'running', input: { description: 'Blocking worker' }, metadata: { sessionID: 'ses_fg_1' } },
+            },
+            {
+              id: 'p_shell_fg',
+              type: 'tool',
+              tool: 'shell',
+              state: { status: 'running', input: { command: 'blocking cmd' }, metadata: { shellID: 'sh_fg' } },
+            },
+          ],
+        },
+      ],
+      onOpenChat: vi.fn(),
+    });
+    const seededTrigger = collectNodes(seededTree).find(n => n.props.testID === 'chat-background-work');
+    expect(seededTrigger).toBeDefined();
+    expect(seededTrigger?.props.accessibilityLabel).toBe('chat.sessionBackground.tasksRunning:2');
+    expect(seededCtx.fadeSkipHistory).toEqual([true]);
+
+    // Unseeded cold open (historyReady: false, messages empty): renders immediately from sessionWork,
+    // and immediately hides if arriving messages reveal the only running work is foreground-blocking.
+    const coldCtx = loadBackgroundWork({
+      desktop: true,
+      executing: ['ses_fg_only'],
+      identities: [{ id: 'ses_fg_only', title: 'Blocking worker', directory: '/repo', parentID: 'ses_main' }],
+    });
+    const coldMessages = coldCtx.rt.signal<Array<{ id: string; role: string; parts?: unknown[] }>>([]);
+    const coldTree = coldCtx.exports.NativeChatBackgroundWork({
+      sessionID: 'ses_main',
+      directory: '/repo',
+      active: true,
+      expanded: true,
+      historyReady: false,
+      messages: coldMessages,
+      onOpenChat: vi.fn(),
+    });
+    expect(collectNodes(coldTree).some(n => n.props.testID === 'chat-background-work')).toBe(true);
+    expect(coldCtx.fadeSkipHistory).toEqual([true]);
+
+    coldMessages.set([
+      {
+        id: 'm1',
+        role: 'assistant',
+        parts: [
+          {
+            id: 'p_task_fg',
+            type: 'tool',
+            tool: 'task',
+            state: { status: 'running', input: { description: 'Blocking worker' }, metadata: { sessionID: 'ses_fg_only' } },
+          },
+        ],
+      },
+    ]);
+    expect(collectNodes(coldTree).some(n => n.props.testID === 'chat-background-work')).toBe(false);
+  });
+
+  it('settles immediately on warm LRU reactivation without 600ms debounce while preserving 600ms debounce for mid-session tasks', () => {
+    const ctx = loadBackgroundWork({
+      desktop: true,
+      executing: ['ses_child_1'],
+      identities: [{ id: 'ses_child_1', title: 'Worker 1', directory: '/repo', parentID: 'ses_main' }],
+    });
+    const active = ctx.rt.signal(true);
+    const props = {
+      sessionID: 'ses_main',
+      directory: '/repo',
+      get active() { return active(); },
+      expanded: true,
+      historyReady: false,
+      messages: () => [],
+      onOpenChat: vi.fn(),
+    };
+
+    const tree = ctx.exports.NativeChatBackgroundWork(props);
+    const renderFade = (tree.type as (p: Record<string, unknown>) => () => unknown)({
+      ...tree.props,
+      children: tree.children,
+    });
+    expect(collectNodes(renderFade()).some(n => n.props.testID === 'chat-background-work')).toBe(true);
+    expect(ctx.fadeSkipHistory).toEqual([true]);
+
+    // Switching away in LRU hides immediately and leaves no zombie removal timer.
+    active.set(false);
+    expect(collectNodes(renderFade()).some(n => n.props.testID === 'chat-background-work')).toBe(false);
+    expect(ctx.pendingTimers()).toHaveLength(0);
+
+    // Switching back settles synchronously with zero 600ms timer and skips pop-in animation.
+    active.set(true);
+    expect(ctx.pendingTimers()).toHaveLength(0);
+    expect(collectNodes(renderFade()).some(n => n.props.testID === 'chat-background-work')).toBe(true);
+    expect(ctx.fadeSkipHistory).toEqual([true, true]);
+
+    // While staying active on the same session, a brand new background subagent still debounces by 600ms
+    // and transitions to animated presence once settled.
+    const emptyCtx = loadBackgroundWork({ desktop: true });
+    const emptyTree = emptyCtx.exports.NativeChatBackgroundWork({
+      sessionID: 'ses_main',
+      directory: '/repo',
+      active: true,
+      expanded: true,
+      historyReady: true,
+      messages: () => [],
+      onOpenChat: vi.fn(),
+    });
+    const renderEmptyFade = (emptyTree.type as (p: Record<string, unknown>) => () => unknown)({
+      ...emptyTree.props,
+      children: emptyTree.children,
+    });
+    expect(collectNodes(renderEmptyFade()).some(n => n.props.testID === 'chat-background-work')).toBe(false);
+
+    emptyCtx.workState.set({
+      ...emptyCtx.workState(),
+      executing: new Set(['ses_child_new']),
+      running: new Set(['ses_child_new']),
+      identities: new Map([
+        ['ses_child_new', { id: 'ses_child_new', title: 'New worker', directory: '/repo', parentID: 'ses_main' }],
+      ]),
+    });
+    expect(emptyCtx.pendingTimers().map(t => t.ms)).toEqual([600]);
+    expect(collectNodes(renderEmptyFade()).some(n => n.props.testID === 'chat-background-work')).toBe(false);
+
+    emptyCtx.flushTimers(600);
+    expect(collectNodes(renderEmptyFade()).some(n => n.props.testID === 'chat-background-work')).toBe(true);
+    expect(emptyCtx.fadeSkipHistory).toEqual([false]);
   });
 });

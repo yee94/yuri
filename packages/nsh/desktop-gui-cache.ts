@@ -523,3 +523,126 @@ export function createDesktopGuiWireCache(options?: {
     },
   };
 }
+
+export type DesktopGuiWorkStatusHeightKey = Readonly<{
+  directory: string;
+  sessionId: string;
+  pluginIdsKey: string;
+  placement: string;
+}>;
+
+export type DesktopGuiWorkStatusHeightCache = Readonly<{
+  read(scope: RuntimeScope, key: DesktopGuiWorkStatusHeightKey): number;
+  write(scope: RuntimeScope, key: DesktopGuiWorkStatusHeightKey, height: number): void;
+  purgeHost(hostID: string): void;
+  clear(): void;
+}>;
+
+const DEFAULT_HEIGHT_MAX_SESSIONS = 128;
+const DEFAULT_HEIGHT_MAX_FALLBACKS = 32;
+const MAX_WORK_STATUS_HEIGHT_PX = 2000;
+
+type HeightHostBucket = {
+  lease: string;
+  sessions: Map<string, number>;
+  fallbacks: Map<string, number>;
+};
+
+/**
+ * Lease-scoped in-memory height cache for desktop work-status GUI surfaces so cold-mounted
+ * sessions reserve the plugin slot height on frame 0 instead of collapsing rows below it.
+ */
+export function createDesktopGuiWorkStatusHeightCache(options: {
+  maxHosts?: number;
+  maxSessionsPerLease?: number;
+  maxFallbacksPerLease?: number;
+} = {}): DesktopGuiWorkStatusHeightCache {
+  const maxHosts = options.maxHosts ?? MAX_HOSTS;
+  const maxSessions = options.maxSessionsPerLease ?? DEFAULT_HEIGHT_MAX_SESSIONS;
+  const maxFallbacks = options.maxFallbacksPerLease ?? DEFAULT_HEIGHT_MAX_FALLBACKS;
+  const hosts = new Map<string, HeightHostBucket>();
+
+  const sessionKeyOf = (key: DesktopGuiWorkStatusHeightKey) =>
+    `${key.directory}\0${key.sessionId}\0${key.pluginIdsKey}\0${key.placement}`;
+  const fallbackKeyOf = (key: DesktopGuiWorkStatusHeightKey) =>
+    `${key.pluginIdsKey}\0${key.placement}`;
+
+  const touchMap = <K, V>(map: Map<K, V>, key: K, value: V, limit: number) => {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > limit) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  };
+
+  const ensureBucket = (scope: RuntimeScope): HeightHostBucket => {
+    const existing = hosts.get(scope.hostID);
+    if (existing && existing.lease === scope.lease) {
+      hosts.delete(scope.hostID);
+      hosts.set(scope.hostID, existing);
+      return existing;
+    }
+    hosts.delete(scope.hostID);
+    const created: HeightHostBucket = {
+      lease: scope.lease,
+      sessions: new Map(),
+      fallbacks: new Map(),
+    };
+    hosts.set(scope.hostID, created);
+    while (hosts.size > maxHosts) {
+      const oldest = hosts.keys().next().value;
+      if (oldest === undefined) break;
+      hosts.delete(oldest);
+    }
+    return created;
+  };
+
+  return {
+    read(rawScope, key) {
+      const scope = runtimeScopeFrom(rawScope);
+      if (!scope) return 0;
+      const bucket = hosts.get(scope.hostID);
+      if (!bucket || bucket.lease !== scope.lease) return 0;
+      if (key.sessionId) {
+        const sk = sessionKeyOf(key);
+        const exact = bucket.sessions.get(sk);
+        if (exact !== undefined) {
+          touchMap(bucket.sessions, sk, exact, maxSessions);
+          return exact;
+        }
+      }
+      const fk = fallbackKeyOf(key);
+      const fallback = bucket.fallbacks.get(fk);
+      if (fallback !== undefined) {
+        touchMap(bucket.fallbacks, fk, fallback, maxFallbacks);
+        return fallback;
+      }
+      return 0;
+    },
+
+    write(rawScope, key, height) {
+      const scope = runtimeScopeFrom(rawScope);
+      if (!scope) return;
+      const clamped = Number.isFinite(height) && height > 0
+        ? Math.min(MAX_WORK_STATUS_HEIGHT_PX, Math.round(height))
+        : 0;
+      const bucket = ensureBucket(scope);
+      if (key.sessionId) {
+        touchMap(bucket.sessions, sessionKeyOf(key), clamped, maxSessions);
+      }
+      if (clamped > 0) {
+        touchMap(bucket.fallbacks, fallbackKeyOf(key), clamped, maxFallbacks);
+      }
+    },
+
+    purgeHost(hostID) {
+      hosts.delete(hostID);
+    },
+
+    clear() {
+      hosts.clear();
+    },
+  };
+}

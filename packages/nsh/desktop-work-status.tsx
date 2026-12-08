@@ -36,14 +36,14 @@ const DESKTOP_WORK_STATUS_AVATAR_RADIUS = 4;
 type GitStatusInfo = { state: GuiWorkStatusWireInput['git']['state']; branch: string | null; changed: number; additions: number; deletions: number };
 type WorktreeInfo = { name: string; path: string };
 type ChildSessionRow = { id: string; title: string; directory: string };
-type WorkStatusSnapshot = {
+type DirectoryStatusSnapshot = {
   gitInfo: GitStatusInfo;
   worktree: WorktreeInfo | null;
-  children: readonly ChildSessionRow[];
 };
 
 const EMPTY_GIT: GitStatusInfo = { state: 'unknown', branch: null, changed: 0, additions: 0, deletions: 0 };
-const EMPTY_SNAPSHOT: WorkStatusSnapshot = { gitInfo: EMPTY_GIT, worktree: null, children: [] };
+const EMPTY_DIR_SNAPSHOT: DirectoryStatusSnapshot = { gitInfo: EMPTY_GIT, worktree: null };
+const EMPTY_CHILDREN: readonly ChildSessionRow[] = [];
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -175,30 +175,44 @@ export function DesktopWorkStatusPanel(props: {
     );
   });
 
-  // Fetch Git summary, worktree, and child sessions when visible for current session.
-  const statusQuery = createQuery<WorkStatusSnapshot>({
+  // Share Git summary & worktree across all sessions in the same directory so switching sessions
+  // hits cache synchronously on frame 0 without collapsing branch/changes rows above subagents.
+  const dirStatusQuery = createQuery<DirectoryStatusSnapshot>({
     lane,
-    key: () => (visible() && props.target.directory ? ['desktop-work-status', props.target.directory, props.target.id] : null),
+    key: () => (visible() && props.target.directory ? ['desktop-work-status-dir', props.target.directory] : null),
     staleTime: 5_000,
-    initialData: EMPTY_SNAPSHOT,
+    initialData: EMPTY_DIR_SNAPSHOT,
     keepPreviousData: true,
     queryFn: async ({ request, previous }) => {
-      const prev = previous ?? EMPTY_SNAPSHOT;
+      const prev = previous ?? EMPTY_DIR_SNAPSHOT;
+      const dir = props.target.directory;
+      const encodedDir = encodeURIComponent(dir);
+      const [gitRes, wtRes] = await Promise.allSettled([
+        request(`/api/git/status?directory=${encodedDir}`),
+        request(`/api/git/worktrees?directory=${encodedDir}`),
+      ]);
+      return {
+        gitInfo: gitRes.status === 'fulfilled' ? parseGitInfo(gitRes.value) : prev.gitInfo,
+        worktree: wtRes.status === 'fulfilled' && Array.isArray(wtRes.value) ? parseWorktree(wtRes.value, dir) : prev.worktree,
+      };
+    },
+  });
+
+  // Fetch child sessions per session ID while keeping its own cache entry across LRU eviction.
+  const childrenQuery = createQuery<readonly ChildSessionRow[]>({
+    lane,
+    key: () => (visible() && props.target.directory ? ['desktop-work-status-children', props.target.directory, props.target.id] : null),
+    staleTime: 5_000,
+    initialData: EMPTY_CHILDREN,
+    keepPreviousData: true,
+    queryFn: async ({ request, previous }) => {
+      const prev = previous ?? EMPTY_CHILDREN;
       const dir = props.target.directory;
       const sessionId = props.target.id;
       const encodedDir = encodeURIComponent(dir);
       const encodedParent = encodeURIComponent(sessionId);
-      const [gitRes, wtRes, childRes] = await Promise.allSettled([
-        request(`/api/git/status?directory=${encodedDir}`),
-        request(`/api/git/worktrees?directory=${encodedDir}`),
-        request(`/api/session?directory=${encodedDir}&parentID=${encodedParent}&limit=50`),
-      ]);
-      const parsedChildren = childRes.status === 'fulfilled' ? parseChildren(childRes.value, sessionId, dir) : null;
-      return {
-        gitInfo: gitRes.status === 'fulfilled' ? parseGitInfo(gitRes.value) : prev.gitInfo,
-        worktree: wtRes.status === 'fulfilled' && Array.isArray(wtRes.value) ? parseWorktree(wtRes.value, dir) : prev.worktree,
-        children: parsedChildren ?? prev.children,
-      };
+      const childRes = await request(`/api/session?directory=${encodedDir}&parentID=${encodedParent}&limit=50`);
+      return parseChildren(childRes, sessionId, dir) ?? prev;
     },
   });
 
@@ -209,7 +223,7 @@ export function DesktopWorkStatusPanel(props: {
     if (rev !== lastGitRev) {
       lastGitRev = rev;
       if (untracked(visible) && props.target.directory) {
-        void statusQuery.refetch(true);
+        void dirStatusQuery.refetch(true);
       }
     }
   });
@@ -222,16 +236,17 @@ export function DesktopWorkStatusPanel(props: {
       untracked(() => {
         setUi('guiRevalidateToken', v => v + 1);
         if (visible() && props.target.directory) {
-          void statusQuery.refetch(true);
+          void dirStatusQuery.refetch(true);
+          void childrenQuery.refetch(true);
         }
       });
     }
   });
 
-  const snapshot = () => statusQuery.data() ?? EMPTY_SNAPSHOT;
-  const gitInfo = () => snapshot().gitInfo;
-  const worktree = () => snapshot().worktree;
-  const children = () => snapshot().children;
+  const dirSnapshot = () => dirStatusQuery.data() ?? EMPTY_DIR_SNAPSHOT;
+  const gitInfo = () => dirSnapshot().gitInfo;
+  const worktree = () => dirSnapshot().worktree;
+  const children = () => childrenQuery.data() ?? EMPTY_CHILDREN;
 
   const project = computed(() => {
     const dirKey = normalizeDirectoryKey(props.target.directory);
@@ -267,7 +282,7 @@ export function DesktopWorkStatusPanel(props: {
       worktree: tree ? { name: tree.name, directory: tree.path } : null,
       git: {
         state: git.state,
-        loading: git.state === 'unknown' && statusQuery.isFetching(),
+        loading: git.state === 'unknown' && dirStatusQuery.isFetching(),
         branch: git.branch,
         changedFiles: git.state === 'ready' ? git.changed : null,
         additions: git.state === 'ready' ? git.additions : null,

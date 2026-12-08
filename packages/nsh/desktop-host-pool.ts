@@ -67,6 +67,48 @@ const unknownDomains = (): Record<Domain, DomainStatus> => ({
 });
 
 const errText = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
+
+function sameSessionSummary(a: Session, b: Session): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.title !== b.title ||
+    a.directory !== b.directory ||
+    a.updated !== b.updated ||
+    a.created !== b.created ||
+    a.archivedAt !== b.archivedAt ||
+    a.settledAt !== b.settledAt ||
+    a.parentID !== b.parentID ||
+    a.projectID !== b.projectID ||
+    a.model?.providerID !== b.model?.providerID ||
+    a.model?.id !== b.model?.id ||
+    a.model?.variant !== b.model?.variant
+  ) {
+    return false;
+  }
+  if (a.metadata === b.metadata) return true;
+  if (!a.metadata || !b.metadata) return false;
+  return JSON.stringify(a.metadata) === JSON.stringify(b.metadata);
+}
+
+function stabilizeSessions(previous: readonly Session[], incoming: readonly Session[]): readonly Session[] {
+  if (!previous.length) return incoming;
+  const byId = new Map<string, Session>();
+  for (let i = 0; i < previous.length; i += 1) {
+    const item = previous[i]!;
+    byId.set(item.id, item);
+  }
+  let allSameRef = previous.length === incoming.length;
+  const next = new Array<Session>(incoming.length);
+  for (let i = 0; i < incoming.length; i += 1) {
+    const candidate = incoming[i]!;
+    const existing = byId.get(candidate.id);
+    const chosen = existing && sameSessionSummary(existing, candidate) ? existing : candidate;
+    next[i] = chosen;
+    if (allSameRef && previous[i] !== chosen) allSameRef = false;
+  }
+  return allSameRef ? previous : next;
+}
 const assertCompleteList = (raw: Row, field: string, itemValid: (item: Row) => boolean, message: string) => {
   const items = raw[field];
   if (!Array.isArray(items) || raw.partial === true || raw.complete === false || items.some(v => !itemValid(record(v)))) {
@@ -692,29 +734,41 @@ function createDesktopHostPool() {
             }
           }
           if (!catalogCurrent()) return;
-          const value = sessionCatalogFrom(raw, untracked(sessionsSig));
+          const prevSessions = untracked(sessionsSig);
+          const value = sessionCatalogFrom(raw, prevSessions);
           let mergedSessions: readonly Session[] = value.sessions;
           for (const liveEvent of pendingLiveEvents) {
             mergedSessions = applySessionLiveEvent(mergedSessions, liveEvent);
           }
-          const finalSessions = mergedSessions === value.sessions ? value.sessions : [...mergedSessions];
+          const stabilized = stabilizeSessions(prevSessions, mergedSessions);
+          const finalSessions = stabilized === prevSessions ? prevSessions : [...stabilized];
           const indexRecord = record(raw);
           batch(() => {
-            sessionIndexCheckoutsSig.set(
-              indexSessionCheckouts(
-                list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
-                untracked(sessionIndexCheckoutsSig),
-              ),
+            const prevCheckouts = untracked(sessionIndexCheckoutsSig);
+            const nextCheckouts = indexSessionCheckouts(
+              list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
+              prevCheckouts,
             );
-            if (Array.isArray(indexRecord.pinnedSessionIds)) {
-              sessionIndexPinsSig.set(indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
+            if (nextCheckouts !== prevCheckouts) {
+              sessionIndexCheckoutsSig.set(nextCheckouts);
             }
-            if (typeof indexRecord.supportsTaskSettle === 'boolean') {
+            if (Array.isArray(indexRecord.pinnedSessionIds)) {
+              const nextPins = indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string');
+              const prevPins = untracked(sessionIndexPinsSig);
+              if (nextPins.length !== prevPins.length || nextPins.some((v, idx) => prevPins[idx] !== v)) {
+                sessionIndexPinsSig.set(nextPins);
+              }
+            }
+            if (typeof indexRecord.supportsTaskSettle === 'boolean' && untracked(sessionIndexSupportsTaskSettleSig) !== indexRecord.supportsTaskSettle) {
               sessionIndexSupportsTaskSettleSig.set(indexRecord.supportsTaskSettle);
             }
-            sessionsSig.set(finalSessions);
+            if (finalSessions !== prevSessions) {
+              sessionsSig.set(finalSessions);
+            }
           });
-          activeWork?.setCatalog(finalSessions);
+          if (finalSessions !== prevSessions) {
+            activeWork?.setCatalog(finalSessions);
+          }
           catalogSources.sessions = finalSessions;
           sessionIssues = value.issues;
           return value.complete;
@@ -810,8 +864,13 @@ function createDesktopHostPool() {
         if (refreshFlight === flight) refreshFlight = undefined;
         if (aliveScope()) {
           loadingSig.set(false);
-          if (dirtyDomains.size && refCount > 0) {
-            void refresh().catch(() => {});
+          if (dirtyDomains.size && refCount > 0 && !catalogDebounceTimer.active()) {
+            const followUpEpoch = untracked(epochSig);
+            catalogDebounceTimer.schedule(() => {
+              if (!disposed && refCount > 0 && followUpEpoch === untracked(epochSig)) {
+                void refresh().catch(() => {});
+              }
+            }, 350);
           }
         }
       }
@@ -1091,7 +1150,7 @@ function createDesktopHostPool() {
               if (!disposed && refCount > 0 && startedEpoch === untracked(epochSig)) {
                 void refresh().catch(() => {});
               }
-            }, 120);
+            }, 350);
           }
         };
         const applyOptimisticMove = (lifecycleEvent: RuntimeEvent) => {

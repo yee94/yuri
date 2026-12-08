@@ -1370,11 +1370,23 @@ export function DesktopSidebar(props: {
     }
   });
 
+  let prevRunningSet = new Set<string>();
   const runningSessionIds = computed(() => {
     const work = sessionWork();
     const set = new Set<string>();
     for (const id of work.executing) set.add(id);
     for (const id of work.running) set.add(id);
+    if (set.size === prevRunningSet.size) {
+      let same = true;
+      for (const id of set) {
+        if (!prevRunningSet.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prevRunningSet;
+    }
+    prevRunningSet = set;
     return set;
   });
 
@@ -1468,6 +1480,7 @@ export function DesktopSidebar(props: {
       : sessions;
   });
 
+  let prevPendingRequestSet = new Set<string>();
   const pendingRequestSessionIds = computed(() => {
     const snap = sidebar.blockingByDirectory();
     const set = new Set<string>();
@@ -1475,6 +1488,45 @@ export function DesktopSidebar(props: {
       const blk = readProjectsBlocking(snap, session.directory, session.id);
       if (blk.hasPendingQuestion || blk.hasPendingPermission) set.add(session.id);
     }
+    if (set.size === prevPendingRequestSet.size) {
+      let same = true;
+      for (const id of set) {
+        if (!prevPendingRequestSet.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prevPendingRequestSet;
+    }
+    prevPendingRequestSet = set;
+    return set;
+  });
+
+  // Only running sessions that carry a persisted `settledAt` timestamp can change
+  // task-bucket membership (`settled` -> `active`), so busy toggles on ordinary active
+  // sessions never force a full task-list re-partition or sidebar list rebuild.
+  let prevLiveSettledSet = new Set<string>();
+  const liveSettledSessionIds = computed(() => {
+    const running = runningSessionIds();
+    const set = new Set<string>();
+    if (running.size > 0) {
+      for (const session of sortedSessions()) {
+        if (session.settledAt && session.settledAt > 0 && running.has(session.id)) {
+          set.add(session.id);
+        }
+      }
+    }
+    if (set.size === prevLiveSettledSet.size) {
+      let same = true;
+      for (const id of set) {
+        if (!prevLiveSettledSet.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prevLiveSettledSet;
+    }
+    prevLiveSettledSet = set;
     return set;
   });
 
@@ -1482,7 +1534,7 @@ export function DesktopSidebar(props: {
     partitionDesktopTaskSessions({
       sessions: sortedSessions(),
       pinnedSessionIds: allPinnedSessionIds(),
-      runningSessionIds: runningSessionIds(),
+      runningSessionIds: liveSettledSessionIds(),
       pendingRequestSessionIds: pendingRequestSessionIds(),
     }),
   );

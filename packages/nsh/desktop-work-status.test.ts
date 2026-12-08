@@ -10,6 +10,7 @@ type Element = { type: unknown; props: Record<string, unknown>; children: unknow
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function renderWorkStatus(options: {
+  sessionId?: string;
   gitResponse: Record<string, unknown>;
   busy?: boolean;
   active?: boolean;
@@ -19,6 +20,8 @@ function renderWorkStatus(options: {
   remote?: boolean;
   shells?: readonly { id: string; sessionID: string; directory: string; command: string }[];
   subagents?: readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[];
+  sharedQueryCache?: Map<string, unknown>;
+  deferRequests?: boolean;
 }) {
   const cleanups: Array<() => void> = [];
   const allSubs: Array<Set<() => void>> = [];
@@ -56,7 +59,6 @@ function renderWorkStatus(options: {
   const messages = signal<readonly unknown[]>([]);
   const shells = signal<readonly { id: string; sessionID: string; directory: string; command: string }[]>(options.shells ?? []);
   const subagents = signal<readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[]>(options.subagents ?? []);
-  let queryRefetches = 0;
   let queryData: unknown = null;
 
   let sharedStore: [Record<string, ReturnType<typeof signal>>, (keyOrPatch: string | Record<string, unknown>, value?: unknown) => void] | null = null;
@@ -85,30 +87,39 @@ function renderWorkStatus(options: {
     return {};
   };
 
-  let mounted = false;
-  let sharedData: ReturnType<typeof signal<unknown>> | null = null;
+  const queryRefetches: string[] = [];
+  const queryCache = options.sharedQueryCache ?? new Map<string, unknown>();
+  const querySignals = new Map<string, ReturnType<typeof signal<unknown>>>();
+  const mountedQueries = new Set<string>();
   const createQuery = <T>(config: {
+    key: () => readonly unknown[] | null;
     initialData?: T;
     queryFn: (ctx: { request: typeof request; previous: T | undefined }) => Promise<T>;
   }) => {
-    if (!sharedData) {
-      sharedData = signal<unknown>(config.initialData);
+    const rawKey = config.key();
+    const slotKey = rawKey ? JSON.stringify(rawKey) : `null:${querySignals.size}`;
+    let data = querySignals.get(slotKey) as ReturnType<typeof signal<T | undefined>> | undefined;
+    if (!data) {
+      const initial = rawKey && queryCache.has(slotKey) ? (queryCache.get(slotKey) as T) : config.initialData;
+      data = signal<T | undefined>(initial);
+      querySignals.set(slotKey, data as ReturnType<typeof signal<unknown>>);
     }
-    const data = sharedData as ReturnType<typeof signal<T | undefined>>;
     const run = async () => {
-      const next = await config.queryFn({ request, previous: data() });
+      if (options.deferRequests) return;
+      const next = await config.queryFn({ request, previous: data!() });
       queryData = next;
-      data.set(next);
+      if (rawKey) queryCache.set(slotKey, next);
+      data!.set(next);
     };
-    if (!mounted) {
-      mounted = true;
+    if (rawKey && !mountedQueries.has(slotKey)) {
+      mountedQueries.add(slotKey);
       void run();
     }
     return {
       data,
       isFetching: () => false,
       refetch: async () => {
-        queryRefetches += 1;
+        queryRefetches.push(slotKey);
         await run();
       },
     };
@@ -306,7 +317,7 @@ function renderWorkStatus(options: {
       exports.DesktopWorkStatusPanel!({
         target: {
           kind: 'session',
-          id: 'ses_1',
+          id: options.sessionId ?? 'ses_1',
           directory: '/workspace/yuri',
           title: 'Test',
           ...(options.remote ? { remote: { hostId: 'remote-1' } } : {}),
@@ -329,7 +340,8 @@ function renderWorkStatus(options: {
     setMessages: (next: readonly unknown[]) => messages.set(next),
     setShells: (next: readonly { id: string; sessionID: string; directory: string; command: string }[]) => shells.set(next),
     setSubagents: (next: readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[]) => subagents.set(next),
-    refetchCount: () => queryRefetches,
+    refetchCount: () => queryRefetches.length,
+    refetchedKeys: () => [...queryRefetches],
     lastSnapshot: () => queryData,
     dispose: () => cleanups.splice(0).reverse().forEach(work => work()),
   };
@@ -397,7 +409,10 @@ describe('DesktopWorkStatusPanel git diff stats parity', () => {
 
       f.setBusy(false);
       await settle();
-      expect(f.refetchCount()).toBe(1);
+      expect(f.refetchedKeys()).toEqual([
+        JSON.stringify(['desktop-work-status-dir', '/workspace/yuri']),
+        JSON.stringify(['desktop-work-status-children', '/workspace/yuri', 'ses_1']),
+      ]);
     } finally {
       f.dispose();
     }
@@ -700,6 +715,49 @@ describe('DesktopWorkStatusPanel git diff stats parity', () => {
       }
     } finally {
       f.dispose();
+    }
+  });
+
+  test('shares directory-scoped git and worktree cache across sessions so branch and changes stay stable above subagents on frame 0', async () => {
+    const sharedQueryCache = new Map<string, unknown>();
+    const first = renderWorkStatus({
+      sessionId: 'ses_first',
+      sharedQueryCache,
+      gitResponse: {
+        isGitRepository: true,
+        current: 'main',
+        files: [{ path: 'a.ts', index: 'M', working_dir: ' ' }],
+        diffStats: { 'a.ts': { insertions: 20, deletions: 7 } },
+      },
+    });
+    try {
+      first.renderTree();
+      await settle();
+      expect(sharedQueryCache.has(JSON.stringify(['desktop-work-status-dir', '/workspace/yuri']))).toBe(true);
+    } finally {
+      first.dispose();
+    }
+
+    // Cold-mounting a second session in the same directory renders branch and +20 / −7 on frame 0
+    // before any new network request completes, keeping subagents in their final position below.
+    const second = renderWorkStatus({
+      sessionId: 'ses_second',
+      sharedQueryCache,
+      deferRequests: true,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+      subagents: [{ key: 'sub_1', sessionID: 'ses_child_1', label: 'Worker', seed: 'sub_1', phase: 'working' }],
+    });
+    try {
+      const frame0 = second.renderTree();
+      const texts = frame0.filter(node => node.type === 'Text').map(node => node.children.join(''));
+      expect(texts).toContain('main');
+      expect(texts).toContain('+20');
+      expect(texts).toContain('−7');
+      expect(texts).toContain('chat.workStatus.subagent.workingCount:1');
+      expect(texts.indexOf('main')).toBeLessThan(texts.indexOf('chat.workStatus.subagent.workingCount:1'));
+      expect(texts.indexOf('+20')).toBeLessThan(texts.indexOf('chat.workStatus.subagent.workingCount:1'));
+    } finally {
+      second.dispose();
     }
   });
 });

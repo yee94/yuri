@@ -1172,6 +1172,34 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.queueError()).toBe('queue unavailable'); expect(chat.inbox()).toHaveLength(1);
     rejecting = false; expect(await chat.cancelInbox('q')).toBe(true); expect(chat.queueError()).toBe('');
   });
+  it('reports queue errors through onQueueError and auto-reconciles queueEdit on session.inbox.cancelled', async () => {
+    const state = await import('./state'); await state.loadConnections(); const normal = handle;
+    const errors: Array<'failed' | 'unknown'> = [];
+    let queued = true, deletes = 0;
+    handle = (path, method, body) => {
+      if (path.includes('/inbox?')) return queued ? [{ id: 'q', sessionID: 's', type: 'user', delivery: 'queue', payload: { text: 'queued text' } }] : [];
+      if (path.includes('/inbox/q?') && method === 'PATCH') throw new Error('steer unavailable');
+      if (path.includes('/inbox/q?') && method === 'DELETE') {
+        deletes++; queued = false; throw new Error('lost DELETE acknowledgement');
+      }
+      if (path.includes('/message/q?')) throw Object.assign(new Error('not found'), { status: 404 });
+      return normal(path, method, body);
+    };
+    const chat = state.createChat(target, { onQueueError: kind => errors.push(kind) });
+    await chat.draftReady; await flush();
+    expect(await chat.steerInbox('q')).toBe(false);
+    expect(errors).toEqual(['failed']);
+    expect(await chat.editInbox('q')).toBe(false);
+    expect(errors).toEqual(['failed', 'unknown']);
+    expect(chat.queueEdit()?.id).toBe('q');
+    // Server cancellation event auto-reconciles the pending queueEdit without repeating DELETE or firing another error toast.
+    emit('session.inbox.cancelled', { sessionID: 's', inboxID: 'q' });
+    await flush();
+    expect(chat.queueEdit()).toBeNull();
+    expect(chat.draft()).toBe('queued text');
+    expect(deletes).toBe(1);
+    expect(errors).toEqual(['failed', 'unknown']);
+  });
   it('uses native interrupt without treating its acknowledgement as authoritative idle', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();
     const normal = handle;
@@ -1543,13 +1571,16 @@ describe('native chat authority and lifecycle', () => {
     handle = (path, method, body) => path.includes(`/message/${submission.id}?`) ? { info: { id: submission.id, role: 'user' }, parts: [] } : normal(path, method, body);
     await chat.send(); expect(requests().filter(input => input.path.includes('/prompt?'))).toHaveLength(1); expect(chat.pendingSend()).toBeNull();
   });
-  it('uses real assistant parts/admission and abort binding', async () => {
+  it('uses real assistant parts/admission and treats assistant stop() as a clean no-op', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat({ ...target, kind: 'assistant', id: 'bot' }); await flush();
     const normal = handle;
     handle = (path, method, body) => path.endsWith('/bot/messages') ? { admitted: true, messageID: (body as Record<string, unknown>).messageID } : normal(path, method, body);
-    chat.draft.set('hello'); await chat.send(); await chat.stop();
+    chat.draft.set('hello'); await chat.send();
+    const countBeforeStop = requests().length;
+    await chat.stop();
     expect(requests().find(input => input.path.endsWith('/bot/messages')).body).toMatchObject({ parts: [{ type: 'text', text: 'hello' }] });
-    expect(requests().find(input => input.path.endsWith('/session/abort')).body).toEqual({ sessionID: null, sessionGeneration: 2 });
+    expect(requests().find(input => input.path.endsWith('/session/abort'))).toBeUndefined();
+    expect(requests().length).toBe(countBeforeStop);
   });
   it('exposes permission/form replies with the native wire and rejects the full pending set', async () => {
     const state = await import('./state'); await state.loadConnections();

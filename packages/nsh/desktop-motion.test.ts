@@ -409,6 +409,34 @@ describe('createDesktopPanelMotion', () => {
     expect(iconHover(undefined, 1.02).transform).toBeUndefined();
   });
 
+  it('DesktopFadeSlide skips enter and exit animations when skipAnimation returns true', () => {
+    const reduced = { value: false };
+    const { rt, exports, motions } = loadDesktopMotion(() => reduced.value);
+    const DesktopFadeSlide = exports.DesktopFadeSlide as (props: {
+      open: () => boolean;
+      skipAnimation?: () => boolean;
+      children: unknown;
+    }) => unknown;
+
+    const open = rt.signal(true);
+    let skip = true;
+    DesktopFadeSlide({ open, skipAnimation: () => skip, children: 'pill' });
+
+    const motion = motions.at(-1)!;
+    expect(motion.initial).toEqual({ opacity: 1, translateY: 0 });
+    expect(motion.play).not.toHaveBeenCalled();
+    expect(motion.reset).toHaveBeenCalledTimes(1);
+
+    // Skipping exit unmounts immediately without playing exit keyframes.
+    open.set(false);
+    expect(motion.play).not.toHaveBeenCalled();
+
+    // Once skipAnimation becomes false, entering plays the fade-slide keyframes.
+    skip = false;
+    open.set(true);
+    expect(motion.play).toHaveBeenCalledTimes(1);
+  });
+
   it('stages session entrance until list reveal settles, plays once on switch, and skips when reduced or disabled', () => {
     const reduced = { value: false };
     const { rt, exports, motions } = loadDesktopMotion(() => reduced.value);

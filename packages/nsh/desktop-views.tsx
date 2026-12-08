@@ -9,6 +9,7 @@ import {
 } from './assistants-avatar-live';
 import {
   assistantContacts,
+  orderedAssistants,
   assistantPreview,
   markAssistantCatalogRead,
   mutateAssistant,
@@ -73,10 +74,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
   const contacts = computed(() => assistantContacts(bots()));
-  const orderedBots = computed(() => [
-    ...(contacts().pinned ? [contacts().pinned!] : []),
-    ...contacts().others,
-  ]);
+  const orderedBots = computed(() => orderedAssistants(bots()));
   const selectedBot = computed<Row | null>(() => {
     const id = desktopState.selectedAssistantId();
     const items = orderedBots();

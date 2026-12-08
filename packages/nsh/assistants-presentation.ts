@@ -24,6 +24,17 @@ export function queuedAssistantMessage(queue: AssistantQueue | null, message: Me
     && typeof raw.turnID === 'string' && queue?.waiting.get(message.id) === raw.turnID;
 }
 
+function isBackgroundAssistantTurn(turn: string, assistantID: string): boolean {
+  return turn.startsWith(`scheduled_${assistantID}_`)
+    || turn.startsWith(`resume_${assistantID}_`)
+    || turn.startsWith('scheduled_')
+    || turn.startsWith('resume_')
+    || turn.startsWith('task:')
+    || turn.startsWith('watch_')
+    || turn.startsWith('project_watch_')
+    || turn.startsWith('project_review_');
+}
+
 /** Web contact provenance, indexed once in chronological order for the native List. */
 export function assistantReplyExcerpts(messages: readonly Message[], assistantID: string): ReadonlyMap<string, string> {
   const replies = new Map<string, string>(), userByTurn = new Map<string, Message>();
@@ -34,7 +45,7 @@ export function assistantReplyExcerpts(messages: readonly Message[], assistantID
       if (raw.role === 'user') { nearestUserTurn = turn; if (turn) userByTurn.set(turn, message); }
       else if (raw.role === 'assistant' && raw.status !== 'error' && !message.error
         && turn && nearestUserTurn !== undefined && nearestUserTurn !== turn
-        && !turn.startsWith(`scheduled_${assistantID}_`) && !turn.startsWith(`resume_${assistantID}_`)) {
+        && !isBackgroundAssistantTurn(turn, assistantID)) {
         const origin = userByTurn.get(turn), prior = previous?.contextRaw;
         const continues = prior?.assistantID === assistantID && prior.role === 'assistant' && prior.turnID === turn;
         const dayChanged = continues && typeof prior.createdAt === 'number' && Number.isFinite(prior.createdAt)

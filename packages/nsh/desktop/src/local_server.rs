@@ -258,6 +258,11 @@ impl LocalServerManager {
         guard.logs.clear();
 
         let mut cmd = Command::new(&runtime_bin);
+        if runtime_kind == "bun"
+            && std::env::var("YURI_GATEWAY_NO_SMOL").ok().as_deref() != Some("1")
+        {
+            cmd.arg("--smol");
+        }
         cmd.arg(&entry)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

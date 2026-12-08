@@ -317,6 +317,7 @@ function createPresenceMotion(options: {
   open: () => boolean;
   trigger?: () => unknown;
   initialOpen?: boolean;
+  skipAnimation?: () => boolean;
   exitFallbackMs: number;
   onBeforeEnter?: () => void;
   onReset: () => void;
@@ -342,16 +343,17 @@ function createPresenceMotion(options: {
     if (!openChanged && !triggerChanged) return;
     const mySeq = ++seq;
     fallbackTimer.clear();
+    const skip = reduceMotion() || Boolean(options.skipAnimation?.());
     if (isOpen) {
       options.onBeforeEnter?.();
       mounted.set(true);
-      if (reduceMotion()) {
+      if (skip) {
         options.onReset();
         return;
       }
       options.onEnter();
     } else if (untracked(mounted)) {
-      if (reduceMotion()) {
+      if (skip) {
         mounted.set(false);
         return;
       }
@@ -722,15 +724,25 @@ export function DesktopModalOverlay(props: {
 export function DesktopFadeSlide(props: {
   open: () => boolean;
   offsetY?: number;
+  skipAnimation?: () => boolean;
   style?: ViewStyle;
   children: JSX.Element | (() => JSX.Element);
 }) {
   const offset = props.offsetY ?? 6;
-  const motion = createMotion({ initial: { opacity: 0, translateY: offset } });
+  const initiallyOpen = untracked(props.open);
+  const skipInitial = initiallyOpen && (untracked(reduceMotion) || Boolean(props.skipAnimation?.()));
+  const motion = createMotion({
+    initial: skipInitial ? { opacity: 1, translateY: 0 } : { opacity: 0, translateY: offset },
+  });
   const mounted = createPresenceMotion({
     open: props.open,
+    initialOpen: initiallyOpen,
+    skipAnimation: props.skipAnimation,
     exitFallbackMs: 180,
-    onReset: () => motion.reset(),
+    onReset: () => {
+      motion.stop();
+      motion.reset();
+    },
     onEnter: () => {
       void motion.play(
         {

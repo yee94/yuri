@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { admitAssistantMutation, assistantContacts, assistantPreview, assistantRequest, assistantScheduledFallback, assistantScheduledTasks, clearAssistantHistory, markAssistantCatalogRead, mutateAssistant, readAssistantSnapshot, type AssistantFence } from './assistants-core';
+import { admitAssistantMutation, assistantContacts, assistantPreview, assistantRequest, assistantScheduledFallback, assistantScheduledTasks, clearAssistantHistory, markAssistantCatalogRead, mutateAssistant, orderedAssistants, readAssistantSnapshot, type AssistantFence } from './assistants-core';
 import { record, type Row } from './model';
 
 const bot = { id: 'bot/a', revision: 7, name: 'Research', pinnedAt: null };
@@ -28,6 +28,15 @@ describe('native assistant contracts', () => {
     const source = [{ id: 'a', pinnedAt: 4 }, { id: 'b', pinnedAt: 4 }, { id: 'c', pinnedAt: null }];
     expect(assistantContacts(source).pinned?.id).toBe('a');
     expect(assistantContacts(source).others.map(item => item.id)).toEqual(['b', 'c']);
+  });
+  it('orders positional slots as rendered: pin first, then recency, regardless of snapshot order', () => {
+    const source = [
+      { id: 'older', pinnedAt: null, latestMessagePreview: { createdAt: 2 } },
+      { id: 'newer', pinnedAt: null, latestMessagePreview: { createdAt: 9 } },
+      { id: 'pin', pinnedAt: 4, latestMessagePreview: { createdAt: 1 } },
+    ];
+    expect(orderedAssistants(source).map(item => item.id)).toEqual(['pin', 'newer', 'older']);
+    expect(orderedAssistants(source.slice(0, 2)).map(item => item.id)).toEqual(['newer', 'older']);
   });
   it('normalizes visible message text, never falls back to model or prompt', () => {
     expect(assistantPreview({ latestMessagePreview: { text: '  Ready\n\n now ' } }, key => key)).toBe('Ready now');

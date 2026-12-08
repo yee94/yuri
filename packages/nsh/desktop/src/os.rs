@@ -157,6 +157,32 @@ pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_package_bundle(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some(
+            "app"
+                | "bundle"
+                | "framework"
+                | "kext"
+                | "plugin"
+                | "pkg"
+                | "mpkg"
+                | "xcodeproj"
+                | "xcworkspace"
+                | "playground"
+                | "rtfd"
+                | "pages"
+                | "numbers"
+                | "key"
+        )
+    )
+}
+
 pub fn reveal_in_file_manager(target: &str) -> Result<(), String> {
     let path = Path::new(target);
     if !path.exists() {
@@ -165,7 +191,7 @@ pub fn reveal_in_file_manager(target: &str) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        let status = if path.is_dir() {
+        let status = if path.is_dir() && !is_macos_package_bundle(path) {
             Command::new("open").arg(path).status()
         } else {
             Command::new("open").arg("-R").arg(path).status()
@@ -1110,9 +1136,10 @@ pub fn local_timezone_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_ID, DEV_APP_ID, offset_seconds_to_etc_iana, resolve_app_id, resolve_is_dev_mode,
-        windows_tz_id_to_iana,
+        APP_ID, DEV_APP_ID, is_macos_package_bundle, offset_seconds_to_etc_iana, resolve_app_id,
+        resolve_is_dev_mode, windows_tz_id_to_iana,
     };
+    use std::path::Path;
 
     #[test]
     fn resolves_dev_mode_and_distinct_app_id() {
@@ -1153,5 +1180,15 @@ mod tests {
         assert_eq!(offset_seconds_to_etc_iana(8 * 3600).as_deref(), Some("Etc/GMT-8"));
         assert_eq!(offset_seconds_to_etc_iana(-5 * 3600).as_deref(), Some("Etc/GMT+5"));
         assert_eq!(offset_seconds_to_etc_iana(5 * 3600 + 1800), None);
+    }
+
+    #[test]
+    fn detects_macos_package_bundles_for_reveal() {
+        assert!(is_macos_package_bundle(Path::new("/Applications/YuriNative.app")));
+        assert!(is_macos_package_bundle(Path::new("/tmp/Build/YuriNative.APP")));
+        assert!(is_macos_package_bundle(Path::new("/tmp/Installer.pkg")));
+        assert!(is_macos_package_bundle(Path::new("/tmp/Demo.xcodeproj")));
+        assert!(!is_macos_package_bundle(Path::new("/Users/dev/project")));
+        assert!(!is_macos_package_bundle(Path::new("/Users/dev/Yuri.dmg")));
     }
 }

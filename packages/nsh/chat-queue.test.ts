@@ -50,8 +50,9 @@ test('production native chat steers and removes authoritative queue rows without
     'expect(app.value("id:composer")).toBe("Keep this new draft");',
     'await app.waitUntil(() => app.enabled("id:queue-remove-q-remove"));',
     'await app.press("id:queue-remove-q-remove");',
-    'await app.waitFor("text:Queue operation failed.");',
+    'await app.waitFor("id:chat-toast >> text:Queue operation failed.");',
     'expect(app.shows("text:HTTP 503: Neutral queue retry required")).toBe(false);',
+    'expect(app.shows("id:chat-queue >> text:Queue operation failed.")).toBe(false);',
     'expect(app.shows("id:queue-remove-q-remove")).toBe(true);',
     'await app.press("id:queue-remove-q-remove");',
     'await app.waitUntil(() => !app.shows("id:queue-remove-q-remove"));',
@@ -60,16 +61,17 @@ test('production native chat steers and removes authoritative queue rows without
   ]);
 }, 75_000);
 
-test('production native queue edit preserves files and exposes recovery before allowing resend', () => {
+test('production native queue edit preserves files and exposes floating toast recovery before allowing resend', () => {
   run([
     'await app.press("id:queue-edit-q-edit");',
-    'await app.waitFor("id:queue-edit-recovery");',
+    'await app.waitFor("id:chat-toast-action");',
+    'expect(app.count("id:queue-edit-recovery")).toBe(0);',
     'await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Neutral editable input");',
     'expect(app.texts()).toContain("queued.txt");',
     'await expect(app.press("id:send")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });',
-    'await app.press("id:queue-edit-retry");',
-    'await app.waitUntil(() => !app.shows("id:queue-edit-recovery"));',
+    'await app.press("id:chat-toast-action");',
+    'await app.waitUntil(() => !app.shows("id:queue-edit-q-edit"));',
     'expect(app.shows("id:queue-edit-q-edit")).toBe(false);',
     'expect(app.value("id:composer")).toBe("Neutral editable input");',
     'await app.press("id:send");',

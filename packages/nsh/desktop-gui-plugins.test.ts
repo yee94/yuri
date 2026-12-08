@@ -114,6 +114,7 @@ import { nativeGuiPluginPort, nshWebViewStoragePrompt } from './gui-plugin-entry
 import {
   createDesktopGuiSwrCache,
   createDesktopGuiWireCache,
+  createDesktopGuiWorkStatusHeightCache,
   decodeUtf8Base64,
   encodeUtf8Base64,
 } from './desktop-gui-cache';
@@ -640,5 +641,32 @@ describe('Desktop GUI plugin port and bridge', () => {
       payload: { name: 'swrRead', expectedHost: scopeA, key: 'GET:https://stats.invalid/v1/sessions/s2#1234' },
     })))!);
     expect(rejected).toEqual({ __yuriGuiPort: 1, callId: 3, ok: false, error: 'GUI_PLUGIN_INVALID_INPUT' });
+  });
+
+  it('caches measured work-status heights per lease and placement with session-exact overrides and host purge', () => {
+    const cache = createDesktopGuiWorkStatusHeightCache();
+    const scopeA = { hostID: 'host-a', lease: 'lease-1' };
+    const scopeA2 = { hostID: 'host-a', lease: 'lease-2' };
+    const keyS1 = { directory: '/repo', sessionId: 'ses_1', pluginIdsKey: 'record,usage', placement: 'inline' };
+    const keyS2 = { directory: '/repo', sessionId: 'ses_2', pluginIdsKey: 'record,usage', placement: 'inline' };
+    const keyPopover = { directory: '/repo', sessionId: 'ses_2', pluginIdsKey: 'record,usage', placement: 'popover' };
+
+    expect(cache.read(scopeA, keyS1)).toBe(0);
+
+    // Measuring session 1 caches both exact session height and fallback height for sibling sessions in the same placement.
+    cache.write(scopeA, keyS1, 52.4);
+    expect(cache.read(scopeA, keyS1)).toBe(52);
+    expect(cache.read(scopeA, keyS2)).toBe(52);
+    expect(cache.read(scopeA, keyPopover)).toBe(0);
+
+    // An explicit 0 measurement on session 2 overrides the fallback for session 2 without erasing fallback for session 3.
+    cache.write(scopeA, keyS2, 0);
+    expect(cache.read(scopeA, keyS2)).toBe(0);
+    expect(cache.read(scopeA, { ...keyS2, sessionId: 'ses_3' })).toBe(52);
+
+    // Lease rotation and host purge drop stale heights immediately.
+    expect(cache.read(scopeA2, keyS1)).toBe(0);
+    cache.purgeHost('host-a');
+    expect(cache.read(scopeA, keyS1)).toBe(0);
   });
 });

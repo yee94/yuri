@@ -111,9 +111,9 @@ test.each([320, 375, 402])('native queue/Goal share one compact shell at %ipt, w
     'await app.press("id:hide-goal");',
     'expect(app.count("id:chat-queue-shell")).toBe(0);',
     'await app.press("id:queue-error");',
-    'expect(app.shows("text:Queue operation failed.")).toBe(true);',
+    'expect(app.shows("text:Queue operation failed.")).toBe(false);',
     'expect(app.shows("text:Synthetic queue failure")).toBe(false);',
-    'expect(app.count("id:chat-queue-shell")).toBe(1);',
+    'expect(app.count("id:chat-queue-shell")).toBe(0);',
   ]);
 }, 40_000);
 
@@ -149,7 +149,7 @@ test('pending-compaction and queue failures use the current locale', () => {
     'expect(app.texts()).toContain("等待压缩完成");',
     'expect(app.texts()).not.toContain("Waiting for compaction");',
     'await app.press("id:queue-error");',
-    'expect(app.texts()).toContain("队列操作失败。");',
+    'expect(app.texts()).not.toContain("队列操作失败。");',
     'expect(app.texts()).not.toContain("Queue operation failed.");',
     'expect(app.texts()).not.toContain("Synthetic queue failure");',
   ]);
@@ -290,10 +290,6 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
   const undockedShell = undockedNodes.find(n => n.props.testID === 'chat-queue-shell')!;
   expect(undockedShell.props.style).toMatchObject({ width: '100%', borderRadius: 16, glassEffect: 'regular' });
   expect(undockedNodes.some(n => n.props.testID === 'chat-queue-dock-overlap')).toBe(false);
-
-  const recoveryNodes = collect(macQueue.NativeQueueEditRecovery({ chat: chat as never }));
-  const recovery = recoveryNodes.find(n => n.props.testID === 'queue-edit-recovery')!;
-  expect(recovery.props.style).toMatchObject({ width: '100%', borderRadius: 14, borderCurve: 'continuous', glassEffect: 'regular' });
 
   const winQueue = loadDesktopQueue('windows', 'light');
   const winShell = collect(winQueue.NativeChatQueue({ chat })).find(n => n.props.testID === 'chat-queue-shell')!;

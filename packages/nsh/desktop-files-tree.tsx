@@ -46,6 +46,8 @@ import { createKeySet, createQuery, createScopeLane, createStore, createTimeout,
 import { list, record, text } from './model';
 import { projectChevronStyle } from './projects-collapsible';
 import { native } from './runtime';
+import { app } from './state';
+import { isDesktopLocalMachineConnection } from './desktop-file-preview';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 
 type FsEntry = { name: string; path: string; isDirectory: boolean };
@@ -580,11 +582,13 @@ export function DesktopFilesTreePane(props: { directory: string }) {
   }
 
   async function revealEntry(targetPath: string) {
-    try {
-      await native('desktop.revealInFileManager', { path: targetPath });
-      return;
-    } catch {
-      // Fall back to Host /api/fs/reveal endpoint.
+    if (isDesktopLocalMachineConnection(app.connection(), desktopState.activeChat()?.remote)) {
+      try {
+        await native('desktop.revealInFolder', { path: targetPath });
+        return;
+      } catch {
+        // Fall back to Host /api/fs/reveal endpoint.
+      }
     }
     const curLane = untracked(lane.lane);
     if (!curLane?.current()) {

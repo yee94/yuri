@@ -843,7 +843,7 @@ export function createChat(target: ChatTarget, dependencies: {
   beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined;
   canMarkAssistantRead?: () => boolean; canMarkRemoteViewed?: () => boolean; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void;
   pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void;
-  onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void;
+  onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; onQueueError?: (kind: 'failed' | 'unknown') => void;
   loadLatestUser?: boolean; disableInitialContextFill?: boolean; detachedFirstSend?: boolean;
 } = {}) {
   const detached = dependencies.detachedFirstSend === true, isSession = target.kind === 'session', isAssistant = !isSession;
@@ -1823,7 +1823,7 @@ export function createChat(target: ChatTarget, dependencies: {
     catch (f) { if (record(f).status === 404) return false; throw f; }
   }
 
-  async function recoverQueueEdit(lane = operationLane) {
+  async function recoverQueueEdit(lane = operationLane, silent = false) {
     const curr = () => laneCurrent(lane);
     await durable.whenReady();
     const edit = queueEdit();
@@ -1833,13 +1833,20 @@ export function createChat(target: ChatTarget, dependencies: {
       terminalInbox(edit.id, 'delivered');
       // Do not erase text the user changed while this transfer was being checked.
       if (durable.matches(edit.text, edit.files, edit.references)) await clearLocalDraft();
-      if (curr()) pub.error.set(t('chat.chatInput.toast.queueOperationFailed'));
+      if (curr()) {
+        pub.error.set(t('chat.chatInput.toast.queueOperationFailed'));
+        if (!silent) dependencies.onQueueError?.('failed');
+      }
       return false;
     }
     if (!curr() || queueEdit() !== edit) return false;
     const pending = await queuedAuthority(edit.id, lane);
     if (!curr() || queueEdit() !== edit) return false;
-    if (pending) { pub.error.set(t('chat.chatInput.toast.queueOperationStatusUnknown')); return false; }
+    if (pending) {
+      pub.error.set(t('chat.chatInput.toast.queueOperationStatusUnknown'));
+      if (!silent) dependencies.onQueueError?.('unknown');
+      return false;
+    }
     // DELETE settled and exact message authority confirms it was not consumed.
     terminalInbox(edit.id, 'cancelled'); queueEdit.set(null); await durable.flush(); return true;
   }
@@ -1851,7 +1858,13 @@ export function createChat(target: ChatTarget, dependencies: {
     let fl: Promise<boolean> | undefined;
     fl = (async () => {
       try { await durable.whenReady(); return curr() && !subagentPromptReadOnly() ? await work(lane) : false; }
-      catch (f) { if (curr()) pub.queueError.set(errText(f)); return false; }
+      catch (f) {
+        if (curr()) {
+          pub.queueError.set(errText(f));
+          dependencies.onQueueError?.(queueEdit() ? 'unknown' : 'failed');
+        }
+        return false;
+      }
       finally { if (queueFlight === fl) queueFlight = undefined; if (curr()) pub.queueBusy.set(''); }
     })();
     return queueFlight = fl;
@@ -2289,14 +2302,10 @@ export function createChat(target: ChatTarget, dependencies: {
     return pendingSend() && !pub.sending() ? send(options, true, undefined, lane) : undefined;
   }
   async function stop() {
+    if (isAssistant) return;
     const lane = operationLane, curr = () => laneCurrent(lane);
     if (!pub.active() || !curr()) return;
-    if (isAssistant) {
-      const bot = list(record(await lane.request('/api/yuri/assistants/snapshot')).assistants).find(i => i.id === target.id);
-      if (!curr()) return;
-      if (!bot || typeof bot.sessionGeneration !== 'number') throw new Error('Assistant binding unavailable');
-      await lane.request(assistantPath(target.id, 'session/abort'), 'POST', { sessionID: bot.sessionID, sessionGeneration: bot.sessionGeneration });
-    } else await lane.request(scoped('interrupt'), 'POST', {});
+    await lane.request(scoped('interrupt'), 'POST', {});
     if (curr()) await load(false, allChatDomains, lane);
   }
 
@@ -2345,6 +2354,7 @@ export function createChat(target: ChatTarget, dependencies: {
         warmOpening = false; publishStream(); nativeStreamReady = true; streamDisconnected = false; pub.streamState.set('live');
         startOpening?.();
         if (!opening && !startOpening) schedule(); else if (pendingRefresh.size) schedule([]);
+        if (isSession && queueEdit() && !queueFlight) void recoverQueueEdit(operationLane, true).catch(() => {});
         retryFailedActivity();
       }
       if (event.key === 'global') retryFailedActivity();
@@ -2376,6 +2386,7 @@ export function createChat(target: ChatTarget, dependencies: {
         if (displayed) { schedule(['inbox']); return; }
       } else if (inboxID) terminalInbox(inboxID, delivered ? 'delivered' : 'cancelled');
       if (!delivered && pendingSend()?.id === inboxID) pendingSend.set(null);
+      if (inboxID && queueEdit()?.id === inboxID && !queueFlight) void recoverQueueEdit(operationLane, true).catch(() => {});
     }
     if (isSession && event.type.startsWith('session.compaction.')) { projectCompactionEvent(event); if (event.type !== 'session.compaction.delta') schedule(['messages']); return; }
     if (isSession && (event.type === 'session.shell.started' || event.type === 'session.shell.ended')) { projectShellEvent(event); if (event.type === 'session.shell.ended') schedule(['messages']); return; }

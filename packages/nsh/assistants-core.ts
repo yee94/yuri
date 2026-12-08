@@ -61,6 +61,12 @@ export function assistantContacts(bots: Row[]) {
   return { pinned, others: bots.filter(b => b !== pinned).sort((a, b) => time(b) - time(a)) };
 }
 
+/** Catalog order as rendered; positional shortcuts must index into this, not the raw snapshot. */
+export function orderedAssistants(bots: Row[]) {
+  const { pinned, others } = assistantContacts(bots);
+  return pinned ? [pinned, ...others] : others;
+}
+
 export async function markAssistantCatalogRead(fence: AssistantFence, bots: Row[]) {
   await admitAssistantMutation(fence);
   const targets = bots.filter(b => Number(b.unreadCount) > 0 && typeof record(b.readTip).generation === 'number');

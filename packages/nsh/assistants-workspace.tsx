@@ -1,6 +1,6 @@
 import { colorScheme, computed, Image, lifecycle, locale, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX } from 'nsh';
 import pattern from './assets/assistant-wallpaper/telegram-pattern.png';
-import { nativeAgentPaletteTokens, nativeChatTextStyle } from './appearance';
+import { nativeAgentPaletteTokens } from './appearance';
 import { assistantPanelColor } from './assistants-presentation';
 import { AssistantAvatar, StaticAssistantAvatar } from './assistants-avatar-live';
 import { language, t } from './i18n';
@@ -57,7 +57,7 @@ export function AssistantIdentity(props: { bot: Row; active: boolean; pauseAvata
   </View>;
 }
 
-export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: boolean; bot: Row; active: boolean; pauseAvatar?: boolean; queued?: boolean; date?: number; joinedBefore?: boolean; joinedAfter?: boolean; failed?: boolean; children?: JSX.Element }) {
+export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: boolean; bot: Row; active: boolean; pauseAvatar?: boolean; date?: number; joinedBefore?: boolean; joinedAfter?: boolean; failed?: boolean; children?: JSX.Element }) {
   const format = computed(() => createNativeContactDateFormatter(language() === 'system' ? locale() : language(), t('common.date.today'), t('common.date.yesterday'), new Date()));
   const desktop = platform?.desktop === true;
   return <If when={props.enabled} else={props.children}><View style={{ paddingTop: props.date !== undefined ? 0 : props.joinedBefore ? (desktop ? 6 : 8) : props.outgoing ? (desktop ? 18 : 24) : (desktop ? 14 : 16) }}>
@@ -66,7 +66,6 @@ export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: bool
       <If when={!props.outgoing && !props.failed}><View class="items-center pb-0.5" style={{ width: 36, flexShrink: 0 }}><If when={!props.joinedAfter}><StaticAssistantAvatar bot={props.bot} size={32} /></If></View></If>
       <View class="min-w-0" style={{ maxWidth: props.failed ? '100%' : desktop ? (props.outgoing ? 480 : 544) : (props.outgoing ? '82%' : '84%'), flexShrink: 1 }}>
         {props.children}
-        <If when={props.outgoing && props.queued === true}><Text testID="assistant-contact-queued" class="self-end px-1 pt-0.5 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('assistants.contact.turn.queued')}</Text></If>
       </View>
     </View>
   </View></If>;

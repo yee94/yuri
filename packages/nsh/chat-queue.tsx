@@ -23,8 +23,7 @@ import { Icon } from './Icon';
 import { NativeAgentAvatar } from './agent-avatar';
 
 type Chat = ReturnType<typeof createChat>;
-type QueueChat = Pick<Chat, 'inbox' | 'pendingInboxAdmission' | 'queueError' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
-const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+type QueueChat = Pick<Chat, 'inbox' | 'pendingInboxAdmission' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
 const actionLabel = { fontSize: 11, lineHeight: 11, fontWeight: '500' } as const, previewStyle = { numberOfLines: 1, lineHeight: 20 } as const;
 const desktopActionLabel = { fontSize: 12, lineHeight: 14, fontWeight: '500' } as const;
 const desktopPreviewBase = { fontSize: 13, lineHeight: 18, numberOfLines: 1, textOverflow: 'ellipsis' } as const;
@@ -116,7 +115,7 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
     const at = Math.min(listItems.length, Math.max(0, held.index));
     return [...listItems.slice(0, at), held.item, ...listItems.slice(at)];
   });
-  const hasQueue = () => items().length > 0 || !!chat.queueError();
+  const hasQueue = () => items().length > 0;
   let listView: ViewRef | null = null; const viewport = () => listView;
 
   if (desktop) {
@@ -177,11 +176,6 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
       <View testID="chat-queue-shell" style={desktopTraySurface()}>
         <View style={{ gap: 2, ...(docked ? { paddingBottom: 5 } : {}) }}>
           <If when={hasQueue()}><View testID="chat-queue" style={{ gap: 2 }}>
-            <If when={!!chat.queueError()}>
-              <Text role="alert" style={{ paddingHorizontal: 8, paddingVertical: 4, fontSize: 12, lineHeight: 16, color: p().error }}>
-                {t('chat.chatInput.toast.queueOperationFailed')}
-              </Text>
-            </If>
             <Scroll testID="chat-queue-list" ref={v => { listView = v; }} style={{ maxHeight: 160 }} keyboardShouldPersistTaps="always">
               <View style={{ gap: 2 }}>
                 <Each of={items()} key={i => text(i.id)}>{item => {
@@ -322,7 +316,6 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
     <View testID="chat-queue-shell" class="mx-2 rounded-t-2xl bg-card/85 px-2.5 pt-1.5 border border-b-0 border-border/50" style={{ marginBottom: -16 }}>
       <View class="gap-1 pb-1.5">
         <If when={hasQueue()}><View testID="chat-queue">
-          <If when={!!chat.queueError()}><Text role="alert" class="px-1 text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationFailed')}</Text></If>
           <Scroll testID="chat-queue-list" ref={v => { listView = v; }} class="max-h-48" keyboardShouldPersistTaps="always">
             <Each of={items()} key={i => text(i.id)}>{item => {
               const id = text(item().id), queuing = () => item() === chat.pendingInboxAdmission(), status = () => queuing() ? 'queuing' : chat.compactionBarrier() ? 'compacting' : item().delivery === 'steer' ? 'steering' : null, held = () => props.heldSource?.item.id === id;
@@ -349,59 +342,4 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
       <If when={hasQueue()}><View accessible={false} style={{ height: 16, pointerEvents: 'none' }} /></If>
     </View>
   </If>;
-}
-
-export function NativeQueueEditRecovery(props: { chat: Chat; onEdited?: () => void }) {
-  const desktop = platform?.desktop === true;
-  if (desktop) {
-    const p = () => desktopPalette();
-    const curve = platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {};
-    return (
-      <If when={!!props.chat.queueEdit()}>
-        <View
-          testID="queue-edit-recovery"
-          style={{
-            width: '100%',
-            ...desktopGlassPillStyle(14),
-            ...curve,
-            paddingHorizontal: 14,
-            paddingVertical: 8,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-          }}
-        >
-          <Text role="alert" style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, color: p().mutedForeground }}>
-            {t('chat.chatInput.toast.queueOperationStatusUnknown')}
-          </Text>
-          <Button
-            testID="queue-edit-retry"
-            class="disabled:opacity-40"
-            style={{
-              height: 26,
-              paddingHorizontal: 10,
-              borderRadius: 999,
-              borderWidth: 0.5,
-              borderColor: colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.06)',
-              backgroundColor: desktopGlassInsetFill(),
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-              ...desktopSpringBtnTransition(),
-            }}
-            hoverStyle={desktopPillHover(true)}
-            activeStyle={desktopPressActive}
-            disabled={!!props.chat.queueBusy() || props.chat.sending() || !props.chat.active()}
-            onPress={async () => { const edit = props.chat.queueEdit(); if (edit && await props.chat.editInbox(edit.id)) props.onEdited?.(); }}
-          >
-            <Text style={{ ...desktopActionLabel, color: p().foreground }}>{t('chat.questionDelegate.retry')}</Text>
-          </Button>
-        </View>
-      </If>
-    );
-  }
-  return (
-    <If when={!!props.chat.queueEdit()}><View testID="queue-edit-recovery" class="gap-2"><Text role="alert" class="text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationStatusUnknown')}</Text><Button testID="queue-edit-retry" class={action} disabled={!!props.chat.queueBusy() || props.chat.sending() || !props.chat.active()} onPress={async () => { const edit = props.chat.queueEdit(); if (edit && await props.chat.editInbox(edit.id)) props.onEdited?.(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></View></If>
-  );
 }

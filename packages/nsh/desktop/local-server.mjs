@@ -286,12 +286,200 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
   };
 }
 
-// The host owns these pipes. Once it is gone, an unhandled EPIPE would reach the
-// server's uncaughtException logger, which writes again and spins forever.
-process.stdout.on('error', () => {});
-process.stderr.on('error', () => {});
+function formatSshDestination(ssh) {
+  const host = typeof ssh?.host === 'string' ? ssh.host.trim() : '';
+  if (!host) return undefined;
+  const user = typeof ssh?.user === 'string' ? ssh.user.trim() : '';
+  return user ? `${user}@${host}` : host;
+}
+
+export function createNshDesktopRemoteConnectionsAdapter({
+  appDataDir,
+  getLocalHost,
+  rpc,
+  fetchImpl = fetch,
+}) {
+  const sshHostsPath = path.join(appDataDir, 'ssh-hosts.json');
+  const work = new Map();
+
+  const readSshHosts = () => {
+    const data = readJsonSafe(sshHostsPath);
+    return Array.isArray(data?.hosts)
+      ? data.hosts.filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim())
+      : [];
+  };
+
+  const snapshot = (ssh) => {
+    const id = ssh.id.trim();
+    const job = work.get(id);
+    const nickname = typeof ssh.label === 'string' && ssh.label.trim() ? ssh.label.trim() : undefined;
+    const destination = formatSshDestination(ssh);
+    return {
+      id,
+      phase: job?.phase ?? 'idle',
+      running: job?.running === true,
+      ...(nickname ? { nickname } : {}),
+      ...(destination ? { destination } : {}),
+      ...(job?.errorCode ? { errorCode: job.errorCode } : {}),
+      ...(job?.sync ? { sync: job.sync } : {}),
+      warnings: job?.warnings ? [...job.warnings] : [],
+      ...(job?.error ? { error: job.error } : {}),
+    };
+  };
+
+  const requestHost = async (host, route, body) => {
+    const response = await fetchImpl(new URL(route, host.apiUrl), {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${host.clientToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      throw Object.assign(new Error('host_operation_failed'), {
+        code: 'host_operation_failed',
+        status: response.status,
+      });
+    }
+    return response.json();
+  };
+
+  const resolveRemoteSshHost = async (id) => {
+    const ssh = readSshHosts().find((entry) => entry.id.trim() === id);
+    if (!ssh) {
+      throw Object.assign(new Error('instance_not_found'), {
+        code: 'instance_not_found',
+        status: 404,
+      });
+    }
+    const result = await rpc.call('prepareSshHost', { hostId: id }, 30_000);
+    const apiUrl = typeof result?.baseUrl === 'string' ? result.baseUrl.trim() : '';
+    const clientToken = typeof result?.token === 'string' ? result.token.trim() : '';
+    if (!apiUrl || !clientToken) {
+      throw Object.assign(new Error('instance_not_ready'), {
+        code: 'instance_not_ready',
+        status: 503,
+      });
+    }
+    return { apiUrl, clientToken };
+  };
+
+  return {
+    async list() {
+      const seen = new Set();
+      const instances = [];
+      for (const ssh of readSshHosts()) {
+        const id = ssh.id.trim();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        instances.push(snapshot(ssh));
+      }
+      return { instances };
+    },
+    async setup(input = {}) {
+      const id = typeof input?.id === 'string' ? input.id.trim() : '';
+      if (!id) {
+        throw Object.assign(new Error('ssh_provisioning_unsupported'), {
+          code: 'unsupported',
+          status: 501,
+          reason: 'NSH desktop does not support automated SSH host creation or provisioning via local RPC; add the SSH host in Settings -> Remote Instances first.',
+        });
+      }
+      const ssh = readSshHosts().find((entry) => entry.id.trim() === id);
+      if (!ssh) {
+        throw Object.assign(new Error('instance_not_found'), {
+          code: 'instance_not_found',
+          status: 404,
+        });
+      }
+      if (work.get(id)?.running) return snapshot(ssh);
+      const job = { running: true, phase: 'connecting', warnings: [] };
+      work.set(id, job);
+      void (async () => {
+        try {
+          const result = await rpc.call('prepareSshHost', { hostId: id }, 30_000);
+          const baseUrl = typeof result?.baseUrl === 'string' ? result.baseUrl.trim() : '';
+          if (!baseUrl) {
+            throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 });
+          }
+          job.phase = 'ready';
+          job.sync = 'not_started';
+          job.warnings.push('config_sync_unsupported');
+        } catch (err) {
+          job.phase = 'error';
+          job.error = 'ssh_connection_failed';
+          if (typeof err?.code === 'string' && err.code) {
+            job.errorCode = err.code;
+          }
+        } finally {
+          job.running = false;
+        }
+      })();
+      return snapshot(ssh);
+    },
+    async pair(input = {}) {
+      const id = typeof input?.id === 'string' ? input.id.trim() : '';
+      let host;
+      if (id) {
+        host = await resolveRemoteSshHost(id);
+      } else {
+        host = typeof getLocalHost === 'function' ? getLocalHost() : null;
+        if (!host?.apiUrl || !host?.clientToken) {
+          throw Object.assign(new Error('host_unavailable'), {
+            code: 'host_unavailable',
+            status: 503,
+          });
+        }
+      }
+      const relayUrl = typeof input?.relayUrl === 'string' && input.relayUrl.trim() ? input.relayUrl.trim() : undefined;
+      const label = typeof input?.label === 'string' && input.label.trim() ? input.label.trim() : undefined;
+      const result = await requestHost(host, '/api/client-auth/pairing/sessions', {
+        includeRelay: true,
+        includeDirect: false,
+        ...(relayUrl ? { relayUrl } : {}),
+        ...(label ? { label } : {}),
+      });
+      const pairing = result?.pairing;
+      const server = result?.server;
+      if (
+        !pairing?.id ||
+        !pairing.secret ||
+        !pairing.expiresAt ||
+        !Array.isArray(server?.candidates) ||
+        !server.candidates.some((row) => row?.type === 'relay')
+      ) {
+        throw Object.assign(new Error('pairing_unavailable'), {
+          code: 'pairing_unavailable',
+          status: 503,
+        });
+      }
+      const payload = {
+        v: 2,
+        pairingId: pairing.id,
+        secret: pairing.secret,
+        label: server.label,
+        fingerprint: pairing.fingerprint,
+        expiresAt: pairing.expiresAt,
+        candidates: server.candidates,
+      };
+      return {
+        url: `yuri://connect?v=2&p=${Buffer.from(JSON.stringify(payload)).toString('base64url')}`,
+        expiresAt: pairing.expiresAt,
+        fingerprint: pairing.fingerprint,
+      };
+    },
+  };
+}
 
 async function main() {
+  // The host owns these pipes. Once it is gone, an unhandled EPIPE would reach the
+  // server's uncaughtException logger, which writes again and spins forever.
+  process.stdout.on('error', () => {});
+  process.stderr.on('error', () => {});
+
   const rpc = createHostRpcChannel();
   let boundPort = 0;
 
@@ -328,17 +516,6 @@ async function main() {
     ? saved.desktopLocalClientToken.trim()
     : '';
 
-  let chosenPort = 0;
-  for (const candidate of [storedPort, DEFAULT_DESKTOP_PORT]) {
-    if (candidate && await isPortFree(candidate, LOOPBACK_HOST)) {
-      chosenPort = candidate;
-      break;
-    }
-  }
-  if (chosenPort === 0) {
-    chosenPort = await pickUnusedPort(LOOPBACK_HOST);
-  }
-
   // Match Yuri desktop runtime env contract before loading the Effect v4 Gateway.
   process.env.YURI_HOST = LOOPBACK_HOST;
   process.env.YURI_RUNTIME = process.env.YURI_RUNTIME || 'desktop';
@@ -351,7 +528,18 @@ async function main() {
   process.env.no_proxy = process.env.no_proxy || 'localhost,127.0.0.1';
 
   const gatewayEntry = resolveGatewayEntry();
-  const mod = await import(pathToFileURL(gatewayEntry).href);
+  const resolvePort = async () => {
+    for (const candidate of [storedPort, DEFAULT_DESKTOP_PORT]) {
+      if (candidate && await isPortFree(candidate, LOOPBACK_HOST)) {
+        return candidate;
+      }
+    }
+    return pickUnusedPort(LOOPBACK_HOST);
+  };
+  const [chosenPort, mod] = await Promise.all([
+    resolvePort(),
+    import(pathToFileURL(gatewayEntry).href),
+  ]);
   const startServer = typeof mod.startWebUiServer === 'function'
     ? mod.startWebUiServer
     : mod.startGatewayServer;
@@ -362,6 +550,20 @@ async function main() {
   const remoteHostsAdapter = createNshDesktopRemoteHostsAdapter({
     appDataDir,
     getSelfPort: () => boundPort || chosenPort,
+    rpc,
+  });
+
+  let localClientToken = existingToken;
+  const remoteConnectionsAdapter = createNshDesktopRemoteConnectionsAdapter({
+    appDataDir,
+    getLocalHost: () => {
+      const port = boundPort || chosenPort;
+      if (!port || !localClientToken) return null;
+      return {
+        apiUrl: `http://${LOOPBACK_HOST}:${port}`,
+        clientToken: localClientToken,
+      };
+    },
     rpc,
   });
 
@@ -378,6 +580,7 @@ async function main() {
     exitOnShutdown: false,
     apiOnly: true,
     remoteHostsAdapter,
+    remoteConnectionsAdapter,
     onDesktopNotification: (payload) => {
       emitEvent({ type: 'notification', payload });
     },
@@ -397,6 +600,7 @@ async function main() {
   const clientToken = typeof handle.ensureDesktopLocalClientToken === 'function'
     ? await handle.ensureDesktopLocalClientToken(existingToken)
     : existingToken;
+  localClientToken = clientToken || '';
 
   writeLocalState(localStatePath, {
     ...saved,
@@ -413,26 +617,32 @@ async function main() {
     : typeof handle.isBuiltinOpenCode === 'function' && handle.isBuiltinOpenCode()
       ? 'builtin'
       : 'shared-service';
-  let openCodeReady = typeof handle.isReady === 'function' ? Boolean(handle.isReady()) : false;
+  let openCodeReady = typeof handle.supervisor?.isDefaultConnected === 'function'
+    ? Boolean(handle.supervisor.isDefaultConnected())
+    : typeof handle.isReady === 'function'
+      ? Boolean(handle.isReady())
+      : false;
   let openCodeRunning = openCodeReady;
-  try {
-    const res = await fetch(`${url}/health`, {
-      headers: clientToken ? { Authorization: `Bearer ${clientToken}` } : undefined,
-    });
-    if (res.ok) {
-      const body = await res.json().catch(() => null);
-      if (body && typeof body === 'object') {
-        if (typeof body.isOpenCodeReady === 'boolean' || typeof body.openCodeRunning === 'boolean') {
-          openCodeReady = body.isOpenCodeReady === true || body.openCodeRunning === true;
-          openCodeRunning = body.openCodeRunning === true;
-        }
-        if (typeof body.openCodeMode === 'string' && body.openCodeMode) {
-          openCodeMode = body.openCodeMode;
+  if (!handle.supervisor && typeof handle.isReady !== 'function') {
+    try {
+      const res = await fetch(`${url}/health`, {
+        headers: clientToken ? { Authorization: `Bearer ${clientToken}` } : undefined,
+      });
+      if (res.ok) {
+        const body = await res.json().catch(() => null);
+        if (body && typeof body === 'object') {
+          if (typeof body.isOpenCodeReady === 'boolean' || typeof body.openCodeRunning === 'boolean') {
+            openCodeReady = body.isOpenCodeReady === true || body.openCodeRunning === true;
+            openCodeRunning = body.openCodeRunning === true;
+          }
+          if (typeof body.openCodeMode === 'string' && body.openCodeMode) {
+            openCodeMode = body.openCodeMode;
+          }
         }
       }
+    } catch {
+      // Best-effort initial health snapshot; UI/Rust can poll /health directly.
     }
-  } catch {
-    // Best-effort initial health snapshot; UI/Rust can poll /health directly.
   }
 
   emitEvent({
@@ -447,10 +657,30 @@ async function main() {
     openCodeMode,
   });
 
+  // Gentle periodic GC hint on Bun so transient startup/burst allocations release promptly when idle.
+  let gcTimer = null;
+  if (IS_BUN && typeof globalThis.Bun?.gc === 'function') {
+    const GC_HEAP_THRESHOLD_BYTES = 36 * 1024 * 1024;
+    gcTimer = setInterval(() => {
+      try {
+        if (process.memoryUsage().heapUsed > GC_HEAP_THRESHOLD_BYTES) {
+          globalThis.Bun.gc(false);
+        }
+      } catch {
+        // Ignore GC hint failures.
+      }
+    }, 10_000);
+    gcTimer.unref?.();
+  }
+
   let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (gcTimer !== null) {
+      clearInterval(gcTimer);
+      gcTimer = null;
+    }
     rpc.cancelAll();
     try {
       await handle.stop({ exitProcess: false, forceCloseConnections: true });
@@ -470,9 +700,20 @@ async function main() {
   process.stdin.on('close', () => { void shutdown(); });
 }
 
-main().catch((err) => {
-  const message = err instanceof Error ? err.stack || err.message : String(err);
-  emitEvent({ type: 'error', message });
-  process.stderr.write(`[local-server] fatal: ${message}\n`);
-  process.exit(1);
-});
+function isMainEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+}
+
+if (isMainEntry()) {
+  main().catch((err) => {
+    const message = err instanceof Error ? err.stack || err.message : String(err);
+    emitEvent({ type: 'error', message });
+    process.stderr.write(`[local-server] fatal: ${message}\n`);
+    process.exit(1);
+  });
+}

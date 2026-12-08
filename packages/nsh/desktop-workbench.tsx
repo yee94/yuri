@@ -52,10 +52,16 @@ import {
 } from './kit';
 import { NativeMessageText } from './message-text';
 import { id as generateId, list, nameOf, record, text, unwrap } from './model';
-import { NativeContentImage, NativeImagePreview } from './native-image-preview';
+import { NativeContentImage } from './native-image-preview';
 import { createChangesOwner } from './chat-changes-owner';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
-import { resourceKind, type ResourceContent } from './resources-model';
+import { type ResourceContent } from './resources-model';
+import {
+  classifyDesktopFilePreviewKind,
+  isDesktopLocalMachineConnection,
+  loadDesktopFileContent,
+  type DesktopLoadedFile,
+} from './desktop-file-preview';
 import { bindResourceRead } from './resources-request';
 import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction } from './speech';
 import { native, query, sessionPath } from './runtime';
@@ -193,18 +199,6 @@ function desktopConnKey(): string {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : 'none';
 }
 
-function extractFileContent(raw: unknown): string {
-  if (typeof raw === 'string') return raw;
-  const res = record(raw);
-  if (typeof res.content === 'string') return res.content;
-  if (typeof res.text === 'string') return res.text;
-  if (typeof res.data === 'string') return res.data;
-  if (raw !== null && raw !== undefined && typeof raw === 'object') {
-    return JSON.stringify(raw, null, 2);
-  }
-  return '';
-}
-
 function WorkbenchIconButton(props: {
   testID?: string;
   accessibilityLabel: string;
@@ -332,11 +326,11 @@ const codeDefinitionCache = createCodeDefinitionCache();
 function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'file' }>; active: () => boolean }) {
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false });
-  const fileKind = computed(() => resourceKind(props.tab.path));
-  const isMediaImage = computed(() => fileKind() === 'image' || fileKind() === 'svg');
-  const isMediaVideo = computed(() => fileKind() === 'video');
-  const isNonTextBinary = computed(
-    () => fileKind() === 'pdf' || fileKind() === 'audio' || fileKind() === 'binary',
+  const previewKind = computed(() => classifyDesktopFilePreviewKind(props.tab.path));
+  const isMediaImage = computed(() => previewKind() === 'image');
+  const isKnownSystemOpen = computed(() => previewKind() === 'system-open');
+  const canOpenLocally = computed(() =>
+    isDesktopLocalMachineConnection(app.connection(), desktopState.activeChat()?.remote),
   );
   const [st, setSt] = createStore<{
     content: string;
@@ -347,7 +341,6 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     imageLoading: boolean;
     imageError: boolean;
     imageContent: ResourceContent | null;
-    videoModalOpen: boolean;
   }>({
     content: '',
     original: '',
@@ -357,7 +350,6 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     imageLoading: false,
     imageError: false,
     imageContent: null,
-    videoModalOpen: false,
   });
 
   let heldImageLease: string | undefined;
@@ -392,7 +384,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         releaseImageLease(content?.lease);
         return;
       }
-      if (!content?.thumbnail && content?.kind !== 'video') {
+      if (!content?.thumbnail) {
         releaseImageLease(content?.lease);
         setSt({ imageLoading: false, imageError: true });
         return;
@@ -409,47 +401,49 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   }
   cleanup(clearImagePreview);
 
-  const fileQuery = createQuery<string>({
+  const fileQuery = createQuery<DesktopLoadedFile>({
     lane,
     key: () =>
-      props.tab.path && !isMediaImage() && !isMediaVideo() && !isNonTextBinary()
+      props.tab.path && previewKind() === 'inspect'
         ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path]
         : null,
     keepPreviousData: false,
     staleTime: 0,
-    queryFn: async ({ request }) => {
-      const params = new URLSearchParams({ path: props.tab.path });
-      if (props.tab.directory) params.set('directory', props.tab.directory);
-      return extractFileContent(await request(`/api/fs/read?${params.toString()}`));
-    },
+    queryFn: ({ request }) => loadDesktopFileContent(request, props.tab.path, props.tab.directory),
   });
+
+  const isSystemOpen = computed(
+    () =>
+      isKnownSystemOpen() ||
+      (previewKind() === 'inspect' && fileQuery.isReady() && fileQuery.data()?.kind === 'binary'),
+  );
 
   let lastSyncedBaseline: string | undefined;
   let contentRevision = 0;
   effect(() => {
     const path = props.tab.path;
     props.tab.directory;
-    const mediaMode = isMediaImage() || isMediaVideo();
+    const imageMode = isMediaImage();
     lane.lane();
     lastSyncedBaseline = undefined;
     contentRevision += 1;
     untracked(() => {
-      setSt({ pluginPhase: 'idle', pluginViewMode: 'preview', videoModalOpen: false });
+      setSt({ pluginPhase: 'idle', pluginViewMode: 'preview' });
       clearImagePreview();
-      if (path && mediaMode) void loadImagePreview();
+      if (path && imageMode) void loadImagePreview();
     });
   });
 
   effect(() => {
     if (!fileQuery.isReady()) return;
     const loaded = fileQuery.data();
-    if (loaded === undefined || loaded === lastSyncedBaseline) return;
+    if (!loaded || loaded.kind !== 'text' || loaded.content === lastSyncedBaseline) return;
     const isInitial = lastSyncedBaseline === undefined;
-    lastSyncedBaseline = loaded;
+    lastSyncedBaseline = loaded.content;
     contentRevision += 1;
     untracked(() => {
       const isClean = untracked(st.content) === untracked(st.original);
-      setSt(isInitial || isClean ? { original: loaded, content: loaded } : { original: loaded });
+      setSt(isInitial || isClean ? { original: loaded.content, content: loaded.content } : { original: loaded.content });
     });
   });
 
@@ -469,22 +463,22 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     },
     onSuccess: saved => {
       lastSyncedBaseline = saved;
-      fileQuery.setData(saved);
+      fileQuery.setData({ kind: 'text', content: saved });
       setSt('original', saved);
     },
   });
 
-  const dirty = computed(() => !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && st.content() !== st.original());
+  const dirty = computed(() => !isMediaImage() && !isSystemOpen() && st.content() !== st.original());
   const loading = () =>
-    isMediaImage() || isMediaVideo()
+    isMediaImage()
       ? st.imageLoading()
-      : isNonTextBinary()
+      : isKnownSystemOpen()
         ? false
         : fileQuery.isLoading() || (!fileQuery.isReady() && !fileQuery.error());
   const saving = () => saveMutation.isPending();
-  const isMarkdown = () => /\.(md|markdown)$/i.test(props.tab.path);
+  const isMarkdown = () => !isMediaImage() && !isSystemOpen() && /\.(md|markdown)$/i.test(props.tab.path);
   const canTryGuiPlugin = computed(
-    () => !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && desktopGuiPluginsAvailable() && !!props.tab.directory && !!props.tab.path,
+    () => previewKind() === 'inspect' && desktopGuiPluginsAvailable() && !!props.tab.directory && !!props.tab.path,
   );
   const pluginMatched = computed(
     () => st.pluginPhase() === 'mounted' || st.pluginPhase() === 'source',
@@ -501,12 +495,16 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   );
   const revealLabel = () => t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder');
   const revealFile = () => {
-    if (!props.tab.path) return;
-    void native('desktop.revealInFileManager', { path: props.tab.path }).catch(() => {});
+    if (!props.tab.path || !untracked(canOpenLocally)) return;
+    void native('desktop.revealInFolder', { path: props.tab.path }).catch(() => {
+      desktopShowToast(t('sidebarFilesTree.toast.revealFailed'), 'error');
+    });
   };
   const openFileExternally = () => {
-    if (!props.tab.path) return;
-    void native('desktop.openInApp', { directory: props.tab.path }).catch(() => {});
+    if (!props.tab.path || !untracked(canOpenLocally)) return;
+    void native('desktop.openInApp', { path: props.tab.path }).catch(() => {
+      desktopShowToast(t('sidebarFilesTree.toast.operationFailed'), 'error');
+    });
   };
 
   const saveFile = () => {
@@ -805,7 +803,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     const navKey = props.tab.navigationKey ?? 0;
     const targetLine = props.tab.targetLine;
     if (!navKey || navKey === appliedNavigationKey || targetLine === undefined) return;
-    if (!editorRef || untracked(loading) || !fileQuery.isReady() || untracked(fileQuery.error)) return;
+    if (!editorRef || untracked(loading) || untracked(isSystemOpen) || !fileQuery.isReady() || untracked(fileQuery.error)) return;
     appliedNavigationKey = navKey;
     const pos: EditorPosition = {
       line: Math.max(0, targetLine),
@@ -831,6 +829,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       isVisibleActive() &&
       !(st.previewMarkdown() && isMarkdown()) &&
       !loading() &&
+      !isSystemOpen() &&
       fileQuery.isReady() &&
       !fileQuery.error();
     if (!ready) return;
@@ -1059,7 +1058,12 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   });
 
   effect(() => {
-    const visible = isVisibleActive() && !(st.previewMarkdown() && isMarkdown()) && !loading() && !fileQuery.error();
+    const visible =
+      isVisibleActive() &&
+      !(st.previewMarkdown() && isMarkdown()) &&
+      !loading() &&
+      !isSystemOpen() &&
+      !fileQuery.error();
     if (!visible) {
       untracked(() => {
         dismissEditorSelection(false);
@@ -1224,8 +1228,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                 message={t('chat.fileAttachment.image.loadFailed')}
                 retryLabel={t('chat.questionDelegate.retry')}
                 onRetry={() => { void loadImagePreview(); }}
-                secondaryLabel={t('filesView.binary.openSystemApp')}
-                onSecondary={openFileExternally}
+                secondaryLabel={canOpenLocally() ? t('filesView.binary.openSystemApp') : undefined}
+                onSecondary={canOpenLocally() ? openFileExternally : undefined}
               />
             )}
           >
@@ -1247,28 +1251,81 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                     {`${st.imageContent()?.width} × ${st.imageContent()?.height}`}
                   </Text>
                 </If>
+                <If when={canOpenLocally()}>
+                  <Button
+                    style={{
+                      height: 28,
+                      paddingHorizontal: 10,
+                      borderRadius: 7,
+                      borderWidth: 1,
+                      borderColor: p().border,
+                      backgroundColor: p().card,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{ backgroundColor: p().hover }}
+                    onPress={openFileExternally}
+                  >
+                    <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
+                  </Button>
+                  <Button
+                    style={{
+                      height: 28,
+                      paddingHorizontal: 10,
+                      borderRadius: 7,
+                      borderWidth: 1,
+                      borderColor: p().border,
+                      backgroundColor: p().card,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    hoverStyle={{ backgroundColor: p().hover }}
+                    onPress={revealFile}
+                  >
+                    <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
+                  </Button>
+                </If>
+              </View>
+            </Scroll>
+          </If>
+        </If>
+
+        <If when={!loading() && isSystemOpen()}>
+          <View testID="desktop-file-system-open-fallback" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 }}>
+            <NativeFileTypeIcon path={props.tab.path} size={32} />
+            <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground, textAlign: 'center' }}>
+              {nameOf(props.tab.path)}
+            </Text>
+            <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center', maxWidth: 320 }}>
+              {t('filesView.binary.description')}
+            </Text>
+            <If when={canOpenLocally()}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
                 <Button
+                  testID="desktop-file-open-system-app"
                   style={{
-                    height: 28,
-                    paddingHorizontal: 10,
-                    borderRadius: 7,
-                    borderWidth: 1,
-                    borderColor: p().border,
-                    backgroundColor: p().card,
+                    height: 30,
+                    paddingHorizontal: 12,
+                    borderRadius: 8,
+                    backgroundColor: p().buttonSolid,
                     alignItems: 'center',
                     justifyContent: 'center',
                     ...DESKTOP_BTN_TRANSITION,
                   }}
-                  hoverStyle={{ backgroundColor: p().hover }}
+                  hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   onPress={openFileExternally}
                 >
                   <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
                 </Button>
                 <Button
+                  testID="desktop-file-reveal-in-folder"
                   style={{
-                    height: 28,
-                    paddingHorizontal: 10,
-                    borderRadius: 7,
+                    height: 30,
+                    paddingHorizontal: 12,
+                    borderRadius: 8,
                     borderWidth: 1,
                     borderColor: p().border,
                     backgroundColor: p().card,
@@ -1282,164 +1339,11 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                   <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
                 </Button>
               </View>
-            </Scroll>
-          </If>
-        </If>
-
-        <If when={!loading() && isMediaVideo()}>
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }}>
-            <Button
-              testID="desktop-file-video-preview"
-              accessibilityLabel={t('mobile.files.media.playAria')}
-              style={{
-                width: 72,
-                height: 72,
-                borderRadius: 36,
-                backgroundColor: p().buttonSolid,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => {
-                if (st.imageContent()?.mediaUrl) {
-                  setSt('videoModalOpen', true);
-                } else {
-                  openFileExternally();
-                }
-              }}
-            >
-              <Icon name="play" size={28} color={p().foreground} />
-            </Button>
-            <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground, textAlign: 'center' }}>
-              {nameOf(props.tab.path)}
-            </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
-              <If when={!!st.imageContent()?.mediaUrl}>
-                <Button
-                  style={{
-                    height: 30,
-                    paddingHorizontal: 12,
-                    borderRadius: 8,
-                    backgroundColor: p().buttonSolid,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                  onPress={() => setSt('videoModalOpen', true)}
-                >
-                  <Text style={{ fontSize: 12, color: p().foreground }}>{t('mobile.files.media.playAria')}</Text>
-                </Button>
-              </If>
-              <Button
-                style={{
-                  height: 30,
-                  paddingHorizontal: 12,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: p().border,
-                  backgroundColor: p().card,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: p().hover }}
-                onPress={openFileExternally}
-              >
-                <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
-              </Button>
-              <Button
-                style={{
-                  height: 30,
-                  paddingHorizontal: 12,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: p().border,
-                  backgroundColor: p().card,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: p().hover }}
-                onPress={revealFile}
-              >
-                <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
-              </Button>
-            </View>
-            <If when={st.videoModalOpen() && !!st.imageContent()?.mediaUrl}>
-              <NativeImagePreview
-                open={st.videoModalOpen()}
-                items={[
-                  {
-                    kind: 'video',
-                    src: '',
-                    videoSrc: st.imageContent()!.mediaUrl,
-                    label: nameOf(props.tab.path),
-                    onOpenExternal: openFileExternally,
-                  },
-                ]}
-                index={0}
-                active={props.active()}
-                current={props.active}
-                identity={`workbench-video:${props.tab.path}`}
-                onOpenChange={open => { if (!open) setSt('videoModalOpen', false); }}
-                onClosed={() => setSt('videoModalOpen', false)}
-              />
             </If>
           </View>
         </If>
 
-        <If when={!loading() && isNonTextBinary()}>
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 }}>
-            <NativeFileTypeIcon path={props.tab.path} size={32} />
-            <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground, textAlign: 'center' }}>
-              {nameOf(props.tab.path)}
-            </Text>
-            <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center', maxWidth: 320 }}>
-              {t('filesView.binary.description')}
-            </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
-              <Button
-                style={{
-                  height: 30,
-                  paddingHorizontal: 12,
-                  borderRadius: 8,
-                  backgroundColor: p().buttonSolid,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                onPress={openFileExternally}
-              >
-                <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
-              </Button>
-              <Button
-                style={{
-                  height: 30,
-                  paddingHorizontal: 12,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: p().border,
-                  backgroundColor: p().card,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: p().hover }}
-                onPress={revealFile}
-              >
-                <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
-              </Button>
-            </View>
-          </View>
-        </If>
-
-        <If when={!loading() && !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && !!fileQuery.error()}>
+        <If when={!loading() && !isMediaImage() && !isSystemOpen() && !!fileQuery.error()}>
           <DesktopFilePreviewError
             testID="desktop-file-preview-error"
             message={fileQuery.error()?.trim() || t('filesView.error.readFileFailed')}
@@ -1448,7 +1352,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           />
         </If>
 
-        <If when={!loading() && !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && !fileQuery.error()}>
+        <If when={!loading() && !isMediaImage() && !isSystemOpen() && !fileQuery.error()}>
           <If
             when={st.previewMarkdown() && isMarkdown()}
             else={() => (

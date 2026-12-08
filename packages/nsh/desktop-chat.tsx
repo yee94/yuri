@@ -97,7 +97,7 @@ import {
 } from './chat-goal';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
 import { compactVariantLabel, modelRefs, pickerPreferences, preferenceUpdate, wireModelOf, type ModelRef } from './chat-models-helpers';
-import { NativeChatQueue, NativeQueueEditRecovery } from './chat-queue';
+import { NativeChatQueue } from './chat-queue';
 import {
   cacheDesktopCatalog,
   cachedCatalogFor,
@@ -175,6 +175,7 @@ import {
   desktopOpenSubagentTab,
   desktopOpenTurnDiff,
   desktopSetPromptNavigatorPanelOpen,
+  desktopShowToast,
   desktopState,
   desktopTogglePromptNavigatorPanel,
   useDesktopWindowState,
@@ -250,6 +251,11 @@ import {
 } from './model';
 import { createNativeAutoRead } from './native-auto-read';
 import { resourceKind, type ResourceContent } from './resources-model';
+import {
+  isDesktopLocalMachineConnection,
+  isDesktopSystemOpenPath,
+  loadDesktopFileContent,
+} from './desktop-file-preview';
 import { bindContactAttachmentRead, bindResourceRead } from './resources-request';
 import { assistantPath, native, query, sessionPath } from './runtime';
 import type { TranscriptViewport } from './send-flight-plan';
@@ -334,6 +340,7 @@ type DesktopAssistantPreviewState = {
   src?: string;
   content?: string;
   externalUrl?: string;
+  localPath?: string;
   loading?: boolean;
   error?: string;
   lease?: string;
@@ -646,6 +653,26 @@ export function DesktopChat(props: DesktopChatProps) {
     followUpBehavior: () => nativeAppearance.current()?.followUpBehavior ?? null,
     onQuotesAdmitted: admitted => desktopClearAdmittedConversationQuotes(quoteKey(), admitted),
     onGoalError: () => showActionToast(t('chat.goal.toast.actionFailed'), 'error'),
+    onQueueError: kind => {
+      if (!current() || !viewActive()) return;
+      const edit = chat.queueEdit();
+      showActionToast(
+        t(kind === 'unknown' ? 'chat.chatInput.toast.queueOperationStatusUnknown' : 'chat.chatInput.toast.queueOperationFailed'),
+        'error',
+        kind === 'unknown' && edit
+          ? {
+              action: {
+                label: t('chat.questionDelegate.retry'),
+                onPress: () => {
+                  void chat.editInbox(edit.id).then(ok => {
+                    if (ok) focusComposerNow();
+                  });
+                },
+              },
+            }
+          : undefined,
+      );
+    },
     beforeOlderHistoryCommit: () => holdReadingPositionRef?.(),
     canMarkRemoteViewed: () => (props.active?.() ?? true) && lifecycle() === 'active' && desktopWindow.windowFocused(),
     ...(session ? { loadLatestUser: true, beforeInboxDelivery: item => animateInboxDeliveryRef?.(item) } : {}),
@@ -1463,6 +1490,10 @@ export function DesktopChat(props: DesktopChatProps) {
     }
     if (isCold || !viewActive() || raw === lastNotifiedChatError) return;
     lastNotifiedChatError = raw;
+    if (
+      raw === t('chat.chatInput.toast.queueOperationFailed') ||
+      raw === t('chat.chatInput.toast.queueOperationStatusUnknown')
+    ) return;
     const notice = resolveDesktopChatErrorNotice(raw, untracked(chat.executionError));
     if (notice) untracked(() => showActionToast(notice, 'error'));
   });
@@ -2408,16 +2439,17 @@ export function DesktopChat(props: DesktopChatProps) {
           if (!readOnlyPrompt()) composerInputRef?.focus();
           return;
         }
-        if (cmd === 'abort-active-run') {
-          abortEscape.clear();
-          if (chat.busy()) void chat.stop();
-          return;
-        }
         if (cmd === 'toggle-dictation') {
           if (!readOnlyPrompt() && asrSupported()) dictation.toggle();
           return;
         }
         if (isAssistant) return;
+
+        if (cmd === 'abort-active-run') {
+          abortEscape.clear();
+          if (chat.busy()) void chat.stop();
+          return;
+        }
 
         if (cmd === 'toggle-prompt-navigator') {
           if (untracked(showPromptNavigator)) desktopTogglePromptNavigatorPanel();
@@ -2590,7 +2622,7 @@ export function DesktopChat(props: DesktopChatProps) {
   // Double-Escape abort confirmation (3000ms window, matching Electron useKeyboardShortcuts.ts)
   // and input-focus preservation (preventing NSH macOS `<Input>` cancelOperation from blurring on Esc).
   const abortPromptActive = signal(false);
-  const canAbortRun = computed(() => chat.busy() || chat.sending() || firstSendPending());
+  const canAbortRun = computed(() => !assistantSurface() && (chat.busy() || chat.sending() || firstSendPending()));
   const abortEscape = createDesktopAbortEscapeController({
     onArm: () => abortPromptActive.set(true),
     onClear: () => abortPromptActive.set(false),
@@ -2680,12 +2712,11 @@ export function DesktopChat(props: DesktopChatProps) {
   const showTranscriptAbortPrompt = () =>
     session && !assistantSurface() && abortPromptActive() && statusBelowRows() && !scroll.showJumpToBottom();
   const showComposerAbortPrompt = () =>
-    abortPromptActive() && !showTranscriptAbortPrompt();
+    !assistantSurface() && abortPromptActive() && !showTranscriptAbortPrompt();
   const composerTrayOpen = () =>
     chat.inbox().length > 0 ||
     !!chat.pendingInboxAdmission() ||
     !!heldQueueSource() ||
-    !!chat.queueError() ||
     (goalEnabled() && !!chat.goal.state().goal);
 
   const btwModelBadge = computed(() => {
@@ -2790,6 +2821,17 @@ export function DesktopChat(props: DesktopChatProps) {
   function openAssistantFilePreview(filePath: string, directory: string) {
     const resolved = resolveDesktopPath(filePath, directory);
     const title = nameOf(resolved) || resolved;
+    if (isDesktopSystemOpenPath(resolved)) {
+      previewAbort?.abort();
+      previewAbort = null;
+      replaceAssistantPreview({
+        title,
+        kind: 'unsupported',
+        localPath: resolved,
+        error: t('filesView.binary.description'),
+      });
+      return;
+    }
     const kind = resourceKind(resolved);
     const isImage = kind === 'image' || kind === 'svg';
     beginAssistantPreview(title, isImage ? 'image' : 'text', async (activeLane, isStillCurrent) => {
@@ -2798,15 +2840,17 @@ export function DesktopChat(props: DesktopChatProps) {
         applyResourcePreview(title, raw as ResourceContent, isStillCurrent);
         return;
       }
-      const fsPath = `/api/fs/read?path=${encodeURIComponent(resolved)}${directory ? `&${query(directory)}` : ''}`;
-      const body = record(await activeLane.request(fsPath));
+      const loaded = await loadDesktopFileContent(activeLane.request, resolved, directory || undefined);
       if (!isStillCurrent()) return;
-      const textContent =
-        typeof body.content === 'string' ? body.content : typeof body.text === 'string' ? body.text : undefined;
       replaceAssistantPreview(
-        textContent !== undefined
-          ? { title, kind: 'text', content: textContent }
-          : { title, kind: 'unsupported', error: t('assistants.contact.attachment.loadFailed') },
+        loaded.kind === 'text'
+          ? { title, kind: 'text', content: loaded.content }
+          : {
+              title,
+              kind: 'unsupported',
+              localPath: resolved,
+              error: t('filesView.binary.description'),
+            },
       );
     });
   }
@@ -2959,7 +3003,7 @@ export function DesktopChat(props: DesktopChatProps) {
       return;
     } else if (link.kind === 'file') {
       const kind = resourceKind(link.path);
-      if ((kind === 'image' || kind === 'video') && sessionGallery.openLink(href, kind, link.path)) return;
+      if (kind === 'image' && sessionGallery.openLink(href, 'image', link.path)) return;
       openDesktopFile(link.path, props.target.directory);
       return;
     }
@@ -2969,10 +3013,14 @@ export function DesktopChat(props: DesktopChatProps) {
   function openDesktopAttachment(file: Row) {
     const activeLane = lane.lane();
     if (!activeLane?.scope || !statusCurrent()) return;
+    const source = nativeAttachmentSource(file, props.target, activeLane.scope.hostID, app.connection()?.url);
+    if (!assistantSurface() && source.kind === 'file' && isDesktopSystemOpenPath(source.path)) {
+      openDesktopFile(source.path, props.target.directory);
+      return;
+    }
     if (nativeAttachmentVideo(file) || nativeAttachmentImage(file)) {
       if (sessionGallery.openFile(file)) return;
     }
-    const source = nativeAttachmentSource(file, props.target, activeLane.scope.hostID, app.connection()?.url);
     if (assistantSurface()) {
       const title = nativeAttachmentName(file) || t('assistants.contact.attachment.file');
       if (source.kind === 'direct') {
@@ -3963,7 +4011,6 @@ export function DesktopChat(props: DesktopChatProps) {
                                         bot={sender()}
                                         active={chat.active()}
                                         pauseAvatar={!!(assistantSurface() && sendFlight.pending())}
-                                        queued={chat.queuedAssistantTurn?.(row().head)}
                                         date={row().contact?.date}
                                         joinedBefore={row().contact?.joinedBefore}
                                         joinedAfter={row().contact?.joinedAfter}
@@ -4445,10 +4492,6 @@ export function DesktopChat(props: DesktopChatProps) {
               }}
               onNotify={(title, kind) => showActionToast(title, kind)}
             />
-          </If>
-
-          <If when={!showReadOnlySubagentBanner()}>
-            <NativeQueueEditRecovery chat={chat} onEdited={focusComposerNow} />
           </If>
 
           <If when={!assistantSurface() && !showReadOnlySubagentBanner()}>
@@ -5045,42 +5088,6 @@ export function DesktopChat(props: DesktopChatProps) {
             )}
           >
             <View style={{ width: '100%', gap: 8 }}>
-              <If when={showComposerAbortPrompt()}>
-                <View
-                  testID="desktop-composer-abort-prompt"
-                  accessibilityLiveRegion="polite"
-                  accessibilityLabel={t('chat.statusRow.abortPrompt')}
-                  accessible
-                  style={{
-                    width: '100%',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    paddingHorizontal: 12,
-                    minHeight: 24,
-                    pointerEvents: 'none',
-                  }}
-                >
-                  <Icon name="error-warning" size={14} color={p().mutedForeground} />
-                  <NativeShimmerText
-                    testID="desktop-composer-abort-prompt-label"
-                    active
-                    text={t('chat.statusRow.abortPrompt')}
-                    shimmerBaseColor={p().mutedForeground}
-                    highlightColor={p().foreground}
-                    style={{ fontSize: 13, lineHeight: 20, color: p().mutedForeground, numberOfLines: 1 }}
-                    current={statusCurrent}
-                  />
-                </View>
-              </If>
-              <NativeChatQueue
-                chat={chat}
-                visible={chat.active()}
-                docked={false}
-                onEdited={focusComposerNow}
-                heldSource={heldQueueSource()}
-                onFlightSource={bindQueueFlightSource}
-              />
               <If when={displayedAttachments().length > 0}>
                 <View
                   ref={v => { composerAttachmentStrip = v; }}
@@ -5222,20 +5229,13 @@ export function DesktopChat(props: DesktopChatProps) {
                 <DesktopDictationCaret dictation={dictation} paddingLeft={2} paddingTop={5} lineHeight={20} />
               </View>
 
-              <If
-                when={chat.busy() && !canSendNow() && !chat.sending()}
-                else={() => (
-                  <DesktopComposerSendButton
-                    size={30}
-                    label={t('assistants.contact.send')}
-                    emptyBg={() => p().muted}
-                    dimWhenDisabled
-                    marginBottom={1}
-                  />
-                )}
-              >
-                <DesktopComposerStopButton size={30} marginBottom={1} />
-              </If>
+              <DesktopComposerSendButton
+                size={30}
+                label={t('assistants.contact.send')}
+                emptyBg={() => p().muted}
+                dimWhenDisabled
+                marginBottom={1}
+              />
             </View>
             </View>
           </If>
@@ -5365,6 +5365,64 @@ export function DesktopChat(props: DesktopChatProps) {
                   <Text style={{ fontSize: 13, color: p().mutedForeground, textAlign: 'center' }}>
                     {preview.error || t('assistants.contact.attachment.loadFailed')}
                   </Text>
+                  <If
+                    when={
+                      !!preview.localPath &&
+                      isDesktopLocalMachineConnection(app.connection(), props.target.remote)
+                    }
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                      <Button
+                        testID="desktop-assistant-preview-open-system-app"
+                        style={{
+                          height: 30,
+                          paddingHorizontal: 12,
+                          borderRadius: 8,
+                          backgroundColor: p().buttonSolid,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          ...DESKTOP_BTN_TRANSITION,
+                        }}
+                        hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                        onPress={() => {
+                          if (!preview.localPath) return;
+                          void native('desktop.openInApp', { path: preview.localPath }).catch(() => {
+                            desktopShowToast(t('sidebarFilesTree.toast.operationFailed'), 'error');
+                          });
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: p().foreground }}>
+                          {t('filesView.binary.openSystemApp')}
+                        </Text>
+                      </Button>
+                      <Button
+                        testID="desktop-assistant-preview-reveal"
+                        style={{
+                          height: 30,
+                          paddingHorizontal: 12,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: p().border,
+                          backgroundColor: p().card,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          ...DESKTOP_BTN_TRANSITION,
+                        }}
+                        hoverStyle={{ backgroundColor: p().hover }}
+                        onPress={() => {
+                          if (!preview.localPath) return;
+                          void native('desktop.revealInFolder', { path: preview.localPath }).catch(() => {
+                            desktopShowToast(t('sidebarFilesTree.toast.revealFailed'), 'error');
+                          });
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: p().foreground }}>
+                          {t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder')}
+                        </Text>
+                      </Button>
+                    </View>
+                  </If>
                 </View>
               </If>
             </View>

@@ -23,6 +23,7 @@ import {
 import { Button, Popover, Tab, Tabs } from 'nsh/base';
 import { formatCompactQuotaValueLabel } from '../ui/src/lib/quota/compactValueLabel';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
+import { buildModelProviderIndex, resolveUsageSeriesSwatch, type UsageSeriesColorInput } from '../ui/src/lib/usage/seriesColors';
 import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
 import type {
   UsageAnalyticsBucket,
@@ -277,17 +278,9 @@ const CardWash = (props: { wash: () => string | null }) => (
   </If>
 );
 
-const seriesColor = (index: number, key?: string): string => {
-  const palette = u().series;
-  if (key === '__other__') return palette[palette.length - 1]!;
-  return palette[index % (palette.length - 1)]!;
-};
+const seriesColor = (input: UsageSeriesColorInput): string => resolveUsageSeriesSwatch(input, isDark()).solid;
 
-const seriesGradient = (index: number, key?: string): readonly [string, string] => {
-  const palette = u().gradients;
-  if (key === '__other__' || index < 0) return palette[palette.length - 1]!;
-  return palette[index % (palette.length - 1)]!;
-};
+const seriesGradient = (input: UsageSeriesColorInput): readonly [string, string] => resolveUsageSeriesSwatch(input, isDark()).gradient;
 
 const toRankedWindow = (key: string, win: UsageWindow): DesktopRankedWindow => ({
   key,
@@ -658,6 +651,8 @@ function EmptyCard(props: {
 function AppleBarPlot(props: {
   buckets: () => UsageAnalyticsBucket[];
   series: () => UsageAnalyticsSeriesItem[];
+  groupBy: () => UsageAnalyticsGroupBy;
+  modelProviders: () => ReadonlyMap<string, string>;
   metric: 'cost' | 'sessions';
   formatValue: (val: number) => string;
   describeBucket: (bucket: UsageAnalyticsBucket) => string;
@@ -689,12 +684,24 @@ function AppleBarPlot(props: {
   const legend = computed(() => {
     if (!isGrouped()) return [];
     const buckets = props.buckets();
+    const dim = props.groupBy();
+    const providers = props.modelProviders();
     let grand = 0;
-    const totals = props.series().map((s, idx) => {
+    const totals = props.series().map((s) => {
       let sum = 0;
       for (const b of buckets) sum += readSeriesValue(b, s.key, props.metric);
       grand += sum;
-      return { key: s.key, label: s.label, color: seriesColor(idx, s.key), total: sum };
+      return {
+        key: s.key,
+        label: s.label,
+        color: seriesColor({
+          key: s.key,
+          label: s.label,
+          providerId: dim === 'model' ? providers.get(s.key) : undefined,
+          dimension: dim,
+        }),
+        total: sum,
+      };
     });
     return totals.map(item => ({
       ...item,
@@ -2277,13 +2284,23 @@ export function DesktopUsageView() {
   const formatCost = (v: number) => formatInsightsCurrency(v, s.currency());
   const deltaLabel = () => t('usageInsights.delta.vsPreviousShort');
 
+  const modelProviders = computed(() => buildModelProviderIndex(s.analytics()?.models));
+  const seriesGroupBy = computed<UsageAnalyticsGroupBy>(() => s.analytics()?.meta.groupBy ?? s.groupBy());
+
   const spendRibbon = computed(() => {
     const data = s.analytics();
-    if (!data || s.groupBy() === 'total') return [];
-    return summarizeSeriesShares(data.buckets, data.series).map((item, idx) => ({
+    const dim = seriesGroupBy();
+    if (!data || dim === 'total') return [];
+    const providers = modelProviders();
+    return summarizeSeriesShares(data.buckets, data.series).map((item) => ({
       key: item.key,
       share: item.share,
-      gradient: seriesGradient(idx, item.key),
+      gradient: seriesGradient({
+        key: item.key,
+        label: item.label,
+        providerId: dim === 'model' ? providers.get(item.key) : undefined,
+        dimension: dim,
+      }),
     }));
   });
 
@@ -2310,7 +2327,7 @@ export function DesktopUsageView() {
   });
 
   const modelRows = computed<readonly RankRow[]>(() =>
-    (s.analytics()?.models ?? []).slice(0, 8).map((row, idx) => {
+    (s.analytics()?.models ?? []).slice(0, 8).map((row) => {
       const selected = s.model() === row.id;
       const cacheDenom = row.inputTokens + row.cacheReadTokens;
       const cacheHit = cacheDenom > 0 ? Math.round((row.cacheReadTokens / cacheDenom) * 100) : 0;
@@ -2321,7 +2338,7 @@ export function DesktopUsageView() {
         costText: formatCost(row.costUsd),
         metaText: `${formatInsightsCompact(row.totalTokens)} · ${formatInsightsShare(row.share)}`,
         share: row.share,
-        barGradient: seriesGradient(idx),
+        barGradient: seriesGradient({ key: row.id, label: row.label, providerId: row.providerId, dimension: 'model' }),
         providerId: row.providerId,
         selected,
         onPress: () => { owner.setModel(selected ? null : row.id); triggerReveal(); },
@@ -2330,7 +2347,7 @@ export function DesktopUsageView() {
   );
 
   const projectRows = computed<readonly RankRow[]>(() =>
-    (s.analytics()?.projects ?? []).slice(0, 8).map((row, idx) => {
+    (s.analytics()?.projects ?? []).slice(0, 8).map((row) => {
       const selected = Boolean(row.dir) && s.project() === row.dir;
       return {
         key: row.dir || '__unknown__',
@@ -2339,7 +2356,7 @@ export function DesktopUsageView() {
         costText: formatCost(row.costUsd),
         metaText: `${formatInsightsCompact(row.totalTokens)} · ${formatInsightsShare(row.share)}`,
         share: row.share,
-        barGradient: seriesGradient(idx + 2),
+        barGradient: seriesGradient({ key: row.dir || '__unknown__', label: row.label, dimension: 'project' }),
         selected,
         disabled: !row.dir,
         onPress: () => { if (!row.dir) return; owner.setProject(selected ? null : row.dir); triggerReveal(); },
@@ -2649,6 +2666,8 @@ export function DesktopUsageView() {
                       <AppleBarPlot
                         buckets={() => s.analytics()?.buckets ?? []}
                         series={() => s.analytics()?.series ?? []}
+                        groupBy={seriesGroupBy}
+                        modelProviders={modelProviders}
                         metric="cost"
                         formatValue={formatCost}
                         describeBucket={describeCostBucket}
@@ -2681,6 +2700,8 @@ export function DesktopUsageView() {
                       <AppleBarPlot
                         buckets={() => s.analytics()?.buckets ?? []}
                         series={() => s.analytics()?.series ?? []}
+                        groupBy={seriesGroupBy}
+                        modelProviders={modelProviders}
                         metric="sessions"
                         formatValue={formatInt}
                         describeBucket={describeSessionBucket}

@@ -672,4 +672,18 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(desktopUsage).toContain('handleRefreshMagpieItem');
     expect(desktopUsage).not.toContain('quotaCardRows');
   });
+
+  it('uses shared semantic brand/fallback series colors across mobile and desktop NSH usage panels', () => {
+    const mobile = readFileSync(path.join(root, 'usage-insights.tsx'), 'utf8');
+    const desktop = readFileSync(path.join(root, 'desktop-usage.tsx'), 'utf8');
+
+    expect(mobile).toContain('resolveUsageSeriesSwatch');
+    expect(mobile).toContain('buildModelProviderIndex');
+    expect(mobile).not.toContain('u().gradients[index % 5]');
+
+    expect(desktop).toContain('resolveUsageSeriesSwatch');
+    expect(desktop).toContain('buildModelProviderIndex');
+    expect(desktop).not.toContain('seriesGradient(idx + 2)');
+    expect(desktop).not.toContain('seriesGradient(idx)');
+  });
 });

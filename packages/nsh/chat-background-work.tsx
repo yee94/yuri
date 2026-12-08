@@ -304,7 +304,7 @@ export function NativeChatBackgroundWork(props: {
   directory: string;
   active: boolean;
   expanded: boolean;
-  historyReady: boolean;
+  historyReady?: boolean;
   messages: () => readonly Message[];
   onOpenChat: (target: ChatTarget) => void;
   onNotify?: (title: string, kind?: 'info' | 'success' | 'error') => void;
@@ -312,19 +312,53 @@ export function NativeChatBackgroundWork(props: {
   const desktop = platform?.desktop === true;
   const open = signal(false), settled = signal<ReadonlySet<string>>(new Set());
   const candidates = computed(() => {
+    const isLive = props.active && isBackgroundWorkLifecycleActive(desktop);
     const { executing, identities, shells } = sessionWork();
-    if (!props.active || !props.historyReady || (!executing.size && !shells.length && ![...settled()].some(k => k.startsWith('agent:')))) return { agents: [], shells: [] };
+    if (!isLive || (!executing.size && !shells.length && ![...settled()].some(k => k.startsWith('agent:')))) {
+      return { isLive, agents: [] as WorkAgent[], shells: [] as WorkShell[] };
+    }
     const children = [...identities.values()].filter(r => r.parentID === props.sessionID), tasks: Array<ReturnType<typeof projectTranscriptSubagents>[number]> = [], blockingShells = new Set<string>();
     for (const m of props.messages()) { const w = messageWork(m); tasks.push(...w.tasks); for (const id of w.blockingShells) blockingShells.add(id); }
-    return { agents: mergeWorkStatusSubagents(tasks, children.map(c => ({ ...c, busy: executing.has(c.id) })), executing), shells: shells.filter(s => s.sessionID === props.sessionID && !blockingShells.has(s.id)) };
+    return {
+      isLive: true,
+      agents: mergeWorkStatusSubagents(tasks, children.map(c => ({ ...c, busy: executing.has(c.id) })), executing),
+      shells: shells.filter(s => s.sessionID === props.sessionID && !blockingShells.has(s.id)),
+    };
   });
-  const keys = computed(() => !props.active || !isBackgroundWorkLifecycleActive(desktop) ? '' : [...candidates().agents.filter(a => a.phase === 'working').map(a => `agent:${a.key}`), ...candidates().shells.map(s => `shell:${s.id}`)].join('\n'));
+  // `null` when inactive/backgrounded; string of newline-joined working keys when live.
+  // Keeping liveness and keys in one primitive computed avoids diamond glitches on session reactivation.
+  const keys = computed<string | null>(() => {
+    const c = candidates();
+    if (!c.isLive) return null;
+    return [...c.agents.filter(a => a.phase === 'working').map(a => `agent:${a.key}`), ...c.shells.map(s => `shell:${s.id}`)].join('\n');
+  });
   untracked(() => { const init = keys(); if (init) settled.set(new Set(init.split('\n'))); });
   const addTimer = createTimeout(), removeTimer = createTimeout();
+  let wasLive = untracked(keys) !== null;
+  let skipPresenceAnimation = true;
   effect(() => {
-    const next = new Set(keys().split('\n').filter(Boolean)), prev = untracked(settled), appeared = [...next].filter(k => !prev.has(k)), left = [...prev].filter(k => !next.has(k));
-    if (appeared.length) addTimer.schedule(() => settled.set(new Set([...settled(), ...appeared])), 600); else addTimer.clear();
-    if (left.length) removeTimer.schedule(() => settled.set(new Set([...settled()].filter(k => next.has(k)))), 1500); else removeTimer.clear();
+    const raw = keys();
+    const prev = untracked(settled);
+    if (raw === null) {
+      wasLive = false;
+      addTimer.clear();
+      removeTimer.clear();
+      skipPresenceAnimation = true;
+      if (prev.size) settled.set(new Set());
+      return;
+    }
+    const next = new Set(raw.split('\n').filter(Boolean));
+    if (!wasLive) {
+      wasLive = true;
+      addTimer.clear();
+      removeTimer.clear();
+      skipPresenceAnimation = true;
+      settled.set(next);
+      return;
+    }
+    const appeared = [...next].filter(k => !prev.has(k)), left = [...prev].filter(k => !next.has(k));
+    if (appeared.length) addTimer.schedule(() => { skipPresenceAnimation = false; settled.set(new Set([...settled(), ...appeared])); }, 600); else addTimer.clear();
+    if (left.length) removeTimer.schedule(() => { skipPresenceAnimation = false; settled.set(new Set([...settled()].filter(k => next.has(k)))); }, 1500); else removeTimer.clear();
   });
   let prevAgents: WorkAgent[] = [];
   const agents = computed(() => {
@@ -413,7 +447,12 @@ export function NativeChatBackgroundWork(props: {
     );
 
     return (
-      <DesktopFadeSlide open={visible} offsetY={6} style={{ alignSelf: 'center', maxWidth: '100%' }}>
+      <DesktopFadeSlide
+        open={visible}
+        offsetY={6}
+        skipAnimation={() => skipPresenceAnimation}
+        style={{ alignSelf: 'center', maxWidth: '100%' }}
+      >
         <Popover
           open={popoverOpen()}
           placement="top"

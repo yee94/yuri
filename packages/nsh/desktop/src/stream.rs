@@ -82,12 +82,30 @@ fn shared_sse_agent() -> &'static ureq::Agent {
 }
 
 fn is_urgent_sse_payload(data: &str) -> bool {
-    data.contains("\"session.status\"")
-        || data.contains("\"session.idle\"")
-        || data.contains("\"session.error\"")
+    data.contains("\"session.error\"")
         || data.contains("\"permission.")
         || data.contains("\"question.")
         || data.contains("\"form.")
+}
+
+fn coalesce_tip_kind(data: &str) -> Option<&'static str> {
+    if data.contains("\"yuri:session-index-changed\"") {
+        Some("session-index")
+    } else if data.contains("\"yuri:session-unread-changed\"") {
+        Some("session-unread")
+    } else {
+        None
+    }
+}
+
+fn push_coalesced_sse(batch: &mut Vec<String>, data: String) {
+    if let Some(kind) = coalesce_tip_kind(&data)
+        && let Some(pos) = batch.iter().rposition(|item| coalesce_tip_kind(item) == Some(kind))
+    {
+        batch[pos] = data;
+        return;
+    }
+    batch.push(data);
 }
 
 pub fn spawn_event_stream(
@@ -165,8 +183,11 @@ pub fn spawn_event_stream(
                                 send_reconnected();
                                 backoff_ms = 400;
                                 let mut parser = SseParser::new();
-                                let mut batch: Vec<String> = Vec::with_capacity(32);
-                                let mut flush_tick = tokio::time::interval(Duration::from_millis(16));
+                                let is_global_stream = key.starts_with("global");
+                                let max_batch = if is_global_stream { 128 } else { 64 };
+                                let flush_interval = Duration::from_millis(if is_global_stream { 50 } else { 24 });
+                                let mut batch: Vec<String> = Vec::with_capacity(max_batch);
+                                let mut flush_tick = tokio::time::interval(flush_interval);
                                 flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                                 loop {
                                     tokio::select! {
@@ -177,9 +198,9 @@ pub fn spawn_event_stream(
                                                 if is_urgent_sse_payload(&data) {
                                                     urgent = true;
                                                 }
-                                                batch.push(data);
+                                                push_coalesced_sse(&mut batch, data);
                                             });
-                                            if urgent || batch.len() >= 32 {
+                                            if urgent || batch.len() >= max_batch {
                                                 flush_batch(&mut batch);
                                             }
                                         }
@@ -244,8 +265,11 @@ pub fn spawn_event_stream(
                         send_reconnected();
                         backoff_ms = 400;
                         let mut parser = SseParser::new();
-                        let mut batch: Vec<String> = Vec::with_capacity(32);
-                        let mut flush_tick = tokio::time::interval(Duration::from_millis(16));
+                        let is_global_stream = key.starts_with("global");
+                        let max_batch = if is_global_stream { 128 } else { 64 };
+                        let flush_interval = Duration::from_millis(if is_global_stream { 50 } else { 24 });
+                        let mut batch: Vec<String> = Vec::with_capacity(max_batch);
+                        let mut flush_tick = tokio::time::interval(flush_interval);
                         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                         loop {
                             tokio::select! {
@@ -256,9 +280,9 @@ pub fn spawn_event_stream(
                                         if is_urgent_sse_payload(&data) {
                                             urgent = true;
                                         }
-                                        batch.push(data);
+                                        push_coalesced_sse(&mut batch, data);
                                     });
-                                    if urgent || batch.len() >= 32 {
+                                    if urgent || batch.len() >= max_batch {
                                         flush_batch(&mut batch);
                                     }
                                 }
@@ -709,4 +733,45 @@ pub async fn open_terminal_socket(
         expected_host_id: connection.id,
         task,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_duplicate_session_tips_within_batch() {
+        let mut batch = Vec::new();
+        push_coalesced_sse(&mut batch, r#"{"type":"session.status","id":"s1"}"#.into());
+        push_coalesced_sse(
+            &mut batch,
+            r#"{"type":"yuri:session-index-changed","properties":{"revision":1}}"#.into(),
+        );
+        push_coalesced_sse(
+            &mut batch,
+            r#"{"type":"yuri:session-unread-changed","properties":{"revision":1}}"#.into(),
+        );
+        push_coalesced_sse(
+            &mut batch,
+            r#"{"type":"yuri:session-index-changed","properties":{"revision":2}}"#.into(),
+        );
+        push_coalesced_sse(
+            &mut batch,
+            r#"{"type":"yuri:session-unread-changed","properties":{"revision":3}}"#.into(),
+        );
+        assert_eq!(batch.len(), 3);
+        assert!(batch[0].contains("session.status"));
+        assert!(batch[1].contains("\"revision\":2"));
+        assert!(batch[2].contains("\"revision\":3"));
+    }
+
+    #[test]
+    fn treats_only_errors_and_interactive_prompts_as_urgent() {
+        assert!(!is_urgent_sse_payload(r#"{"type":"session.status"}"#));
+        assert!(!is_urgent_sse_payload(r#"{"type":"session.idle"}"#));
+        assert!(is_urgent_sse_payload(r#"{"type":"session.error"}"#));
+        assert!(is_urgent_sse_payload(r#"{"type":"permission.asked"}"#));
+        assert!(is_urgent_sse_payload(r#"{"type":"question.asked"}"#));
+        assert!(is_urgent_sse_payload(r#"{"type":"form.asked"}"#));
+    }
 }
