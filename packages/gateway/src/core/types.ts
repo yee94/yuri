@@ -67,6 +67,7 @@ export type CanonicalEventType =
   | 'runtime.request.resolved'
   | 'yuri:session-work'
   | 'yuri:host-status'
+  | 'yuri:host-event'
   | 'yuri:assistant-message'
   | 'yuri:scheduled-task'
   | 'yuri:notification'

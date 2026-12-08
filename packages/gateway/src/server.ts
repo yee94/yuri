@@ -1499,6 +1499,17 @@ export async function startGatewayServer(
       if (ctx.auth.method === 'loopback') return 'local-owner';
       return null;
     },
+    publishRemoteHostEvent: (event) => {
+      void Effect.runPromise(
+        services.eventBus.publish({
+          type: event.type,
+          targetHostId: event.targetHostId,
+          directory: event.directory ?? 'global',
+          properties: event.properties,
+          persist: event.persist ?? false,
+        }),
+      ).catch(() => {});
+    },
   });
   workspaceRegRef = workspaceReg;
 

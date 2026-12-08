@@ -22,6 +22,13 @@ export interface RemoteHostsDeps {
   readonly fetchImpl?: typeof fetch;
   /** Returns the owning client id, or null to reject. Defaults to requiring an identified, authenticated client. */
   readonly authorize?: (ctx: RouteContext) => string | null;
+  readonly publishEvent?: (event: {
+    readonly type: string;
+    readonly targetHostId: string;
+    readonly directory?: string;
+    readonly properties: Record<string, unknown>;
+    readonly persist?: boolean;
+  }) => void;
   readonly version?: string;
 }
 
@@ -38,6 +45,20 @@ interface Connection {
   readonly instanceId: string;
   readonly fingerprint: string;
   readonly scopeGeneration: string;
+  readonly generation: string;
+}
+
+interface ContentChannel {
+  readonly key: string;
+  readonly channelId: string;
+  readonly hostId: string;
+  readonly directory: string;
+  readonly sessionId?: string;
+  readonly connection: Connection;
+  readonly abort: AbortController;
+  readonly leases: Set<string>;
+  readyGeneration: string | null;
+  readyPromise: Promise<string>;
 }
 
 const unavailable = (code = 'host_unavailable', status = 503) => fail(status, code, code);
@@ -82,9 +103,42 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   const connections = new Map<string, Connection>();
   const pending = new Map<string, Promise<Connection>>();
   const listeners = new Set<() => void>();
-  const subscriptions = new Map<string, { owner: string; hostId: string; directory: string; sessionId?: string }>();
+  const subscriptions = new Map<string, { owner: string; hostId: string; directory: string; sessionId?: string; channelKey: string }>();
+  const contentChannels = new Map<string, ContentChannel>();
+
+  const dropChannelsForHost = (hostId: string) => {
+    for (const [key, ch] of contentChannels) {
+      if (ch.hostId !== hostId) continue;
+      contentChannels.delete(key);
+      ch.abort.abort();
+    }
+  };
+
+  const emitHostEvent = (hostId: string, generation: string, directory: string, payload: Record<string, unknown>) => {
+    deps.publishEvent?.({
+      type: 'yuri:host-event',
+      targetHostId: hostId,
+      directory: 'global',
+      properties: { hubId, hostId, generation, directory, payload },
+      persist: false,
+    });
+  };
+
   const notify = () => {
     for (const listener of listeners) listener();
+    if (deps.publishEvent) {
+      void listHosts().then((hosts) => {
+        for (const host of hosts) {
+          deps.publishEvent?.({
+            type: 'yuri:host-status',
+            targetHostId: host.id,
+            directory: 'global',
+            properties: { hubId, hostId: host.id, host },
+            persist: false,
+          });
+        }
+      }).catch(() => {});
+    }
   };
 
   const pinned = (hostId: string) =>
@@ -132,8 +186,16 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     if (!task) {
       task = (async () => {
         try {
-          const prepared = (adapter!.prepareHost ? await adapter!.prepareHost(hostId) : host) as unknown as PreparedHost;
-          if (!text(prepared?.baseUrl)) throw unavailable();
+          const rawPrepared = (adapter!.prepareHost ? await adapter!.prepareHost(hostId) : host) as Record<string, unknown> | null | undefined;
+          const preparedBaseUrl = text(rawPrepared?.baseUrl) || text(rawPrepared?.apiUrl) || text(rawPrepared?.url);
+          const preparedToken = text(rawPrepared?.token) || text(rawPrepared?.clientToken);
+          const preparedFetch = typeof rawPrepared?.fetch === 'function' ? rawPrepared.fetch as PreparedHost['fetch'] : undefined;
+          if (!preparedBaseUrl) throw unavailable();
+          const prepared: PreparedHost = {
+            baseUrl: preparedBaseUrl,
+            ...(preparedToken ? { token: preparedToken } : {}),
+            ...(preparedFetch ? { fetch: preparedFetch } : {}),
+          };
           const response = await send(prepared, '/api/hosts/capabilities', { headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
           if (response.status === 401 || response.status === 403) throw unavailable('remote_authorization_required', 401);
           const capabilities: unknown = response.ok ? await response.json().catch(() => null) : null;
@@ -145,18 +207,22 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
             instanceId: bindInstance(hostId, capabilities.instanceId),
             fingerprint,
             scopeGeneration: crypto.randomUUID(),
+            generation: crypto.randomUUID(),
           };
+          dropChannelsForHost(hostId);
           connections.set(hostId, connection);
           db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, ?, NULL, NULL, NULL)').run(hostId, Date.now());
           notify();
           return connection;
         } catch (error) {
           connections.delete(hostId);
+          dropChannelsForHost(hostId);
           const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'host_unavailable';
+          const status = isRecord(error) && typeof error.status === 'number' ? error.status : 503;
           db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, NULL, NULL, ?, ?)').run(hostId, code, code);
           notify();
           // Transport errors may carry URLs or credentials; only the code crosses.
-          throw isRecord(error) && error._tag === 'GatewayHttpError' ? error : unavailable();
+          throw isRecord(error) && error._tag === 'GatewayHttpError' ? error : unavailable(code, status);
         } finally {
           pending.delete(key);
         }
@@ -254,22 +320,54 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
 
   const listHosts = async () => {
     const saved = adapter ? await adapter.listHosts() : [];
-    return saved.map((host) => {
+    const savedIds = new Set<string>();
+    const rows = saved.map((host) => {
       const id = String(host.id);
+      savedIds.add(id);
       const connection = connections.get(id);
       const live = connection?.fingerprint === JSON.stringify(host) ? connection : undefined;
-      const receipt = db.prepare('SELECT * FROM remote_host_receipt WHERE host_id = ?').get<{ error_code: string | null; connected_at: number | null }>(id);
+      const receipt = db.prepare('SELECT * FROM remote_host_receipt WHERE host_id = ?').get<{
+        error_code: string | null;
+        error_message: string | null;
+        connected_at: number | null;
+      }>(id);
+      const errorCode = !live ? receipt?.error_code ?? null : null;
+      const state = live
+        ? 'connected'
+        : errorCode === 'remote_authorization_required'
+          ? 'unauthorized'
+          : errorCode === 'remote_incompatible' || errorCode === 'remote_instance_mismatch'
+            ? 'incompatible'
+            : errorCode
+              ? 'offline'
+              : 'idle';
       return {
         id,
         name: String(host.name ?? host.label ?? id),
         source: String(host.source ?? 'direct'),
-        state: live ? 'connected' : receipt?.error_code ? 'offline' : 'idle',
-        available: Boolean(live),
+        state,
+        available: host.available !== false,
         ...(pinned(id) ? { instanceId: pinned(id) } : {}),
-        ...(live ? { scopeGeneration: live.scopeGeneration } : {}),
-        ...(receipt?.error_code ? { error: receipt.error_code } : {}),
+        ...(live ? { scopeGeneration: live.scopeGeneration, generation: live.generation } : {}),
+        ...(typeof receipt?.connected_at === 'number' ? { lastConnectedAt: receipt.connected_at } : {}),
+        ...(errorCode ? { error: errorCode, lastError: { code: errorCode, message: receipt?.error_message || errorCode } } : {}),
       };
     });
+    const referenced = db.prepare('SELECT DISTINCT host_id FROM remote_project ORDER BY host_id').all<{ host_id: string }>();
+    for (const entry of referenced) {
+      const id = String(entry.host_id);
+      if (savedIds.has(id)) continue;
+      const display = db.prepare('SELECT name, source FROM remote_host_display WHERE id = ?').get<{ name: string; source: string }>(id);
+      rows.push({
+        id,
+        name: display?.name ?? id,
+        source: display?.source ?? 'direct',
+        state: 'offline',
+        available: false,
+        ...(pinned(id) ? { instanceId: pinned(id) } : {}),
+      });
+    }
+    return rows;
   };
 
   const authorize = (ctx: RouteContext): string => {
@@ -443,6 +541,104 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     router.put('/api/hosts/:hostId/model-favorites', favorites, tier);
     router.post('/api/hosts/:hostId/model-favorites', favorites, tier);
 
+    const openContentChannel = (
+      channelKey: string,
+      hostId: string,
+      directory: string,
+      sessionId: string | undefined,
+      connection: Connection,
+    ): ContentChannel => {
+      const abort = new AbortController();
+      const channelId = crypto.randomUUID();
+      let resolveReady!: (gen: string) => void;
+      let rejectReady!: (err: unknown) => void;
+      const readyPromise = new Promise<string>((resolve, reject) => {
+        resolveReady = resolve;
+        rejectReady = reject;
+      });
+      const channel: ContentChannel = {
+        key: channelKey,
+        channelId,
+        hostId,
+        directory,
+        sessionId,
+        connection,
+        abort,
+        leases: new Set(),
+        readyGeneration: null,
+        readyPromise,
+      };
+      contentChannels.set(channelKey, channel);
+
+      void (async () => {
+        try {
+          const upstreamPath = `/api/event?directory=${encodeURIComponent(directory)}`;
+          const res = await send(
+            connection.transport,
+            upstreamPath,
+            { headers: { Accept: 'text/event-stream' }, signal: abort.signal },
+            REQUEST_TIMEOUT_MS,
+          );
+          if (res.status === 401 || res.status === 403) {
+            throw unavailable('remote_authorization_required', 401);
+          }
+          if (!res.ok || !res.body) {
+            throw unavailable('host_unavailable', 503);
+          }
+          const readyGen = crypto.randomUUID();
+          channel.readyGeneration = readyGen;
+          resolveReady(readyGen);
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (!abort.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split(/\r?\n\r?\n/);
+            buffer = blocks.pop() ?? '';
+            for (const block of blocks) {
+              const dataLines: string[] = [];
+              for (const line of block.split(/\r?\n/)) {
+                if (line.startsWith('data:')) {
+                  dataLines.push(line.slice(5).trimStart());
+                }
+              }
+              if (dataLines.length === 0) continue;
+              const rawData = dataLines.join('\n').trim();
+              if (!rawData) continue;
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(rawData);
+              } catch {
+                continue;
+              }
+              if (!isRecord(parsed)) continue;
+              const inner = isRecord(parsed.payload) ? parsed.payload : parsed;
+              const eventType = typeof inner.type === 'string' ? inner.type : '';
+              if (!eventType || eventType === 'server.heartbeat' || eventType === 'yuri:heartbeat') continue;
+              const frameDirectory = typeof parsed.directory === 'string' && parsed.directory !== 'global'
+                ? parsed.directory
+                : directory;
+              emitHostEvent(hostId, connection.generation, frameDirectory, inner);
+            }
+          }
+        } catch (err) {
+          if (channel.readyGeneration === null) {
+            rejectReady(err);
+          }
+        } finally {
+          if (contentChannels.get(channelKey) === channel) {
+            contentChannels.delete(channelKey);
+          }
+        }
+      })();
+
+      return channel;
+    };
+
     router.get('/api/hosts/:hostId/subscriptions', route((ctx) => {
       const owner = authorize(ctx);
       return json({ subscriptions: [...subscriptions].filter(([, entry]) => entry.owner === owner && entry.hostId === ctx.params.hostId).map(([id, entry]) => ({ id, directory: entry.directory, sessionId: entry.sessionId })) });
@@ -450,24 +646,76 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     router.post('/api/hosts/:hostId/subscriptions', route(async (ctx) => {
       const owner = authorize(ctx);
       const input = await body(ctx);
-      const entry = { owner, hostId: ctx.params.hostId!, directory: required(input.directory, 'directory'), sessionId: text(input.sessionId) || undefined };
-      await connect(entry.hostId);
-      const channel = (item: { hostId: string; directory: string; sessionId?: string }) => JSON.stringify([item.hostId, item.directory, item.sessionId]);
-      const channels = new Set([...subscriptions.values()].map(channel));
-      if (!channels.has(channel(entry)) && channels.size >= MAX_CONTENT_LEASES) throw unavailable('content_capacity', 429);
+      const hostId = ctx.params.hostId!;
+      const directory = required(input.directory, 'directory');
+      const sessionId = text(input.sessionId) || undefined;
+      const targetInstance = ctx.headers.get('x-yuri-target-instance') ?? undefined;
+      const connection = await connect(hostId, targetInstance);
+      const channelKey = JSON.stringify([hostId, directory, sessionId ?? '']);
+      const existingChannel = contentChannels.get(channelKey);
+      const reusable = existingChannel && existingChannel.connection === connection && !existingChannel.abort.signal.aborted
+        ? existingChannel
+        : undefined;
+      if (!reusable && contentChannels.size >= MAX_CONTENT_LEASES) throw unavailable('content_capacity', 429);
+      if (existingChannel && !reusable) {
+        contentChannels.delete(channelKey);
+        existingChannel.abort.abort();
+      }
+      const channel = reusable ?? openContentChannel(channelKey, hostId, directory, sessionId, connection);
+      let readyGeneration: string;
+      try {
+        readyGeneration = await channel.readyPromise;
+      } catch (err) {
+        if (channel.leases.size === 0 && contentChannels.get(channelKey) === channel) {
+          contentChannels.delete(channelKey);
+          channel.abort.abort();
+        }
+        throw isRecord(err) && err._tag === 'GatewayHttpError' ? err : unavailable();
+      }
       const id = crypto.randomUUID();
-      subscriptions.set(id, entry);
-      return json({ id });
+      subscriptions.set(id, { owner, hostId, directory, sessionId, channelKey });
+      channel.leases.add(id);
+      queueMicrotask(() => {
+        if (!subscriptions.has(id) || channel.abort.signal.aborted) return;
+        emitHostEvent(hostId, connection.generation, directory, {
+          type: 'yuri:content-ready',
+          properties: {
+            id,
+            channelId: channel.channelId,
+            ...(sessionId ? { sessionId } : {}),
+            readyGeneration,
+          },
+        });
+      });
+      return json({ id, channelId: channel.channelId, readyGeneration });
     }), tier);
     router.delete('/api/hosts/:hostId/subscriptions/:id', route((ctx) => {
       const owner = authorize(ctx);
-      if (subscriptions.get(ctx.params.id!)?.owner !== owner) throw unavailable('subscription_not_found', 404);
-      subscriptions.delete(ctx.params.id!);
+      const subId = ctx.params.id!;
+      const existing = subscriptions.get(subId);
+      if (existing?.owner !== owner) throw unavailable('subscription_not_found', 404);
+      subscriptions.delete(subId);
+      const channel = contentChannels.get(existing.channelKey);
+      if (channel) {
+        channel.leases.delete(subId);
+        if (channel.leases.size === 0) {
+          contentChannels.delete(existing.channelKey);
+          channel.abort.abort();
+        }
+      }
       return json({ success: true });
     }), tier);
 
     router.all('/api/hosts/:hostId/api/*', route(proxy), tier);
   };
 
-  return { hubId, register, acquireTask, bindInstance, instanceFor: pinned, projects, saveProject };
+  const close = () => {
+    for (const [key, ch] of contentChannels) {
+      contentChannels.delete(key);
+      ch.abort.abort();
+    }
+    subscriptions.clear();
+  };
+
+  return { hubId, register, acquireTask, bindInstance, instanceFor: pinned, projects, saveProject, close };
 }
