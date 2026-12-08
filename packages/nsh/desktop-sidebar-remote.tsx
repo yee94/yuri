@@ -1,6 +1,7 @@
 import { cleanup, colorScheme, computed, effect, Overlay, reduceMotion, Scroll, signal, Text, untracked, View, type GestureResponderEvent, type Point, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
+import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
 import type { RemoteHostSummaries } from '../ui/src/lib/remote-projects/summaries';
@@ -32,6 +33,7 @@ import {
   desktopGlassTaskCardStyle,
   desktopPalette,
 } from './desktop-theme';
+import { showNativeConfirm } from './confirm-dialog';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import {
@@ -163,6 +165,19 @@ export type RemoteCatalogMeta = Readonly<{
   hubId: string;
   hosts: readonly RemoteHost[];
 }>;
+
+type RemoteMenuIconName = keyof typeof iconSpriteData;
+const remoteMenuIconCache = new Map<string, string>();
+function remoteMenuIcon(name: RemoteMenuIconName): string | undefined {
+  const cached = remoteMenuIconCache.get(name);
+  if (cached) return cached;
+  const body = iconSpriteData[name];
+  if (!body) return undefined;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  const uri = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  remoteMenuIconCache.set(name, uri);
+  return uri;
+}
 
 const DEFAULT_VISIBLE_SESSIONS = 5;
 const VISIBLE_SESSIONS_STEP = 10;
@@ -892,8 +907,66 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     const items: MenuItem[] = [
       {
         label: unread ? t('sessions.sidebar.session.menu.markRead') : t('sessions.sidebar.session.menu.markUnread'),
+        icon: remoteMenuIcon(unread ? 'mail-open' : 'mail'),
         onSelect: () => {
           void mutateRemoteSessionUnread(entry, row, !unread);
+        },
+      },
+    ];
+    void Menu.popup(items, position);
+  }
+
+  async function closeRemoteProject(entry: RemoteProjectEntry) {
+    const label = entry.project.label || nameOf(entry.project.path.replace(/\\/g, '/'));
+    const result = await showNativeConfirm({
+      title: t('sessions.sidebar.project.actions.closeProject'),
+      description: t('mobile.projects.closeConfirmMessage', { title: label }),
+      actions: [
+        { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' },
+        { id: 'cancel', label: t('sessions.sidebar.dialogs.cancel'), role: 'cancel' },
+      ],
+    });
+    if (!alive() || result.action !== 'close') return;
+    try {
+      const op = hostLane.capture();
+      await op.request(
+        `/api/hosts/${encodeURIComponent(entry.project.hostId)}/projects/${encodeURIComponent(entry.project.id)}`,
+        'DELETE',
+      );
+      if (!op.current()) return;
+      await catalog.refresh(true);
+      desktopShowToast(t('mobile.sessions.toast.projectRemoved', { label }), 'success');
+    } catch {
+      if (alive()) desktopShowToast(t('native.feedback.operation'), 'error');
+    }
+  }
+
+  function showRemoteProjectContextMenu(entry: RemoteProjectEntry, position?: Point) {
+    if (!isDesktopAvailable) return;
+    const draft = catalog.draft(entry.key);
+    const items: (MenuItem | false | null | undefined)[] = [
+      entry.online && !!draft && {
+        label: t('sessions.sidebar.project.actions.newSession'),
+        icon: remoteMenuIcon('add'),
+        onSelect: () => {
+          const latest = catalog.draft(entry.key);
+          if (latest) props.onNewRemoteSession(latest);
+        },
+      },
+      {
+        label: t('sessions.sidebar.project.actions.syncSessions'),
+        icon: remoteMenuIcon('refresh'),
+        onSelect: () => {
+          void catalog.refresh(true);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: t('sessions.sidebar.project.actions.closeProject'),
+        icon: remoteMenuIcon('close'),
+        destructive: true,
+        onSelect: () => {
+          void closeRemoteProject(entry);
         },
       },
     ];
@@ -1292,6 +1365,9 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
     return (
       <View testID={`desktop-remote-project-group-${projectId()}`} style={{ width: '100%', minWidth: 0 }}>
         <View
+          onContextMenu={e => {
+            showRemoteProjectContextMenu(entry(), e.pagePosition);
+          }}
           style={{
             width: '100%',
             minWidth: 0,
@@ -1398,6 +1474,23 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
               <Icon name="add" size={13} color={p().mutedForeground} />
             </Button>
           </If>
+          <Button
+            testID={`desktop-remote-project-menu-${projectId()}`}
+            accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')}
+            style={{
+              width: 20,
+              height: 20,
+              borderRadius: 4,
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{ backgroundColor: p().selection }}
+            onPress={() => showRemoteProjectContextMenu(entry())}
+          >
+            <Icon name="more-2" size={13} color={p().mutedForeground} />
+          </Button>
         </View>
 
         <ProjectsCollapsible expanded={() => !collapsed()} animateToken={toggleSeq}>{() => (

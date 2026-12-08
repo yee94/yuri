@@ -682,3 +682,38 @@ describe('cross-device task session order persistence and desktop pool sync', ()
     expect(sidebarSource).toContain('connectionIdentity();');
   });
 });
+
+describe('project context menu and Liquid Glass project settings parity', () => {
+  it('aligns local and remote project context menus with session Menu.popup and opens the selected project entity in Liquid Glass settings', () => {
+    const projectMenuStart = sidebarSource.indexOf('function showProjectContextMenu(');
+    expect(projectMenuStart).toBeGreaterThan(-1);
+    const projectMenuBlock = sidebarSource.slice(projectMenuStart, projectMenuStart + 1800);
+    expect(projectMenuBlock).toContain('Menu.popup([');
+    expect(projectMenuBlock).toContain("t('sessions.sidebar.project.actions.newSession')");
+    expect(projectMenuBlock).toContain("t('sessions.sidebar.project.actions.syncSessions')");
+    expect(projectMenuBlock).toContain('syncProjectSessions(project)');
+    expect(projectMenuBlock).toContain("t('settings.projects.page.title.default')");
+    expect(projectMenuBlock).toContain("desktopOpenSettings({ page: 'projects', entity: project.id, directory: project.path })");
+    expect(projectMenuBlock).toContain("t('sessions.sidebar.project.actions.closeProject')");
+    expect(projectMenuBlock).toContain('destructive: true');
+    expect(projectMenuBlock).toContain('closeProject(project)');
+
+    const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
+    expect(remoteSource).toContain('function showRemoteProjectContextMenu(');
+    expect(remoteSource).toContain('showRemoteProjectContextMenu(entry(), e.pagePosition)');
+    expect(remoteSource).toContain('testID={`desktop-remote-project-menu-${projectId()}`}');
+    expect(remoteSource).toContain('closeRemoteProject(entry)');
+
+    const settingsWindowSource = readFileSync(path.join(root, 'desktop-settings-window.tsx'), 'utf8');
+    expect(settingsWindowSource).toContain("page() === 'plugins' || page() === 'projects' ? undefined : props.route().directory");
+
+    const projectSettingsSource = readFileSync(path.join(root, 'settings-projects.tsx'), 'utf8');
+    expect(projectSettingsSource).toContain('committed: !isDesktop()');
+    expect(projectSettingsSource).toContain('testID={`settings-project-color-${colorKey()}`}');
+    expect(projectSettingsSource).toContain('testID="settings-project-upload-icon"');
+    expect(projectSettingsSource).toContain('testID="settings-project-discover-icon"');
+    expect(projectSettingsSource).toContain('testID="settings-project-remove-icon"');
+    expect(projectSettingsSource).toContain('testID="settings-workspace-edit-btn"');
+    expect(projectSettingsSource).toContain('testID="settings-workspace-cancel"');
+  });
+});

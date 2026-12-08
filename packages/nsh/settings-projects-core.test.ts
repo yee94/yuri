@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { settingsProjectPatch } from './settings-projects-core';
+import { projectIconMime, resolveProjectAccentColor, settingsProjectColors, settingsProjectPatch } from './settings-projects-core';
 import { settingsMutation, settingsSkillReadOnly, settingsProviderModelsPatch } from './settings-protocol';
 
 describe('native project settings mutation', () => {
@@ -16,6 +16,37 @@ describe('native project settings mutation', () => {
   it('clears an inherited default without dropping custom image metadata', () => {
     const result = settingsProjectPatch(snapshot, 'a', { defaultModel: null, icon: null, color: null, iconBackground: null });
     expect(result.projects[0]).toEqual({ id: 'a', path: '/fixture/a', label: 'Old', iconImage: { updatedAt: 1 }, extension: { enabled: true }, icon: null, color: null, iconBackground: null });
+  });
+  it('clears custom image metadata only when iconImage: null is explicitly requested', () => {
+    const result = settingsProjectPatch(snapshot, 'a', { icon: 'rocket', iconImage: null });
+    expect(result.projects[0]).toEqual({ id: 'a', path: '/fixture/a', label: 'Old', defaultModel: 'p/m', extension: { enabled: true }, icon: 'rocket' });
+    expect(() => settingsProjectPatch(snapshot, 'a', { iconImage: { updatedAt: 2 } })).toThrow('Invalid project icon image');
+  });
+  it('resolves project accent colors from active theme colors and readable fallbacks', () => {
+    const themeColors = {
+      syntax: {
+        base: { keyword: '#aa11bb', string: '#11bb66', number: '#ee9900', type: '#2266dd', comment: '#777777' },
+        tokens: { constant: '#ff6622' },
+      },
+      status: { error: '#dd2222', success: '#22aa44' },
+      primary: { base: '#ffaa00' },
+    } as Parameters<typeof resolveProjectAccentColor>[1];
+    expect(resolveProjectAccentColor('keyword', themeColors)).toBe('#aa11bb');
+    expect(resolveProjectAccentColor('constant', themeColors)).toBe('#ff6622');
+    expect(resolveProjectAccentColor('primary', themeColors)).toBe('#ffaa00');
+    expect(resolveProjectAccentColor('error', themeColors)).toBe('#dd2222');
+    expect(resolveProjectAccentColor(null, themeColors, { mutedForeground: '#999' })).toBe('#999');
+    for (const key of settingsProjectColors) {
+      expect(resolveProjectAccentColor(key, undefined, { dark: true })).toMatch(/^#/);
+      expect(resolveProjectAccentColor(key, undefined, { dark: false })).toMatch(/^#/);
+    }
+  });
+  it('validates supported project icon MIME types and file extensions', () => {
+    expect(projectIconMime('image/png', 'logo.bin')).toBe('image/png');
+    expect(projectIconMime('', 'logo.JPG')).toBe('image/jpeg');
+    expect(projectIconMime('', 'logo.svg')).toBe('image/svg+xml');
+    expect(projectIconMime('image/gif', 'anim.gif')).toBeUndefined();
+    expect(projectIconMime('', 'notes.txt')).toBeUndefined();
   });
   it('does not recreate a removed project or convert a malformed collection to empty success', () => {
     expect(() => settingsProjectPatch({ projects: [] }, 'a', { label: 'New' })).toThrow('no longer exists');

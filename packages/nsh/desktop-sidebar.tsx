@@ -35,6 +35,7 @@ import { resolveActiveProjectsAttention } from './desktop-host-pool';
 import { readProjectsBlocking, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
+import { resolveProjectAccentColor } from './settings-projects-core';
 import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, native, query, sessionPath } from './runtime';
 import { app, epoch, invalidateSessionHistoryCache, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
@@ -523,16 +524,7 @@ function computeDesktopSettledShelfHeight(sidebarHeight: number, itemCount: numb
 function desktopProjectIconColor(key: string | undefined): string {
   if (!key) return desktopPalette().mutedForeground;
   const colors = nativeWebThemeForVariant(nativeAppearance.current(), colorScheme())?.colors;
-  if (colors) {
-    if (key === 'keyword' || key === 'string' || key === 'number' || key === 'type' || key === 'comment') {
-      return colors.syntax.base[key];
-    }
-    if (key === 'constant') return colors.syntax.tokens?.constant ?? desktopPalette().mutedForeground;
-    if (key === 'error' || key === 'success') return colors.status[key];
-    if (key === 'primary') return colors.primary.base;
-  }
-  const p = desktopPalette();
-  return key === 'error' ? p.error : key === 'success' ? p.success : key === 'primary' ? p.primary : p.mutedForeground;
+  return resolveProjectAccentColor(key, colors, desktopPalette());
 }
 
 function createKeyValueMap<T>() {
@@ -1160,6 +1152,7 @@ export function DesktopSidebar(props: {
   const alive = createActive(() => true, false);
   const hostLane = createDesktopHostLane(alive);
   const syncingSessionIds = createKeySet<string>();
+  const syncingProjectIds = createKeySet<string>();
 
   const [sidebar, setSidebar] = createStore({
     projectVisibleLimits: {} as Record<string, number>,
@@ -1420,6 +1413,7 @@ export function DesktopSidebar(props: {
     renamingSessionFlags.clear();
     collapsedProjectFlags.clear();
     syncingSessionIds.clear();
+    syncingProjectIds.clear();
     runStartTimes.clear();
     observedRunStarts.clear();
     dirBranches.clear();
@@ -2661,20 +2655,129 @@ export function DesktopSidebar(props: {
     void Menu.popup(items, at);
   }
 
+  async function syncProjectSessions(project: Project) {
+    if (syncingProjectIds.peekHas(project.id)) return;
+    syncingProjectIds.add(project.id);
+    try {
+      const lane = hostLane.capture();
+      const baseDirs = getWorkspacePaths(project);
+      const directories = new Set<string>(baseDirs.length > 0 ? baseDirs : project.path ? [project.path] : []);
+      const group = untracked(projectGroups).find(item => item.project.id === project.id);
+      if (group) {
+        for (const session of group.sessions) {
+          if (session.directory) directories.add(session.directory);
+        }
+      }
+      if (project.path) {
+        const worktrees = await lane
+          .request(`/api/git/worktrees?${query(project.path)}`)
+          .catch(() => null);
+        if (Array.isArray(worktrees)) {
+          for (const entry of worktrees) {
+            const wtPath = text(record(entry).path);
+            if (wtPath) directories.add(wtPath);
+          }
+        }
+      }
+      if (!lane.current()) return;
+      await lane.request('/api/yuri/session-index/sync', 'POST', { directories: [...directories] });
+      if (!lane.current()) return;
+      await refresh();
+    } catch {
+      if (alive()) desktopShowToast(t('native.feedback.operation'), 'error');
+    } finally {
+      syncingProjectIds.delete(project.id);
+    }
+  }
+
+  async function closeProject(project: Project) {
+    const result = await showNativeConfirm({
+      title: t('sessions.sidebar.project.actions.closeProject'),
+      description: t('mobile.projects.closeConfirmMessage', { title: project.name }),
+      actions: [
+        { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' },
+        { id: 'cancel', label: t('sessions.sidebar.dialogs.cancel'), role: 'cancel' },
+      ],
+    });
+    if (!alive() || result.action !== 'close') return;
+    const lane = hostLane.capture();
+    try {
+      const settings = record(unwrap(await lane.request('/api/config/settings')));
+      if (!lane.current()) return;
+      if (!Array.isArray(settings.projects)) throw new Error('Invalid project catalog');
+      const existing = list(settings.projects);
+      if (!existing.some(entry => text(entry.id) === project.id)) return;
+      const nextRaw = existing.filter(entry => text(entry.id) !== project.id);
+      const nextActiveProjectId = nextRaw.some(entry => text(entry.id) === text(settings.activeProjectId))
+        ? text(settings.activeProjectId)
+        : text(nextRaw[0]?.id) || undefined;
+      const res = record(
+        unwrap(
+          await lane.request('/api/config/settings', 'PUT', {
+            projects: nextRaw,
+            ...(nextActiveProjectId ? { activeProjectId: nextActiveProjectId } : {}),
+          }),
+        ),
+      );
+      if (!lane.current()) return;
+      if (!Array.isArray(res.projects)) throw new Error('Invalid saved project catalog');
+      const nextProjects = projectsFrom(res);
+      app.projects.set(nextProjects);
+      if (desktopState.activeProjectId() === project.id) {
+        desktopState.activeProjectId.set(nextProjects[0]?.id ?? null);
+      }
+      if (desktopState.draftProject()?.id === project.id) {
+        const fallbackProject = nextProjects[0] ?? null;
+        desktopState.draftProject.set(fallbackProject);
+        desktopState.draftDirectory.set(fallbackProject?.path ?? '');
+      }
+      const route = desktopState.settingsRoute();
+      if (route.page === 'projects' && route.entity === project.id) {
+        desktopState.settingsRoute.set({ page: 'projects' });
+      }
+      desktopShowToast(t('mobile.sessions.toast.projectRemoved', { label: project.name }), 'success');
+    } catch {
+      if (alive()) desktopShowToast(t('native.feedback.operation'), 'error');
+    }
+  }
+
   function showProjectContextMenu(project: Project, at?: Point) {
     if (!isDesktopAvailable) return;
+    const syncing = syncingProjectIds.peekHas(project.id);
     const openProjectPanel = (mode: 'files' | 'git', cb?: (directory: string) => void) => {
       desktopState.activeProjectId.set(project.id);
       desktopState.draftDirectory.set(project.path);
       if (cb) cb(project.path);
-      else desktopOpenRightSidebar(mode);
+      else desktopOpenRightSidebar(mode, { toggle: false });
     };
     void Menu.popup([
-      { label: t('sessions.sidebar.header.actions.newSession'), icon: menuIcon('add'), onSelect: () => desktopOpenNewSession(project, project.path) },
+      {
+        label: t('sessions.sidebar.project.actions.newSession'),
+        icon: menuIcon('add'),
+        onSelect: () => desktopOpenNewSession(project, project.path),
+      },
+      {
+        label: t('sessions.sidebar.project.actions.syncSessions'),
+        icon: menuIcon('refresh'),
+        disabled: syncing,
+        onSelect: () => { void syncProjectSessions(project); },
+      },
+      { type: 'separator' },
       { label: t('layout.rightSidebar.files'), icon: menuIcon('file-text'), onSelect: () => openProjectPanel('files', props.onOpenFiles) },
       { label: t('layout.rightSidebar.git'), icon: menuIcon('git-branch'), onSelect: () => openProjectPanel('git', props.onOpenChanges) },
       { type: 'separator' },
-      { label: t('sessions.sidebar.footer.actions.settings'), icon: menuIcon('settings-3'), onSelect: () => desktopOpenSettings({ page: 'projects', directory: project.path }) },
+      {
+        label: t('settings.projects.page.title.default'),
+        icon: menuIcon('settings-3'),
+        onSelect: () => desktopOpenSettings({ page: 'projects', entity: project.id, directory: project.path }),
+      },
+      { type: 'separator' },
+      {
+        label: t('sessions.sidebar.project.actions.closeProject'),
+        icon: menuIcon('close'),
+        destructive: true,
+        onSelect: () => { void closeProject(project); },
+      },
     ], at);
   }
 

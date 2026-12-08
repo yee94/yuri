@@ -713,7 +713,7 @@ function DesktopSettingsMasterDetailLayout(props: {
 }) {
   const p = () => desktopPalette();
   const page = () => props.route().page;
-  const resolvedDirectory = () => page() === 'plugins' ? undefined : props.route().directory;
+  const resolvedDirectory = () => page() === 'plugins' || page() === 'projects' ? undefined : props.route().directory;
   const hasDetail = () => {
     const r = props.route();
     return Boolean(
