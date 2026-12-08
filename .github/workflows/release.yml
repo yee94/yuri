@@ -249,7 +249,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  build-desktop-electron-macos:
+  build-desktop-native-macos:
     needs: create-release
     if: inputs.resume_run_id == ''
     # Self-hosted by default: tag releases have no inputs, so they use the
@@ -277,6 +277,8 @@ jobs:
 
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
 
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -285,6 +287,22 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - uses: ./.github/actions/nsh-release-toolchain
+        with:
+          platform: cli
+
+      - name: Build Rust gateway native engine
+        run: cargo build --release --manifest-path packages/gateway-native/Cargo.toml
+
+      - name: Build Yuri Native macOS app
+        env:
+          YURI_BUNDLE_BUN: '1'
+          YURI_DESKTOP_BUNDLE_NAME: Yuri
+          YURI_DESKTOP_DISPLAY_NAME: Yuri
+          YURI_NSH_RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
+          YURI_NSH_RELEASE_BUILD: ${{ needs.create-release.outputs.build_number }}
+        run: bun run --cwd packages/nsh desktop:build
 
       - name: Install macOS notarization API key
         shell: bash
@@ -304,66 +322,28 @@ jobs:
           printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY_BASE64" | base64 -D > "$key_path"
           echo "APPLE_API_KEY=$key_path" >> "$GITHUB_ENV"
 
-      - name: Get bundled OpenCode CLI version
-        id: opencode_cli_version
-        shell: bash
-        run: |
-          VERSION=$(node --input-type=module -e "import { createOpenCodeUpdateDiscovery } from './packages/web/server/lib/opencode/update-discovery.js'; console.log(await createOpenCodeUpdateDiscovery()());")
-          echo "YURI_OPENCODE2_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Cache bundled OpenCode CLI artifact
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: packages/electron/.cache/opencode-cli
-          key: opencode-cli-${{ runner.os }}-${{ matrix.arch }}-${{ steps.opencode_cli_version.outputs.version }}
-          restore-keys: |
-            opencode-cli-${{ runner.os }}-${{ matrix.arch }}-
-
       - name: Import Developer ID certificate
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: bash packages/electron/scripts/import-developer-id-keychain.sh
 
-      - name: Build Electron app
-        working-directory: packages/electron
+      - name: Sign, package, and notarize macOS app
         env:
-          # rebuild-native.mjs reads this to target the right arch when
-          # cross-building (runner is arm64; x64 matrix needs the hint).
-          ELECTRON_BUILDER_ARCH: ${{ matrix.arch }}
-          # Do not pass CSC_LINK here. electron-builder would create its own
-          # keychain and unlock it with the p12 password, which fails on macos-26.
-          CSC_IDENTITY_AUTO_DISCOVERY: "true"
           APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          YURI_SKIP_NOTARIZE: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
         run: |
-          bun run build:web-assets
-          bun run prepare:opencode-cli
-          bun run verify:opencode-cli
-          bun run bundle:main
-          # npmRebuild=false in package.json, so electron-builder won't
-          # recompile native deps on its own — we must rebuild against the
-          # target Electron ABI before packaging, otherwise better-sqlite3/
-          # node-pty/bun-pty crash on require inside the packaged app.
-          bun run rebuild:native
-          bunx electron-builder --mac --${{ matrix.arch }} --publish=never
-          bun run verify:opencode-cli:packaged
+          bash packages/nsh/scripts/package-macos-release.sh \
+            packages/nsh/.nsh/out/desktop/Yuri.app \
+            "${{ needs.create-release.outputs.version }}" \
+            packages/nsh/.nsh/out/release \
+            "${{ matrix.arch }}"
 
       - name: Verify Developer ID macOS signature
         run: |
           set -euo pipefail
-
-          APP_DIR="packages/electron/dist/mac"
-          [ -d "packages/electron/dist/mac-arm64" ] && APP_DIR="packages/electron/dist/mac-arm64"
-
-          APP_PATH=$(find "$APP_DIR" -maxdepth 2 -name "*.app" -print -quit)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: .app not found under packages/electron/dist/mac*"
-            ls -la packages/electron/dist/
-            exit 1
-          fi
-
+          APP_PATH="packages/nsh/.nsh/out/desktop/Yuri.app"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           SIGN_INFO=$(codesign -dv --verbose=4 "$APP_PATH" 2>&1)
           if ! echo "$SIGN_INFO" | grep -q "Authority=Developer ID Application"; then
@@ -371,29 +351,25 @@ jobs:
             exit 1
           fi
           spctl --assess --type execute --verbose=4 "$APP_PATH"
-          echo "Developer ID macOS app prepared at $APP_PATH"
-
-      - name: Write version-pinned installer feed
-        run: node packages/electron/scripts/write-installer-feed.mjs packages/electron/dist "${{ needs.create-release.outputs.version }}" darwin "${{ matrix.arch }}"
+          echo "Developer ID macOS Native app verified at $APP_PATH"
 
       - name: Upload DMG / ZIP installers to release
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ needs.create-release.outputs.version }}
           draft: true
           files: |
-            packages/electron/dist/*.dmg
-            packages/electron/dist/*.zip
-            packages/electron/dist/full-mac.yml
+            packages/nsh/.nsh/out/release/*.dmg
+            packages/nsh/.nsh/out/release/*.zip
+            packages/nsh/.nsh/out/release/full-mac.yml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  build-desktop-electron-windows:
+  build-desktop-native-windows:
     needs: create-release
     if: inputs.resume_run_id == ''
-    # windows-latest currently resolves to a runner with Visual Studio 18,
-    # which this electron/node-gyp stack does not detect correctly.
-    runs-on: windows-2022
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
@@ -415,76 +391,112 @@ jobs:
 
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
 
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: '22'
 
+      - name: Setup Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Identify Windows NSH CLI cache key
+        id: nsh_win
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshRevision)')
+          rust=$(rustc -vV)
+          hash=$(printf '%s\n' "$rust" | sha256sum | cut -d ' ' -f 1)
+          printf 'revision=%s\ncli_key=nsh-cli-v1-win-x64-%s-%s\n' "$revision" "$revision" "$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Windows NSH CLI
+        id: nsh_win_cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
+          key: ${{ steps.nsh_win.outputs.cli_key }}
+
+      - uses: actions/checkout@v4
+        if: steps.nsh_win_cache.outputs.cache-hit != 'true'
+        with:
+          repository: longbridge/nsh
+          ref: ${{ steps.nsh_win.outputs.revision }}
+          path: nsh-upstream
+          persist-credentials: false
+
+      - name: Build pinned Windows NSH CLI on cache miss
+        if: steps.nsh_win_cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          NSH_CHANNEL: nightly
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          (cd nsh-upstream && cargo build --locked -p nsh-cli)
+          mkdir -p packages/nsh/.nsh/ci-toolchain/bin
+          cp nsh-upstream/target/debug/nsh.exe packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
+
+      - name: Save verified Windows NSH CLI
+        if: steps.nsh_win_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
+          key: ${{ steps.nsh_win.outputs.cli_key }}
+
+      - name: Verify Windows NSH CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          NSH_EXE="$(pwd -W)/packages/nsh/.nsh/ci-toolchain/bin/nsh.exe"
+          NSH_BIN="$NSH_EXE" node --input-type=module -e 'import { assertNshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; assertNshRevision(process.env.NSH_BIN)'
+          printf 'NSH_BIN=%s\n' "$NSH_EXE" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Get bundled OpenCode CLI version
-        id: opencode_cli_version
+      - name: Build Rust gateway native engine
+        run: cargo build --release --manifest-path packages/gateway-native/Cargo.toml
+
+      - name: Build Yuri Native Windows app
         shell: bash
+        env:
+          YURI_BUNDLE_BUN: '1'
+          YURI_DESKTOP_BUNDLE_NAME: Yuri
+          YURI_DESKTOP_DISPLAY_NAME: Yuri
+          YURI_NSH_RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
+          YURI_NSH_RELEASE_BUILD: ${{ needs.create-release.outputs.build_number }}
+        run: bun run --cwd packages/nsh desktop:build
+
+      - name: Package Windows NSIS installer and feed
+        shell: pwsh
         run: |
-          VERSION=$(node --input-type=module -e "import { createOpenCodeUpdateDiscovery } from './packages/web/server/lib/opencode/update-discovery.js'; console.log(await createOpenCodeUpdateDiscovery()());")
-          echo "YURI_OPENCODE2_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Cache bundled OpenCode CLI artifact
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: packages/electron/.cache/opencode-cli
-          key: opencode-cli-${{ runner.os }}-${{ matrix.arch }}-${{ steps.opencode_cli_version.outputs.version }}
-          restore-keys: |
-            opencode-cli-${{ runner.os }}-${{ matrix.arch }}-
-
-      - name: Build web assets
-        working-directory: packages/electron
-        run: bun run build:web-assets
-
-      - name: Prepare bundled OpenCode CLI
-        working-directory: packages/electron
-        shell: bash
-        run: |
-          bun run prepare:opencode-cli
-          bun run verify:opencode-cli
-
-      - name: Bundle main process
-        working-directory: packages/electron
-        run: bun run bundle:main
-
-      - name: Rebuild native modules
-        working-directory: packages/electron
-        shell: bash
-        # npmRebuild=false in package.json, so electron-builder won't
-        # recompile native deps on its own — we must rebuild against the
-        # target Electron ABI before packaging.
-        run: node ./scripts/rebuild-native.mjs
-
-      - name: Build Windows app
-        working-directory: packages/electron
-        shell: bash
-        run: |
-          node ./scripts/package.mjs --win --${{ matrix.arch }} --publish=never
-          bun run verify:opencode-cli:packaged
-
-      - name: Write version-pinned installer feed
-        run: node packages/electron/scripts/write-installer-feed.mjs packages/electron/dist "${{ needs.create-release.outputs.version }}" win32 "${{ matrix.arch }}"
+          & packages/nsh/scripts/package-windows-release.ps1 `
+            -StageDir "packages/nsh/.nsh/out/desktop/Yuri-win" `
+            -Version "${{ needs.create-release.outputs.version }}" `
+            -OutDir "packages/nsh/.nsh/out/release" `
+            -BundleName "Yuri"
 
       - name: Upload installer to release
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ needs.create-release.outputs.version }}
           draft: true
           files: |
-            packages/electron/dist/*.exe
-            packages/electron/dist/full.yml
+            packages/nsh/.nsh/out/release/*.exe
+            packages/nsh/.nsh/out/release/full.yml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  build-desktop-electron-linux:
+  build-portable-linux:
     needs: create-release
     if: inputs.resume_run_id == ''
     strategy:
@@ -514,6 +526,8 @@ jobs:
 
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
 
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -536,61 +550,29 @@ jobs:
         id: opencode_cli_version
         shell: bash
         run: |
-          VERSION=$(node --input-type=module -e "import { createOpenCodeUpdateDiscovery } from './packages/web/server/lib/opencode/update-discovery.js'; console.log(await createOpenCodeUpdateDiscovery()());")
+          bun run --cwd packages/web build:gateway
+          VERSION=$(node --input-type=module -e "import { createOpenCodeUpdateDiscovery } from './packages/web/dist-gateway/cli-support.mjs'; console.log(await createOpenCodeUpdateDiscovery()());")
           echo "YURI_OPENCODE2_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Cache bundled OpenCode CLI artifact
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: packages/electron/.cache/opencode-cli
-          key: opencode-cli-${{ runner.os }}-${{ matrix.arch }}-${{ steps.opencode_cli_version.outputs.version }}
-          restore-keys: |
-            opencode-cli-${{ runner.os }}-${{ matrix.arch }}-
-
-      - name: Run focused Electron release tests
-        working-directory: packages/electron
-        run: |
-          bun run test:architecture
-          xvfb-run --auto-servernum bun run test:updater
-
-      - name: Build and package Linux AppImage
-        working-directory: packages/electron
-        env:
-          YURI_TARGET_ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          bun run build:web-assets
-          bun run prepare:opencode-cli
-          bun run verify:opencode-cli
-          bun run bundle:main
-          bun run rebuild:native
-          node ./scripts/package.mjs --linux --${{ matrix.arch }} --publish=never
-          bun run verify:opencode-cli:packaged
-          bun run verify:linux-appimage
-          node ./scripts/write-installer-feed.mjs dist "${{ needs.create-release.outputs.version }}" linux "${{ matrix.arch }}"
 
       - name: Build and smoke-test self-contained Linux CLI
         run: |
           docker build --file packages/web/scripts/portable/Dockerfile \
             --build-arg YURI_OPENCODE2_VERSION="$YURI_OPENCODE2_VERSION" \
             --target artifacts --output type=local,dest=packages/web/portable-dist .
-          cp packages/web/portable-dist/yuri-*.tar.gz* packages/electron/dist/
 
-      - name: Upload validated Linux release files
+      - name: Upload validated Linux CLI release files
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: linux-release-${{ matrix.arch }}
           path: |
-            packages/electron/dist/Yuri-${{ needs.create-release.outputs.version }}-linux-${{ matrix.artifact_arch }}.AppImage
-            packages/electron/dist/full-linux*.yml
-            packages/electron/dist/yuri-*.tar.gz
-            packages/electron/dist/yuri-*.tar.gz.sha256
+            packages/web/portable-dist/yuri-*.tar.gz
+            packages/web/portable-dist/yuri-*.tar.gz.sha256
           if-no-files-found: error
           retention-days: 1
 
-  publish-electron-linux:
-    needs: [create-release, build-desktop-electron-linux]
+  publish-portable-linux:
+    needs: [create-release, build-portable-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Require verified Yuri publishing identities
@@ -616,17 +598,13 @@ jobs:
           name: linux-release-arm64
           path: artifacts/arm64
 
-      - name: Upload Linux AppImages to release
+      - name: Upload Linux CLI archives to release
         if: ${{ github.event.inputs.dry_run != 'true' }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ needs.create-release.outputs.version }}
           draft: true
           files: |
-            artifacts/x64/Yuri-${{ needs.create-release.outputs.version }}-linux-x86_64.AppImage
-            artifacts/arm64/Yuri-${{ needs.create-release.outputs.version }}-linux-arm64.AppImage
-            artifacts/x64/full-linux.yml
-            artifacts/arm64/full-linux-arm64.yml
             artifacts/x64/yuri-${{ needs.create-release.outputs.version }}-linux-x64.tar.gz
             artifacts/x64/yuri-${{ needs.create-release.outputs.version }}-linux-x64.tar.gz.sha256
             artifacts/arm64/yuri-${{ needs.create-release.outputs.version }}-linux-arm64.tar.gz
@@ -1125,8 +1103,8 @@ jobs:
 
   publish-relay-docker:
     name: Publish Relay image to Docker Hub
-    needs: [create-release, build-desktop-electron-macos, build-desktop-electron-windows, publish-electron-linux, mobile-release]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-electron-macos.result == 'success' && needs.build-desktop-electron-windows.result == 'success' && needs.publish-electron-linux.result == 'success' && needs.mobile-release.result == 'success')) }}
+    needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && needs.mobile-release.result == 'success')) }}
     uses: ./.github/workflows/relay-docker.yml
     with:
       version: ${{ needs.create-release.outputs.version }}
@@ -1136,8 +1114,8 @@ jobs:
 
   publish-relay-native-docker:
     name: Publish Relay Native image to Docker Hub
-    needs: [create-release, build-desktop-electron-macos, build-desktop-electron-windows, publish-electron-linux, mobile-release]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-electron-macos.result == 'success' && needs.build-desktop-electron-windows.result == 'success' && needs.publish-electron-linux.result == 'success' && needs.mobile-release.result == 'success')) }}
+    needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && needs.mobile-release.result == 'success')) }}
     uses: ./.github/workflows/relay-native-docker.yml
     with:
       version: ${{ needs.create-release.outputs.version }}
@@ -1437,7 +1415,7 @@ jobs:
           publish_pkg packages/relay-server "${tag_args[@]}"
 
   finalize-release:
-    needs: [create-release, build-desktop-electron-macos, build-desktop-electron-windows, publish-electron-linux, mobile-release, nsh-native-beta, publish-relay-docker, publish-relay-native-docker, publish-npm]
+    needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release, nsh-native-beta, publish-relay-docker, publish-relay-native-docker, publish-npm]
     if: >-
       ${{
         always() &&
@@ -1449,9 +1427,9 @@ jobs:
         (needs.create-release.outputs.recovered == 'true' && (
           needs.create-release.outputs.nsh_android_pending != 'true' || needs.nsh-native-beta.result == 'success'
         ) || (
-          needs.build-desktop-electron-macos.result == 'success' &&
-          needs.build-desktop-electron-windows.result == 'success' &&
-          needs.publish-electron-linux.result == 'success' &&
+          needs.build-desktop-native-macos.result == 'success' &&
+          needs.build-desktop-native-windows.result == 'success' &&
+          needs.publish-portable-linux.result == 'success' &&
           needs.mobile-release.result == 'success' &&
           needs.nsh-native-beta.result == 'success' &&
           needs.publish-npm.result == 'success'
@@ -1539,16 +1517,12 @@ jobs:
             `Yuri-${version}-mac-arm64.dmg`,
             `Yuri-${version}-mac-arm64.zip`,
             `Yuri-${version}-win-x64.exe`,
-            `Yuri-${version}-linux-x86_64.AppImage`,
-            `Yuri-${version}-linux-arm64.AppImage`,
             `yuri-${version}-linux-x64.tar.gz`,
             `yuri-${version}-linux-x64.tar.gz.sha256`,
             `yuri-${version}-linux-arm64.tar.gz`,
             `yuri-${version}-linux-arm64.tar.gz.sha256`,
             'full.yml',
             'full-mac.yml',
-            'full-linux.yml',
-            'full-linux-arm64.yml',
             'app-release.aab',
             'app-release.apk',
             `Yuri-${version}-${buildNumber}-android.aab`,

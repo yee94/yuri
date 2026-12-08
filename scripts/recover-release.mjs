@@ -23,10 +23,10 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
   }
   const requiredJobs = [
     ['create-release', 1],
-    ['build-desktop-electron-macos (', 1],
-    ['build-desktop-electron-windows (', 1],
-    ['build-desktop-electron-linux (', 2],
-    ['publish-electron-linux', 1],
+    ['build-desktop-native-macos (', 1],
+    ['build-desktop-native-windows (', 1],
+    ['build-portable-linux (', 2],
+    ['publish-portable-linux', 1],
     ['Publish npm packages', 1],
     ['mobile-release / Android signed release', 1],
   ];

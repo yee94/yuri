@@ -30,7 +30,50 @@ async function installedDependency(name, from) {
 
 // Preserve the installed, lockfile-resolved dependency graph, including duplicate
 // versions, optional native packages, runtime assets and worker entrypoints.
-export async function copyProductionDependencies(source, destination) {
+export async function copyProductionDependencies(source, destination, options = {}) {
+  const flat = options.flat ?? process.platform === 'win32';
+  if (flat) {
+    const hoisted = new Map();
+    async function copyFlat(name, from, into, optional, ancestors) {
+      const resolved = await installedDependency(name, from);
+      if (!resolved) {
+        if (optional) return;
+        throw new Error(`Missing production dependency ${name} of ${from}`);
+      }
+      if (ancestors.has(resolved)) return;
+      const pkg = JSON.parse(await fs.readFile(path.join(resolved, 'package.json'), 'utf8'));
+      let target;
+      if (!hoisted.has(name)) {
+        hoisted.set(name, resolved);
+        target = path.join(destination, 'node_modules', name);
+      } else if (hoisted.get(name) === resolved) {
+        return;
+      } else {
+        target = path.join(into, 'node_modules', name);
+      }
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.cp(resolved, target, {
+        recursive: true,
+        verbatimSymlinks: true,
+        filter: (file) => file === resolved || !path.relative(resolved, file).split(path.sep).includes('node_modules'),
+      });
+      const nextAncestors = new Set(ancestors);
+      nextAncestors.add(resolved);
+      await walkDeps(pkg, resolved, target, nextAncestors);
+    }
+    async function walkDeps(pkg, from, into, ancestors) {
+      const names = { ...pkg.peerDependencies, ...pkg.dependencies, ...pkg.optionalDependencies };
+      for (const name of Object.keys(names).sort()) {
+        const optional = Object.hasOwn(pkg.optionalDependencies ?? {}, name)
+          || (!Object.hasOwn(pkg.dependencies ?? {}, name) && pkg.peerDependenciesMeta?.[name]?.optional === true);
+        await copyFlat(name, from, into, optional, ancestors);
+      }
+    }
+    const pkg = JSON.parse(await fs.readFile(path.join(source, 'package.json'), 'utf8'));
+    await walkDeps(pkg, source, destination, new Set());
+    return;
+  }
+
   const copies = new Map();
   async function linkDependency(name, from, into, optional) {
     const resolved = await installedDependency(name, from);

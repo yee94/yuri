@@ -8,10 +8,6 @@ WORKDIR /source
 COPY . .
 RUN bun install --frozen-lockfile
 RUN bun run build:web
-RUN npm rebuild better-sqlite3 --foreground-scripts \
-    && pty_dir="$(node -p 'require("node:path").dirname(require.resolve("node-pty/package.json"))')" \
-    && npm --prefix "$pty_dir" run install \
-    && npm --prefix "$pty_dir" run postinstall
 RUN bun run pack:portable -- /out
 
 FROM debian:bookworm-slim AS verify

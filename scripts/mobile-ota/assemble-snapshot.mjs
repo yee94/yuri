@@ -28,7 +28,7 @@ import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
-import { readAssetZipMetadata } from '../../packages/web/server/lib/zip-assets.js'
+import { readAssetZipMetadata } from '../zip-assets.mjs'
 import { promoteStableToBeta } from './channel-promotion.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))

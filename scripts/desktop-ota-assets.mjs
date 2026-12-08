@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createAssetZip } from '../packages/web/server/lib/zip-assets.js';
+import { createAssetZip } from './zip-assets.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { parse } = createRequire(new URL('../packages/web/package.json', import.meta.url))('jsonc-parser');
@@ -75,12 +76,13 @@ export async function desktopShellFingerprint() {
     }
   }
   await visit('packages/electron');
-  await visit('packages/web/server/lib/config-sync');
-  await visit('packages/web/server/lib/dictation/local');
-  for (const name of ['packages/web/server/lib/zip-assets.js', 'packages/web/server/lib/opencode/path-utils.js', 'packages/web/server/lib/dictation/audio.js']) {
-    hash.update(name).update(await readFile(path.join(root, name)));
+  await visit('packages/gateway/src');
+  for (const name of ['scripts/zip-assets.mjs']) {
+    if (existsSync(path.join(root, name))) {
+      hash.update(name).update(await readFile(path.join(root, name)));
+    }
   }
-  for (const name of ['package.json', 'packages/electron/package.json', 'packages/web/package.json']) {
+  for (const name of ['package.json', 'packages/electron/package.json', 'packages/web/package.json', 'packages/gateway/package.json']) {
     const pkg = JSON.parse(await readFile(path.join(root, name), 'utf8'));
     hash.update(name).update(JSON.stringify({ dependencies: pkg.dependencies, devDependencies: pkg.devDependencies, build: pkg.build }));
   }
@@ -106,8 +108,13 @@ export async function writeDesktopAssetMetadata(directory) {
   const backend = path.join(directory, 'desktop-backend');
   await rm(backend, { recursive: true, force: true });
   await mkdir(backend, { recursive: true });
-  for (const directory of ['server', 'shared']) {
-    await cp(path.join(root, 'packages/web', directory), path.join(backend, directory), {
+  if (!existsSync(path.join(root, 'packages/web/dist-gateway/index.mjs'))) {
+    execFileSync('bun', ['run', '--cwd', 'packages/web', 'build:gateway'], { cwd: root, stdio: 'inherit' });
+  }
+  for (const sub of ['dist-gateway', 'shared']) {
+    const src = path.join(root, 'packages/web', sub);
+    if (!existsSync(src)) continue;
+    await cp(src, path.join(backend, sub), {
       recursive: true,
       filter: (source) => !/\.(?:test|spec)\./.test(source),
     });

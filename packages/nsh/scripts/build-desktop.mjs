@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,8 +15,14 @@ const withDev = args.has('--dev') || debug;
 const release = args.has('--release') || (!debug && !hostOnly);
 const skipBundle = args.has('--no-bundle');
 const skipGateway = args.has('--no-gateway');
+const bundleBun = args.has('--bundle-bun') || process.env.YURI_BUNDLE_BUN === '1';
 const repoRoot = path.resolve(packageRoot, '../..');
 const webDir = path.join(repoRoot, 'packages', 'web');
+const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+const releaseVersion = (process.env.YURI_NSH_RELEASE_VERSION || '').trim() || rootPkg.version || '0.1.0';
+const releaseBuild = (process.env.YURI_NSH_RELEASE_BUILD || '').trim() || '1';
+const bundleName = (process.env.YURI_DESKTOP_BUNDLE_NAME || '').trim() || 'YuriNative';
+const displayName = (process.env.YURI_DESKTOP_DISPLAY_NAME || '').trim() || (bundleName === 'Yuri' ? 'Yuri' : 'Yuri Native');
 const { schemes } = JSON.parse(readFileSync(path.join(packageRoot, 'nsh.json'), 'utf8'));
 
 const cargoArgs = ['build', '--manifest-path', path.join(desktopDir, 'Cargo.toml')];
@@ -120,10 +126,26 @@ if (!skipBundle) {
   );
 }
 
+const resolveBunExecutable = () => {
+  const explicit = process.env.YURI_BUN_BIN?.trim();
+  if (explicit && existsSync(explicit)) return realpathSync(explicit);
+  const exe = process.platform === 'win32' ? 'bun.exe' : 'bun';
+  const lookup = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    const out = execFileSync(lookup, [exe], { env, encoding: 'utf8' }).trim().split(/\r?\n/)[0]?.trim();
+    if (out && existsSync(out)) return realpathSync(out);
+  } catch {
+    // fallback below
+  }
+  const homeCandidate = path.join(homedir(), '.bun', 'bin', exe);
+  if (existsSync(homeCandidate)) return realpathSync(homeCandidate);
+  throw new Error(`Unable to locate ${exe}; set YURI_BUN_BIN`);
+};
+
 const gatewayDistDir = path.join(webDir, 'dist-gateway');
 const gatewayNativeStageDir = path.join(webDir, 'native');
 if (!skipGateway) {
-  const bunBin = process.env.YURI_BUN_BIN?.trim() || 'bun';
+  const bunBin = resolveBunExecutable();
   execFileSync(bunBin, ['run', '--cwd', webDir, 'build:gateway'], {
     cwd: repoRoot,
     env: { ...env, YURI_STAGE_LOCAL_NATIVE: '1' },
@@ -199,7 +221,7 @@ const copyDesktopBundle = (src, dst) => {
 };
 
 if (process.platform === 'darwin') {
-  const appBundle = path.join(outRoot, 'YuriNative.app');
+  const appBundle = path.join(outRoot, `${bundleName}.app`);
   const contents = path.join(appBundle, 'Contents');
   const macosDir = path.join(contents, 'MacOS');
   const resourcesNsh = path.join(contents, 'Resources', 'nsh');
@@ -207,7 +229,7 @@ if (process.platform === 'darwin') {
   mkdirSync(macosDir, { recursive: true });
   mkdirSync(resourcesNsh, { recursive: true });
 
-  cpSync(builtBin, path.join(macosDir, 'YuriNative'));
+  cpSync(builtBin, path.join(macosDir, bundleName));
   const appIconSrc = path.join(repoRoot, 'packages', 'electron', 'resources', 'icons', 'icon.icns');
   const hasAppIcon = existsSync(appIconSrc);
   if (hasAppIcon) {
@@ -220,6 +242,14 @@ if (process.platform === 'darwin') {
     cpSync(guiPreviewDir, path.join(contents, 'Resources', 'gui-plugin-preview'), { recursive: true });
   }
   await stageGatewayServer(path.join(contents, 'Resources', 'server'));
+  if (bundleBun) {
+    const bunSrc = resolveBunExecutable();
+    const bunDstDir = path.join(contents, 'Resources', 'bun', 'bin');
+    mkdirSync(bunDstDir, { recursive: true });
+    const bunDst = path.join(bunDstDir, 'bun');
+    cpSync(bunSrc, bunDst);
+    chmodSync(bunDst, 0o755);
+  }
 
   writeFileSync(
     path.join(contents, 'Info.plist'),
@@ -245,13 +275,15 @@ if (process.platform === 'darwin') {
     <string>uk</string>
   </array>
   <key>CFBundleExecutable</key>
-  <string>YuriNative</string>
+  <string>${bundleName}</string>
 ${hasAppIcon ? '  <key>CFBundleIconFile</key>\n  <string>icon.icns</string>\n' : ''}  <key>CFBundleIdentifier</key>
   <string>com.yee94.yuri.nsh</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
+  <key>CFBundleDisplayName</key>
+  <string>${displayName}</string>
   <key>CFBundleName</key>
-  <string>Yuri Native</string>
+  <string>${displayName}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
 ${withDev ? '' : `  <key>CFBundleURLTypes</key>
@@ -261,15 +293,17 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
     <array>${schemes.map(scheme => `<string>${scheme}</string>`).join('')}</array>
   </dict></array>
 `}  <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${releaseVersion}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${releaseBuild}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Yuri uses the microphone for voice dictation.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Yuri uses Screen Recording for Remote Desktop streaming.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key>
@@ -283,10 +317,10 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
   );
   console.log(appBundle);
 } else if (process.platform === 'win32') {
-  const winOut = path.join(outRoot, 'YuriNative-win');
+  const winOut = path.join(outRoot, `${bundleName}-win`);
   rmSync(winOut, { recursive: true, force: true });
   mkdirSync(path.join(winOut, 'nsh'), { recursive: true });
-  cpSync(builtBin, path.join(winOut, 'YuriNative.exe'));
+  cpSync(builtBin, path.join(winOut, `${bundleName}.exe`));
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, path.join(winOut, 'nsh'));
   }
@@ -294,6 +328,12 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
     cpSync(guiPreviewDir, path.join(winOut, 'gui-plugin-preview'), { recursive: true });
   }
   await stageGatewayServer(path.join(winOut, 'server'));
+  if (bundleBun) {
+    const bunSrc = resolveBunExecutable();
+    const bunDstDir = path.join(winOut, 'bun');
+    mkdirSync(bunDstDir, { recursive: true });
+    cpSync(bunSrc, path.join(bunDstDir, 'bun.exe'));
+  }
   console.log(winOut);
 } else {
   console.log(builtBin);
