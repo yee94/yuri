@@ -85,6 +85,21 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           let body = {};
           if (p === '/api/config/settings') {
             body = { projects: [{ id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' }] };
+          } else if (p === '/api/command') {
+            body = { data: [{ name: 'global-command', template: 'echo global' }] };
+          } else if (p === '/api/command?location%5Bdirectory%5D=%2Fworkspace%2Fyuri') {
+            body = { data: [{ name: 'project-command', template: 'echo project' }] };
+          } else if (p === '/api/config/plugins') {
+            body = { entries: [{ id: 'fixture-plugin', spec: 'fixture-plugin', scope: 'user', options: { enabled: true } }], files: [] };
+          } else if (p === '/api/config/plugins/entry/fixture-plugin' && input.method === 'PATCH') {
+            if (input.body?.scope !== 'user' || input.body?.options?.enabled !== false || Object.keys(input.body).length !== 2) {
+              return { status: 400, body: { error: 'Unexpected plugin options patch' } };
+            }
+            body = { ok: true };
+          } else if (p === '/api/plugin') {
+            body = { data: [] };
+          } else if (p.startsWith('/api/config/plugins/registry?')) {
+            body = { results: [] };
           } else if (p === '/api/yuri/session-index') {
             body = {
               available: true,
@@ -529,6 +544,55 @@ describe('Yuri NSH Desktop PC client', () => {
       }
       ${finish}
     `, { platform: 'macos', starPrompt: mode });
+  }, 60_000);
+
+  test('switches desktop Settings scope next to Close and keeps plugins global', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("id:desktop-footer-settings");
+      await app.press("id:desktop-settings-nav-commands");
+      await app.waitFor("global-command");
+      const scope = "id:desktop-settings-project-scope";
+      const close = "id:desktop-settings-close";
+      const checkPlacement = () => expect(app.layout(scope).x + app.layout(scope).width <= app.layout(close).x).toBe(true);
+      checkPlacement();
+      await app.press(scope);
+      await app.press("Yuri Workspace");
+      await app.waitFor("project-command");
+      await app.press("id:desktop-settings-master-list >> text:project-command >> nth=0");
+      await app.waitFor("id:settings-template");
+      checkPlacement();
+      await app.type("id:settings-template", "Unsaved draft");
+      await app.waitUntil(() => app.enabled(scope));
+      const dialogsBefore = app.dialogs().length;
+      app.onDialog(() => "Cancel");
+      await app.press(scope);
+      await app.press("Global");
+      expect(app.dialogs().length).toBe(dialogsBefore + 1);
+      expect(app.value("id:settings-template")).toContain("Unsaved draft");
+      app.onDialog(() => "Discard");
+      await app.press(scope);
+      await app.press("Global");
+      expect(app.dialogs().length).toBe(dialogsBefore + 2);
+      await app.waitFor("global-command");
+      await app.waitFor("id:desktop-settings-master-detail-empty");
+      await app.press("id:desktop-settings-nav-plugins");
+      await app.waitFor("fixture-plugin");
+      expect(app.shows(scope)).toBe(false);
+      await app.press("fixture-plugin");
+      await app.waitFor("id:settings-plugin-options");
+      expect(app.value("id:settings-plugin-options")).toContain('"enabled": true');
+      await app.type("id:settings-plugin-options", "!");
+      await app.waitFor("text:Invalid JSON");
+      expect(app.shows("label:Save")).toBe(false);
+      await app.clear("id:settings-plugin-options");
+      await app.type("id:settings-plugin-options", '{"enabled": false}');
+      await app.waitFor("label:Save");
+      await app.press("label:Save");
+      await app.waitFor("label:Done");
+      expect(app.shows(scope)).toBe(false);
+    `, { platform: 'macos' });
   }, 60_000);
 
   test('renders Electron-aligned 3-column layout, opens session, workbench, terminal, views, settings, and command palette', () => {

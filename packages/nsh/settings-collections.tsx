@@ -1,5 +1,5 @@
 import { effect, platform, safeArea, Scroll, Text, token, untracked, View, type JSX, type ScrollRef, type ViewRef } from 'nsh';
-import { AlertDialog, Button, TextView } from 'nsh/base';
+import { AlertDialog, Button, Editor, TextView } from 'nsh/base';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
 import { nativeEditorTextStyle } from './native-editor-style';
@@ -30,7 +30,7 @@ import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsO
 
 export type SettingsCollectionDraft = { editor: Row; config: Row; jsonc?: CollectionJSONCSource };
 type CollectionRenameSource = { item: Row; snapshot: SettingsCollectionDraft };
-export type SettingsCollectionNavigation = { blocked: boolean; back: () => void };
+export type SettingsCollectionNavigation = { blocked: boolean; back: () => void; changeDirectory?: (directory: string | undefined) => void };
 export type SettingsCollectionRoute = SettingsRoute & { collectionDraft?: SettingsCollectionDraft };
 export type SettingsCollectionCallbacks = {
   onCollectionDirectory?: (directory: string | undefined, route: SettingsCollectionRoute) => void;
@@ -89,7 +89,12 @@ export function SettingsCollection(props: Props) {
   const dirty = () => s.writePending() || editing && !s.committed() && (creating || Object.keys(changes()).length > 0 || domain === 'plugins' && pluginOptionsDirty());
 
   const back = async () => { const op = state.operation(); if (!state.busy() && !s.pluginBusy() && op?.current() && (!dirty() || await confirmDiscardChanges({ uncertain: s.writePending(), current: op.current }))) props.onBack(); };
-  effect(() => { const blocked = state.busy() || s.pluginBusy() || dirty(); untracked(() => props.onCollectionNavigation?.({ blocked, back: () => { void back(); } })); });
+  const scopeSwitchLocked = () => state.busy() || s.pluginBusy() || s.writePending() || s.importing() || s.renameOpen();
+  effect(() => {
+    const blocked = state.busy() || s.pluginBusy() || dirty();
+    const canSwitch = supportsProjectScope && isDesktop() && !scopeSwitchLocked();
+    untracked(() => props.onCollectionNavigation?.({ blocked, back: () => { void back(); }, changeDirectory: canSwitch ? next => { void changeDirectory(next); } : undefined }));
+  });
   const set = (key: string, val: unknown) => { if (!locked()) setS({ draft: { ...s.draft(), [key]: val }, changed: { ...s.changed(), [key]: val } }); };
 
   const draft = s.draft;
@@ -218,7 +223,9 @@ export function SettingsCollection(props: Props) {
 
   async function changeDirectory(next: string | undefined) {
     const op = state.operation();
-    if (!op?.current() || state.busy() || s.writePending() || dirty() && !(await confirmDiscardChanges({ current: op.current }))) return;
+    if (next === directory || !op?.current() || scopeSwitchLocked()) return;
+    if (dirty() && !(await confirmDiscardChanges({ current: op.current }))) return;
+    if (!op.current() || !current() || scopeSwitchLocked()) return;
     const route: SettingsCollectionRoute = { page: props.page, entity: props.entity, create: props.create, target: props.target, collectionDraft: props.collectionDraft, directory: next };
     if (props.onCollectionDirectory) props.onCollectionDirectory(next, route); else props.onOpen(route);
   }
@@ -374,7 +381,17 @@ export function SettingsCollection(props: Props) {
         }}</Each></View></If>
         <If when={isPluginFileMode()} else={() => <>
           <SettingsGroup><If when={hasScope}>{scopeField()}</If>{target('plugins.spec', () => <SettingsInputRow testID="settings-spec" label={t('settings.plugins.page.field.spec')} separated={hasScope} layout="stacked" value={value('spec')} placeholder={t('settings.plugins.page.field.spec.placeholder')} fullWidth inputStyle={{ textAlign: 'left' }} disabled={locked()} onChange={n => set('spec', n)} />)}</SettingsGroup>
-          <SettingsGroup label={t('settings.plugins.page.field.options')} description={!pluginOptionsValid() ? t('settings.plugins.page.field.options.invalidJson') : t('settings.plugins.page.field.options.placeholder')}><SettingsRow layout="flush"><SettingsTextInput testID="settings-plugin-options" accessibilityLabel={t('settings.plugins.page.field.options')} disabled={locked()} multiline value={s.options()} placeholder="{}" inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={n => setS('options', n)} /></SettingsRow></SettingsGroup>
+          <SettingsGroup label={t('settings.plugins.page.field.options')} description={!pluginOptionsValid() ? t('settings.plugins.page.field.options.invalidJson') : t('settings.plugins.page.field.options.placeholder')}>
+            <SettingsRow layout="flush">
+              <If when={isDesktop()} else={() => <SettingsTextInput testID="settings-plugin-options" accessibilityLabel={t('settings.plugins.page.field.options')} disabled={locked()} multiline value={s.options()} placeholder="{}" inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={n => setS('options', n)} />}>
+                <Editor testID="settings-plugin-options" accessibilityLabel={t('settings.plugins.page.field.options')}
+                  value={s.options()} placeholder="{}" language="json" readOnly={locked()} softWrap
+                  minRows={3} maxRows={16} folding={false} completion={false} scrollBeyondLastLine={false}
+                  fontFamily={nativeEditorTextStyle().fontFamily} fontSize={nativeEditorTextStyle().fontSize} lineHeight={nativeEditorTextStyle().lineHeight}
+                  onChange={e => { if (!locked()) setS('options', e.value); }} />
+              </If>
+            </SettingsRow>
+          </SettingsGroup>
         </>}>
           <SettingsGroup description={pluginFileNameInvalid() ? t('settings.plugins.validation.fileName') : undefined}><If when={hasScope}>{scopeField()}</If>{target('plugins.name', () => <SettingsInputRow testID="settings-fileName" label={t('settings.plugins.page.field.fileName')} separated={hasScope} value={s.name()} placeholder="my-plugin.ts" disabled={!creating || locked()} onChange={n => { if (!locked()) setS('name', n); }} />)}</SettingsGroup>
           {editor('plugins.content', 'content', 'settings.plugins.page.field.content')}

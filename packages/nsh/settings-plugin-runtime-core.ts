@@ -92,7 +92,9 @@ export function pluginItemInfo(item: Row, inventory: PluginRuntimeInfo[] | null,
     ? (isFile ? 'settings.plugins.sidebar.group.projectFiles' : 'settings.plugins.sidebar.group.projectEntries')
     : (isFile ? 'settings.plugins.sidebar.group.userFiles' : 'settings.plugins.sidebar.group.userEntries');
   const icon = isFile ? 'file-text' as const : isPackage ? 'plug' as const : 'folder' as const;
-  return { isFile, target, isPackage, spec, matches, load, update, version, registryWarning: nativePluginRegistryWarning(registry), rewrite: nativePluginRewrite(registry), scopeKey, icon };
+  const registryIcon = isPackage && typeof registry?.icon === 'string' ? registry.icon : '';
+  const imageSource = /^(https:\/\/|data:image\/)/i.test(registryIcon) ? registryIcon : undefined;
+  return { isFile, target, isPackage, spec, matches, load, update, version, registryWarning: nativePluginRegistryWarning(registry), rewrite: nativePluginRewrite(registry), scopeKey, icon, imageSource };
 }
 
 /** A registry-selected new version rewrites only spec; mutable targets use plugin.update. */

@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, context, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, context, effect, Image, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
 import { AlertDialog, Button, Input, type InputProps, type SelectItem } from 'nsh/base';
 import { createInterval, createPullToRefresh, createScopeLane, createStore, createTimeout, createToastSignal, queryClient, type QueryKey } from './kit';
 export { createInterval, createStore, createTimeout };
@@ -315,15 +315,21 @@ export const SETTINGS_ICON_TONES: Readonly<Record<string, readonly [string, stri
   voice: ['#F43F5E', '#DC2626'], about: ['#64748B', '#475569'],
 };
 
-export function SettingsIconTile(props: { icon: IconName; gradient: readonly [string, string]; size?: number; iconSize?: number; radius?: number; statusDotColor?: string }) {
+export function SettingsIconTile(props: { icon: IconName; imageSource?: string; gradient: readonly [string, string]; size?: number; iconSize?: number; radius?: number; statusDotColor?: string }) {
   const dark = () => readDark();
+  const failedImage = signal<string | undefined>(undefined);
+  const image = () => props.imageSource && props.imageSource !== failedImage() ? props.imageSource : undefined;
   const tileStyle = (): ViewStyle => ({
     width: props.size ?? 30, height: props.size ?? 30, borderRadius: props.radius ?? 8.5,
     backgroundColor: props.gradient[1], backgroundImage: `linear-gradient(180deg, ${props.gradient[0]} 0%, ${props.gradient[1]} 100%)`,
     ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const, boxShadow: dark() ? 'inset 0 0.75px 0.5px rgba(255, 255, 255, 0.34), 0 1px 2px rgba(0, 0, 0, 0.35)' : 'inset 0 0.75px 0.5px rgba(255, 255, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.10)' }),
   });
   return <View accessible={false} class="shrink-0 items-center justify-center relative" style={tileStyle()}>
-    <Icon name={props.icon} size={props.iconSize ?? 16} color="#FFFFFF" strokeWidth={2.05} />
+    <Each of={image() ? [image()!] : []} key={src => src}>
+      {src => <Image src={src()} accessible={false} fadeDuration={0} onError={() => failedImage.set(src())}
+        style={{ width: '100%', height: '100%', borderRadius: props.radius ?? 8.5, objectFit: 'contain' }} />}
+    </Each>
+    <If when={!image()}><Icon name={props.icon} size={props.iconSize ?? 16} color="#FFFFFF" strokeWidth={2.05} /></If>
     <If when={!!props.statusDotColor}>{() => <View accessible={false} style={{ position: 'absolute', right: -2, bottom: -2, width: 14, height: 14, borderRadius: 7, backgroundColor: props.statusDotColor, borderWidth: 2.5, borderColor: settingsPalette(dark()).card }} />}</If>
   </View>;
 }

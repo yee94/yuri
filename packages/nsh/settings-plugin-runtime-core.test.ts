@@ -1,11 +1,18 @@
 import { describe, expect, test, vi } from 'vitest';
-import { findRuntimeMatches, nativePluginInventory, nativePluginRegistryWarning, nativePluginTarget, readNativePluginInventory, readNativePluginRegistries, readNativePluginRegistry, reloadNativePlugins, resolveLoadState, resolveUpdateFlag, updateNativePlugin } from './settings-plugin-runtime-core';
+import { findRuntimeMatches, nativePluginInventory, nativePluginRegistryWarning, nativePluginTarget, pluginItemInfo, readNativePluginInventory, readNativePluginRegistries, readNativePluginRegistry, reloadNativePlugins, resolveLoadState, resolveUpdateFlag, updateNativePlugin } from './settings-plugin-runtime-core';
 import type { SettingsRequest } from './settings-protocol';
 
 const target = { kind: 'package' as const, target: 'example-plugin@latest' };
 const registry = { kind: 'npm-ok', name: 'example-plugin', spec: target.target, latestVersion: '2.0.0', hasUpdate: true };
 const active = { source: { type: 'package', target: target.target, version: '1.0.0', outdated: true, updating: false }, state: { status: 'active' } };
 describe('native plugin runtime preserves Web matching and official methods', () => {
+  test('package presentation uses registry artwork and keeps the built-in fallback', () => {
+    const item = { spec: target.target, parsedKind: 'npm' };
+    const icon = 'https://example.test/plugin.png';
+    expect(pluginItemInfo(item, null, { ...registry, icon })).toMatchObject({ imageSource: icon, icon: 'plug' });
+    expect(pluginItemInfo(item, null, { ...registry, icon: 'file:///plugin.png' })).toMatchObject({ imageSource: undefined, icon: 'plug' });
+    expect(pluginItemInfo({ file: true, fileName: 'local.ts' }, null, { ...registry, icon })).toMatchObject({ imageSource: undefined, icon: 'file-text' });
+  });
   test('GET list, POST check and POST location reload are three different operations', async () => {
     const calls: unknown[][] = [];
     const send: SettingsRequest = async (...args) => { calls.push(args); return args[0] === '/api/location/reload' ? undefined : { data: [active] }; };

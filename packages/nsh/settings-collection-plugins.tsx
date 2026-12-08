@@ -80,7 +80,7 @@ export function SettingsCollectionPlugins(props: { rows: Row[]; ready: boolean; 
         return <SettingsRow separated={i() > 0} dividerInset={nativeDensity().settings.navigationDividerInset} layout="flush">
           <Button class="w-full active:opacity-70" accessibilityLabel={meta().name} onPress={() => props.onOpen(item())}>
             <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
-              <SettingsIconTile icon={meta().icon} gradient={SETTINGS_ICON_TONES.plugins} size={30} iconSize={16} radius={8.5} statusDotColor={meta().dotColor} />
+              <SettingsIconTile icon={meta().icon} imageSource={meta().imageSource} gradient={SETTINGS_ICON_TONES.plugins} size={30} iconSize={16} radius={8.5} statusDotColor={meta().dotColor} />
               <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
                 <Text style={{ ...settingsType('label'), color: settingsPalette().label, numberOfLines: 1 }}>{meta().name}</Text>
                 <If when={!!meta().subtitle}><Text style={{ ...settingsType('helper'), color: meta().subColor, numberOfLines: 1 }}>{meta().subtitle}</Text></If>

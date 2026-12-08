@@ -62,7 +62,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; ac
     <SettingsFeedback state={state} /><SettingsFeedback state={registryState} />
     <SettingsGroup label={t(info().isFile ? 'settings.plugins.page.header.file' : 'settings.plugins.page.header.entry')}>
       <SettingsRow layout="stacked"><View class="flex-row items-center min-w-0" style={nativeDensity().settings.rowColumns}>
-        <SettingsIconTile icon={info().icon} gradient={SETTINGS_ICON_TONES.plugins} size={40} iconSize={20} radius={11} />
+        <SettingsIconTile icon={info().icon} imageSource={info().imageSource} gradient={SETTINGS_ICON_TONES.plugins} size={40} iconSize={20} radius={11} />
         <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
           <Text class="font-semibold" style={{ ...settingsType('label'), fontWeight: '600', color: settingsPalette().label, numberOfLines: 1 }}>{info().spec.name}</Text>
           <View class="flex-row flex-wrap items-center gap-2">

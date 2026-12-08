@@ -85,12 +85,12 @@ export function createHost() {
       if (body.oauth?.clientId !== 'example-client' || body.oauth?.scope !== 'read write' || body.oauth?.redirectUri !== 'https://callback.example.test' || body.type !== 'remote') throw new Error('MCP import lost reviewed options');
       mcpWrites++; return ok({ ok: true });
     }
-    if (path === '/api/config/plugins' + directoryQuery && method === 'GET') return ok({ entries: [{ id: 'plugin-entry', spec: 'example-plugin@latest', scope: 'user', parsedKind: 'npm' }], files: [] });
-    if (path === '/api/plugin' + locationQuery && method === 'GET') return ok(inventory());
-    if (path === '/api/plugin/check' + locationQuery && method === 'POST') { checks++; return ok(inventory()); }
+    if (path === '/api/config/plugins' && method === 'GET') return ok({ entries: [{ id: 'plugin-entry', spec: 'example-plugin@latest', scope: 'user', parsedKind: 'npm', options: { enabled: true } }], files: [] });
+    if (path === '/api/plugin' && method === 'GET') return ok(inventory());
+    if (path === '/api/plugin/check' && method === 'POST') { checks++; return ok(inventory()); }
     if (path === '/api/location/reload' && method === 'POST' && body === undefined) { reloads++; return { status: 204, body: null }; }
-    if (path === '/api/config/plugins/registry?specs=example-plugin%40latest&directory=%2Ffixture%2Fproject' && method === 'GET') return ok({ results: [{ kind: 'npm-ok', name: 'example-plugin', spec: 'example-plugin@latest', latestVersion: '2.0.0', hasUpdate: false }] });
-    if (path === '/api/plugin/update' + locationQuery && method === 'POST') {
+    if (path === '/api/config/plugins/registry?specs=example-plugin%40latest' && method === 'GET') return ok({ results: [{ kind: 'npm-ok', name: 'example-plugin', spec: 'example-plugin@latest', latestVersion: '2.0.0', hasUpdate: false }] });
+    if (path === '/api/plugin/update' && method === 'POST') {
       if (JSON.stringify(body) !== JSON.stringify({ targets: ['example-plugin@latest'] })) throw new Error('Wrong package update target');
       updates++; pluginUpdated = true; return { status: 204, body: null };
     }

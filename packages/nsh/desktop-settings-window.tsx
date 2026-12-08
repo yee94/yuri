@@ -16,7 +16,7 @@ import { DesktopNavPageProvider } from './navigation-page';
 import { native } from './runtime';
 import { SETTINGS_ENTRIES, SettingsPage, type SettingsPageID, type SettingsRoute } from './settings';
 import type { SettingsCollectionNavigation } from './settings-collections';
-import { SettingsCompactPaneProvider } from './settings-controls';
+import { SettingsCompactPaneProvider, SettingsSelect } from './settings-controls';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
@@ -38,7 +38,7 @@ import {
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopCurrentDirectory, desktopOpenMainTab, desktopState } from './desktop-state';
+import { desktopOpenMainTab, desktopState } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -140,6 +140,8 @@ const MASTER_DETAIL_PAGES = new Set<SettingsPageID>([
   'usage',
   'magic-prompts',
 ]);
+
+const PROJECT_SCOPE_PAGES = new Set<SettingsPageID>(['mcp', 'agents', 'commands', 'skills.installed', 'providers']);
 
 const MASTER_DETAIL_EMPTY_HINTS: Partial<Record<SettingsPageID, { title: I18nKey; description?: I18nKey }>> = {
   mcp: { title: 'settings.mcp.page.empty.selectServer', description: 'settings.mcp.page.empty.addNewOne' },
@@ -258,7 +260,6 @@ function DesktopSettingsWindowBody(props: {
   });
 
   const activeRoute = () => desktopState.settingsRoute();
-  const directory = () => desktopCurrentDirectory(app.projects());
 
   effect(() => {
     if (!desktopState.settingsOpen()) {
@@ -315,17 +316,17 @@ function DesktopSettingsWindowBody(props: {
 
   function clearMasterDetailSelection() {
     const r = activeRoute();
-    desktopState.settingsRoute.set({ page: r.page, directory: r.directory ?? directory() });
+    desktopState.settingsRoute.set({ page: r.page, directory: r.directory });
   }
 
   function handleManageQuotaCredentials(provider: QuotaCredentialProvider, providerName: string, dir?: string) {
-    setUi('quotaCredentialsTarget', { provider, providerName, directory: dir ?? directory() });
+    setUi('quotaCredentialsTarget', { provider, providerName, directory: dir });
   }
 
   function handleBack() {
     const r = activeRoute();
     if (r.entity || r.create) {
-      desktopState.settingsRoute.set({ page: r.page, directory: r.directory ?? directory() });
+      desktopState.settingsRoute.set({ page: r.page, directory: r.directory });
       return;
     }
     desktopState.settingsOpen.set(false);
@@ -452,7 +453,6 @@ function DesktopSettingsWindowBody(props: {
                         desktopState.settingsRoute.set({
                           page: item().page as SettingsPageID,
                           target: item().id,
-                          directory: directory(),
                         } as SettingsRoute);
                       }}
                     >
@@ -518,7 +518,6 @@ function DesktopSettingsWindowBody(props: {
                               });
                               desktopState.settingsRoute.set({
                                 page: item().page as SettingsPageID,
-                                directory: directory(),
                               } as SettingsRoute);
                             }}
                           >
@@ -619,12 +618,12 @@ function DesktopSettingsWindowBody(props: {
                   />
                 </If>
                 <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'assistants'}>
-                  <DesktopAssistantsSettingsPane directory={directory()} route={activeRoute} />
+                  <DesktopAssistantsSettingsPane directory={activeRoute().directory} route={activeRoute} />
                 </If>
                 <If when={!isSubOverlayOpen() && isMasterDetailPage()}>
                   <DesktopSettingsMasterDetailLayout
                     route={activeRoute}
-                    directory={directory}
+                    collectionNavigation={ui.collectionNav}
                     onOpen={next => desktopState.settingsRoute.set(next)}
                     onClearDetail={clearMasterDetailSelection}
                     onCollectionNavigation={next => setUi('collectionNav', next)}
@@ -657,7 +656,7 @@ function DesktopSettingsWindowBody(props: {
                             create={route().create}
                             target={route().target}
                             collectionDraft={route().collectionDraft}
-                            directory={route().directory ?? directory()}
+                            directory={route().directory}
                             retention={retentionController()}
                             active
                             onOpen={next => desktopState.settingsRoute.set(next)}
@@ -704,7 +703,7 @@ function DesktopSettingsCloseButton() {
 
 function DesktopSettingsMasterDetailLayout(props: {
   route: () => SettingsRoute;
-  directory: () => string | undefined;
+  collectionNavigation: () => SettingsCollectionNavigation;
   onOpen: (route: SettingsRoute) => void;
   onClearDetail: () => void;
   onCollectionNavigation: (navigation: SettingsCollectionNavigation) => void;
@@ -714,7 +713,7 @@ function DesktopSettingsMasterDetailLayout(props: {
 }) {
   const p = () => desktopPalette();
   const page = () => props.route().page;
-  const resolvedDirectory = () => props.route().directory ?? props.directory();
+  const resolvedDirectory = () => page() === 'plugins' ? undefined : props.route().directory;
   const hasDetail = () => {
     const r = props.route();
     return Boolean(
@@ -731,13 +730,39 @@ function DesktopSettingsMasterDetailLayout(props: {
   const detailRoute = () => props.route();
   const pageIcon = () => DESKTOP_SETTINGS_ENTRIES.find(e => e.page === page())?.icon ?? 'folder';
   const emptyHint = () => MASTER_DETAIL_EMPTY_HINTS[page()];
+  const openScope = (directory?: string) => props.onOpen({ page: page(), directory });
+  const scopeItems = computed(() => {
+    const options = new Map([['', t('settings.common.scope.global')]]);
+    for (const project of app.projects()) {
+      if (project.path) options.set(project.path, project.label || project.name || project.path);
+    }
+    const directory = resolvedDirectory();
+    if (directory && !options.has(directory)) options.set(directory, directory);
+    return Array.from(options, ([value, title]) => ({ value, title }));
+  });
+  const renderTrailingActions = () => <View class="flex-row items-center" style={{ gap: 8 }}>
+    <If when={PROJECT_SCOPE_PAGES.has(page())}>
+      <View style={{ maxWidth: 180 }}>
+        <SettingsSelect testID="desktop-settings-project-scope" label={t('settings.shared.projectSelector.switchProjectAria')}
+          value={resolvedDirectory() ?? ''} items={scopeItems()} searchable
+          disabled={hasDetail() && !props.collectionNavigation().changeDirectory}
+          onChange={value => {
+            const next = value || undefined;
+            if (next === resolvedDirectory()) return;
+            if (hasDetail()) props.collectionNavigation().changeDirectory?.(next);
+            else openScope(next);
+          }} />
+      </View>
+    </If>
+    <DesktopSettingsCloseButton />
+  </View>;
 
   return (
     <View
       testID={`desktop-settings-master-detail-${page()}`}
       style={{ flex: 1, minHeight: 0, flexDirection: 'row', backgroundColor: 'transparent' }}
     >
-      {/* Left 248px persistent entity list + directory picker + create button */}
+      {/* Left 248px persistent entity list + create button */}
       <View
         testID="desktop-settings-master-list"
         style={{
@@ -765,9 +790,6 @@ function DesktopSettingsMasterDetailLayout(props: {
                   active
                   onOpen={next => props.onOpen(next)}
                   onBack={props.onClearDetail}
-                  onCollectionDirectory={(nextDir, nextRoute) =>
-                    props.onOpen({ ...nextRoute, directory: nextDir })
-                  }
                   onConnect={props.onConnect}
                   onEditConnection={props.onEditConnection}
                   onManageQuotaCredentials={props.onManageQuotaCredentials}
@@ -795,7 +817,7 @@ function DesktopSettingsMasterDetailLayout(props: {
                   justifyContent: 'flex-end',
                 }}
               >
-                <DesktopSettingsCloseButton />
+                {renderTrailingActions()}
               </View>
               <View
                 testID="desktop-settings-master-detail-empty"
@@ -839,7 +861,7 @@ function DesktopSettingsMasterDetailLayout(props: {
             suppressBack
             showTitle={page() !== 'providers' || Boolean(props.route().create)}
             headerHeight={page() === 'providers' && !props.route().create ? 36 : 44}
-            trailingAction={() => <DesktopSettingsCloseButton />}
+            trailingAction={renderTrailingActions}
           >
             <Each
               of={hasDetail() ? [detailRoute()] : []}
@@ -852,15 +874,13 @@ function DesktopSettingsMasterDetailLayout(props: {
                   create={route().create}
                   target={route().target}
                   collectionDraft={route().collectionDraft}
-                  directory={route().directory ?? props.directory()}
+                  directory={resolvedDirectory()}
                   retention={retentionController()}
                   active
                   onOpen={next => props.onOpen(next)}
                   onBack={props.onClearDetail}
                   onCollectionNavigation={props.onCollectionNavigation}
-                  onCollectionDirectory={(nextDir, nextRoute) =>
-                    props.onOpen({ ...nextRoute, directory: nextDir })
-                  }
+                  onCollectionDirectory={openScope}
                   onConnect={props.onConnect}
                   onEditConnection={props.onEditConnection}
                   onManageQuotaCredentials={props.onManageQuotaCredentials}

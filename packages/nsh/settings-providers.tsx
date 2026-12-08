@@ -1,4 +1,4 @@
-import { cleanup, platform, Scroll, Text, token, View } from 'nsh';
+import { cleanup, effect, platform, Scroll, Text, token, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
 import { NativeModelLogo } from './chat-identity';
@@ -8,7 +8,7 @@ import { NativeSheet as Sheet } from './native-sheet';
 import { effectiveLocale, t } from './i18n';
 import { record, text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelectRow, SettingsTextInput, SettingsToggleRow, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
+import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelectRow, SettingsTextInput, SettingsToggleRow, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsObject, settingsProviderModelsPatch, settingsRows } from './settings-protocol';
 import { customProviderProtocols, resolveCustomProviderURL } from '../web/shared/custom-provider-protocol';
 import { isBlockedProviderId } from '../ui/src/lib/opencode/blockedProviders';
@@ -184,6 +184,21 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   const changeCreation = (work: () => void) => { if (state.current() && !creationLocked()) work(); };
   const run = (work: (op: SettingsOperation) => Promise<void>, op: SettingsOperation | null = state.operation()) => op?.current() ? state.perform(work, op) : Promise.resolve();
   cleanup(() => setS('apiKey', ''));
+
+  if (isDesktop() && props.onCollectionDirectory) {
+    const scopeSwitchLocked = () => state.busy() || s.removalStarted() || s.pendingModel() || s.pendingVisibility() || s.showAuth() || creationAttempted && !s.savedProvider();
+    const dirty = () => Boolean(s.edit() || props.create && !s.savedProvider());
+    const changeDirectory = async (directory?: string) => {
+      const op = state.operation();
+      if (directory === props.directory || !op?.current() || scopeSwitchLocked()) return;
+      if (dirty() && !(await confirmDiscardChanges({ current: op.current }))) return;
+      if (op.current() && !scopeSwitchLocked()) props.onCollectionDirectory?.(directory, { page: 'providers', directory });
+    };
+    effect(() => {
+      const canSwitch = !scopeSwitchLocked();
+      untracked(() => props.onCollectionNavigation?.({ blocked: !canSwitch, back: props.onBack, changeDirectory: canSwitch ? next => { void changeDirectory(next); } : undefined }));
+    });
+  }
 
   const locationQuery = () => props.directory ? `?location%5Bdirectory%5D=${encodeURIComponent(props.directory)}` : '';
 

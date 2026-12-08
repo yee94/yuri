@@ -27,7 +27,8 @@ test('production saved-permission revoke failure retains row and deleting again 
   'await app.waitFor("text:npm fixture");', 'await app.waitUntil(() => app.enabled("id:saved-permission-delete-saved-fixture"));', 'await app.press("id:saved-permission-delete-saved-fixture");',
   'await app.waitFor("text:Could not delete saved permission");', 'expect(app.texts().join("\\n")).toContain("npm fixture");',
   'expect(app.shows("text:Retry")).toBe(false);', 'await app.waitUntil(() => app.enabled("id:saved-permission-delete-saved-fixture"));',
-  'await app.press("id:saved-permission-delete-saved-fixture");', 'await app.waitFor("text:No saved permissions for this project");',
+  'await app.press("id:saved-permission-delete-saved-fixture");', 'await app.waitFor("text:npm fixture", { state: "gone" });',
+  'expect(app.shows("text:No saved permissions for this project")).toBe(false);',
 ]), 75_000);
 
 test('production MCP JSON parse/cancel never writes or connects; reviewed import retains OAuth', () => {
@@ -50,8 +51,9 @@ test('production MCP JSON parse/cancel never writes or connects; reviewed import
 }, 75_000);
 
 test('production plugin status exposes full failure/copy, real reload and in-place package update', () => run([
-  'await app.press("id:collections-fixture-plugins");', 'await app.waitFor("text:example-plugin@latest");',
-  'await app.press("text:example-plugin@latest");', 'await app.waitFor("text:Failed to load");',
+  'await app.press("id:collections-fixture-plugins");', 'await app.waitFor("text:example-plugin");',
+  'await app.press("text:example-plugin");', 'await app.waitFor("text:Failed to load");',
+  'expect(app.value("id:settings-plugin-options")).toContain(\'"enabled": true\');',
   'await app.press("text:Expand (3 lines)");', 'await app.waitUntil(() => app.texts().some(text => text.includes("Third detail")));',
   'await app.press("id:plugin-copy-error");', 'await app.waitFor("text:Error copied");',
   'expect(app.shows("id:plugin-runtime-refresh")).toBe(false);', 'await app.press("id:collections-fixture-audit");',
