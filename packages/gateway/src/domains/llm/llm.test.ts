@@ -27,6 +27,7 @@ import {
   generateOpenCodeText,
   loadConnectedCatalog,
   makeLlmGatewayFromDelegate,
+  makeLlmGatewayLive,
   modelAcceptsImages,
   parseDataUrl,
   parseModelRef,
@@ -1294,6 +1295,31 @@ describe('gateway instance ownership and Effect service', () => {
     expect(unknown).toBeInstanceOf(LlmError);
     expect(unknown).toMatchObject({ _tag: 'LlmError', code: 'upstream_error', status: 502, message: 'socket closed', cause });
     expect(passed).toBe(known);
+  });
+
+  it('forwards optional directory through delegate.catalog, catalog(), and listConnectedCatalog()', async () => {
+    const providerList = vi.fn(async () => ({ data: [{ id: 'openai', name: 'OpenAI' }] }));
+    const modelList = vi.fn(async () => ({ data: [{ id: 'gpt-5', providerID: 'openai', name: 'GPT-5' }] }));
+    const layer = makeLlmGatewayLive({
+      clientFactory: () => ({ provider: { list: providerList }, model: { list: modelList } }),
+    });
+    const [scopedViaEffect, scopedViaDelegate, defaultCatalog] = await Effect.runPromise(Effect.gen(function* () {
+      const gateway = yield* LlmGateway;
+      const a = yield* gateway.listConnectedCatalog('/workspace/project-a');
+      const b = yield* Effect.promise(() => gateway.delegate.catalog(undefined, '/workspace/project-b'));
+      const c = yield* gateway.catalog();
+      return [a, b, c];
+    }).pipe(Effect.provide(layer)));
+
+    expect(scopedViaEffect.models).toHaveLength(1);
+    expect(scopedViaDelegate.models).toHaveLength(1);
+    expect(defaultCatalog.models).toHaveLength(1);
+    expect(providerList).toHaveBeenNthCalledWith(1, { location: { directory: '/workspace/project-a' } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(modelList).toHaveBeenNthCalledWith(1, { location: { directory: '/workspace/project-a' } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(providerList).toHaveBeenNthCalledWith(2, { location: { directory: '/workspace/project-b' } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(modelList).toHaveBeenNthCalledWith(2, { location: { directory: '/workspace/project-b' } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(providerList).toHaveBeenNthCalledWith(3, undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(modelList).toHaveBeenNthCalledWith(3, undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 });
 

@@ -17,10 +17,24 @@ import { createOutboundProjector, projectSessionWork, type OutboundOptions } fro
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from './upstream-ws.ts';
 
 const HEARTBEAT_MS = 15_000;
-const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
 const REPLAY_PAGE = 2000;
 const PROXY_SSE_PATH = '/api/yuri/realtime-proxy/sse';
 const PROXY_WS_PATH = '/api/yuri/realtime-proxy/ws';
+const SHARED_SSE_ENCODER = new TextEncoder();
+const HEARTBEAT_BYTES = SHARED_SSE_ENCODER.encode(': heartbeat\n\n');
+const YURI_SKIP_DELTA_TYPES = new Set([
+  'message.part.delta',
+  'message.part.updated',
+  'message.part.removed',
+  'message.updated',
+  'message.created',
+  'session.text.delta',
+  'session.reasoning.delta',
+  'session.next.reasoning.delta',
+  'session.tool.input.delta',
+  'session.compaction.delta',
+]);
 
 export type StreamScope = 'global' | 'directory' | 'yuri';
 
@@ -69,21 +83,26 @@ const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null 
 const makeRealtime = (bus: CanonicalEventBusService) =>
   Effect.gen(function* () {
     const listeners = new Set<(event: CanonicalEvent) => void>();
+    const dispatchEvent = (event: CanonicalEvent) => {
+      if (listeners.size === 0) return;
+      for (const listener of listeners) {
+        try {
+          listener(event);
+        } catch {
+          // one broken connection must not affect the others
+        }
+      }
+    };
     // One hub subscription, established before the service is handed out, so no event is missed.
-    yield* bus.subscribe().pipe(
-      Stream.runForEach((event) =>
-        Effect.sync(() => {
-          for (const listener of listeners) {
-            try {
-              listener(event);
-            } catch {
-              // one broken connection must not affect the others
-            }
-          }
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    );
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(dispatchEvent);
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    } else {
+      yield* bus.subscribe().pipe(
+        Stream.runForEach((event) => Effect.sync(() => dispatchEvent(event))),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    }
 
     /** Delivers `replay -> ready -> live`. Returns an unsubscribe function. */
     const attach = (request: StreamRequest, sink: RealtimeSink): (() => void) => {
@@ -92,9 +111,11 @@ const makeRealtime = (bus: CanonicalEventBusService) =>
       // A cursor ahead of this process (unpersisted sequences before a restart) must not mute live events.
       let lastSeq = Math.min(request.afterSeq ?? latest, latest);
       const normalizedRequestDir = request.directory ? normalizeDir(request.directory) : undefined;
+      const isYuriScope = request.scope === 'yuri';
       const deliver = (event: CanonicalEvent) => {
         if (event.seq <= lastSeq) return;
         lastSeq = event.seq;
+        if (isYuriScope && YURI_SKIP_DELTA_TYPES.has(event.type)) return;
         if (normalizedRequestDir && event.directory && normalizeDir(event.directory) !== normalizedRequestDir) return;
         const projected = project(event);
         const frame = projected && toFrame(request.scope, projected);
@@ -114,7 +135,6 @@ const makeRealtime = (bus: CanonicalEventBusService) =>
     };
 
     const createSseResponse = (request: StreamRequest, signal?: AbortSignal, onClose?: () => void): Response => {
-      const encoder = new TextEncoder();
       let cleanup = () => {};
       const body = new ReadableStream<Uint8Array>(
         {
@@ -135,11 +155,16 @@ const makeRealtime = (bus: CanonicalEventBusService) =>
                 // already cancelled
               }
             };
-            const write = (chunk: string) => {
+            const writeBytes = (bytes: Uint8Array) => {
               if (closed) return;
               // A stalled client is dropped; it recovers through Last-Event-ID.
               if ((controller.desiredSize ?? 0) <= 0) return cleanup();
-              controller.enqueue(encoder.encode(chunk));
+              controller.enqueue(bytes);
+            };
+            const write = (chunk: string) => {
+              if (closed) return;
+              if ((controller.desiredSize ?? 0) <= 0) return cleanup();
+              controller.enqueue(SHARED_SSE_ENCODER.encode(chunk));
             };
             if (signal?.aborted) return cleanup();
             signal?.addEventListener('abort', cleanup, { once: true });
@@ -156,7 +181,8 @@ const makeRealtime = (bus: CanonicalEventBusService) =>
               ready: () => write(`data: ${JSON.stringify({ type: 'ready', scope: request.scope })}\n\n`),
             });
             if (closed) return detach();
-            heartbeat = setInterval(() => write(': heartbeat\n\n'), HEARTBEAT_MS);
+            heartbeat = setInterval(() => writeBytes(HEARTBEAT_BYTES), HEARTBEAT_MS);
+            heartbeat.unref?.();
           },
           cancel: () => cleanup(),
         },

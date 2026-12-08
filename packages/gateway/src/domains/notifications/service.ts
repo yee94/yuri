@@ -98,8 +98,11 @@ const makeNotifications = (
 ) =>
   Effect.gen(function* () {
     const { auth } = options;
-    const publish = (type: string, properties: Body) =>
-      void Effect.runFork(bus.publish({ type, properties, persist: false }));
+    const publish = (type: string, properties: Body) => {
+      const input = { type, properties, persist: false };
+      if (bus.publishSync) bus.publishSync(input);
+      else void Effect.runFork(bus.publish(input));
+    };
     const unread = createUnreadStore(db, (revision) =>
       publish('yuri:session-unread-changed', { revision, occurredAt: Date.now() }),
     );
@@ -311,15 +314,29 @@ const makeNotifications = (
       return Promise.all(work).then(() => {});
     };
 
-    yield* bus.subscribe().pipe(
-      Stream.runForEach((event) =>
-        Effect.sync(() => {
-          for (const listener of listeners) listener(event);
-          void processEvent(event).catch(() => console.warn('[notifications] event processing failed'));
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    );
+    const NOTIF_SKIP_DELTA_TYPES = new Set([
+      'message.part.delta',
+      'message.part.updated',
+      'message.part.removed',
+      'session.text.delta',
+      'session.reasoning.delta',
+      'session.next.reasoning.delta',
+      'session.tool.input.delta',
+    ]);
+    const onBusEvent = (event: CanonicalEvent) => {
+      for (const listener of listeners) listener(event);
+      if (NOTIF_SKIP_DELTA_TYPES.has(event.type)) return;
+      void processEvent(event).catch(() => console.warn('[notifications] event processing failed'));
+    };
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(onBusEvent);
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    } else {
+      yield* bus.subscribe().pipe(
+        Stream.runForEach((event) => Effect.sync(() => onBusEvent(event))),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    }
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         disposed = true;

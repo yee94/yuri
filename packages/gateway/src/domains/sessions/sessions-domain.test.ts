@@ -767,4 +767,68 @@ describe('sessions domain composition', () => {
       expect(yield* Effect.promise(() => stored.json())).toMatchObject({ state: 'ready', sizeBytes: 5 });
     })).pipe(Effect.provide(SessionsDomainLive.pipe(Layer.provideMerge(base)))));
   });
+
+  it('deduplicates concurrent metadata loads and batches session projection', async () => {
+    const dataDir = tempDir();
+    fs.writeFileSync(
+      path.join(dataDir, 'sessions-metadata.json'),
+      JSON.stringify({
+        ses_a: { yuri: { archive: { archivedAt: 1234 } } },
+        ses_b: { yuri: { note: 'kept' } },
+      }),
+    );
+    const readSpy = vi.spyOn(fs.promises, 'readFile');
+    try {
+      const metadata = createSessionMetadata({ dataDir, upstream: upstreamOf(() => Response.json({})) });
+      const sessions = Array.from({ length: 40 }, (_, i) => ({
+        id: i === 0 ? 'ses_a' : i === 1 ? 'ses_b' : `ses_${i}`,
+        time: { created: 1, updated: 1 },
+      }));
+      const projectedParallel = await Promise.all(sessions.map((s) => metadata.project(s)));
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(projectedParallel[0]!.time.archived).toBe(1234);
+      expect(projectedParallel[1]!.metadata?.yuri?.note).toBe('kept');
+
+      const projectedBatch = await metadata.projectMany(sessions);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(projectedBatch).toEqual(projectedParallel);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('coalesces high-frequency session-index tips when publishTipCoalesceMs is set', async () => {
+    const db = await openSqliteDb(':memory:');
+    cleanups.push(() => db.close());
+    const tips: number[] = [];
+    const index = createSessionIndex({
+      db,
+      upstream: upstreamOf(() => Response.json({ data: [], cursor: {} })),
+      publishTipCoalesceMs: 30,
+      publishTip: (rev) => tips.push(rev),
+    });
+    cleanups.push(() => void index.stop());
+    const nowMs = Date.now();
+    for (let i = 0; i < 8; i += 1) {
+      await index.ingestEvent({
+        id: String(i + 1),
+        seq: i + 1,
+        instanceId: 'local',
+        type: 'session.created',
+        timestamp: nowMs + i,
+        sessionId: `ses_burst_${i}`,
+        properties: {
+          info: {
+            id: `ses_burst_${i}`,
+            title: `Burst ${i}`,
+            location: { directory: '/tmp/burst-repo' },
+            time: { created: nowMs + i, updated: nowMs + i },
+          },
+        },
+      });
+    }
+    expect(tips.length).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(tips).toEqual([8]);
+  });
 });

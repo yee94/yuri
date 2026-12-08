@@ -88,7 +88,8 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
     observe(input: { id: string; directory?: string; kind: 'running' | 'complete' | 'error'; eventAt?: number; sequence?: number }) {
       const { id, directory = '', kind, eventAt = 0, sequence = 0 } = input;
       commit(() => {
-        const before = current(id);
+        const existing = find.get<Row>(id);
+        const before: Row = existing ?? { id, directory: '', unreadCount: 0, hasError: 0, manual: 0, revision: 0, terminal: 0, eventAt: 0, sequence: 0 };
         if (sequence && sequence <= before.sequence) return null;
         if (!sequence && eventAt && eventAt < before.eventAt) return null;
         const row: Row = {
@@ -106,6 +107,13 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
           row.unreadCount += 1;
           if (kind === 'error') row.hasError = 1;
         }
+        const changed =
+          !existing ||
+          row.terminal !== before.terminal ||
+          row.unreadCount !== before.unreadCount ||
+          row.hasError !== before.hasError ||
+          row.directory !== before.directory;
+        if (!changed) return null;
         return { row, publish: row.unreadCount !== before.unreadCount || row.hasError !== before.hasError };
       });
     },

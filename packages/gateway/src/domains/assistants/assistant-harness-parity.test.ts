@@ -1263,4 +1263,134 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     const titleCall = completeCalls.find((c) => JSON.stringify(c.messages).includes('CUSTOM_TITLE_SYSTEM'));
     expect(titleCall).toBeDefined();
   });
+
+  it('P0-1 full-stack: listening gateway injects bound projects.mjs helper into assistant system prompt and serves /api/yuri/session-skills/projects', async () => {
+    const { exec } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execAsync = promisify(exec);
+
+    const e2eRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-skill-e2e-'));
+    const e2eWorkspace = path.join(e2eRoot, 'workspace');
+    fs.mkdirSync(e2eWorkspace, { recursive: true });
+
+    let capturedSystemPrompt = '';
+    const gw = await startGatewayServer({
+      listen: true,
+      port: 0,
+      host: '127.0.0.1',
+      dataDir: path.join(e2eRoot, 'data'),
+      opencodeWorkspaceDir: e2eWorkspace,
+      runtime: 'test',
+      opencodeMode: 'builtin',
+      opencodeBuiltinEnabled: true,
+      messageQueueDispatchIntervalMs: 0,
+      attachSignals: false,
+      exitOnShutdown: false,
+      llmDelegate: {
+        catalog: async () => ({
+          models: [{ providerID: 'openai', modelID: 'gpt-5', name: 'GPT-5', providerName: 'OpenAI' }],
+          connected: ['openai'],
+          providers: [{ id: 'openai', name: 'OpenAI' }],
+        }),
+        complete: async () => ({
+          id: 'cmpl_e2e',
+          object: 'chat.completion',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+        }),
+        createChatCompletion: async (input) => {
+          const sys = input.messages.find((m) => m.role === 'system');
+          capturedSystemPrompt = typeof sys?.content === 'string' ? sys.content : '';
+          return {
+            choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'bound-ok' } }],
+          };
+        },
+        stop: async () => {},
+      },
+    });
+    try {
+      const port = gw.getPort();
+      expect(typeof port).toBe('number');
+      expect(port).toBeGreaterThan(0);
+
+      const createRes = await fetch(`http://127.0.0.1:${port}/api/yuri/assistants`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'SkillBound', providerID: 'openai', modelID: 'gpt-5' }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as { id?: string; assistant?: { id?: string } };
+      const assistantID = created.assistant?.id ?? created.id ?? '';
+      expect(assistantID).toBeTruthy();
+
+      const sendRes = await fetch(`http://127.0.0.1:${port}/api/yuri/assistants/${encodeURIComponent(assistantID)}/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ parts: [{ type: 'text', text: 'check bound skill' }] }),
+      });
+      expect(sendRes.status).toBe(202);
+
+      await vi.waitFor(() => {
+        expect(capturedSystemPrompt).toContain('projects.mjs');
+      }, { timeout: 5_000 });
+
+      expect(capturedSystemPrompt).not.toContain('This contact has no bound project helper');
+      // Extract the exact bound describe command injected into the assistant's system prompt
+      const match = capturedSystemPrompt.match(/ELECTRON_RUN_AS_NODE=1 [^\n]+projects\.mjs' '[^']+' 'describe'/);
+      expect(match?.[0]).toBeTruthy();
+
+      const { stdout } = await execAsync(match![0], { timeout: 10_000 });
+      const described = JSON.parse(stdout) as { supported?: boolean; lifecycleSupported?: boolean };
+      expect(described.supported).toBe(true);
+      expect(described.lifecycleSupported).toBe(true);
+
+      // Exercise add -> update (projectId + addPath/removePath) -> remove & distinct zero-path workspaces over real HTTP
+      const cmdPrefix = match![0].replace(/'describe'$/, '');
+      const extraDirA = path.join(e2eRoot, 'extra-a');
+      const extraDirB = path.join(e2eRoot, 'extra-b');
+      fs.mkdirSync(extraDirA, { recursive: true });
+      fs.mkdirSync(extraDirB, { recursive: true });
+
+      const runOp = async (op: string, payload?: Record<string, unknown>) => {
+        const cmd = `${cmdPrefix}'${op}'`;
+        const fullCmd = payload ? `printf '%s' '${JSON.stringify(payload)}' | ${cmd}` : cmd;
+        const { stdout: out } = await execAsync(fullCmd, { timeout: 10_000 });
+        return JSON.parse(out) as Record<string, unknown>;
+      };
+
+      const addEmpty1 = (await runOp('add', { paths: [], label: 'Empty One' })) as {
+        created?: boolean;
+        project?: { id: string; path: string };
+      };
+      const addEmpty2 = (await runOp('add', { paths: [], label: 'Empty Two' })) as {
+        created?: boolean;
+        project?: { id: string; path: string };
+      };
+      expect(addEmpty1.created).toBe(true);
+      expect(addEmpty2.created).toBe(true);
+      expect(addEmpty1.project?.id).not.toBe(addEmpty2.project?.id);
+
+      const projectId = addEmpty1.project!.id;
+      const addedA = (await runOp('update', { projectId, addPath: extraDirA })) as {
+        project?: { id: string; path: string; paths?: string[] };
+      };
+      expect(addedA.project?.paths).toContain(extraDirA);
+
+      const addedB = (await runOp('update', { projectId, addPath: extraDirB })) as {
+        project?: { id: string; path: string; paths?: string[] };
+      };
+      expect(addedB.project?.paths).toEqual([extraDirA, extraDirB]);
+
+      const removedA = (await runOp('update', { projectId, removePath: extraDirA })) as {
+        project?: { id: string; path: string; paths?: string[] };
+      };
+      expect(removedA.project?.path).toBe(extraDirB);
+      expect(removedA.project?.paths).toEqual([extraDirB]);
+
+      const removed = (await runOp('remove', { projectId })) as { removed?: boolean };
+      expect(removed.removed).toBe(true);
+    } finally {
+      await gw.stop();
+      fs.rmSync(e2eRoot, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

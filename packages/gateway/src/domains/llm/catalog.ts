@@ -179,10 +179,12 @@ const isAbortError = (error: any): boolean => (
 const resolveCatalogLocation = (options: LoadCatalogOptions) => {
   if (!options || typeof options !== 'object') return undefined;
   if (isRecord(options.location)) return options.location;
-  if (options.directory || options.workspace) {
+  const directory = stringID(options.directory);
+  const workspace = stringID(options.workspace);
+  if (directory || workspace) {
     return {
-      ...(options.directory ? { directory: options.directory } : {}),
-      ...(options.workspace ? { workspace: options.workspace } : {}),
+      ...(directory ? { directory } : {}),
+      ...(workspace ? { workspace } : {}),
     };
   }
   return undefined;

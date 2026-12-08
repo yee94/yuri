@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -873,6 +874,110 @@ describe('relay tunnel', () => {
     expect((await request(7, '/api/config')).head.status).toBe(403);
     expect(upstream).toHaveBeenCalledTimes(2);
     tunnel.close();
+  });
+
+  it('buffers empty DELETE and small POST bodies before dispatch and streams large bodies without poisoning keep-alive', async () => {
+    const h = await harness();
+    const seen: Array<{ method: string; te: string | undefined; bodyType: string; bytes: number }> = [];
+    const server = http.createServer((req, res) => {
+      if (req.method === 'DELETE') {
+        seen.push({ method: 'DELETE', te: req.headers['transfer-encoding'], bodyType: 'none', bytes: 0 });
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+      if (req.method === 'GET') {
+        seen.push({ method: 'GET', te: req.headers['transfer-encoding'], bodyType: 'none', bytes: 0 });
+        res.statusCode = 404;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ error: 'not found', code: 'not_found' }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const total = Buffer.concat(chunks).length;
+        seen.push({ method: req.method ?? 'POST', te: req.headers['transfer-encoding'], bodyType: 'read', bytes: total });
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ bytes: total }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      const dispatchInits: Array<{ method?: string; body: unknown; duplex?: unknown }> = [];
+      const frames: Array<{ frameType: number; streamId: number; payload: Uint8Array }> = [];
+      const tunnel = createTunnelHost({
+        engine: h.engine,
+        connectionId: 'conn-delete-ka',
+        getLocalPort: () => port,
+        authorizeRequest: async () => true,
+        fetch: (input, init) => {
+          dispatchInits.push({ method: init?.method, body: init?.body, duplex: (init as { duplex?: unknown } | undefined)?.duplex });
+          return fetch(input, init);
+        },
+        sendFrame: (frame) => void frames.push(Effect.runSync(h.engine.decodeTunnelFrame(frame))),
+      });
+      const enc = (type: number, id: number, payload: Uint8Array = new Uint8Array(0)) =>
+        Effect.runSync(h.engine.encodeTunnelFrame(type, id, payload));
+      const te = new TextEncoder();
+
+      // 1. Empty DELETE with delayed StreamEnd must not send a streaming body or chunked TE
+      await tunnel.handleFrame(enc(TunnelFrameType.HttpRequest, 1, te.encode(JSON.stringify({
+        method: 'DELETE', path: '/api/session/s1/inbox/m1', query: 'directory=%2Ftmp', headers: { accept: 'application/json' },
+      }))));
+      expect(dispatchInits).toHaveLength(0);
+      await new Promise((r) => setTimeout(r, 20));
+      await tunnel.handleFrame(enc(TunnelFrameType.StreamEnd, 1));
+      await vi.waitFor(() =>
+        expect(frames.some((f) => f.streamId === 1 && f.frameType === TunnelFrameType.StreamEnd)).toBe(true));
+      expect(dispatchInits[0]).toMatchObject({ method: 'DELETE', body: undefined, duplex: undefined });
+      expect(seen[0]).toMatchObject({ method: 'DELETE', te: undefined });
+
+      // 2. Immediate follow-up GET on the same keep-alive pool must return 404 (never 400/502)
+      await tunnel.handleFrame(enc(TunnelFrameType.HttpRequest, 3, te.encode(JSON.stringify({
+        method: 'GET', path: '/api/session/s1/message/m1', query: 'directory=%2Ftmp', headers: { accept: 'application/json' },
+      }))));
+      await tunnel.handleFrame(enc(TunnelFrameType.StreamEnd, 3));
+      await vi.waitFor(() =>
+        expect(frames.some((f) => f.streamId === 3 && f.frameType === TunnelFrameType.StreamEnd)).toBe(true));
+      const getHead = JSON.parse(new TextDecoder().decode(
+        frames.find((f) => f.streamId === 3 && f.frameType === TunnelFrameType.HttpResponse)!.payload,
+      ));
+      expect(getHead.status).toBe(404);
+
+      // 3. Small JSON POST is dispatched as a finite Uint8Array (no duplex streaming)
+      const small = te.encode(JSON.stringify({ delivery: 'steer' }));
+      await tunnel.handleFrame(enc(TunnelFrameType.HttpRequest, 5, te.encode(JSON.stringify({
+        method: 'POST', path: '/api/session/s1/prompt', query: '', headers: { 'content-type': 'application/json' },
+      }))));
+      await tunnel.handleFrame(enc(TunnelFrameType.HttpBody, 5, small));
+      await tunnel.handleFrame(enc(TunnelFrameType.StreamEnd, 5));
+      await vi.waitFor(() =>
+        expect(frames.some((f) => f.streamId === 5 && f.frameType === TunnelFrameType.StreamEnd)).toBe(true));
+      expect(dispatchInits[2]?.body).toBeInstanceOf(Uint8Array);
+      expect(dispatchInits[2]?.duplex).toBeUndefined();
+      expect(seen[2]).toMatchObject({ method: 'POST', bytes: small.length });
+
+      // 4. Large POST (> 256 KiB) transitions to streaming ReadableStream before StreamEnd
+      await tunnel.handleFrame(enc(TunnelFrameType.HttpRequest, 7, te.encode(JSON.stringify({
+        method: 'POST', path: '/api/fs/upload', query: '', headers: { 'content-type': 'application/octet-stream' },
+      }))));
+      const chunk = new Uint8Array(60 * 1024).fill(65);
+      for (let i = 0; i < 5; i++) await tunnel.handleFrame(enc(TunnelFrameType.HttpBody, 7, chunk));
+      expect(dispatchInits).toHaveLength(4);
+      expect(dispatchInits[3]?.body).toBeInstanceOf(ReadableStream);
+      expect(dispatchInits[3]?.duplex).toBe('half');
+      await tunnel.handleFrame(enc(TunnelFrameType.StreamEnd, 7));
+      await vi.waitFor(() =>
+        expect(frames.some((f) => f.streamId === 7 && f.frameType === TunnelFrameType.StreamEnd)).toBe(true));
+      expect(seen[3]).toMatchObject({ method: 'POST', bytes: 5 * chunk.length });
+      tunnel.close();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('runs control sync and E2EE handshake end to end, refusing an unpaired request', async () => {

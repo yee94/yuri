@@ -40,6 +40,29 @@ import {
   parseExecutionTarget,
   remoteDirectoryContained,
 } from './domains/assistants/assign.ts';
+import {
+  isAssistantMessageInfo,
+  listSessionMessages,
+  readActiveSessionSet,
+} from './domains/assistants/contact-runner.ts';
+import {
+  formatScheduledSessionTitle,
+  parseScheduledCommandPrompt,
+} from './domains/automation/scheduled-tasks.ts';
+import {
+  createScheduledTaskSessionSkill,
+  SCHEDULED_TASK_SKILL_PATH,
+  SCHEDULED_TASKS_SKILL_PATH,
+} from './domains/automation/scheduled-tasks-session-skill.ts';
+import { localProjects } from './domains/config/settings-store.ts';
+import {
+  createProjectSessionLifecycle,
+  PROJECTS_SKILL_PATH,
+  registerGuiCustomizationRoutes,
+  REMOTE_CONNECTIONS_SKILL_PATH,
+  type CustomizationSkillInstaller,
+  type SkillSessionClient,
+} from './domains/gui-customization/index.ts';
 import { httpError } from './domains/auth/http.ts';
 import { isNetworkExposedBindHost } from './domains/auth/security.ts';
 import {
@@ -945,10 +968,48 @@ export async function startGatewayServer(
   let pluginHostRef: YuriPluginHostService | null = null;
   let workspaceRegRef: WorkspaceConfigOpsRegistration | null = null;
   let nativeEngineRef: NativeEngineService | null = null;
+  let customizationInstallerRef: CustomizationSkillInstaller | null = null;
   let defaultOpenCodeReady = false;
-  // Ephemeral in-memory proxy secret: never persisted to remote-clients.json and never survives restart
+  // Ephemeral in-memory proxy & session-skill secrets: never persisted to remote-clients.json and never survive restart
   const internalProxySecret = crypto.randomBytes(32).toString('base64url');
+  const skillBridgeSecret = crypto.randomBytes(32).toString('base64url');
   const peerIps = new WeakMap<Request, string>();
+
+  const getLocalHostOrigin = (): string | null =>
+    activeListener ? `http://${normalizeLoopbackHost(config.host)}:${activeListener.port}` : null;
+  const getSkillAuthHeaders = (): Record<string, string> => ({ 'X-Yuri-Skill-Token': skillBridgeSecret });
+  const resolveSkillClientIp = (req: Request): string | null => {
+    const peer = peerIps.get(req);
+    if (peer) return peer;
+    if (activeListener) return null;
+    try {
+      const host = new URL(req.url).hostname.toLowerCase();
+      if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') {
+        return '127.0.0.1';
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return null;
+  };
+  const isSkillBridgePath = (pathname: string): boolean =>
+    pathname === PROJECTS_SKILL_PATH ||
+    pathname === REMOTE_CONNECTIONS_SKILL_PATH ||
+    pathname === SCHEDULED_TASKS_SKILL_PATH ||
+    pathname === SCHEDULED_TASK_SKILL_PATH;
+  const isSkillBridgeSelfAuthenticated = (ctx: RouteContext): boolean => {
+    if (!isSkillBridgePath(ctx.url.pathname)) return false;
+    if (ctx.request.method.toUpperCase() !== 'POST') return false;
+    if (ctx.headers.get('origin')) return false;
+    if (ctx.headers.get('x-yuri-relay-connection')) return false;
+    const ip = resolveSkillClientIp(ctx.request);
+    if (!ip || (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1')) return false;
+    const provided = ctx.headers.get('x-yuri-skill-token');
+    if (typeof provided !== 'string') return false;
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(skillBridgeSecret, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
 
   const router = new GatewayRouter();
   const scope = Effect.runSync(Scope.make());
@@ -1196,6 +1257,9 @@ export async function startGatewayServer(
     get supported() {
       return Boolean(workspaceRegRef?.remoteHosts.supported);
     },
+    get hubId() {
+      return workspaceRegRef?.remoteHosts.hubId ?? '';
+    },
     get store() {
       return { hubId: workspaceRegRef?.remoteHosts.hubId ?? '' };
     },
@@ -1226,6 +1290,33 @@ export async function startGatewayServer(
 
       return {
         ...(options.assistantExecutor ? { executor: options.assistantExecutor } : {}),
+        resolveCustomizationSkill: async (assistantID) => {
+          if (!customizationInstallerRef) return null;
+          const hostOrigin = getLocalHostOrigin();
+          return customizationInstallerRef.resolveForAssistant(assistantID, {
+            hostOrigin,
+            authHeaders: hostOrigin ? getSkillAuthHeaders() : null,
+            hasProjects: Boolean(hostOrigin),
+            hasRemoteConnections: Boolean(hostOrigin && options.remoteConnectionsAdapter),
+          });
+        },
+        readModelPreferences: async () => {
+          const saved = (await workspaceRegRef?.settings.read().catch(() => null)) as
+            | {
+                defaultModel?: unknown;
+                defaultVariant?: unknown;
+                favoriteModels?: unknown[];
+                recentModels?: unknown[];
+              }
+            | null;
+          if (!saved || typeof saved !== 'object') return null;
+          return {
+            ...(saved.defaultModel !== undefined ? { defaultModel: saved.defaultModel } : {}),
+            ...(saved.defaultVariant !== undefined ? { defaultVariant: saved.defaultVariant } : {}),
+            ...(Array.isArray(saved.favoriteModels) ? { favoriteModels: saved.favoriteModels } : {}),
+            ...(Array.isArray(saved.recentModels) ? { recentModels: saved.recentModels } : {}),
+          };
+        },
         createChatCompletion: (input) => llm.createChatCompletionFn(input),
         loadModels: async (input) => {
           if (input?.target) {
@@ -1245,7 +1336,7 @@ export async function startGatewayServer(
               remote.release();
             }
           }
-          const catalog = await llm.delegate.catalog(input?.signal);
+          const catalog = await llm.delegate.catalog(input?.signal, input?.directory);
           return {
             models: catalog.models as Array<Record<string, unknown>>,
             connected: catalog.connected,
@@ -1343,6 +1434,15 @@ export async function startGatewayServer(
             if (!assistantsServicesRef) throw Object.assign(new Error('Scheduled tasks unavailable'), { code: 'unavailable' });
             return assistantsServicesRef.scheduledTasks.patch(taskId, patch, projectId) as unknown as Record<string, unknown>;
           },
+          listRuns: async (opts) => {
+            if (!assistantsServicesRef) return [];
+            const res = assistantsServicesRef.scheduledTasks.listRuns({
+              ...(opts?.taskId ? { taskId: opts.taskId } : {}),
+              ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+              ...(typeof opts?.limit === 'number' ? { limit: opts.limit } : {}),
+            });
+            return (res?.runs ?? []) as unknown as ReadonlyArray<Record<string, unknown>>;
+          },
         },
         onContactTurnComplete: (payload) => {
           config.onDesktopNotification?.({
@@ -1382,9 +1482,35 @@ export async function startGatewayServer(
         },
         defaultModel: async () => {
           try {
-            const catalog = await llm.delegate.catalog();
+            const [catalog, saved] = await Promise.all([
+              llm.delegate.catalog(),
+              workspaceRegRef?.settings.read().catch(() => null) ?? Promise.resolve(null),
+            ]);
             const connected = new Set(Array.isArray(catalog.connected) ? catalog.connected : []);
             const models = (catalog.models ?? []) as Array<{ providerID?: string; modelID?: string }>;
+            const rawDefault = (saved as { defaultModel?: unknown } | null)?.defaultModel;
+            let preferredProvider = '';
+            let preferredModel = '';
+            if (typeof rawDefault === 'string' && rawDefault.includes('/')) {
+              const idx = rawDefault.indexOf('/');
+              preferredProvider = rawDefault.slice(0, idx).trim();
+              preferredModel = rawDefault.slice(idx + 1).trim();
+            } else if (rawDefault && typeof rawDefault === 'object') {
+              const rec = rawDefault as { providerID?: unknown; modelID?: unknown; id?: unknown };
+              preferredProvider = typeof rec.providerID === 'string' ? rec.providerID.trim() : '';
+              preferredModel = typeof rec.modelID === 'string' ? rec.modelID.trim() : typeof rec.id === 'string' ? rec.id.trim() : '';
+            }
+            if (preferredProvider && preferredModel) {
+              const matched = models.find(
+                (m) =>
+                  m?.providerID === preferredProvider &&
+                  m?.modelID === preferredModel &&
+                  (connected.size === 0 || connected.has(m.providerID)),
+              );
+              if (matched?.providerID && matched?.modelID) {
+                return { providerID: matched.providerID, modelID: matched.modelID };
+              }
+            }
             const first = models.find(
               (m) =>
                 typeof m?.providerID === 'string' &&
@@ -1450,6 +1576,15 @@ export async function startGatewayServer(
         }
       },
       abort: async (sessionId) => {
+        try {
+          const client = openCodeClient() as any;
+          if (typeof client.session?.interrupt === 'function') {
+            await client.session.interrupt({ sessionID: sessionId });
+            return;
+          }
+        } catch {
+          // Fall back to legacy builtin abort path if interrupt is unavailable.
+        }
         await builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/abort`, {
           method: 'POST',
         });
@@ -1472,10 +1607,15 @@ export async function startGatewayServer(
         if (!res.ok) throw new Error(`Assistant prompt failed (${res.status})`);
       },
       history: async (sessionId) => {
-        const res = await builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/message`);
-        if (!res.ok) return { messages: [] };
-        const data = await res.json();
-        return Array.isArray(data) ? { messages: data } : (data as Record<string, unknown>);
+        try {
+          const listed = await listSessionMessages(openCodeClient(), { sessionID: sessionId, limit: 100 });
+          return { messages: listed.messages };
+        } catch {
+          const res = await builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/message`);
+          if (!res.ok) return { messages: [] };
+          const data = await res.json();
+          return Array.isArray(data) ? { messages: data } : (data as Record<string, unknown>);
+        }
       },
     },
     remote: {
@@ -1532,48 +1672,169 @@ export async function startGatewayServer(
       const body = await res.json().catch(() => null);
       return { ok: res.ok, status: res.status, body };
     },
-    executor: {
+    checkSessionState: async ({ sessionId, projectPath }) => {
+      try {
+        const client = openCodeClient();
+        const active = await readActiveSessionSet(client);
+        if (active.has(sessionId)) {
+          return { settled: false };
+        }
+        // Check if any known child session under this project is still active.
+        if (active.size > 0 && typeof (client as any).session?.list === 'function') {
+          try {
+            const listed = await (client as any).session.list(
+              projectPath ? { directory: projectPath, limit: 100 } : { limit: 100 },
+            );
+            const rows: Array<Record<string, unknown>> = Array.isArray(listed)
+              ? listed
+              : Array.isArray(listed?.data)
+                ? listed.data
+                : [];
+            const descendants = new Set<string>([sessionId]);
+            let grew = true;
+            while (grew) {
+              grew = false;
+              for (const row of rows) {
+                const id = typeof row?.id === 'string' ? row.id : '';
+                const parent = typeof row?.parentID === 'string' ? row.parentID : '';
+                if (id && parent && descendants.has(parent) && !descendants.has(id)) {
+                  descendants.add(id);
+                  grew = true;
+                }
+              }
+            }
+            for (const id of descendants) {
+              if (id !== sessionId && active.has(id)) {
+                return { settled: false, hasActiveChildren: true };
+              }
+            }
+          } catch {
+            // Fall through to message inspection when session listing is unavailable.
+          }
+        }
+        const { messages } = await listSessionMessages(client, { sessionID: sessionId, limit: 10, order: 'desc' });
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const msg = messages[i] as Record<string, unknown> | undefined;
+          const info = (msg?.info && typeof msg.info === 'object' ? msg.info : msg) as Record<string, unknown> | undefined;
+          if (!isAssistantMessageInfo(info)) continue;
+          const err = info?.error as Record<string, unknown> | string | undefined;
+          if (err) {
+            const errMsg =
+              typeof err === 'string'
+                ? err
+                : typeof err.message === 'string'
+                  ? err.message
+                  : typeof (err.data as Record<string, unknown> | undefined)?.message === 'string'
+                    ? String((err.data as Record<string, unknown>).message)
+                    : 'Scheduled task session failed';
+            return { settled: true, status: 'failed', error: errMsg };
+          }
+          const parts = Array.isArray(msg?.parts)
+            ? (msg.parts as Array<Record<string, unknown>>)
+            : Array.isArray(msg?.content)
+              ? (msg.content as Array<Record<string, unknown>>)
+              : [];
+          const summary = parts
+            .filter((p) => p && typeof p === 'object' && p.type === 'text' && typeof p.text === 'string')
+            .map((p) => String(p.text).trim())
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 1200);
+          return { settled: true, status: 'succeeded', ...(summary ? { outputSummary: summary } : {}) };
+        }
+        return { settled: true, status: 'succeeded' };
+      } catch {
+        return null;
+      }
+    },
+    sessionExecutor: {
       start: async (input) => {
         const exec = input.task.execution;
-        const createRes = await builtinFetch('http://opencode.internal/api/session', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            location: { directory: input.directory },
-            directory: input.directory,
-            title: input.task.name,
-            metadata: {
-              yuri: {
-                scheduledTask: {
-                  taskID: input.task.id,
-                  projectId: input.projectId,
-                  runId: input.runId,
+        let sessionId = '';
+        if (input.reuseSession && typeof input.lastSessionId === 'string' && input.lastSessionId.trim()) {
+          const candidateId = input.lastSessionId.trim();
+          try {
+            const checkRes = await builtinFetch(
+              `http://opencode.internal/api/session/${encodeURIComponent(candidateId)}`,
+            );
+            if (checkRes.ok) {
+              sessionId = candidateId;
+            }
+          } catch {
+            // Fall through and create a fresh session if the previous session cannot be verified.
+          }
+        }
+        if (!sessionId) {
+          const createRes = await builtinFetch('http://opencode.internal/api/session', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              location: { directory: input.directory },
+              directory: input.directory,
+              title: formatScheduledSessionTitle(input.task.name),
+              metadata: {
+                yuri: {
+                  scheduledTask: {
+                    taskID: input.task.id,
+                    projectId: input.projectId,
+                    runId: input.runId,
+                  },
                 },
               },
-            },
-            ...(exec?.agent ? { agent: exec.agent } : {}),
-            ...(exec?.providerID && exec?.modelID
-              ? {
-                  model: {
-                    providerID: exec.providerID,
-                    id: exec.modelID,
-                    ...(exec.variant ? { variant: exec.variant } : {}),
-                  },
-                }
-              : {}),
-          }),
-        });
-        const created = (await createRes.json().catch(() => ({}))) as { id?: string; data?: { id?: string } };
-        const sessionId = created.data?.id ?? created.id;
-        if (!createRes.ok || !sessionId) {
-          return {
-            sessionId: '',
-            status: 'error',
-            error: `Failed to create scheduled run session (${createRes.status})`,
-          };
+              ...(exec?.agent ? { agent: exec.agent } : {}),
+              ...(exec?.providerID && exec?.modelID
+                ? {
+                    model: {
+                      providerID: exec.providerID,
+                      id: exec.modelID,
+                      ...(exec.variant ? { variant: exec.variant } : {}),
+                    },
+                  }
+                : {}),
+            }),
+          });
+          const created = (await createRes.json().catch(() => ({}))) as { id?: string; data?: { id?: string } };
+          const createdId = created.data?.id ?? created.id;
+          if (!createRes.ok || !createdId) {
+            return {
+              sessionId: '',
+              status: 'error',
+              error: `Failed to create scheduled run session (${createRes.status})`,
+            };
+          }
+          sessionId = createdId;
         }
 
         const promptText = exec?.prompt ?? '';
+        const parsedCommand = parseScheduledCommandPrompt(promptText);
+        if (parsedCommand) {
+          const cmdRes = await builtinFetch(
+            `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/command`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                directory: input.directory,
+                command: parsedCommand.command,
+                arguments: parsedCommand.arguments,
+                ...(exec?.providerID ? { providerID: exec.providerID } : {}),
+                ...(exec?.modelID ? { modelID: exec.modelID } : {}),
+                ...(exec?.agent ? { agent: exec.agent } : {}),
+                ...(exec?.variant ? { variant: exec.variant } : {}),
+              }),
+            },
+          );
+          if (!cmdRes.ok) {
+            const errBody = (await cmdRes.json().catch(() => ({}))) as { error?: string };
+            return {
+              sessionId,
+              status: 'error',
+              error: errBody.error || `Scheduled task command rejected (${cmdRes.status})`,
+            };
+          }
+          return { sessionId };
+        }
+
         const promptRes = await builtinFetch(
           `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/prompt`,
           {
@@ -1673,10 +1934,10 @@ export async function startGatewayServer(
     defaultOpenCodeReady = probe?.available === true && probe?.ready === true;
   }
 
-  // Wire auth middleware: allow preview proxy self-authenticated requests AND preserve caller auth scope on internal realtime-proxy hops
+  // Wire auth middleware: allow preview proxy & loopback skill bridge self-authenticated requests AND preserve caller auth scope on internal realtime-proxy hops
   router.use(
     createAuthMiddleware(services.auth, {
-      allow: (ctx) => isPreviewProxySelfAuthenticated(ctx),
+      allow: (ctx) => isPreviewProxySelfAuthenticated(ctx) || isSkillBridgeSelfAuthenticated(ctx),
       authenticateInternal: (ctx) => {
         if (!isSsePath(ctx.url.pathname) && !isAllowedWsPath(ctx.url.pathname)) return null;
         return resolveInternalProxyAuth(internalProxySecret, ctx.headers);
@@ -1776,6 +2037,300 @@ export async function startGatewayServer(
   });
   workspaceRegRef = workspaceReg;
 
+  // Register built-in Yuri Session-Skills (`gui-customization` + `scheduled-tasks`) so both
+  // Assistants and OpenCode sessions receive bound host API helper commands.
+  const skillAuthOptions = {
+    getAuthHeaders: getSkillAuthHeaders,
+    getClientIp: resolveSkillClientIp,
+  };
+  const sessionLifecycle = createProjectSessionLifecycle({
+    sessionIndexService: services.sessions.index,
+    sessionMetadata: services.sessions.metadata.metadata,
+    publishSessionIndexChange: () => services.sessions.index.publishChange(),
+    publishEvent: (type, properties) => {
+      void Effect.runPromise(
+        services.eventBus.publish({
+          type,
+          directory: 'global',
+          properties: (properties && typeof properties === 'object' ? properties : {}) as Record<string, unknown>,
+          persist: false,
+        }),
+      ).catch(() => {});
+    },
+  });
+  const readSettingsFromDiskStrict = async () =>
+    (await workspaceReg.settings.read()) as Record<string, unknown>;
+
+  customizationInstallerRef = registerGuiCustomizationRoutes(router, {
+    yuriDataDir: config.dataDir,
+    ...skillAuthOptions,
+    createClient: () => openCodeClient() as unknown as SkillSessionClient,
+    hostOrigin: getLocalHostOrigin,
+    hasAssistant: (assistantID) => services.assistants.assistants.hasAssistant(assistantID),
+    readSettingsFromDiskStrict,
+    remoteHostGateway: remoteHostGatewayProxy,
+    sessionLifecycle,
+    adapter: options.remoteConnectionsAdapter,
+    onImported: () => services.sessions.index.publishChange(),
+    registerProject: async (input) => {
+      const saved = (await workspaceReg.settings.read()) as { projects?: Array<Record<string, unknown>> };
+      const current = Array.isArray(saved.projects) ? [...saved.projects] : [];
+      const rawPaths = Array.isArray(input.paths)
+        ? (input.paths as string[]).map((p) => String(p).trim()).filter(Boolean)
+        : [];
+      const primary =
+        typeof input.primaryPath === 'string' && input.primaryPath.trim()
+          ? input.primaryPath.trim()
+          : typeof input.path === 'string' && input.path.trim()
+            ? input.path.trim()
+            : rawPaths[0] ?? '';
+      const allPaths = Array.isArray(input.paths)
+        ? Array.from(new Set([primary, ...rawPaths].filter(Boolean)))
+        : undefined;
+      const existing = primary
+        ? current.find((p) => p && typeof p === 'object' && p.path === primary)
+        : undefined;
+      if (existing) {
+        return {
+          project: {
+            id: String(existing.id ?? ''),
+            path: String(existing.path ?? primary),
+            ...(Array.isArray(existing.paths) ? { paths: existing.paths as string[] } : {}),
+            ...(typeof existing.label === 'string' ? { label: existing.label } : {}),
+          },
+          created: false,
+        };
+      }
+      const project = {
+        id: `prj_${crypto.randomBytes(6).toString('hex')}`,
+        path: primary,
+        ...(allPaths !== undefined ? { paths: allPaths } : {}),
+        ...(typeof input.label === 'string' && input.label.trim() ? { label: input.label.trim() } : {}),
+      };
+      await workspaceReg.settings.persist({ projects: [...current, project] });
+      return { project, created: true };
+    },
+    updateProject: async (input) => {
+      const saved = (await workspaceReg.settings.read()) as { projects?: Array<Record<string, unknown>> };
+      const current = Array.isArray(saved.projects) ? [...saved.projects] : [];
+      const id =
+        typeof input.projectId === 'string'
+          ? input.projectId
+          : typeof input.id === 'string'
+            ? input.id
+            : '';
+      const idx = current.findIndex((p) => p && typeof p === 'object' && p.id === id);
+      if (idx === -1) {
+        throw Object.assign(new Error('Project not found'), { code: 'not_found', status: 404 });
+      }
+      const prev = current[idx]!;
+      const prevPrimary = typeof prev.path === 'string' ? prev.path.trim() : '';
+      let workingPaths = Array.isArray(prev.paths)
+        ? (prev.paths as string[]).map((p) => String(p).trim()).filter(Boolean)
+        : prevPrimary
+          ? [prevPrimary]
+          : [];
+      const hadExplicitPaths = Array.isArray(prev.paths) || Array.isArray(input.paths) || input.addPath !== undefined || input.removePath !== undefined;
+
+      if (Array.isArray(input.paths)) {
+        workingPaths = (input.paths as string[]).map((p) => String(p).trim()).filter(Boolean);
+      }
+      if (typeof input.addPath === 'string' && input.addPath.trim()) {
+        const added = input.addPath.trim();
+        if (!workingPaths.includes(added)) workingPaths = [...workingPaths, added];
+      }
+      if (typeof input.removePath === 'string' && input.removePath.trim()) {
+        const removed = input.removePath.trim();
+        workingPaths = workingPaths.filter((p) => p !== removed);
+      }
+
+      let nextPrimary =
+        typeof input.primaryPath === 'string' && input.primaryPath.trim()
+          ? input.primaryPath.trim()
+          : typeof input.path === 'string' && input.path.trim()
+            ? input.path.trim()
+            : prevPrimary;
+      if (typeof input.removePath === 'string' && input.removePath.trim() === nextPrimary) {
+        nextPrimary = workingPaths[0] ?? '';
+      } else if (Array.isArray(input.paths) && !input.primaryPath && !input.path && !workingPaths.includes(nextPrimary)) {
+        nextPrimary = workingPaths[0] ?? '';
+      } else if (!nextPrimary && workingPaths.length > 0) {
+        nextPrimary = workingPaths[0]!;
+      }
+      const dedupedPaths = nextPrimary
+        ? Array.from(new Set([nextPrimary, ...workingPaths]))
+        : Array.from(new Set(workingPaths));
+      const nextLabel =
+        input.label === null
+          ? undefined
+          : typeof input.label === 'string' && input.label.trim()
+            ? input.label.trim()
+            : typeof prev.label === 'string'
+              ? prev.label
+              : undefined;
+      const updated: Record<string, unknown> = {
+        ...prev,
+        id,
+        path: nextPrimary,
+        ...(hadExplicitPaths ? { paths: dedupedPaths } : {}),
+        ...(nextLabel !== undefined ? { label: nextLabel } : {}),
+      };
+      if (input.label === null) delete updated.label;
+      const nextList = [...current];
+      nextList[idx] = updated;
+      await workspaceReg.settings.persist({ projects: nextList });
+      return {
+        project: {
+          id,
+          path: nextPrimary,
+          ...(Array.isArray(updated.paths) ? { paths: updated.paths as string[] } : {}),
+          ...(typeof updated.label === 'string' ? { label: updated.label } : {}),
+        },
+      };
+    },
+    removeProject: async (input) => {
+      const saved = (await workspaceReg.settings.read()) as { projects?: Array<Record<string, unknown>> };
+      const current = Array.isArray(saved.projects) ? [...saved.projects] : [];
+      const id =
+        typeof input.projectId === 'string'
+          ? input.projectId
+          : typeof input.id === 'string'
+            ? input.id
+            : '';
+      const next = current.filter((p) => !(p && typeof p === 'object' && p.id === id));
+      if (next.length === current.length) {
+        throw Object.assign(new Error('Project not found'), { code: 'not_found', status: 404 });
+      }
+      await workspaceReg.settings.persist({ projects: next });
+      return { removed: true, id };
+    },
+  });
+
+  const scheduledTaskSessionSkill = createScheduledTaskSessionSkill({ yuriDataDir: config.dataDir });
+  scheduledTaskSessionSkill.registerRoutes(router, {
+    ...skillAuthOptions,
+    scheduledTasks: services.assistants.scheduledTasks,
+    createClient: () => openCodeClient() as unknown as SkillSessionClient,
+    hostOrigin: getLocalHostOrigin,
+    hasAssistant: (assistantID) => services.assistants.assistants.hasAssistant(assistantID),
+    readSettings: readSettingsFromDiskStrict,
+    listProjects: async () => {
+      const saved = await readSettingsFromDiskStrict();
+      return localProjects(saved).map((project) => ({
+        id: project.id,
+        name:
+          (typeof project.label === 'string' && project.label.trim()
+            ? project.label.trim()
+            : path.basename(project.path)) || project.id,
+        path: project.path,
+        ...(Array.isArray(project.paths) ? { paths: project.paths } : {}),
+      }));
+    },
+  });
+
+  // Attach built-in Yuri session skills (`yuri.scheduled-task` + `yuri.customization`) to newly
+  // created OpenCode sessions on managed non-builtin runtimes without altering upstream semantics.
+  router.post(
+    '/api/session',
+    (ctx) =>
+      Effect.tryPromise({
+        try: async () => {
+          const hostOrigin = getLocalHostOrigin();
+          const isBuiltin = services.config.opencodeMode === 'builtin';
+          if (!hostOrigin || isBuiltin) {
+            return Effect.runPromise(
+              services.supervisor.handleRuntimeRequest(
+                services.supervisor.defaultInstanceId(),
+                ctx.request,
+                ctx.url.pathname,
+              ),
+            );
+          }
+
+          let forwardRequest = ctx.request;
+          let rawBodyText = '';
+          try {
+            rawBodyText = await ctx.request.text();
+            const parsed = rawBodyText.trim() ? (JSON.parse(rawBodyText) as unknown) : {};
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              const rec = parsed as Record<string, unknown>;
+              const prevMeta =
+                rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)
+                  ? (rec.metadata as Record<string, unknown>)
+                  : {};
+              const prevYuri =
+                prevMeta.yuri && typeof prevMeta.yuri === 'object' && !Array.isArray(prevMeta.yuri)
+                  ? (prevMeta.yuri as Record<string, unknown>)
+                  : {};
+              const enriched = {
+                ...rec,
+                metadata: {
+                  ...prevMeta,
+                  yuri: {
+                    ...prevYuri,
+                    scheduledTaskSkill: { hostOrigin },
+                  },
+                },
+              };
+              const headers = new Headers(ctx.request.headers);
+              headers.delete('content-length');
+              headers.set('content-type', 'application/json');
+              forwardRequest = new Request(ctx.request.url, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(enriched),
+              });
+            } else {
+              forwardRequest = new Request(ctx.request.url, {
+                method: 'POST',
+                headers: ctx.request.headers,
+                body: rawBodyText,
+              });
+            }
+          } catch {
+            forwardRequest = new Request(ctx.request.url, {
+              method: 'POST',
+              headers: ctx.request.headers,
+              body: rawBodyText,
+            });
+          }
+
+          const upstreamRes = await Effect.runPromise(
+            services.supervisor.handleRuntimeRequest(
+              services.supervisor.defaultInstanceId(),
+              forwardRequest,
+              ctx.url.pathname,
+            ),
+          );
+          if (upstreamRes.ok) {
+            try {
+              const cloned = upstreamRes.clone();
+              const created = (await cloned.json().catch(() => null)) as
+                | { id?: string; data?: { id?: string } }
+                | null;
+              const sessionId = created?.data?.id ?? created?.id;
+              if (typeof sessionId === 'string' && sessionId) {
+                await scheduledTaskSessionSkill
+                  .attachToSession(openCodeClient() as unknown as SkillSessionClient, sessionId, {
+                    hostOrigin,
+                    authHeaders: getSkillAuthHeaders(),
+                    customizationSkill: customizationInstallerRef,
+                    hasRemoteConnections: Boolean(options.remoteConnectionsAdapter),
+                    skipPreflight: true,
+                  })
+                  .catch(() => {});
+              }
+            } catch {
+              // Best-effort instruction attachment; never break upstream session creation.
+            }
+          }
+          return upstreamRes;
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }),
+    RouteTier.YURI_DOMAINS,
+  );
+
   // Wire Smart Summary AI into automatic & manual session title refresh.
   const { titles } = services.sessions.metadata;
   titles.setGenerator(async ({ text, system, directory, signal }) => {
@@ -1865,16 +2420,27 @@ export async function startGatewayServer(
             );
             return Boolean(assistantId && services.assistants.assistants.hasContactMessage(assistantId, messageID));
           }
-          const res = await builtinFetch(
-            `http://opencode.internal/api/session/${encodeURIComponent(String(item.sessionID))}/message`,
-          );
-          if (!res.ok) return false;
-          const payload = (await res.json().catch(() => null)) as
-            | { data?: Array<{ id?: string; info?: { id?: string } }> }
-            | Array<{ id?: string; info?: { id?: string } }>
-            | null;
-          const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
-          return rows.some((m) => (m.id ?? m.info?.id) === messageID);
+          try {
+            const { messages } = await listSessionMessages(openCodeClient(), {
+              sessionID: String(item.sessionID),
+              limit: 50,
+            });
+            return messages.some((m) => {
+              const rec = m as { id?: string; info?: { id?: string } };
+              return (rec.id ?? rec.info?.id) === messageID;
+            });
+          } catch {
+            const res = await builtinFetch(
+              `http://opencode.internal/api/session/${encodeURIComponent(String(item.sessionID))}/message`,
+            );
+            if (!res.ok) return false;
+            const payload = (await res.json().catch(() => null)) as
+              | { data?: Array<{ id?: string; info?: { id?: string } }> }
+              | Array<{ id?: string; info?: { id?: string } }>
+              | null;
+            const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+            return rows.some((m) => (m.id ?? m.info?.id) === messageID);
+          }
         },
         isSessionBusy: async (sessionID) => {
           const res = await builtinFetch('http://opencode.internal/api/session/active');
@@ -1893,50 +2459,7 @@ export async function startGatewayServer(
     );
   }
 
-  // Prime the session index from local project roots + built-in runtime directories before listening
-  // so the desktop client receives populated Tasks & Projects on its very first render.
-  if (config.runtime !== 'test' || options.legacyMigrationSources) {
-    try {
-      const startupDirs = new Set<string>();
-      if (fs.existsSync(config.settingsPath)) {
-        const parsed = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8')) as {
-          projects?: Array<{ path?: string; paths?: string[]; hostId?: string }>;
-        };
-        for (const project of Array.isArray(parsed.projects) ? parsed.projects : []) {
-          if (project?.hostId) continue;
-          if (typeof project?.path === 'string' && project.path.trim()) startupDirs.add(project.path.trim());
-          if (Array.isArray(project?.paths)) {
-            for (const p of project.paths) {
-              if (typeof p === 'string' && p.trim()) startupDirs.add(p.trim());
-            }
-          }
-        }
-      }
-      const projRes = await builtinFetch('http://opencode.internal/api/project').catch(() => null);
-      if (projRes?.ok) {
-        const rows = (await projRes.json().catch(() => [])) as Array<{ canonical?: string }>;
-        if (Array.isArray(rows)) {
-          for (const row of rows) {
-            if (typeof row?.canonical === 'string' && row.canonical.trim()) startupDirs.add(row.canonical.trim());
-          }
-        }
-      }
-      if (startupDirs.size > 0) {
-        services.sessions.index.enqueue([...startupDirs], { startup: true });
-        await Promise.race([
-          services.sessions.index.whenIdle(),
-          new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, 1_500);
-            t.unref?.();
-          }),
-        ]);
-      }
-    } catch {
-      // Non-fatal: clients can still trigger /api/yuri/session-index/sync later.
-    }
-  }
-
-  // Start HTTP/WS listener FIRST so activeListener.port is live before Relay connects
+  // Start HTTP/WS listener FIRST so activeListener.port is live before Relay connects or background index priming runs
   if (options.listen !== false) {
     const isBun = typeof (globalThis as Record<string, unknown>).Bun !== 'undefined';
     activeListener = isBun
@@ -1944,10 +2467,71 @@ export async function startGatewayServer(
       : await startNodeListener(config.host, config.port, router, services.auth, peerIps, internalProxySecret);
   }
 
+  let stopped = false;
+
+  // Prime the session index from local project roots + bounded history backfill.
+  // Normal runtime boots non-blocking after the HTTP listener is ready so cold-start TTI is never delayed;
+  // explicit legacyMigrationSources tests await completion for deterministic assertions.
+  if (config.runtime !== 'test' || options.legacyMigrationSources) {
+    const primeSessionIndex = async () => {
+      if (stopped) return;
+      try {
+        const startupDirs = new Set<string>();
+        if (fs.existsSync(config.settingsPath)) {
+          const parsed = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8')) as {
+            projects?: Array<{ path?: string; paths?: string[]; hostId?: string }>;
+          };
+          for (const project of Array.isArray(parsed.projects) ? parsed.projects : []) {
+            if (project?.hostId) continue;
+            if (typeof project?.path === 'string' && project.path.trim()) startupDirs.add(project.path.trim());
+            if (Array.isArray(project?.paths)) {
+              for (const p of project.paths) {
+                if (typeof p === 'string' && p.trim()) startupDirs.add(p.trim());
+              }
+            }
+          }
+        }
+        if (options.legacyMigrationSources) {
+          const projRes = await builtinFetch('http://opencode.internal/api/project').catch(() => null);
+          if (projRes?.ok) {
+            const rows = (await projRes.json().catch(() => [])) as Array<{ canonical?: string }>;
+            if (Array.isArray(rows)) {
+              for (const row of rows) {
+                if (typeof row?.canonical === 'string' && row.canonical.trim()) startupDirs.add(row.canonical.trim());
+              }
+            }
+          }
+        }
+        if (stopped) return;
+        if (startupDirs.size > 0 || !options.legacyMigrationSources) {
+          services.sessions.index.enqueue([...startupDirs], { startup: true });
+          if (options.legacyMigrationSources) {
+            await Promise.race([
+              services.sessions.index.whenIdle(),
+              new Promise<void>((resolve) => {
+                const t = setTimeout(resolve, 1_500);
+                t.unref?.();
+              }),
+            ]);
+          }
+        }
+      } catch {
+        // Non-fatal: clients can still trigger /api/yuri/session-index/sync later.
+      }
+    };
+
+    if (options.legacyMigrationSources) {
+      await primeSessionIndex();
+    } else {
+      const primeTimer = setTimeout(() => {
+        void primeSessionIndex();
+      }, 250);
+      primeTimer.unref?.();
+    }
+  }
+
   // Start Relay host ONLY AFTER listener is bound
   await services.relay.startIfEnabled().catch(() => {});
-
-  let stopped = false;
 
   const stop = async (stopOpts?: { exitProcess?: boolean; forceCloseConnections?: boolean }) => {
     if (stopped) return;

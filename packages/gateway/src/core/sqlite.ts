@@ -58,8 +58,16 @@ async function loadNodeSqlite(): Promise<(new (p: string, opts?: Record<string, 
   }
 }
 
+const MAX_PREPARED_STATEMENTS = 512;
+const NON_DDL_SQL_RE = /^\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|PRAGMA)\b/i;
+
 function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sqlite' | 'node:sqlite'): SqliteDb {
+  const stmtCache = new Map<string, SqliteStatement>();
+
   const execFn = (sql: string) => {
+    if (!NON_DDL_SQL_RE.test(sql)) {
+      stmtCache.clear();
+    }
     if (typeof raw.exec === 'function') {
       (raw.exec as (s: string) => void)(sql);
     } else if (typeof raw.run === 'function') {
@@ -68,8 +76,10 @@ function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sq
   };
 
   const prepareFn = (sql: string): SqliteStatement => {
+    const cached = stmtCache.get(sql);
+    if (cached) return cached;
     const stmt = (raw.prepare as (s: string) => Record<string, unknown>)(sql);
-    return {
+    const wrapped: SqliteStatement = {
       run(...params: unknown[]) {
         const res = (stmt.run as (...p: unknown[]) => Record<string, unknown>)(...params);
         return {
@@ -85,6 +95,12 @@ function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sq
         return (stmt.all as (...p: unknown[]) => T[])(...params) ?? [];
       },
     };
+    if (stmtCache.size >= MAX_PREPARED_STATEMENTS) {
+      const oldest = stmtCache.keys().next().value;
+      if (oldest !== undefined) stmtCache.delete(oldest);
+    }
+    stmtCache.set(sql, wrapped);
+    return wrapped;
   };
 
   let closed = false;
@@ -122,6 +138,7 @@ function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sq
     close() {
       if (closed) return;
       closed = true;
+      stmtCache.clear();
       try {
         (raw.close as () => void)();
       } catch {
@@ -159,9 +176,15 @@ export async function openSqliteDb(dbPath: string, options: OpenSqliteOptions = 
   const busyMs = options.busyTimeoutMs ?? 5000;
   try {
     db.exec(`PRAGMA busy_timeout = ${busyMs}`);
+    db.exec('PRAGMA cache_size = -1000');
+    if (dbPath !== ':memory:') {
+      db.exec('PRAGMA mmap_size = 0');
+    }
     if (!readonly && (options.wal ?? true) && dbPath !== ':memory:') {
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = NORMAL');
+      db.exec('PRAGMA wal_autocheckpoint = 256');
+      db.exec('PRAGMA journal_size_limit = 4194304');
     }
     if (options.foreignKeys ?? true) {
       db.exec('PRAGMA foreign_keys = ON');

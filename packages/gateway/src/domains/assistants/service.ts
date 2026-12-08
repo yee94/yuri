@@ -16,13 +16,18 @@ import {
 } from './contact-attachments.ts';
 import {
   buildAssignedSessionResumeUserText,
+  buildProjectWatchReviewUserText,
   buildScheduledTaskReviewUserText,
   contactBubbleMessageID,
   contactErrorMessageID,
   createAssistantLaneRegistry,
   createEffectSummaryScheduler,
   executeHarnessContactTurn,
+  executionSessionKey,
+  extractWorkerLastText,
   forkWatchSettlementFiber,
+  isAssistantMessageInfo,
+  listSessionMessages,
   type ContactRunnerDeps,
 } from './contact-runner.ts';
 import {
@@ -836,6 +841,10 @@ export function makeAssistantsService(
       readonly watchSessionID?: string;
       readonly watchTarget?: unknown;
       readonly watchStatus?: string;
+      readonly projectReview?: Record<string, unknown> | null;
+      readonly projectWatch?: Record<string, unknown> | null;
+      readonly allowProjectAssignment?: boolean;
+      readonly onTurnFinally?: () => void;
     } = {},
   ) => {
     const running = turns.get(assistantID) ?? new Set<ActiveTurnEntry>();
@@ -875,6 +884,42 @@ export function makeAssistantsService(
         return;
       }
 
+      if (options.projectReview && !projectWatches.configuration(options.projectReview.watch_id)) {
+        return;
+      }
+
+      let resolvedUserText = options.userText ?? extractTextFromParts(parts);
+      let resolvedParts = parts;
+      if (options.projectReview && options.projectWatch) {
+        let workerText = '';
+        if (ports.openCodeClient && typeof options.projectReview.session_id === 'string') {
+          workerText = yield* Effect.tryPromise(async () => {
+            const client = ports.openCodeClient?.();
+            if (!client) return '';
+            const listed = await listSessionMessages(
+              client,
+              { sessionID: String(options.projectReview!.session_id), limit: 20 },
+              { signal: entry.controller.signal },
+            );
+            return listed.supported ? extractWorkerLastText(listed.messages) : '';
+          }).pipe(Effect.catch(() => Effect.succeed('')));
+        }
+        resolvedUserText = buildProjectWatchReviewUserText({
+          directory: String(options.projectWatch.directory ?? ''),
+          instructions: String(options.projectWatch.instructions ?? ''),
+          reuseSource: Boolean(options.projectWatch.reuse_source),
+          stage: String(options.projectReview.stage ?? 'source'),
+          status: String(options.projectReview.status ?? 'complete'),
+          fixCount: Number(options.projectReview.fix_count ?? 0),
+          sourceSessionID: String(options.projectReview.source_id ?? ''),
+          sourceMessageID: String(options.projectReview.source_message_id ?? ''),
+          currentSessionID: String(options.projectReview.session_id ?? ''),
+          workerText,
+          canAssignProjectWork: Boolean(options.allowProjectAssignment),
+        });
+        resolvedParts = [{ type: 'text', text: resolvedUserText }];
+      }
+
       const admitted = db
         .prepare('SELECT ordinal FROM assistant_contact_message WHERE message_id=?')
         .get<{ ordinal: number }>(turnID);
@@ -884,8 +929,8 @@ export function makeAssistantsService(
         assistantID,
         turnID,
         messageID: turnID,
-        userText: options.userText ?? extractTextFromParts(parts),
-        userParts: parts,
+        userText: resolvedUserText,
+        userParts: resolvedParts,
         language: options.language,
         signal: entry.controller.signal,
         readOnly: options.readOnly,
@@ -897,6 +942,9 @@ export function makeAssistantsService(
         watchSessionID: options.watchSessionID,
         watchTarget: options.watchTarget,
         watchStatus: options.watchStatus,
+        projectReview: options.projectReview,
+        projectWatch: options.projectWatch,
+        allowProjectAssignment: options.allowProjectAssignment,
         onSettledActivity: (bumpRevision) => {
           running.delete(entry);
           if (running.size === 0) turns.delete(assistantID);
@@ -920,6 +968,11 @@ export function makeAssistantsService(
           if (running.size === 0 && !closed && !options.readOnly) {
             summaryScheduler.schedule(assistantID);
           }
+          try {
+            options.onTurnFinally?.();
+          } catch {
+            // Post-turn cleanup must not throw.
+          }
         }),
       ),
     );
@@ -937,12 +990,13 @@ export function makeAssistantsService(
       remote = await ports.acquireExecution(target);
       for (const watch of batch) {
         const sessionID = String(watch.sessionID ?? '');
-        if (!sessionID || typeof remote?.api?.session?.messages !== 'function') continue;
-        const listed = await remote.api.session.messages({ sessionID, limit: 20 });
-        const messages = Array.isArray(listed?.data) ? listed.data : Array.isArray(listed) ? listed : [];
+        if (!sessionID) continue;
+        const listed = await listSessionMessages(remote?.api, { sessionID, limit: 20 });
+        if (!listed.supported) continue;
+        const messages = listed.messages;
         const last = messages[messages.length - 1];
         const info = last?.info ?? last;
-        if (info?.role === 'assistant' && (info?.time?.completed || info?.error)) {
+        if (isAssistantMessageInfo(info) && (info?.time?.completed || info?.error)) {
           const status: 'complete' | 'error' = info?.error ? 'error' : 'complete';
           void bus.publish({
             type: 'yuri:host-event',
@@ -988,21 +1042,61 @@ export function makeAssistantsService(
   // Reconcile pending remote watches on startup and whenever a remote host transitions online/ready.
   if (ports.acquireExecution) {
     queueMicrotask(() => reconcilePendingRemoteWatches());
-    forkScoped(
-      bus.subscribe().pipe(
-        Stream.runForEach((event) =>
-          Effect.sync(() => {
-            if (event.type !== 'yuri:host-status') return;
-            const props = (event.properties ?? {}) as Record<string, unknown>;
-            const hostId = typeof props.hostId === 'string' ? props.hostId : undefined;
-            const host = props.host as Record<string, unknown> | undefined;
-            if (host && host.connected === false) return;
-            reconcilePendingRemoteWatches(hostId);
-          }),
+    const onHostStatusEvent = (event: { readonly type: string; readonly properties?: Record<string, unknown> }) => {
+      if (event.type !== 'yuri:host-status') return;
+      const props = (event.properties ?? {}) as Record<string, unknown>;
+      const hostId = typeof props.hostId === 'string' ? props.hostId : undefined;
+      const host = props.host as Record<string, unknown> | undefined;
+      if (host && host.connected === false) return;
+      reconcilePendingRemoteWatches(hostId);
+    };
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(onHostStatusEvent);
+      void Effect.runPromise(Scope.addFinalizer(scope, Effect.sync(unsubscribe))).catch(() => {});
+    } else {
+      forkScoped(
+        bus.subscribe().pipe(
+          Stream.runForEach((event) => Effect.sync(() => onHostStatusEvent(event))),
         ),
-      ),
-    );
+      );
+    }
   }
+  const drainProjectReviews = () => {
+    if (closed || !projectWatches.any() || (!ports.createChatCompletion && !ports.executor)) return;
+    for (const job of projectWatches.claimQueued()) {
+      const watch = projectWatches.configuration(job.watch_id);
+      if (!watch) {
+        projectWatches.finishReview(job);
+        continue;
+      }
+      const row = find(watch.assistant_id);
+      if (!row || row.tombstone_at) {
+        projectWatches.finishReview(job);
+        continue;
+      }
+      const turnID = `project_watch_${job.watch_id}_${job.id}_${job.stage}_${job.fix_count}`;
+      if (getContactMessage(contactDb, contactBubbleMessageID(turnID, 0))) {
+        projectWatches.finishReview(job);
+        continue;
+      }
+      const canAssignProjectWork =
+        job.status === 'complete' && (['source', 'fix'].includes(job.stage) || Boolean(watch.fixer_model));
+      enqueueTurn(watch.assistant_id, turnID, [{ type: 'text', text: '' }], {
+        readOnly: true,
+        allowSilent: true,
+        projectReview: job,
+        projectWatch: watch,
+        allowProjectAssignment: canAssignProjectWork,
+        onTurnFinally: () => {
+          if (!closed) {
+            projectWatches.finishReview(job);
+            drainProjectReviews();
+          }
+        },
+      });
+    }
+  };
+
   const watchFiber = ports.createChatCompletion
     ? forkWatchSettlementFiber({
         db,
@@ -1010,6 +1104,8 @@ export function makeAssistantsService(
         scope,
         openCodeClient: ports.openCodeClient,
         acquireExecution: ports.acquireExecution,
+        projectWatches,
+        onProjectWatchReady: drainProjectReviews,
         clock,
         bump,
         publishChanged,
@@ -1017,7 +1113,8 @@ export function makeAssistantsService(
           if (closed) return;
           const row = find(event.assistantID);
           if (!row || row.tombstone_at) return;
-          const resumeID = `watch_${event.assistantID}_${event.sessionID}_${event.status}_${event.updatedAt}`;
+          const workerKey = event.target ? executionSessionKey(event.sessionID, event.target) : event.sessionID;
+          const resumeID = `resume_${event.assistantID}_${workerKey}_${event.status}_${event.updatedAt}`;
           if (getContactMessage(contactDb, contactBubbleMessageID(resumeID, 0))) return;
           const userText = buildAssignedSessionResumeUserText({
             sessionID: event.sessionID,
@@ -1037,6 +1134,9 @@ export function makeAssistantsService(
         },
       })
     : null;
+  if (watchFiber && projectWatches.any()) {
+    drainProjectReviews();
+  }
 
   const requireAttachments = (assistantID: string, parts: Array<Record<string, unknown>>) =>
     parts.map((part) => {
@@ -1548,7 +1648,7 @@ export function makeAssistantsService(
       });
       enqueueTurn(
         assistantID,
-        `task:${run.id}`,
+        `scheduled_${assistantID}_${run.id}`,
         [{ type: 'text', text: reviewText }],
         { userText: reviewText, readOnly: true, allowSilent: true },
       );

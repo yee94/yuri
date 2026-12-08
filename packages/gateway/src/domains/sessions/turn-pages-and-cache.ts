@@ -613,9 +613,9 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     db.prepare('DELETE FROM search_dirty WHERE runtime=? AND id=?').run(runtime, id);
   });
 
-  const listMessages = async (sessionID: string, since: number) => {
+  const listProjectedMessages = async (sessionID: string, since: number) => {
     const client = openCodeClient(upstream);
-    const records: MessageRecord[] = [];
+    const projected: Array<NonNullable<ReturnType<typeof searchProjection>>> = [];
     const seen = new Set<string>();
     let cursor: string | undefined;
     do {
@@ -623,13 +623,19 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
         { sessionID, limit: 100, ...(cursor ? { cursor } : { order: 'desc' as const }) }, { signal: abort.signal },
       )) as Json;
       if (!Array.isArray(page?.data)) throw new Error('Invalid global message page');
-      records.push(...projectSessionMessages(page.data).filter((record) => !(record.info.time?.created < since)));
+      const pageRecords = projectSessionMessages(page.data);
+      for (let i = 0; i < pageRecords.length; i += 1) {
+        const record = pageRecords[i]!;
+        if (record.info.time?.created < since) continue;
+        const item = searchProjection(record);
+        if (item) projected.push(item);
+      }
       cursor = typeof page.cursor?.next === 'string' ? page.cursor.next : undefined;
       if (cursor && seen.has(cursor)) throw new Error('Repeated message cursor');
       if (cursor) seen.add(cursor);
       if (page.data.length && page.data.every((record: Json) => Number(record.time?.created) < since)) break;
     } while (cursor);
-    return records;
+    return projected;
   };
 
   const listCatalog = async (since: number) => {
@@ -657,15 +663,15 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
   };
 
   const indexSession = async (runtime: string, session: Json, since: number, revision?: number) => {
-    const records = await listMessages(session.id, since);
+    const items = await listProjectedMessages(session.id, since);
     if (stopped || runtime !== runtimeKey()) return;
     // Projection and checkpoint commit together only after every page succeeded.
     db.transaction(() => {
       db.prepare('DELETE FROM search_message WHERE runtime=? AND session=?').run(runtime, session.id);
       const insert = db.prepare('INSERT OR REPLACE INTO search_message(runtime,session,message,role,created,body) VALUES(?,?,?,?,?,?)');
-      for (const record of records) {
-        const projected = searchProjection(record);
-        if (projected) insert.run(runtime, session.id, projected.id, projected.role, projected.created, projected.body);
+      for (let i = 0; i < items.length; i += 1) {
+        const projected = items[i]!;
+        insert.run(runtime, session.id, projected.id, projected.role, projected.created, projected.body);
       }
       db.prepare('INSERT OR REPLACE INTO search_session(runtime,id,directory,title,updated,since,indexed_at) VALUES(?,?,?,?,?,?,?)')
         .run(runtime, session.id, session.location?.directory ?? session.directory ?? '', session.title ?? '',
@@ -678,11 +684,14 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
 
   const pass = async (runtime: string, incremental: boolean) => {
     const since = now() - RETENTION_MS;
-    if (coverage(runtime).indexCompletedAt === null) {
+    if (!incremental && coverage(runtime).indexCompletedAt === null) {
       db.prepare('INSERT INTO search_coverage(runtime,started_at) VALUES(?,?) ON CONFLICT(runtime) DO NOTHING').run(runtime, now());
     }
     const dirty = new Map(pending(runtime).map((row) => [row.id, row.revision]));
-    const scanCatalog = !incremental || coverage(runtime).indexCompletedAt === null;
+    const scanCatalog = !incremental;
+    if (!scanCatalog && dirty.size === 0) {
+      return;
+    }
     const catalog = scanCatalog ? await listCatalog(since) : { sessions: [] as Json[], excluded: [] as string[], exhausted: false };
     for (const id of catalog.excluded) { removeSession(runtime, id); dirty.delete(id); }
     const listed = new Set(catalog.sessions.map((session) => session.id));
@@ -714,9 +723,19 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
         } catch {
           state.failed += 1;
         }
+        if (incremental && !stopped && next < catalog.sessions.length) {
+          await new Promise<void>((resolve) => {
+            const pace = setTimeout(resolve, 25);
+            pace.unref?.();
+          });
+        }
       }
     };
-    await Promise.all([worker(), worker()]);
+    if (incremental) {
+      await worker();
+    } else {
+      await Promise.all([worker(), worker()]);
+    }
     if (stopped || runtime !== runtimeKey()) return;
     db.transaction(() => {
       db.prepare('DELETE FROM search_message WHERE runtime=? AND created<?').run(runtime, since);
@@ -730,7 +749,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     }
     state.phase = state.failed ? 'partial' : 'ready';
     state.updatedAt = now();
-    if (!state.failed && !pending(runtime).length) {
+    if (scanCatalog && !state.failed && !pending(runtime).length) {
       db.prepare('UPDATE search_coverage SET completed_at=COALESCE(completed_at,?), since=?, verified_at=? WHERE runtime=?')
         .run(now(), since, now(), runtime);
     }
@@ -755,7 +774,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     timer = setTimeout(async () => {
       timer = undefined;
       await sync({ incremental: true });
-      if (!stopped && (coverage(runtimeKey()).indexCompletedAt === null || pending(runtimeKey()).length)) schedule(30_000);
+      if (!stopped && pending(runtimeKey()).length) schedule(30_000);
     }, delay);
     timer.unref?.();
   };
@@ -828,25 +847,68 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     return hits;
   };
 
+  const pendingDirtyIds = new Set<string>();
+  let dirtyFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  const flushPendingDirty = () => {
+    if (dirtyFlushTimer !== undefined) {
+      clearTimeout(dirtyFlushTimer);
+      dirtyFlushTimer = undefined;
+    }
+    if (pendingDirtyIds.size === 0 || stopped) return;
+    const ids = [...pendingDirtyIds];
+    pendingDirtyIds.clear();
+    const runtime = runtimeKey();
+    db.transaction(() => {
+      const stmt = db.prepare(
+        'INSERT INTO search_dirty(runtime,id,revision) VALUES(?,?,1) ON CONFLICT(runtime,id) DO UPDATE SET revision=revision+1',
+      );
+      for (let i = 0; i < ids.length; i += 1) {
+        stmt.run(runtime, ids[i]!);
+      }
+    });
+    schedule(5_000);
+  };
+
   return {
     sync,
     search,
     status,
-    start: () => schedule(2_000),
-    markDirty: (sessionID: string) => {
-      db.prepare('INSERT INTO search_dirty(runtime,id,revision) VALUES(?,?,1) ON CONFLICT(runtime,id) DO UPDATE SET revision=revision+1')
-        .run(runtimeKey(), sessionID);
-      schedule(1000);
+    start: () => {
+      const runtime = runtimeKey();
+      if (pending(runtime).length > 0) schedule(5_000);
     },
-    removeSession: (sessionID: string) => removeSession(runtimeKey(), sessionID),
+    markDirty: (sessionID: string) => {
+      if (stopped) return;
+      pendingDirtyIds.add(sessionID);
+      if (dirtyFlushTimer === undefined) {
+        dirtyFlushTimer = setTimeout(flushPendingDirty, 2_000);
+        dirtyFlushTimer.unref?.();
+      }
+    },
+    removeSession: (sessionID: string) => {
+      pendingDirtyIds.delete(sessionID);
+      removeSession(runtimeKey(), sessionID);
+    },
     stop: async () => {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(dirtyFlushTimer);
+      dirtyFlushTimer = undefined;
+      pendingDirtyIds.clear();
       abort.abort();
       await flight;
     },
   };
 };
+
+const CONTENT_SEARCH_SETTLED_EVENTS = new Set([
+  'session.deleted',
+  'turn.completed',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+  'session.idle',
+]);
 
 export type ContentSearchApi = ReturnType<typeof createContentSearch>;
 
@@ -873,23 +935,22 @@ export const TranscriptServiceLive = Layer.effect(
     ]);
     const transcriptCache = cachePath ? createTranscriptCache(yield* sqlite.open(cachePath)) : null;
     const contentSearch = createContentSearch({ db: yield* sqlite.open(config.contentSearchDbPath), upstream });
-    yield* Effect.forkScoped(bus.subscribe().pipe(
+    const handleSearchEvent = (event: { readonly targetHostId?: string; readonly sessionId?: string; readonly type: string }) => {
       // Remote Host fanout never enters the local index.
-      Stream.filter((event) => !event.targetHostId && Boolean(event.sessionId)
-        && [
-          'session.updated',
-          'session.deleted',
-          'message.updated',
-          'turn.completed',
-          'session.execution.succeeded',
-          'session.execution.failed',
-          'session.execution.interrupted',
-        ].includes(event.type.replace(/\.\d+$/, ''))),
-      Stream.runForEach((event) => Effect.sync(() => {
-        if (event.type === 'session.deleted') contentSearch.removeSession(event.sessionId!);
-        else contentSearch.markDirty(event.sessionId!);
-      })),
-    ));
+      if (event.targetHostId || !event.sessionId) return;
+      const baseType = event.type.includes('.') ? event.type.replace(/\.\d+$/, '') : event.type;
+      if (!CONTENT_SEARCH_SETTLED_EVENTS.has(baseType)) return;
+      if (baseType === 'session.deleted') contentSearch.removeSession(event.sessionId);
+      else contentSearch.markDirty(event.sessionId);
+    };
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(handleSearchEvent);
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    } else {
+      yield* Effect.forkScoped(bus.subscribe().pipe(
+        Stream.runForEach((event) => Effect.sync(() => handleSearchEvent(event))),
+      ));
+    }
     contentSearch.start();
     yield* Effect.addFinalizer(() => Effect.promise(() => contentSearch.stop()));
     return { turnPages: createTurnPages({ upstream }), transcriptCache, contentSearch };

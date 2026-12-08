@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Context, Effect, Fiber, Layer, PubSub, Stream } from 'effect';
+import { Context, Effect, Layer, PubSub, Stream } from 'effect';
 import { GatewayConfig } from './config.ts';
 import { SqliteManager, type SqliteDb } from './sqlite.ts';
 import type { CanonicalEvent, CanonicalEventType } from './types.ts';
@@ -78,6 +78,8 @@ export function projectEventForOutbound(
 
 export interface CanonicalEventBusService {
   readonly publish: (input: PublishEventInput) => Effect.Effect<CanonicalEvent, never>;
+  readonly publishSync?: (input: PublishEventInput) => CanonicalEvent;
+  readonly onEvent?: (listener: (event: CanonicalEvent) => void) => () => void;
   readonly replaySince: (
     afterSeq: number,
     options?: { readonly limit?: number; readonly directory?: string; readonly sessionId?: string },
@@ -96,7 +98,38 @@ export class CanonicalEventBus extends Context.Service<CanonicalEventBus, Canoni
   '@yuriai/gateway/CanonicalEventBus',
 ) {}
 
-const MAX_MEMORY_RING = 4096;
+const MAX_MEMORY_RING = 1024;
+const MAX_RING_BYTES = 4 * 1024 * 1024;
+const PERSIST_BATCH_SIZE = 64;
+const PERSIST_FLUSH_MS = 50;
+const MAX_PERSISTED_EVENTS = 5000;
+const PRUNE_EVERY_N_WRITES = 500;
+const SHARED_TEXT_ENCODER = new TextEncoder();
+
+function estimateEventBytes(properties: Record<string, unknown>): number {
+  let bytes = 256;
+  for (const key of Object.keys(properties)) {
+    const val = properties[key];
+    if (typeof val === 'string') {
+      bytes += val.length * 2;
+    } else if (val && typeof val === 'object') {
+      if (Array.isArray(val)) {
+        bytes += val.length * 128;
+      } else {
+        const rec = val as Record<string, unknown>;
+        for (const innerKey of Object.keys(rec)) {
+          const inner = rec[innerKey];
+          if (typeof inner === 'string') bytes += inner.length * 2;
+          else if (Array.isArray(inner)) bytes += inner.length * 128;
+          else bytes += 32;
+        }
+      }
+    } else {
+      bytes += 16;
+    }
+  }
+  return bytes;
+}
 
 export const CanonicalEventBusLive = Layer.effect(
   CanonicalEventBus,
@@ -133,31 +166,37 @@ export const CanonicalEventBusLive = Layer.effect(
       currentSeq = Number(row?.maxSeq ?? 0);
     }
 
-    const ring: CanonicalEvent[] = [];
+    const ring: Array<{ event: CanonicalEvent; bytes: number }> = [];
+    let ringHead = 0;
+    let ringBytes = 0;
+    const directListeners = new Set<(event: CanonicalEvent) => void>();
+
     const insertStmt = db
       ? db.prepare(
           `INSERT INTO gateway_events (seq, id, type, timestamp, instance_id, directory, session_id, target_host_id, properties_json)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
       : null;
+    const pruneStmt = db ? db.prepare('DELETE FROM gateway_events WHERE seq <= ?') : null;
 
-    const publish = (input: PublishEventInput): Effect.Effect<CanonicalEvent, never> =>
-      Effect.gen(function* () {
-        currentSeq += 1;
-        const evt: CanonicalEvent = {
-          seq: currentSeq,
-          id: `evt_${currentSeq}_${crypto.randomBytes(4).toString('hex')}`,
-          type: input.type,
-          timestamp: Date.now(),
-          instanceId: input.instanceId ?? 'opencode:builtin',
-          directory: input.directory,
-          sessionId: input.sessionId,
-          targetHostId: input.targetHostId,
-          properties: input.properties ?? {},
-        };
+    let pendingPersist: CanonicalEvent[] = [];
+    let persistTimer: ReturnType<typeof setTimeout> | undefined;
+    let persistedSincePrune = 0;
+    let idCounter = 0;
+    const idPrefix = crypto.randomBytes(2).toString('hex');
 
-        if (input.persist !== false && insertStmt) {
-          try {
+    const flushPersist = () => {
+      if (persistTimer !== undefined) {
+        clearTimeout(persistTimer);
+        persistTimer = undefined;
+      }
+      if (!db || !insertStmt || pendingPersist.length === 0) return;
+      const batch = pendingPersist;
+      pendingPersist = [];
+      try {
+        db.transaction(() => {
+          for (let i = 0; i < batch.length; i += 1) {
+            const evt = batch[i]!;
             insertStmt.run(
               evt.seq,
               evt.id,
@@ -169,16 +208,108 @@ export const CanonicalEventBusLive = Layer.effect(
               evt.targetHostId ?? null,
               JSON.stringify(evt.properties),
             );
+          }
+          persistedSincePrune += batch.length;
+          if (pruneStmt && persistedSincePrune >= PRUNE_EVERY_N_WRITES && currentSeq > MAX_PERSISTED_EVENTS) {
+            persistedSincePrune = 0;
+            pruneStmt.run(currentSeq - MAX_PERSISTED_EVENTS);
+          }
+        });
+      } catch {
+        // Never drop live broadcast if disk write temporarily fails
+      }
+    };
+
+    const schedulePersistFlush = () => {
+      if (persistTimer !== undefined) return;
+      persistTimer = setTimeout(flushPersist, PERSIST_FLUSH_MS);
+      persistTimer.unref?.();
+    };
+
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        flushPersist();
+        directListeners.clear();
+        ring.length = 0;
+        ringHead = 0;
+        ringBytes = 0;
+      }),
+    );
+
+    const recordAndDispatch = (input: PublishEventInput): CanonicalEvent => {
+      currentSeq += 1;
+      idCounter = (idCounter + 1) & 0xffff;
+      const properties = input.properties ?? {};
+      const evt: CanonicalEvent = {
+        seq: currentSeq,
+        id: `evt_${currentSeq}_${idPrefix}${idCounter.toString(16).padStart(4, '0')}`,
+        type: input.type,
+        timestamp: Date.now(),
+        instanceId: input.instanceId ?? 'opencode:builtin',
+        directory: input.directory,
+        sessionId: input.sessionId,
+        targetHostId: input.targetHostId,
+        properties,
+      };
+
+      if (input.persist !== false && insertStmt) {
+        pendingPersist.push(evt);
+        if (pendingPersist.length >= PERSIST_BATCH_SIZE) {
+          flushPersist();
+        } else {
+          schedulePersistFlush();
+        }
+      }
+
+      if (input.persist !== false || !db) {
+        const bytes = estimateEventBytes(properties);
+        ring.push({ event: evt, bytes });
+        ringBytes += bytes;
+        while (ring.length - ringHead > MAX_MEMORY_RING || (ringBytes > MAX_RING_BYTES && ring.length - ringHead > 1)) {
+          ringBytes -= ring[ringHead]!.bytes;
+          ringHead += 1;
+        }
+        if (ringHead >= 256 && ringHead * 2 >= ring.length) {
+          ring.splice(0, ringHead);
+          ringHead = 0;
+        }
+      }
+
+      if (directListeners.size > 0) {
+        for (const listener of directListeners) {
+          try {
+            listener(evt);
           } catch {
-            // Never drop live broadcast if disk write temporarily fails
+            // Never let one listener break event delivery to others
           }
         }
+      }
+      return evt;
+    };
 
-        ring.push(evt);
-        if (ring.length > MAX_MEMORY_RING) ring.shift();
-        yield* PubSub.publish(pubsub, evt);
-        return evt;
+    const publishSync = (input: PublishEventInput): CanonicalEvent => {
+      const evt = recordAndDispatch(input);
+      if (!PubSub.publishUnsafe(pubsub, evt)) {
+        void Effect.runPromise(PubSub.publish(pubsub, evt));
+      }
+      return evt;
+    };
+
+    const publish = (input: PublishEventInput): Effect.Effect<CanonicalEvent, never> =>
+      Effect.suspend(() => {
+        const evt = recordAndDispatch(input);
+        if (PubSub.publishUnsafe(pubsub, evt)) {
+          return Effect.succeed(evt);
+        }
+        return PubSub.publish(pubsub, evt).pipe(Effect.as(evt));
       });
+
+    const onEvent = (listener: (event: CanonicalEvent) => void): (() => void) => {
+      directListeners.add(listener);
+      return () => {
+        directListeners.delete(listener);
+      };
+    };
 
     const replaySince = (
       afterSeq: number,
@@ -187,6 +318,7 @@ export const CanonicalEventBusLive = Layer.effect(
       Effect.sync(() => {
         const limit = Math.min(Math.max(1, options.limit ?? 500), 2000);
         if (db) {
+          flushPersist();
           const clauses = ['seq > ?'];
           const params: unknown[] = [afterSeq];
           if (options.directory) {
@@ -216,21 +348,21 @@ export const CanonicalEventBusLive = Layer.effect(
             properties: JSON.parse(String(r.properties_json || '{}')) as Record<string, unknown>,
           }));
         }
-        return ring
-          .filter((e) => {
-            if (e.seq <= afterSeq) return false;
-            if (options.directory && e.directory !== options.directory) return false;
-            if (options.sessionId && e.sessionId !== options.sessionId) return false;
-            return true;
-          })
-          .slice(0, limit);
+        const out: CanonicalEvent[] = [];
+        for (let i = ringHead; i < ring.length && out.length < limit; i += 1) {
+          const e = ring[i]!.event;
+          if (e.seq <= afterSeq) continue;
+          if (options.directory && e.directory !== options.directory) continue;
+          if (options.sessionId && e.sessionId !== options.sessionId) continue;
+          out.push(e);
+        }
+        return out;
       });
 
     const subscribe = () => Stream.fromPubSub(pubsub);
 
     const createSseResponse: CanonicalEventBusService['createSseResponse'] = (options) =>
       Effect.sync(() => {
-        const encoder = new TextEncoder();
         let cleanupFn: (() => void) | null = null;
 
         const body = new ReadableStream<Uint8Array>({
@@ -247,28 +379,22 @@ export const CanonicalEventBusLive = Layer.effect(
               if (!projected) return;
               const frame = `id: ${projected.seq}\nevent: ${projected.type}\ndata: ${JSON.stringify(projected)}\n\n`;
               try {
-                controller.enqueue(encoder.encode(frame));
+                controller.enqueue(SHARED_TEXT_ENCODER.encode(frame));
               } catch {
                 closed = true;
               }
             };
 
             // Subscribe BEFORE replay so zero events are dropped in the replay/live gap
-            const subFiber = Effect.runFork(
-              Stream.fromPubSub(pubsub).pipe(
-                Stream.runForEach((evt) =>
-                  Effect.sync(() => {
-                    if (closed) return;
-                    if (options.directory && evt.directory && evt.directory !== options.directory) return;
-                    if (replaying) {
-                      bufferedLive.push(evt);
-                    } else {
-                      sendEvent(evt);
-                    }
-                  }),
-                ),
-              ),
-            );
+            const unsubscribe = onEvent((evt) => {
+              if (closed) return;
+              if (options.directory && evt.directory && evt.directory !== options.directory) return;
+              if (replaying) {
+                bufferedLive.push(evt);
+              } else {
+                sendEvent(evt);
+              }
+            });
 
             const replayed =
               options.afterSeq !== undefined
@@ -286,7 +412,7 @@ export const CanonicalEventBusLive = Layer.effect(
             };
             if (!closed) {
               try {
-                controller.enqueue(encoder.encode(`event: ready\ndata: ${JSON.stringify(readyPayload)}\n\n`));
+                controller.enqueue(SHARED_TEXT_ENCODER.encode(`event: ready\ndata: ${JSON.stringify(readyPayload)}\n\n`));
               } catch {
                 closed = true;
               }
@@ -303,7 +429,7 @@ export const CanonicalEventBusLive = Layer.effect(
                 return;
               }
               try {
-                controller.enqueue(encoder.encode(': heartbeat\n\n'));
+                controller.enqueue(SHARED_TEXT_ENCODER.encode(': heartbeat\n\n'));
               } catch {
                 cleanup();
               }
@@ -314,7 +440,7 @@ export const CanonicalEventBusLive = Layer.effect(
               if (closed) return;
               closed = true;
               clearInterval(heartbeat);
-              void Effect.runPromise(Fiber.interrupt(subFiber));
+              unsubscribe();
               try {
                 controller.close();
               } catch {
@@ -346,6 +472,8 @@ export const CanonicalEventBusLive = Layer.effect(
 
     return {
       publish,
+      publishSync,
+      onEvent,
       replaySince,
       latestSeq: () => Effect.sync(() => currentSeq),
       subscribe,

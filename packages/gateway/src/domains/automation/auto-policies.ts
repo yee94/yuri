@@ -429,16 +429,32 @@ export const AutoPoliciesServiceLive = Layer.effect(
       (service) => Effect.sync(() => service.dispose()),
     );
     yield* Effect.promise(() => question.load());
-    yield* bus.subscribe().pipe(
-      Stream.runForEach((event) =>
-        Effect.sync(() => {
-          // Replies run concurrently so one slow session never delays another.
-          void permission.handleEvent(event).catch(() => console.warn('[permission-auto-accept] event handling failed'));
-          void question.handleEvent(event).catch(() => console.warn('[question-auto-delegate] event handling failed'));
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    );
+    const AUTO_POLICY_SKIP_TYPES = new Set([
+      'message.part.delta',
+      'message.part.updated',
+      'message.part.removed',
+      'message.updated',
+      'session.text.delta',
+      'session.reasoning.delta',
+      'session.next.reasoning.delta',
+      'session.tool.input.delta',
+      'session.compaction.delta',
+    ]);
+    const onBusEvent = (event: Parameters<typeof permission.handleEvent>[0]) => {
+      if (AUTO_POLICY_SKIP_TYPES.has(event.type)) return;
+      // Replies run concurrently so one slow session never delays another.
+      void permission.handleEvent(event).catch(() => console.warn('[permission-auto-accept] event handling failed'));
+      void question.handleEvent(event).catch(() => console.warn('[question-auto-delegate] event handling failed'));
+    };
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(onBusEvent);
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    } else {
+      yield* bus.subscribe().pipe(
+        Stream.runForEach((event) => Effect.sync(() => onBusEvent(event))),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    }
     return { permission, question };
   }),
 );

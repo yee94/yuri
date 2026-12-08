@@ -45,19 +45,28 @@ export const createSessionMetadata = (options: { dataDir: string; upstream: Sess
   const file = path.join(options.dataDir, 'sessions-metadata.json');
   const serial = createSerialQueue();
   let entries: Map<string, Json> | null = null;
+  let loading: Promise<Map<string, Json>> | null = null;
 
   /** A failed or corrupt read is never an empty catalog: the store stays unwritable. */
   const load = async (): Promise<Map<string, Json>> => {
     if (entries) return entries;
-    let parsed: unknown;
+    if (loading) return loading;
+    loading = (async () => {
+      let parsed: unknown;
+      try {
+        parsed = await readJsonFile(file);
+        if (parsed !== undefined && !isPlainObject(parsed)) throw new Error('not an object');
+      } catch {
+        throw new Error('session metadata could not be read');
+      }
+      entries ??= new Map(Object.entries((parsed ?? {}) as Json));
+      return entries;
+    })();
     try {
-      parsed = await readJsonFile(file);
-      if (parsed !== undefined && !isPlainObject(parsed)) throw new Error('not an object');
-    } catch {
-      throw new Error('session metadata could not be read');
+      return await loading;
+    } finally {
+      loading = null;
     }
-    entries ??= new Map(Object.entries((parsed ?? {}) as Json));
-    return entries;
   };
 
   const write = (sessionID: string, patch: Json, { allowArchive = false } = {}) => serial(async () => {
@@ -96,6 +105,10 @@ export const createSessionMetadata = (options: { dataDir: string; upstream: Sess
       (await openCodeClient(options.upstream).session.get({ sessionID }, { signal: AbortSignal.timeout(10_000) })) as Json,
     get: async (sessionID: string) => (await load()).get(sessionID),
     project: async (session: Json): Promise<Json> => projectSessionWithMetadata(session, (await load()).get(session.id)),
+    projectMany: async (sessions: Json[]): Promise<Json[]> => {
+      const map = await load();
+      return sessions.map((session) => projectSessionWithMetadata(session, map.get(session.id)));
+    },
     set: write,
     forget,
   };
@@ -690,20 +703,32 @@ const MetadataLive = Layer.effect(
     const upstream = yield* SessionUpstream;
     const bus = yield* CanonicalEventBus;
     const publish: Publish = (type, properties) => {
-      Effect.runFork(bus.publish({
+      const input = {
         type,
         properties,
         sessionId: typeof properties.sessionID === 'string' ? properties.sessionID : undefined,
         persist: false,
-      }));
+      };
+      if (bus.publishSync) bus.publishSync(input);
+      else Effect.runFork(bus.publish(input));
     };
     const metadata = createSessionMetadata({ dataDir: config.dataDir, upstream });
     const titles = createSessionTitles({ upstream, metadata, publish });
     yield* Effect.addFinalizer(() => Effect.sync(titles.stop));
-    yield* Effect.forkScoped(bus.subscribe().pipe(
-      Stream.filter((event) => !event.targetHostId),
-      Stream.runForEach((event) => Effect.sync(() => titles.observe(event))),
-    ));
+    const onBusEvent = (event: { readonly targetHostId?: string; readonly type: string; readonly sessionId?: string; readonly properties: Record<string, unknown> }) => {
+      if (event.targetHostId) return;
+      if (event.type === 'message.part.delta' || event.type === 'session.text.delta' || event.type === 'session.reasoning.delta' || event.type === 'message.part.updated') return;
+      titles.observe(event);
+    };
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(onBusEvent);
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    } else {
+      yield* Effect.forkScoped(bus.subscribe().pipe(
+        Stream.filter((event) => !event.targetHostId),
+        Stream.runForEach((event) => Effect.sync(() => titles.observe(event))),
+      ));
+    }
     return {
       metadata,
       titles,
@@ -718,7 +743,7 @@ const ProjectorLive = Layer.effect(
   SessionProjector,
   Effect.gen(function* () {
     const { metadata } = yield* SessionMetadataService;
-    return { project: metadata.project };
+    return { project: metadata.project, projectMany: metadata.projectMany };
   }),
 );
 

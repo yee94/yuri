@@ -284,15 +284,20 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
       };
 
       // Turn completion restarts the idle clock.
-      yield* bus.subscribe().pipe(
-        Stream.runForEach((event) =>
-          Effect.sync(() => {
-            const entry = tenants.get(event.instanceId);
-            if (entry) entry.lastActive = Date.now();
-          }),
-        ),
-        Effect.forkScoped,
-      );
+      const touchTenant = (event: { readonly instanceId: string }) => {
+        if (tenants.size === 0) return;
+        const entry = tenants.get(event.instanceId);
+        if (entry) entry.lastActive = Date.now();
+      };
+      if (bus.onEvent) {
+        const unsubscribe = bus.onEvent(touchTenant);
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+      } else {
+        yield* bus.subscribe().pipe(
+          Stream.runForEach((event) => Effect.sync(() => touchTenant(event))),
+          Effect.forkScoped,
+        );
+      }
 
       const service: RuntimeSupervisorService = {
         registerDriver: (driver) =>

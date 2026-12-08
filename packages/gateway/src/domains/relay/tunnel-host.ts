@@ -26,6 +26,7 @@ export const TunnelFrameType = {
 const MAX_PAYLOAD_BYTES = 64 * 1024 - 10;
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const BACKPRESSURE_LIMIT_BYTES = 4 * 1024 * 1024;
+const STREAM_BODY_THRESHOLD_BYTES = 256 * 1024;
 const STRIPPED_REQUEST_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'content-length', 'forwarded']);
 const STRIPPED_RESPONSE_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding']);
 const REMOTE_WS = /^\/api\/hosts\/[^/]+\/api\/(?:terminal\/ws$|preview\/proxy\/)/;
@@ -61,8 +62,14 @@ interface RequestPayload {
   acceptEncoding?: string;
 }
 
+type PendingHttpBody = {
+  request: RequestPayload;
+  chunks: Uint8Array[];
+  bytes: number;
+};
+
 type TunnelStream =
-  | { kind: 'http'; abort: AbortController; body: ReadableStreamDefaultController<Uint8Array> | null }
+  | { kind: 'http'; abort: AbortController; body: ReadableStreamDefaultController<Uint8Array> | null; started: boolean; pending: PendingHttpBody | null }
   | { kind: 'ws'; socket: UpstreamSocket; opened: boolean };
 
 export interface TunnelHostDeps {
@@ -145,12 +152,14 @@ export function createTunnelHost(deps: TunnelHostDeps) {
     await send(TunnelFrameType.StreamEnd, streamId);
   };
 
-  const runHttp = async (streamId: number, request: RequestPayload, stream: Extract<TunnelStream, { kind: 'http' }>) => {
+  const runHttp = async (
+    streamId: number,
+    request: RequestPayload,
+    stream: Extract<TunnelStream, { kind: 'http' }>,
+    body: Uint8Array | ReadableStream<Uint8Array> | undefined,
+  ) => {
     const method = request.method!.toUpperCase();
-    const hasBody = method !== 'GET' && method !== 'HEAD';
-    const body = hasBody
-      ? new ReadableStream<Uint8Array>({ start: (controller) => void (stream.body = controller) })
-      : undefined;
+    const isStreamBody = body instanceof ReadableStream;
     const headers = requestHeaders(request.headers);
     if (!headers.origin && /^\/api\/preview\/targets(?:\/[^/]+)?\/?$/.test(request.path)) {
       headers.origin = `http://127.0.0.1:${deps.getLocalPort()}`;
@@ -160,8 +169,8 @@ export function createTunnelHost(deps: TunnelHostDeps) {
       const response = await (deps.fetch ?? fetch)(localUrl('http', request), {
         method,
         headers,
-        body,
-        ...(hasBody ? { duplex: 'half' } : {}),
+        ...(body !== undefined ? { body } : {}),
+        ...(isStreamBody ? { duplex: 'half' } : {}),
         signal: stream.abort.signal,
         redirect: 'manual',
       } as RequestInit);
@@ -288,9 +297,17 @@ export function createTunnelHost(deps: TunnelHostDeps) {
     if (closed) return;
     if (!authorized) return refuse('Relay pairing authorization required');
     if (websocket) return openSocket(streamId, request);
-    const stream: TunnelStream = { kind: 'http', abort: new AbortController(), body: null };
+    const method = request.method!.toUpperCase();
+    const mayHaveBody = method !== 'GET' && method !== 'HEAD';
+    const stream: Extract<TunnelStream, { kind: 'http' }> = {
+      kind: 'http',
+      abort: new AbortController(),
+      body: null,
+      started: !mayHaveBody,
+      pending: mayHaveBody ? { request, chunks: [], bytes: 0 } : null,
+    };
     streams.set(streamId, stream);
-    void runHttp(streamId, request, stream).catch(() => {});
+    if (!mayHaveBody) void runHttp(streamId, request, stream, undefined).catch(() => {});
   };
 
   return {
@@ -305,6 +322,25 @@ export function createTunnelHost(deps: TunnelHostDeps) {
         case TunnelFrameType.HttpBody: {
           const stream = streams.get(streamId);
           if (stream?.kind !== 'http') return;
+          if (!stream.started && stream.pending) {
+            if (payload.length) {
+              stream.pending.chunks.push(payload.slice());
+              stream.pending.bytes += payload.length;
+            }
+            if (stream.pending.bytes >= STREAM_BODY_THRESHOLD_BYTES) {
+              const pending = stream.pending;
+              stream.pending = null;
+              stream.started = true;
+              const body = new ReadableStream<Uint8Array>({
+                start: (controller) => {
+                  stream.body = controller;
+                  for (const chunk of pending.chunks) controller.enqueue(chunk);
+                },
+              });
+              void runHttp(streamId, pending.request, stream, body).catch(() => {});
+            }
+            return;
+          }
           try {
             stream.body?.enqueue(payload.slice());
           } catch {
@@ -315,6 +351,18 @@ export function createTunnelHost(deps: TunnelHostDeps) {
         case TunnelFrameType.StreamEnd: {
           const stream = streams.get(streamId);
           if (stream?.kind !== 'http') return;
+          if (!stream.started && stream.pending) {
+            const pending = stream.pending;
+            stream.pending = null;
+            stream.started = true;
+            const body = pending.bytes === 0
+              ? undefined
+              : pending.chunks.length === 1
+                ? pending.chunks[0]!
+                : new Uint8Array(Buffer.concat(pending.chunks));
+            void runHttp(streamId, pending.request, stream, body).catch(() => {});
+            return;
+          }
           try {
             stream.body?.close();
           } catch {

@@ -1,0 +1,432 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Effect, Stream } from 'effect';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildGatewayConfig } from '../../core/config.ts';
+import type { CanonicalEventBusService } from '../../core/event-bus.ts';
+import { GatewayRouter } from '../../core/router.ts';
+import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
+import { createCustomizationSkillInstaller } from '../gui-customization/session-skill.ts';
+import type { SkillSessionClient } from '../gui-customization/skill-caller.ts';
+import { makeScheduledTasksService, type ScheduledTask } from './scheduled-tasks.ts';
+import {
+  createScheduledTaskSessionSkill,
+  SCHEDULED_TASK_SKILL_KEY,
+  SCHEDULED_TASK_SKILL_PATH,
+  SCHEDULED_TASKS_SKILL_PATH,
+} from './scheduled-tasks-session-skill.ts';
+
+function runCommand(command: string, input?: unknown): Promise<{ code: number | null; stdout: string; stderr: string; value: any }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, { shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      const raw = code === 0 ? stdout : stderr;
+      try {
+        resolve({ code, stdout, stderr, value: JSON.parse(raw) });
+      } catch (error) {
+        reject(new Error(`Failed to parse CLI output (code=${code}): stdout=${stdout} stderr=${stderr} (${String(error)})`));
+      }
+    });
+    child.stdin.end(input === undefined ? '' : JSON.stringify(input));
+  });
+}
+
+async function startRouterHttpServer(
+  router: GatewayRouter,
+  peerIps: WeakMap<Request, string>,
+): Promise<{ server: http.Server; origin: string; close: () => Promise<void> }> {
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const url = `http://127.0.0.1:${port}${req.url ?? '/'}`;
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string') headers.set(key, value);
+        else if (Array.isArray(value)) headers.set(key, value.join(', '));
+      }
+      const method = (req.method ?? 'GET').toUpperCase();
+      const body = method === 'GET' || method === 'HEAD' ? undefined : Buffer.concat(chunks);
+      const webReq = new Request(url, { method, headers, body });
+      if (req.socket.remoteAddress) peerIps.set(webReq, req.socket.remoteAddress);
+      Effect.runPromise(router.handle(webReq))
+        .then(async (webRes) => {
+          const outHeaders: Record<string, string> = {};
+          webRes.headers.forEach((v, k) => { outHeaders[k] = v; });
+          res.writeHead(webRes.status, outHeaders);
+          res.end(Buffer.from(await webRes.arrayBuffer()));
+        })
+        .catch(() => {
+          res.writeHead(500);
+          res.end(JSON.stringify({ error: 'Internal Server Error' }));
+        });
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  return {
+    server,
+    origin: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function createStubBus(): CanonicalEventBusService {
+  let seq = 0;
+  return {
+    publish: (input) =>
+      Effect.succeed({
+        id: `evt_${++seq}`,
+        seq,
+        timestamp: Date.now(),
+        type: input.type,
+        instanceId: input.instanceId ?? 'local',
+        directory: input.directory,
+        sessionId: input.sessionId,
+        targetHostId: input.targetHostId,
+        properties: input.properties ?? {},
+      }),
+    replaySince: () => Effect.succeed([]),
+    latestSeq: () => Effect.succeed(seq),
+    subscribe: () => Stream.empty,
+    createSseResponse: () => Effect.succeed(new Response(null, { status: 200 })),
+  };
+}
+
+describe('scheduled-tasks session-skill', () => {
+  let root: string;
+  let projectADir: string;
+  let projectBDir: string;
+  let registrationFile: string;
+  let password: string;
+  let basicAuth: Record<string, string>;
+  let upstreamOrigin: string;
+  let peerIps: WeakMap<Request, string>;
+  let router: GatewayRouter;
+  let httpServer: { server: http.Server; origin: string; close: () => Promise<void> } | null;
+  let sqliteDb: SqliteDb | null;
+  let sessions: Map<string, Record<string, unknown>>;
+  let instructions: Map<string, string>;
+  let mockClient: SkillSessionClient;
+  let executorStart: ReturnType<
+    typeof vi.fn<
+      (input: { projectId: string; directory: string; runId: string; task: ScheduledTask }) => Promise<{
+        sessionId: string;
+        status?: 'success' | 'error';
+        error?: string;
+      }>
+    >
+  >;
+  let sessionSkill: ReturnType<typeof createScheduledTaskSessionSkill>;
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'gateway-sched-skill-'));
+    projectADir = await fs.realpath(await fs.mkdtemp(path.join(root, 'proj-a-')));
+    projectBDir = await fs.realpath(await fs.mkdtemp(path.join(root, 'proj-b-')));
+    password = randomUUID();
+    basicAuth = { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` };
+    upstreamOrigin = 'http://127.0.0.1:4096';
+    registrationFile = path.join(root, 'service.json');
+    await fs.writeFile(registrationFile, JSON.stringify({ url: upstreamOrigin, password }), { mode: 0o600 });
+
+    const config = buildGatewayConfig({ dataDir: root });
+    sqliteDb = await openSqliteDb(path.join(root, 'scheduled-tasks.sqlite'));
+    const bus = createStubBus();
+    const projectList = [
+      { id: 'proj_a', name: 'Project A', path: projectADir, paths: [projectADir] },
+      { id: 'proj_b', name: 'Project B', path: projectBDir, paths: [projectBDir] },
+    ];
+
+    executorStart = vi.fn(async () => ({ sessionId: 'ses_run_1', status: 'success' as const }));
+    const scheduledTasks = makeScheduledTasksService({
+      config,
+      db: sqliteDb,
+      bus,
+      ports: {
+        listProjects: async () => projectList.map(({ id, paths }) => ({ id, paths })),
+        executor: { start: executorStart },
+      },
+    });
+
+    sessions = new Map();
+    instructions = new Map();
+    mockClient = {
+      session: {
+        get: vi.fn(async ({ sessionID }) => {
+          const hit = sessions.get(sessionID);
+          if (!hit) throw Object.assign(new Error('Not found'), { status: 404 });
+          return hit;
+        }),
+        instructions: {
+          entry: {
+            put: vi.fn(async ({ sessionID, key, value }) => {
+              instructions.set(`${sessionID}:${key}`, value);
+            }),
+          },
+        },
+      },
+      model: {
+        default: vi.fn(async () => ({ data: { providerID: 'openai', id: 'gpt-5', variant: 'high' } })),
+      },
+    };
+
+    peerIps = new WeakMap();
+    router = new GatewayRouter();
+    sessionSkill = createScheduledTaskSessionSkill({ yuriDataDir: root });
+    sessionSkill.registerRoutes(router, {
+      scheduledTasks,
+      createClient: () => mockClient,
+      listProjects: async () => projectList,
+      getAuthHeaders: () => basicAuth,
+      getClientIp: (req) => peerIps.get(req),
+    });
+
+    httpServer = await startRouterHttpServer(router, peerIps);
+    sessions.set('ses_one', {
+      id: 'ses_one',
+      location: { directory: projectADir },
+      model: { providerID: 'anthropic', id: 'claude-4', variant: 'medium' },
+      agent: 'build',
+      metadata: { yuri: { scheduledTaskSkill: { hostOrigin: httpServer.origin } } },
+    });
+    sessions.set('ses_other', {
+      id: 'ses_other',
+      location: { directory: projectBDir },
+      model: { providerID: 'anthropic', id: 'claude-4' },
+      metadata: { yuri: { scheduledTaskSkill: { hostOrigin: httpServer.origin } } },
+    });
+  });
+
+  afterEach(async () => {
+    if (httpServer) await httpServer.close();
+    sqliteDb?.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it('attaches to session with live preflight check, injects instructions without credentials, and runs full CRUD + run-now + list-runs via staged client', async () => {
+    const customization = createCustomizationSkillInstaller({ yuriDataDir: root });
+    const attached = await sessionSkill.attachToSession(mockClient, 'ses_one', {
+      hostOrigin: httpServer!.origin,
+      upstreamOrigin,
+      registrationFile,
+      customizationSkill: customization,
+    });
+
+    const schedEntry = instructions.get(`ses_one:${SCHEDULED_TASK_SKILL_KEY}`);
+    expect(schedEntry).toContain(attached.describeCommand);
+    expect(schedEntry).not.toContain(password);
+    expect(instructions.get('ses_one:yuri.customization')).toContain('Bound project helper:');
+
+    // 1. describe
+    const described = await runCommand(attached.describeCommand);
+    expect(described.code).toBe(0);
+    expect(described.value.skill).toContain('# Yuri 内置定时任务');
+    expect(described.value.project).toEqual({ id: 'proj_a', name: 'Project A' });
+    expect(described.value.projects).toHaveLength(2);
+    const cmds = described.value.commands as Record<string, string>;
+    expect(Object.keys(cmds)).toEqual(
+      expect.arrayContaining(['list', 'get', 'create', 'update', 'pause', 'resume', 'delete', 'run-now', 'list-runs']),
+    );
+
+    // 2. create (inherits model & agent from session)
+    const created = await runCommand(cmds.create!, {
+      name: 'Morning Digest',
+      schedule: { kind: 'daily', times: ['09:00'], timezone: 'Asia/Shanghai' },
+      execution: { prompt: 'Summarize open PRs' },
+    });
+    expect(created.code).toBe(0);
+    expect(created.value.projectId).toBe('proj_a');
+    expect(created.value.schedulerSynced).toBe(true);
+    const taskId = created.value.task.id as string;
+    expect(taskId).toBeTruthy();
+
+    // 3. list (global, own=true & currentProject=true)
+    const listed = await runCommand(cmds.list!, {});
+    expect(listed.code).toBe(0);
+    expect(listed.value.tasks).toHaveLength(1);
+    expect(listed.value.tasks[0]).toMatchObject({
+      id: taskId,
+      projectId: 'proj_a',
+      own: true,
+      currentProject: true,
+      name: 'Morning Digest',
+    });
+
+    // 4. get (full execution inherited from session)
+    const fetched = await runCommand(cmds.get!, { projectId: 'proj_a', taskId });
+    expect(fetched.code).toBe(0);
+    expect(fetched.value.task.execution).toMatchObject({
+      prompt: 'Summarize open PRs',
+      providerID: 'anthropic',
+      modelID: 'claude-4',
+      agent: 'build',
+      variant: 'medium',
+    });
+
+    // 5. update
+    const updated = await runCommand(cmds.update!, {
+      projectId: 'proj_a',
+      taskId,
+      name: 'Updated Digest',
+      schedule: { kind: 'daily', times: ['10:30'], timezone: 'Asia/Shanghai' },
+    });
+    expect(updated.code).toBe(0);
+    expect(updated.value.task.name).toBe('Updated Digest');
+
+    // 6. pause & resume
+    const paused = await runCommand(cmds.pause!, { projectId: 'proj_a', taskId });
+    expect(paused.code).toBe(0);
+    expect(paused.value.task.enabled).toBe(false);
+
+    const resumed = await runCommand(cmds.resume!, { projectId: 'proj_a', taskId });
+    expect(resumed.code).toBe(0);
+    expect(resumed.value.task.enabled).toBe(true);
+
+    // 7. run-now
+    const runRes = await runCommand(cmds['run-now']!, { projectId: 'proj_a', taskId });
+    expect(runRes.code).toBe(0);
+    expect(runRes.value.ok).toBe(true);
+    expect(runRes.value.sessionId).toBe('ses_run_1');
+    expect(runRes.value.run.status).toBe('success');
+    expect(executorStart).toHaveBeenCalledTimes(1);
+
+    // 8. list-runs
+    const runs = await runCommand(cmds['list-runs']!, { projectId: 'proj_a', taskId });
+    expect(runs.code).toBe(0);
+    expect(runs.value.complete).toBe(true);
+    expect(runs.value.runs).toHaveLength(1);
+    expect(runs.value.runs[0].taskId).toBe(taskId);
+    expect(runs.value.runs[0].status).toBe('success');
+
+    // 9. delete
+    const deleted = await runCommand(cmds.delete!, { projectId: 'proj_a', taskId });
+    expect(deleted.code).toBe(0);
+    expect(deleted.value).toMatchObject({ projectId: 'proj_a', taskId, deleted: true, schedulerSynced: true });
+
+    const afterDelete = await runCommand(cmds.list!, {});
+    expect(afterDelete.code).toBe(0);
+    expect(afterDelete.value.tasks).toEqual([]);
+  });
+
+  it('supports local-gateway tokenFile auth and legacy singular /scheduled-task endpoint alias', async () => {
+    const token = `local_sched_${randomUUID()}`;
+    const localRouter = new GatewayRouter();
+    const localPeers = new WeakMap<Request, string>();
+    const config = buildGatewayConfig({ dataDir: root });
+    const db = await openSqliteDb(path.join(root, 'local-sched.sqlite'));
+    const svc = makeScheduledTasksService({
+      config,
+      db,
+      bus: createStubBus(),
+      ports: { listProjects: async () => [{ id: 'proj_a', paths: [projectADir] }] },
+    });
+    const localSkill = createScheduledTaskSessionSkill({ yuriDataDir: root });
+    localSkill.registerRoutes(localRouter, {
+      scheduledTasks: svc,
+      createClient: () => mockClient,
+      listProjects: async () => [{ id: 'proj_a', name: 'Project A', path: projectADir, paths: [projectADir] }],
+      getAuthHeaders: () => ({ 'X-Yuri-Skill-Token': token }),
+      getClientIp: (req) => localPeers.get(req),
+    });
+
+    const localServer = await startRouterHttpServer(localRouter, localPeers);
+    try {
+      sessions.set('ses_local', {
+        id: 'ses_local',
+        location: { directory: projectADir },
+        model: { providerID: 'openai', id: 'gpt-5' },
+        metadata: { yuri: { scheduledTaskSkill: { hostOrigin: localServer.origin } } },
+      });
+      const attached = await localSkill.attachToSession(mockClient, 'ses_local', {
+        hostOrigin: localServer.origin,
+        authHeaders: { 'X-Yuri-Skill-Token': token },
+        endpointPath: SCHEDULED_TASK_SKILL_PATH,
+      });
+      expect(attached.describeCommand).not.toContain(token);
+      const described = await runCommand(attached.describeCommand);
+      expect(described.code).toBe(0);
+      expect(described.value.project).toEqual({ id: 'proj_a', name: 'Project A' });
+    } finally {
+      await localServer.close();
+      db.close();
+    }
+  });
+
+  it('enforces auth, origin, host binding, duplicate create 409, and Cache-Control: no-store', async () => {
+    const post = (body: unknown, headers: Record<string, string> = basicAuth) =>
+      fetch(`${httpServer!.origin}${SCHEDULED_TASKS_SKILL_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      });
+
+    // Missing auth -> 403
+    const noAuth = await post({ sessionID: 'ses_one', operation: 'check' }, {});
+    expect(noAuth.status).toBe(403);
+    expect(noAuth.headers.get('cache-control')).toBe('no-store');
+
+    // Origin header -> 403
+    const withOrigin = await post(
+      { sessionID: 'ses_one', operation: 'check' },
+      { ...basicAuth, origin: 'http://127.0.0.1:5173' },
+    );
+    expect(withOrigin.status).toBe(403);
+
+    // Unbound hostOrigin -> 403
+    sessions.set('ses_wrong_host', {
+      id: 'ses_wrong_host',
+      metadata: { yuri: { scheduledTaskSkill: { hostOrigin: 'http://127.0.0.1:1' } } },
+    });
+    const wrongHost = await post({ sessionID: 'ses_wrong_host', operation: 'check' });
+    expect(wrongHost.status).toBe(403);
+
+    // Duplicate taskID on create -> 409
+    const fixedId = randomUUID();
+    const firstCreate = await post({
+      sessionID: 'ses_one',
+      operation: 'create',
+      taskID: fixedId,
+      input: {
+        name: 'Once',
+        schedule: { kind: 'daily', times: ['08:00'], timezone: 'UTC' },
+        execution: { prompt: 'Run once' },
+      },
+    });
+    expect(firstCreate.status).toBe(200);
+    const dupCreate = await post({
+      sessionID: 'ses_one',
+      operation: 'create',
+      taskID: fixedId,
+      input: {
+        name: 'Duplicate',
+        schedule: { kind: 'daily', times: ['08:00'], timezone: 'UTC' },
+        execution: { prompt: 'Run duplicate' },
+      },
+    });
+    expect(dupCreate.status).toBe(409);
+
+    // Unknown projectId -> 404
+    const badProject = await post({
+      sessionID: 'ses_one',
+      operation: 'list',
+      input: { projectId: 'does-not-exist' },
+    });
+    expect(badProject.status).toBe(404);
+  });
+});

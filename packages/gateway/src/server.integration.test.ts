@@ -1484,9 +1484,10 @@ describe('Yuri Gateway full-stack composition integration', () => {
         headers: devHeaders,
       });
       expect(runRes.status).toBe(200);
-      const scheduledSession = sessions.find((s) => s.title === 'Dev Only Cron') as
-        | { metadata?: { yuri?: { scheduledTask?: { taskID?: string } } } }
+      const scheduledSession = sessions.find((s) => typeof s.title === 'string' && s.title.startsWith('[Scheduled] Dev Only Cron ')) as
+        | { title?: string; metadata?: { yuri?: { scheduledTask?: { taskID?: string } } } }
         | undefined;
+      expect(scheduledSession?.title).toMatch(/^\[Scheduled\] Dev Only Cron \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
       expect(scheduledSession?.metadata?.yuri?.scheduledTask?.taskID).toBe(devTaskId);
     } finally {
       while (controllers.length > 0) {

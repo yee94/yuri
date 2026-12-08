@@ -517,16 +517,28 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
       while (!this.disposed && this.bridgeGeneration === generation) {
         const { done, value } = await reader.read();
         if (done) return;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r/g, '');
-        const frames = buffer.split('\n\n');
-        buffer = frames.pop() ?? '';
-        for (const frame of frames) {
-          const data = frame
-            .split('\n')
-            .filter((line) => line.startsWith('data:'))
-            .map((line) => line.slice(5).trimStart())
-            .join('\n')
-            .trim();
+        const decoded = decoder.decode(value, { stream: true });
+        buffer += decoded.includes('\r') ? decoded.replace(/\r/g, '') : decoded;
+        let start = 0;
+        let sep = buffer.indexOf('\n\n', start);
+        while (sep !== -1) {
+          const frame = buffer.slice(start, sep);
+          start = sep + 2;
+          sep = buffer.indexOf('\n\n', start);
+          if (!frame || !frame.includes('data:')) continue;
+          let data = '';
+          let lineStart = 0;
+          while (lineStart <= frame.length) {
+            const lineEnd = frame.indexOf('\n', lineStart);
+            const line = lineEnd === -1 ? frame.slice(lineStart) : frame.slice(lineStart, lineEnd);
+            if (line.startsWith('data:')) {
+              const rest = line.length > 5 && line[5] === ' ' ? line.slice(6) : line.slice(5).trimStart();
+              data = data ? `${data}\n${rest}` : rest;
+            }
+            if (lineEnd === -1) break;
+            lineStart = lineEnd + 1;
+          }
+          data = data.trim();
           if (!data) continue;
           let parsed: unknown;
           try {
@@ -536,7 +548,14 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
           }
           const normalized = normalizeUpstreamOpenCodeEvent(parsed, this.sessionDirectories);
           if (!normalized) continue;
-          await Effect.runPromise(this.options.bus.publish(normalized));
+          if (this.options.bus.publishSync) {
+            this.options.bus.publishSync(normalized);
+          } else {
+            await Effect.runPromise(this.options.bus.publish(normalized));
+          }
+        }
+        if (start > 0) {
+          buffer = start < buffer.length ? buffer.slice(start) : '';
         }
       }
     } finally {

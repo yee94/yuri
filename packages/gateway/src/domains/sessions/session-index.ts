@@ -101,7 +101,11 @@ export interface SessionIndexOptions {
   readonly now?: () => number;
   /** Folds Host-owned metadata/archive onto upstream or indexed sessions. Throwing keeps the previous snapshot. */
   readonly projectSession?: (session: Json) => Promise<Json> | Json;
+  /** Optional batch projection hook to avoid per-session async overhead during catalog reads. */
+  readonly projectSessions?: (sessions: Json[]) => Promise<Json[]> | Json[];
   readonly publishTip?: (revision: number) => void;
+  /** Optional coalesce window (ms) for high-frequency tip bursts; 0 publishes synchronously. */
+  readonly publishTipCoalesceMs?: number;
   /** Sessions below this Host-owned root belong to assistants, including ones created without metadata. */
   readonly assistantWorkspaceRoot?: string;
 }
@@ -153,8 +157,11 @@ const initializeSchema = (db: SqliteDb) => {
 
 export const createSessionIndex = ({
   db, upstream, now = Date.now, getSettleAfterDays = () => DEFAULT_SETTLE_AFTER_DAYS,
-  projectSession = (session) => session, publishTip, assistantWorkspaceRoot,
+  projectSession = (session) => session, projectSessions, publishTip, publishTipCoalesceMs = 0, assistantWorkspaceRoot,
 }: SessionIndexOptions) => {
+  const projectMany = projectSessions
+    ? (sessions: Json[]) => Promise.resolve(projectSessions(sessions))
+    : (sessions: Json[]) => Promise.all(sessions.map(projectSession));
   initializeSchema(db);
   const runtimeKey = () => sha256(upstream.apiBaseUrl()?.trim() || 'local-managed-opencode');
   const resolveDirectory = createDirectoryResolver(() => isLocalUpstream(upstream));
@@ -163,6 +170,9 @@ export const createSessionIndex = ({
     return Boolean(root) && directory.startsWith(`${root}/`);
   };
   let revision = 0;
+  let lastPublishedRevision = 0;
+  let tipTimer: ReturnType<typeof setTimeout> | undefined;
+  let aliasesDirty = true;
   const pending = new Set<string>();
   const completed = new Set<string>();
   const failed = new Set<string>();
@@ -189,9 +199,27 @@ export const createSessionIndex = ({
     return false;
   };
 
-  const publishChange = () => {
-    revision += 1;
+  const flushTip = () => {
+    if (tipTimer !== undefined) {
+      clearTimeout(tipTimer);
+      tipTimer = undefined;
+    }
+    if (stopped || revision === lastPublishedRevision) return;
+    lastPublishedRevision = revision;
     publishTip?.(revision);
+  };
+
+  const publishChange = (coalesce = false) => {
+    revision += 1;
+    if (!publishTip) return;
+    if (!coalesce || publishTipCoalesceMs <= 0) {
+      flushTip();
+      return;
+    }
+    if (tipTimer === undefined) {
+      tipTimer = setTimeout(flushTip, publishTipCoalesceMs);
+      tipTimer.unref?.();
+    }
   };
 
   const baseline = (key: string): number => {
@@ -210,10 +238,13 @@ export const createSessionIndex = ({
      VALUES (?, ${COLUMNS.map(() => '?').join(', ')}, (SELECT pinned_at FROM session_pin WHERE runtime_key = ? AND session_id = ?))`,
   ).run(key, ...COLUMNS.map((column) => row[column] ?? null), key, row.session_id);
 
-  const ensureDirectory = (key: string, directory: string) => db.prepare(
-    `INSERT INTO runtime_directory(runtime_key, directory, last_accessed_at) VALUES (?, ?, ?)
-     ON CONFLICT(runtime_key, directory) DO UPDATE SET last_accessed_at = excluded.last_accessed_at`,
-  ).run(key, directory, now());
+  const ensureDirectory = (key: string, directory: string) => {
+    aliasesDirty = true;
+    db.prepare(
+      `INSERT INTO runtime_directory(runtime_key, directory, last_accessed_at) VALUES (?, ?, ?)
+       ON CONFLICT(runtime_key, directory) DO UPDATE SET last_accessed_at = excluded.last_accessed_at`,
+    ).run(key, directory, now());
+  };
 
   const trim = (key: string, directory: string) => db.prepare(
     `DELETE FROM session_summary WHERE runtime_key = ? AND directory = ? AND session_id IN (
@@ -223,6 +254,8 @@ export const createSessionIndex = ({
 
   /** Merge symlink aliases onto the physical directory; any failure rolls the whole conversion back. */
   const reconcileAliases = (key: string) => {
+    if (!aliasesDirty) return;
+    aliasesDirty = false;
     const aliases = db.prepare('SELECT directory FROM runtime_directory WHERE runtime_key = ?')
       .all<{ directory: string }>(key)
       .map(({ directory }) => ({ source: directory, target: resolveDirectory(directory) }))
@@ -254,6 +287,7 @@ export const createSessionIndex = ({
         db.prepare('DELETE FROM runtime_directory WHERE runtime_key = ? AND directory = ?').run(key, source);
       }
     });
+    aliasesDirty = false;
   };
 
   const toRow = (session: Json, fallbackDirectory?: string): SummaryRow | null => {
@@ -504,7 +538,7 @@ export const createSessionIndex = ({
     let cursor: string | null = null;
     let exhausted = false;
     const visible = async () => {
-      const projected = await Promise.all([...collected.values()].map(projectSession));
+      const projected = await projectMany([...collected.values()]);
       return projected.filter((session) => !session.parentID && !session.time?.archived && isVisibleSession(session)
         && toRow(session, directory)?.directory === directory);
     };
@@ -563,17 +597,40 @@ export const createSessionIndex = ({
         throw new Error('Invalid OpenCode history session');
       }
       const recent = page.data.filter((session) => timestamp(session.time?.updated ?? session.time?.created) >= progress.cutoff);
-      const sessions = await Promise.all(recent.map(projectSession));
+      const sessions = await projectMany(recent);
       if (stopped || key !== runtimeKey()) return;
       if (page.next && page.next === progress.cursor) throw new Error('Repeated OpenCode history cursor');
       progress.complete = recent.length !== page.data.length || !page.next || page.data.length === 0;
       progress.cursor = page.next;
+      const touchedDirs = new Set<string>();
       db.transaction(() => {
-        for (const session of sessions) if (typeof session.id === 'string' && !findRow(session.id)) upsert(session);
+        for (const session of sessions) {
+          if (typeof session.id !== 'string' || findRow(session.id)) continue;
+          if (!isVisibleSession(session) || session.time?.archived) continue;
+          const row = toRow(session);
+          if (!row || isBlockedByMove(key, row.session_id, row.directory, row.updated_at)) continue;
+          ensureDirectory(key, row.directory);
+          if (row.parent_id) {
+            db.prepare('INSERT OR REPLACE INTO session_child(runtime_key, directory, session_id, parent_id) VALUES (?, ?, ?, ?)')
+              .run(key, row.directory, row.session_id, row.parent_id);
+            db.prepare('UPDATE session_summary SET has_children = 1 WHERE runtime_key = ? AND session_id = ?').run(key, row.parent_id);
+          } else {
+            insertRow(key, row);
+            touchedDirs.add(row.directory);
+          }
+        }
+        for (const dir of touchedDirs) trim(key, dir);
         db.prepare('INSERT OR REPLACE INTO session_index_meta(key, value) VALUES (?, ?)').run(metaKey, JSON.stringify(progress));
       });
-      publishChange();
+      publishChange(true);
+      if (!progress.complete && !stopped && publishTipCoalesceMs > 0) {
+        await new Promise<void>((resolve) => {
+          const pace = setTimeout(resolve, 15);
+          pace.unref?.();
+        });
+      }
     }
+    if (!stopped) flushTip();
   };
 
   const enqueue = (directories: unknown[], { startup = false } = {}): Json => {
@@ -582,7 +639,7 @@ export const createSessionIndex = ({
       failed.clear();
       batchSize = 0;
     }
-    if (startup) tail = tail.then(() => backfill()).catch(() => { failed.add('history'); publishChange(); });
+    if (startup) tail = tail.then(() => backfill()).catch(() => { failed.add('history'); publishChange(true); });
     for (const value of directories) {
       const directory = resolveDirectory(value);
       if (!directory || pending.has(directory) || stopped) continue;
@@ -598,11 +655,11 @@ export const createSessionIndex = ({
           if (key === runtimeKey()) markPartial(key, directory);
         } finally {
           pending.delete(directory);
-          if (!stopped) publishChange();
+          if (!stopped) publishChange(pending.size > 0);
         }
       });
     }
-    publishChange();
+    publishChange(pending.size > 0);
     return snapshot();
   };
 
@@ -718,7 +775,7 @@ export const createSessionIndex = ({
       if (findRow(sessionID)) changed = touchUserActivity(sessionID, at);
       else changed = await adopt(sessionID, at).catch(() => false);
     }
-    if (changed) publishChange();
+    if (changed) publishChange(true);
   };
 
   return {
@@ -753,15 +810,38 @@ export const createSessionIndex = ({
     enqueue,
     adopt,
     ingestEvent,
-    publishChange,
+    publishChange: () => publishChange(false),
     projectSession,
+    projectMany,
     whenIdle: () => tail,
     stop: async () => {
       stopped = true;
+      if (tipTimer !== undefined) {
+        clearTimeout(tipTimer);
+        tipTimer = undefined;
+      }
       await tail;
     },
   };
 };
+
+const SESSION_INDEX_EVENT_TYPES = new Set([
+  'session.deleted',
+  'session.moved',
+  'session.created',
+  'session.updated',
+  'session.renamed',
+  'session.status',
+  'session.execution.started',
+  'session.retry.scheduled',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.idle',
+  'session.error',
+  'session.execution.interrupted',
+  'turn.completed',
+  'message.updated',
+]);
 
 export type SessionIndexApi = ReturnType<typeof createSessionIndex>;
 
@@ -770,7 +850,10 @@ export class SessionIndexService extends Context.Service<SessionIndexService, Se
 ) {}
 
 /** Host-owned projection hook, provided by the metadata module. */
-export class SessionProjector extends Context.Service<SessionProjector, { readonly project: (session: Json) => Promise<Json> }>()(
+export class SessionProjector extends Context.Service<SessionProjector, {
+  readonly project: (session: Json) => Promise<Json>;
+  readonly projectMany?: (sessions: Json[]) => Promise<Json[]>;
+}>()(
   '@yuriai/gateway/sessions/SessionProjector',
 ) {}
 
@@ -797,27 +880,42 @@ export const SessionIndexServiceLive = Layer.effect(
       upstream,
       getSettleAfterDays: readSettleAfterDays(config.settingsPath),
       projectSession: projector.project,
+      projectSessions: projector.projectMany,
       assistantWorkspaceRoot: path.join(config.dataDir, 'assistant-workspaces'),
+      publishTipCoalesceMs: 250,
       publishTip: (revision) => {
-        Effect.runFork(bus.publish({
+        const input = {
           type: 'yuri:session-index-changed',
           properties: { revision, occurredAt: Date.now() },
           persist: false,
-        }));
+        };
+        if (bus.publishSync) bus.publishSync(input);
+        else Effect.runFork(bus.publish(input));
       },
     });
-    yield* Effect.forkScoped(bus.subscribe().pipe(
-      Stream.filter((event) => !event.targetHostId && !event.type.startsWith('yuri:')),
-      Stream.runForEach((event) => Effect.promise(() => index.ingestEvent(event).catch(() => {}))),
-    ));
+    const onBusEvent = (event: CanonicalEvent) => {
+      if (event.targetHostId || event.type.startsWith('yuri:')) return;
+      const baseType = event.type.includes('.') ? event.type.replace(/\.\d+$/, '') : event.type;
+      if (!SESSION_INDEX_EVENT_TYPES.has(baseType)) return;
+      void index.ingestEvent(event).catch(() => {});
+    };
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(onBusEvent);
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    } else {
+      yield* Effect.forkScoped(bus.subscribe().pipe(
+        Stream.filter((event) => !event.targetHostId && !event.type.startsWith('yuri:')),
+        Stream.runForEach((event) => Effect.promise(() => index.ingestEvent(event).catch(() => {}))),
+      ));
+    }
     yield* Effect.addFinalizer(() => Effect.promise(() => index.stop()));
     return index;
   }),
 );
 
-const FIVE_SECONDS = 5_000;
+const CHECKOUT_CACHE_TTL_MS = 15_000;
 
-/** Git HEAD of indexed local directories; bounded async reads shared through a 5s cache. */
+/** Git HEAD of indexed local directories; bounded async reads shared through a 15s cache. */
 export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) => {
   const cache = new Map<string, { until: number; value: Promise<Json | undefined> }>();
   const readSmall = async (file: string) => {
@@ -856,7 +954,7 @@ export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) 
         if (!entry.sessions.length) continue;
         let lookup = cache.get(entry.directory);
         if (!lookup || lookup.until <= now()) {
-          lookup = { until: now() + FIVE_SECONDS, value: readCheckout(entry.directory).catch(() => undefined) };
+          lookup = { until: now() + CHECKOUT_CACHE_TTL_MS, value: readCheckout(entry.directory).catch(() => undefined) };
           cache.set(entry.directory, lookup);
           if (cache.size > 512) cache.delete(cache.keys().next().value!);
         }
@@ -878,30 +976,78 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
   /** Committed Host archive authority applies to every list response. */
   const projectList = async (snapshot: Json): Promise<Json> => {
     const hidden = new Set<string>();
-    const directories = await Promise.all((snapshot.directories as Json[]).map(async (directory) => ({
-      ...directory,
-      sessions: (await Promise.all((directory.sessions as Json[]).map(index.projectSession))).filter((session) => {
-        if (!session.time?.archived) return true;
-        hidden.add(session.id);
-        return false;
-      }),
-    })));
-    const pinned = await Promise.all((snapshot.pinnedSessionIds as string[]).map(async (id) =>
-      hidden.has(id) || (await index.projectSession({ id, time: {} })).time?.archived ? null : id));
-    return { ...snapshot, directories, pinnedSessionIds: pinned.filter(Boolean) };
+    const rawDirs = snapshot.directories as Json[];
+    const flatSessions: Json[] = [];
+    const counts: number[] = new Array(rawDirs.length);
+    for (let i = 0; i < rawDirs.length; i += 1) {
+      const list = rawDirs[i]!.sessions as Json[];
+      counts[i] = list.length;
+      for (let j = 0; j < list.length; j += 1) flatSessions.push(list[j]!);
+    }
+    const projectedAll = flatSessions.length ? await index.projectMany(flatSessions) : [];
+    const directories: Json[] = new Array(rawDirs.length);
+    let offset = 0;
+    for (let i = 0; i < rawDirs.length; i += 1) {
+      const count = counts[i]!;
+      const kept: Json[] = [];
+      for (let j = 0; j < count; j += 1) {
+        const session = projectedAll[offset + j]!;
+        if (!session.time?.archived) kept.push(session);
+        else hidden.add(session.id);
+      }
+      offset += count;
+      directories[i] = { ...rawDirs[i]!, sessions: kept };
+    }
+    const rawPins = snapshot.pinnedSessionIds as string[];
+    const unhiddenPins = rawPins.filter((id) => !hidden.has(id));
+    const projectedPins = unhiddenPins.length
+      ? await index.projectMany(unhiddenPins.map((id) => ({ id, time: {} })))
+      : [];
+    const pinned: string[] = [];
+    for (let i = 0; i < unhiddenPins.length; i += 1) {
+      if (!projectedPins[i]!.time?.archived) pinned.push(unhiddenPins[i]!);
+    }
+    return { ...snapshot, directories, pinnedSessionIds: pinned };
   };
 
-  const list = async (snapshot: Json, status: number, extra: Json = {}) => {
+  let inFlightGet: { revision: number; promise: Promise<{ status: number; bodyText: string }> } | null = null;
+
+  const buildListBody = async (snapshot: Json, status: number, extra: Json = {}): Promise<{ status: number; bodyText: string }> => {
     let projected: Json;
     try {
       projected = await projectList(snapshot);
     } catch {
-      return unavailable();
+      return { status: 503, bodyText: JSON.stringify({ error: 'session metadata is unavailable', code: 'session_metadata_unavailable', retryable: true }) };
     }
-    return json({ ...extra, ...(await checkouts(projected)) }, status);
+    const payload = { ...extra, ...(await checkouts(projected)) };
+    return { status, bodyText: JSON.stringify(payload) };
   };
 
-  router.get(base, route(() => list(index.snapshot(), 200, { available: true })));
+  const list = async (snapshot: Json, status: number, extra: Json = {}) => {
+    const built = await buildListBody(snapshot, status, extra);
+    return new Response(built.bodyText, {
+      status: built.status,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    });
+  };
+
+  router.get(base, route(async () => {
+    const snapshot = index.snapshot();
+    const rev = typeof snapshot.revision === 'number' ? snapshot.revision : -1;
+    let flight = inFlightGet;
+    if (!flight || flight.revision !== rev) {
+      const promise = buildListBody(snapshot, 200, { available: true }).finally(() => {
+        if (inFlightGet?.promise === promise) inFlightGet = null;
+      });
+      flight = { revision: rev, promise };
+      inFlightGet = flight;
+    }
+    const built = await flight.promise;
+    return new Response(built.bodyText, {
+      status: built.status,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    });
+  }));
   router.post(`${base}/sync`, bodyRoute((_ctx, body) => list(
     body.startup === true
       ? index.enqueue([], { startup: true })

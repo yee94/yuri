@@ -385,7 +385,7 @@ export function mapSessionToWatchStatus({
     : (Array.isArray(messages?.data) ? messages.data : []);
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const info = rows[index]?.info ?? rows[index];
-    if (info?.role !== 'assistant') continue;
+    if (info?.role !== 'assistant' && info?.type !== 'assistant') continue;
     if (info?.error) return 'error';
     if (info?.time?.completed) return 'complete';
     break;
@@ -425,7 +425,7 @@ export function extractAssignSessionModel({ session = null, messages = null }: L
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
     const info = row?.info && typeof row.info === 'object' ? row.info : row;
-    const role = info?.role || row?.role;
+    const role = info?.role || info?.type || row?.role || row?.type;
     if (role !== 'user' && role !== 'assistant') continue;
     const hit = normalizeAssignSessionModel(info?.model || row?.model);
     if (hit) return hit;

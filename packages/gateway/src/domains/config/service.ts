@@ -338,10 +338,21 @@ export function createConfigService(deps: ConfigServiceDeps) {
         const [providers, models] = (await Promise.all([runtime(`/api/provider${q}`), runtime(`/api/model${q}`)])) as Array<{ data?: unknown }>;
         if (!Array.isArray(providers?.data) || !Array.isArray(models?.data)) throw fail(502, 'catalog_unavailable', 'Provider catalog is unavailable');
         const modelList = models.data.filter(isRecord);
+        const modelsByProvider = new Map<string, Array<[string, Body]>>();
+        for (const { request: _r, settings: _s, headers: _h, ...model } of modelList) {
+          const pid = typeof model.providerID === 'string' ? model.providerID : '';
+          const mid = typeof model.id === 'string' ? model.id : '';
+          if (!pid || !mid) continue;
+          let bucket = modelsByProvider.get(pid);
+          if (!bucket) {
+            bucket = [];
+            modelsByProvider.set(pid, bucket);
+          }
+          bucket.push([mid, model]);
+        }
         return providers.data.filter(isRecord).map(({ request: _request, settings: _settings, headers: _headers, ...provider }) => ({
           ...provider,
-          models: Object.fromEntries(modelList.filter((model) => model.providerID === provider.id)
-            .map(({ request: _r, settings: _s, headers: _h, ...model }) => [model.id, model])),
+          models: Object.fromEntries(modelsByProvider.get(typeof provider.id === 'string' ? provider.id : '') ?? []),
         }));
       };
       let providers = await loadCatalog(query);

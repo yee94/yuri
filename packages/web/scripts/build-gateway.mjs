@@ -69,6 +69,23 @@ if (fs.existsSync(skillSrcDir)) {
   fs.cpSync(skillSrcDir, path.join(outDir, 'skill'), { recursive: true });
 }
 
+// Copy session-skill helper scripts and scheduled-task skill docs into dist-gateway/session-skills/.
+const sessionSkillsOutDir = path.join(outDir, 'session-skills');
+fs.mkdirSync(sessionSkillsOutDir, { recursive: true });
+const sessionSkillAssets = [
+  path.join(gatewayDir, 'src/domains/gui-customization/session-skill-command.mjs'),
+  path.join(gatewayDir, 'src/domains/gui-customization/projects-client.mjs'),
+  path.join(gatewayDir, 'src/domains/gui-customization/remote-connections-client.mjs'),
+  path.join(gatewayDir, 'src/domains/automation/scheduled-task-client.mjs'),
+  path.join(gatewayDir, 'src/domains/automation/SESSION_SKILL.md'),
+];
+for (const assetPath of sessionSkillAssets) {
+  if (!fs.existsSync(assetPath)) {
+    throw new Error(`[build-gateway] missing required session-skill asset: ${assetPath}`);
+  }
+  fs.copyFileSync(assetPath, path.join(sessionSkillsOutDir, path.basename(assetPath)));
+}
+
 // Optionally stage local Rust native binary into packages/web/native/<platform>-<arch>/ for local/portable bundles
 if (process.env.YURI_STAGE_LOCAL_NATIVE === '1') {
   const nativeTargetDir = path.resolve(webDir, '../gateway-native/target/release');

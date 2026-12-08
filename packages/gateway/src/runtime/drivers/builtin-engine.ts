@@ -63,6 +63,9 @@ export interface BuiltinCatalog {
   readonly providers?: ReadonlyArray<Record<string, unknown>>;
   /** Flat model list keyed by `providerID`; derived from `providers[].models` when omitted. */
   readonly models?: ReadonlyArray<Record<string, unknown>>;
+  readonly skills?: ReadonlyArray<Record<string, unknown>>;
+  readonly references?: ReadonlyArray<Record<string, unknown>>;
+  readonly websearchProviders?: ReadonlyArray<Record<string, unknown>>;
   readonly config?: Record<string, unknown>;
   readonly plugins?: ReadonlyArray<Record<string, unknown>>;
   readonly guiBundle?: (pluginId: string) => GuiPluginBundle | null;
@@ -1008,6 +1011,12 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
     }
     if (
       request.method === 'POST' &&
+      (segments.slice(1).join('/') === 'websearch' || segments.slice(1).join('/') === 'websearch/query')
+    ) {
+      return located({ providerID: 'builtin', results: [] });
+    }
+    if (
+      request.method === 'POST' &&
       segments[1] === 'experimental' &&
       segments[2] === 'session' &&
       segments[3] &&
@@ -1114,6 +1123,13 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
         return located(activeCatalog.mcp ?? []);
       case 'provider':
         return located(activeCatalog.providers ?? []);
+      case 'skill':
+        return located(activeCatalog.skills ?? []);
+      case 'reference':
+        return located(activeCatalog.references ?? []);
+      case 'websearch/provider':
+      case 'websearch/providers':
+        return located(activeCatalog.websearchProviders ?? []);
       case 'config':
         return Response.json(activeCatalog.config ?? {});
       case 'plugin':

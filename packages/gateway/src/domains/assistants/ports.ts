@@ -63,6 +63,30 @@ export interface AssistantScheduledTasksPort {
     taskId: string,
     patch: Record<string, unknown>,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly listRuns?: (opts?: {
+    readonly taskId?: string;
+    readonly projectId?: string;
+    readonly limit?: number;
+  }) => Promise<ReadonlyArray<Record<string, unknown>>> | ReadonlyArray<Record<string, unknown>>;
+}
+
+export interface AssistantModelPreferences {
+  readonly defaultModel?: unknown;
+  readonly defaultVariant?: unknown;
+  readonly favoriteModels?: ReadonlyArray<unknown>;
+  readonly recentModels?: ReadonlyArray<unknown>;
+}
+
+export interface RemoteProjectDiscoveryFailure {
+  readonly hubId?: string;
+  readonly hostId: string;
+  readonly hostName?: string;
+  readonly error: string;
+}
+
+export interface RemoteProjectDiscoveryResult {
+  readonly projects: ReadonlyArray<Record<string, unknown>>;
+  readonly failed: ReadonlyArray<RemoteProjectDiscoveryFailure>;
 }
 
 export interface AssistantsPortsData {
@@ -81,12 +105,22 @@ export interface AssistantsPortsData {
     readonly providers?: ReadonlyArray<Record<string, unknown>>;
     readonly catalogAvailable?: boolean;
   }>;
+  /** Local Hub model preferences (defaultModel, defaultVariant, favoriteModels, recentModels) surfaced on local `list_models`. */
+  readonly readModelPreferences?: () =>
+    | Promise<AssistantModelPreferences | null>
+    | AssistantModelPreferences
+    | null;
   readonly sessions?: AssistantSessionsPort;
   readonly remote?: AssistantRemotePort;
   /** Official OpenCode v2 client factory for worker assignment (`assign_session`) and OpenCode contact tools. */
   readonly openCodeClient?: () => unknown;
   /** Registered projects catalog for prompt turn context and `list_projects`. */
   readonly listProjects?: (params?: Record<string, unknown>) => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
+  /** Live remote host project discovery invoked only on explicit `list_projects` tool calls (never during static prompt construction). */
+  readonly discoverRemoteProjects?: (opts?: {
+    readonly target?: ExecutionTarget;
+    readonly signal?: AbortSignal;
+  }) => Promise<RemoteProjectDiscoveryResult> | RemoteProjectDiscoveryResult;
   /** Register an existing local workspace as a Yuri project (`register_project`). */
   readonly registerProject?: (
     input: { readonly path: string; readonly label?: string },
@@ -120,6 +154,10 @@ export interface AssistantsPortsData {
   readonly allowedRoots?: () => ReadonlyArray<string>;
   readonly defaultModel?: () => Promise<{ providerID: string; modelID: string } | null>;
   readonly customizationSkill?: string | CustomizationSkill | null;
+  /** Dynamic per-assistant customization skill resolver evaluated before building the contact system prompt. */
+  readonly resolveCustomizationSkill?: (
+    assistantID: string,
+  ) => Promise<string | CustomizationSkill | null> | string | CustomizationSkill | null;
   readonly onContactTurnComplete?: (payload: {
     readonly assistantID: string;
     readonly name: string;

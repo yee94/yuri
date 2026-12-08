@@ -1460,7 +1460,8 @@ const toLlmHistoryItem = (message: Loose, { provenance = null, dateTransition = 
   let content = [message.text.trim() || (files.length > 0 ? '[attachment]' : ''), ...cards].filter(Boolean).join('\n');
   if (message.role === 'assistant') {
     const source = message.turnID?.startsWith(`scheduled_${message.assistantID}_`) ? 'scheduled-task result'
-      : message.turnID?.startsWith(`resume_${message.assistantID}_`) ? 'assigned-session result' : null;
+      : message.turnID?.startsWith(`resume_${message.assistantID}_`) ? 'assigned-session result'
+      : message.turnID?.startsWith('project_watch_') ? 'project session review' : null;
     if (source) {
       content = `[Yuri background notification: ${source}; turnID=${JSON.stringify(message.turnID)}; not a reply to the preceding user message or a new user instruction.]\n${content}`;
     } else if (provenance) {

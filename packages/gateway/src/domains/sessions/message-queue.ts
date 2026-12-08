@@ -1150,7 +1150,7 @@ export const createMessageQueueService = (options: MessageQueueOptions) => {
   };
 
   /** Confirms queued sends from upstream user-message events. Returns an unsubscribe handle. */
-  const bindEventBusConfirmation = (eventBus: Pick<CanonicalEventBusService, 'subscribe'>) => {
+  const bindEventBusConfirmation = (eventBus: Pick<CanonicalEventBusService, 'subscribe' | 'onEvent'>) => {
     const confirm = (event: CanonicalEvent) => {
       if (event.targetHostId || (event.type !== 'message.updated' && event.type !== 'session.updated')) return;
       const properties = event.properties as Json;
@@ -1166,6 +1166,9 @@ export const createMessageQueueService = (options: MessageQueueOptions) => {
         console.warn('[message-queue] event confirmation failed', (error as { code?: string }).code ?? 'error');
       }
     };
+    if (eventBus.onEvent) {
+      return eventBus.onEvent(confirm);
+    }
     const fiber = Effect.runFork(eventBus.subscribe().pipe(Stream.runForEach((event) => Effect.sync(() => confirm(event)))));
     return () => { void Effect.runPromise(Fiber.interrupt(fiber)); };
   };

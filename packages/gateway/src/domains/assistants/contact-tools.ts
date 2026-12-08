@@ -196,6 +196,9 @@ const scheduleTaskParameters = typeboxObject({
 const listScheduledTasksParameters = typeboxObject({
   projectPath: typeboxOptional(typeboxString('Registered project path or id to limit the listing. Omit to list every registered project.')),
   query: typeboxOptional(typeboxString('Optional filter against task name, id, prompt, or provider/model.')),
+  includeRuns: typeboxOptional({ type: 'boolean', description: 'Set true to include recent execution runs (status, startedAt, finishedAt, sessionId, error). Use when asked about recent scheduled-task runs or failures.' }),
+  taskId: typeboxOptional(typeboxString('Optional exact task id to filter recent runs when includeRuns is true.')),
+  runsLimit: typeboxOptional({ type: 'integer', minimum: 1, maximum: 50, description: 'Max recent runs to return when includeRuns is true (default 20, max 50).' }),
 });
 
 const updateScheduledTaskParameters = typeboxObject({
@@ -345,6 +348,7 @@ export function formatConnectedModelsPrompt(models: Loose, { preferences = null,
     !catalogAvailable || !preferences
       ? 'Model preferences unavailable for matching this turn; do not assume there are no favorites or recent models.'
       : [
+        ...(preferences.defaultModel ? [`Default model: ${JSON.stringify(preferences.defaultModel)}${preferences.defaultVariant ? ` (defaultVariant=${JSON.stringify(preferences.defaultVariant)})` : ''}`] : []),
         preferenceLines('Favorite models (saved order)', preferences.favoriteModels, 64),
         preferenceLines('Recent models (most recent first)', preferences.recentModels, 16),
       ].join('\n'),
@@ -369,14 +373,27 @@ const trim = (value: Loose, max: Loose = 10_000) => {
   return next;
 };
 
-/** Model-facing scheduled-task summary: identity, schedule, model, bounded prompt preview. */
+/** Model-facing scheduled-task summary: identity, schedule, model, bounded prompt preview, and compact run state. */
 export function summarizeScheduledTask(task: Loose, projectID: Loose) {
   const prompt = typeof task?.execution?.prompt === 'string' ? task.execution.prompt : '';
+  const rawState = task?.state && typeof task.state === 'object' ? task.state : null;
+  const state = rawState
+    ? {
+        nextRunAt: rawState.nextRunAt ?? null,
+        lastRunAt: rawState.lastRunAt ?? null,
+        lastStatus: rawState.lastStatus ?? null,
+        lastError: typeof rawState.lastError === 'string'
+          ? (rawState.lastError.length > 300 ? `${rawState.lastError.slice(0, 300)}…` : rawState.lastError)
+          : null,
+        lastSessionId: rawState.lastSessionId ?? null,
+      }
+    : null;
   return {
     id: task?.id ?? null, projectID, name: task?.name ?? null,
     enabled: task?.enabled !== false, schedule: task?.schedule ?? null,
     providerID: task?.execution?.providerID ?? null, modelID: task?.execution?.modelID ?? null,
     promptPreview: prompt.length > 200 ? `${prompt.slice(0, 200)}…` : prompt,
+    ...(state ? { state } : {}),
   };
 }
 
@@ -813,18 +830,20 @@ export function createContactTools({
             throw new AssignError('upstream_error', 'Listing registered projects is unavailable.');
           }
           const listed: Loose = await listProjects({ target: parseExecutionTarget(params?.target), ...(signal ? { signal } : {}) });
-          if (!Array.isArray(listed)) {
+          const rawProjects = Array.isArray(listed) ? listed : Array.isArray(listed?.projects) ? listed.projects : null;
+          if (!rawProjects) {
             throw new AssignError('upstream_error', 'Registered project catalog failed to load.');
           }
-          const projects = filterRegisteredProjects(listed, params?.query);
+          const failed = Array.isArray((listed as Loose)?.failed) ? (listed as Loose).failed : [];
+          const projects = filterRegisteredProjects(rawProjects, params?.query);
           const text = projects.length === 0
             ? (typeof params?.query === 'string' && params.query.trim()
               ? `No registered projects matched ${JSON.stringify(params.query.trim())}.`
               : 'No registered projects. Tell the user to add one in Settings.')
             : `Registered projects (${projects.length}): ${JSON.stringify(projects)}`;
           return {
-            content: [{ type: 'text', text: (listed as Loose).failed?.length ? `${text}\nPartial discovery; unavailable machines: ${JSON.stringify((listed as Loose).failed)}` : text }],
-            details: { projects, count: projects.length, ...((listed as Loose).failed?.length ? { partial: true, failed: (listed as Loose).failed } : {}) },
+            content: [{ type: 'text', text: failed.length ? `${text}\nPartial discovery; unavailable machines: ${JSON.stringify(failed)}` : text }],
+            details: { projects, count: projects.length, ...(failed.length ? { partial: true, failed } : {}) },
             terminate: false,
           };
         } catch (error: Loose) {
@@ -1133,7 +1152,7 @@ export function createContactTools({
     {
       name: LIST_SCHEDULED_TASKS_TOOL_NAME,
       label: 'List scheduled tasks',
-      description: 'List scheduled tasks across registered projects with id, projectID, name, enabled, schedule, provider/model, and a prompt preview. Partial failures list failed projects.',
+      description: 'List scheduled tasks across registered projects with id, projectID, name, enabled, schedule, provider/model, last run state (nextRunAt, lastRunAt, lastStatus, lastError, lastSessionId), and a prompt preview. Pass includeRuns=true (optionally with taskId and runsLimit) to inspect recent run history and failures. Partial failures list failed projects.',
       parameters: listScheduledTasksParameters,
       execute: async (_toolCallId: Loose, params: Loose) => {
         try {
