@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { Context, Effect, Layer, Stream } from 'effect';
 import { GatewayConfig } from '../../core/config.ts';
 import { CanonicalEventBus } from '../../core/event-bus.ts';
 import type { GatewayRouter } from '../../core/router.ts';
+import { projectSessionMessage, projectSessionMessages, type MessageRecord } from './message-projection.ts';
 import { SessionProjector, type SessionIndexApi } from './session-index.ts';
 import {
   SessionUpstream, bodyRoute, canonical, createSerialQueue, errorStatus, isNotFound, isPlainObject, json,
@@ -80,64 +82,421 @@ export const createSessionMetadata = (options: { dataDir: string; upstream: Sess
     return { metadata: merged, record };
   });
 
+  const forget = (sessionID: string) => serial(async () => {
+    const current = await load();
+    if (!current.has(sessionID)) return;
+    const next = new Map(current);
+    next.delete(sessionID);
+    await writeJsonFile(file, Object.fromEntries(next));
+    entries = next;
+  });
+
   return {
     record: async (sessionID: string) =>
       (await openCodeClient(options.upstream).session.get({ sessionID }, { signal: AbortSignal.timeout(10_000) })) as Json,
     get: async (sessionID: string) => (await load()).get(sessionID),
     project: async (session: Json): Promise<Json> => projectSessionWithMetadata(session, (await load()).get(session.id)),
     set: write,
+    forget,
   };
 };
 
 export type SessionMetadataApi = ReturnType<typeof createSessionMetadata>;
 
-const TITLE_THROTTLE_MS = 5 * 60 * 1000;
+const TITLE_ATTEMPT_TIMEOUT_MS = 10_000;
+const TITLE_RETRY_DELAYS_MS = [1_000, 2_000];
+const TITLE_MESSAGE_LIMIT = 16;
+const TITLE_MAX_TURNS = 5;
+const TITLE_USER_CHARS = 2_000;
+const TITLE_ASSISTANT_CHARS = 1_200;
+const TITLE_TRANSCRIPT_CHARS = 20_000;
+const TITLE_CHAR_LIMIT = 80;
+const TITLE_TRACKED_SESSIONS = 512;
 
-export type TitleGenerator = (input: { sessionID: string; text: string }) => Promise<string | null>;
+const DEFAULT_TITLE_RE = /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const FORK_TITLE_RE = / \(fork #\d+\)$/;
+const MULTI_RUN_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/;
+const MULTI_RUN_GROUP = /^g[1-9]\d*$/;
+
+const TITLE_SYSTEM_PROMPT = [
+  'You are a title generator. Output ONLY a thread title.',
+  'Name the main subject of the work.',
+  'Keep that subject across follow-ups, polish, commit, push, tidy, and review.',
+  'Switch only when the user clearly starts a different topic.',
+  'One line, no explanation.',
+  'Hard limit: never exceed 6 CJK characters (or 6 words for English). No modifiers. No verbs.',
+  'Use the language of the user messages.',
+  'Keep technical terms, numbers, filenames, and HTTP codes exact.',
+  'Never include tool names, summarizing, or generating.',
+  'Always output a meaningful title.',
+].join('\n');
+
+/** Multi-run / fusion titles are structural: the UI parses them for grouping. */
+const isMultiRunTitle = (title: string): boolean => {
+  const segments = title.split('/');
+  if (segments.length < 3 || segments.length > 5 || !MULTI_RUN_SLUG.test(segments[0]!)) return false;
+  const filled = (...indexes: number[]) => indexes.every((index) => Boolean(segments[index]?.trim()));
+  const suffixed = (index: number) => segments[index] === 'fusion' || /^\d+$/.test(segments[index]!);
+  if (segments.length === 3) return filled(1, 2);
+  if (segments.length === 4) return MULTI_RUN_GROUP.test(segments[1]!) ? filled(2, 3) : filled(1, 2) && suffixed(3);
+  return MULTI_RUN_GROUP.test(segments[1]!) && filled(2, 3) && suffixed(4);
+};
+
+/** System sessions keep fixed titles; metadata is the only ownership signal. */
+const isSystemOwnedSession = (session: Json): boolean => {
+  const yuri = session.metadata?.yuri;
+  if (!yuri) return false;
+  if (yuri.worker?.parentSessionID) return true;
+  if (yuri.assigned?.from === 'contact') return false;
+  return Boolean(yuri.assistant?.assistantID || yuri.scheduledTask?.taskID || yuri.smallModel?.purpose || yuri.llm?.purpose);
+};
+
+const stripSystemReminders = (text: string) => (text.includes('<system-reminder>')
+  ? text.replace(/[ \t]*<system-reminder>[\s\S]*?<\/system-reminder>[ \t]*/g, '').replace(/[ \t]*<system-reminder>[\s\S]*$/, '').trim()
+  : text);
+
+/** Attachments contribute bounded descriptors only, never bytes or URLs. */
+const titleText = (record: MessageRecord): string => record.parts
+  .map((part) => {
+    if (part?.type === 'text' && typeof part.text === 'string' && !part.synthetic) return stripSystemReminders(part.text);
+    if (part?.type !== 'file') return '';
+    const filename = typeof part.filename === 'string' ? part.filename.slice(0, 200) : '';
+    const mime = typeof part.mime === 'string' ? part.mime.slice(0, 100) : '';
+    return `[Attachment: ${filename || mime || 'file'}${filename && mime ? ` (${mime})` : ''}; contents not included]`;
+  })
+  .filter((value) => value.trim())
+  .join('\n')
+  .slice(0, record.info.role === 'assistant' ? TITLE_ASSISTANT_CHARS : TITLE_USER_CHARS);
+
+const isCompaction = (record: MessageRecord) =>
+  record.info.clientRole === 'compaction' || record.parts.some((part) => part?.type === 'compaction');
+
+/** Latest turns since the last compaction, anchored on the first subject there. */
+const buildTitleTranscript = (records: MessageRecord[]) => {
+  const scoped = records.slice(records.findLastIndex(isCompaction) + 1);
+  const turns = scoped
+    .filter((record) => (record.info.role === 'user' || record.info.role === 'assistant') && record.info.clientRole !== 'system')
+    .map((record) => ({ role: record.info.role as string, id: record.info.id as string, text: titleText(record) }))
+    .filter((turn) => turn.text);
+  const latest = turns.slice(-TITLE_MAX_TURNS * 2);
+  if (!latest.length) return null;
+  const first = turns.find((turn) => turn.role === 'user');
+  const anchor = first && !latest.includes(first) ? first.text : '';
+  const body = latest.map((turn) => `${turn.role === 'user' ? 'User' : 'Assistant'}:\n${turn.text}`).join('\n\n');
+  const full = anchor ? `Earlier subject anchor:\nUser:\n${anchor}\n\nLatest turns:\n${body}` : body;
+  const transcript = full.length > TITLE_TRANSCRIPT_CHARS ? `…\n${full.slice(-(TITLE_TRANSCRIPT_CHARS - 2))}` : full;
+  const languageSample = (latest.findLast((turn) => turn.role === 'user')?.text || anchor || transcript)
+    .slice(0, 200).replace(/\s+/g, ' ').trim();
+  return { transcript, languageSample };
+};
+
+const cleanTitle = (raw: unknown): string => {
+  if (typeof raw !== 'string') return '';
+  const line = raw
+    .replace(/<think>[\s\S]*?<\/think>\s*/gi, '')
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .split('\n')
+    .map((value) => value.trim().replace(/^["'`]+|["'`]+$/g, ''))
+    .find(Boolean) ?? '';
+  return line.length > TITLE_CHAR_LIMIT ? `${line.slice(0, TITLE_CHAR_LIMIT - 1).trim()}…` : line;
+};
+
+/** The user text of an admission, available before the message projection is. */
+const admittedRecord = (type: string, properties: Json): MessageRecord | null => {
+  if (type === 'session.inbox.enqueued') {
+    const item = properties.item as Json | undefined;
+    if (item?.type !== 'user') return null;
+    const files = Array.isArray(item.payload?.files) ? (item.payload.files as Json[]).slice(0, 8) : [];
+    return {
+      info: { id: properties.inboxID, role: 'user' },
+      parts: [
+        ...(typeof item.payload?.text === 'string' ? [{ type: 'text', text: item.payload.text }] : []),
+        ...files.filter(isPlainObject).map((file) => ({ type: 'file', filename: file.name, mime: file.mime })),
+      ],
+    };
+  }
+  const message = (properties.info ?? properties.message) as Json | undefined;
+  if (!isPlainObject(message)) return null;
+  const record = projectSessionMessage(Array.isArray(properties.parts) ? { info: message, parts: properties.parts } : message);
+  if (!record || (record.info.role ?? record.info.type) !== 'user' || record.info.clientRole === 'system') return null;
+  return { ...record, info: { ...record.info, role: 'user' } };
+};
+
+export type TitleGenerator = (input: {
+  sessionID: string;
+  /** Complete user prompt for the model, transcript included. */
+  text: string;
+  system: string;
+  directory?: string;
+  preferredProviderID?: string;
+  preferredModelID?: string;
+  signal: AbortSignal;
+}) => Promise<string | null>;
+
+export interface TitleEvent {
+  readonly type: string;
+  readonly sessionId?: string;
+  readonly properties: Record<string, unknown>;
+}
 
 /**
- * Sparse sidebar title hook: first user admission of a new root session, or an
- * explicit request. Background refreshes are throttled; a failed or empty
- * generation leaves the existing title untouched.
+ * Sidebar title generation. Background titles are sparse: the first user
+ * admission of a new root session or of a fork. Explicit requests always run.
+ * A failed or empty generation leaves the existing title untouched.
  */
 export const createSessionTitles = (options: {
   upstream: SessionUpstreamService;
+  metadata: SessionMetadataApi;
+  publish: Publish;
   now?: () => number;
+  retryDelaysMs?: readonly number[];
+  attemptTimeoutMs?: number;
 }) => {
+  const { metadata, publish } = options;
   const now = options.now ?? Date.now;
+  const retryDelays = options.retryDelaysMs ?? TITLE_RETRY_DELAYS_MS;
+  const attemptTimeout = options.attemptTimeoutMs ?? TITLE_ATTEMPT_TIMEOUT_MS;
   let generator: TitleGenerator | null = null;
+  let readConfig: (() => Promise<{ sessionTitleRefreshEnabled?: boolean }>) | null = null;
+  let index: Pick<SessionIndexApi, 'upsert' | 'publishChange'> | null = null;
+  let stopped = false;
   const armed = new Set<string>();
-  const refreshedAt = new Map<string, number>();
-  const running = new Set<string>();
+  const consumed = new Set<string>();
+  const forks = new Set<string>();
+  const requested = new Map<string, number>();
+  const jobs = new Map<string, AbortController>();
+  const pending = new Set<Promise<unknown>>();
 
-  const refresh = async (sessionID: string, text: string, { manual = false } = {}): Promise<boolean> => {
-    if (!generator || running.has(sessionID)) return false;
-    if (!manual && now() - (refreshedAt.get(sessionID) ?? -Infinity) < TITLE_THROTTLE_MS) return false;
-    running.add(sessionID);
+  const remember = (set: Set<string>, sessionID: string) => {
+    set.add(sessionID);
+    if (set.size > TITLE_TRACKED_SESSIONS) set.delete(set.values().next().value!);
+  };
+
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    pending.add(work);
+    void work.finally(() => pending.delete(work)).catch(() => {});
+    return work;
+  };
+
+  const read = async (sessionID: string) => metadata.project(await metadata.record(sessionID));
+
+  const patchRefresh = async (sessionID: string, titleRefresh: Json, extra: Json = {}) => {
+    const result = await metadata.set(sessionID, { yuri: { ...extra, titleRefresh } });
+    publish('yuri:session-metadata', { sessionID, metadata: result.metadata });
+    // The record predates this write, so its own metadata would resurrect cleared fields.
+    const session = projectSessionWithMetadata({ ...result.record, metadata: result.metadata }, result.metadata);
     try {
-      const title = (await generator({ sessionID, text: text.slice(0, 4000) }))?.trim();
-      if (!title) return false;
-      await openCodeClient(options.upstream).session.update({ sessionID, title: title.slice(0, 200) });
-      refreshedAt.set(sessionID, now());
-      return true;
+      index?.upsert(session);
+      index?.publishChange();
     } catch {
+      // The session.updated event below re-applies the row to the index.
+    }
+    publish('session.updated', { sessionID, info: session });
+  };
+
+  const warn = (message: string) => (error: unknown) => {
+    console.warn(`[session-title] ${message}:`, error instanceof Error ? error.message : String(error));
+  };
+
+  const generate = async (
+    sessionID: string,
+    job: AbortController,
+    input: { manual: boolean; record?: MessageRecord; fork?: boolean },
+  ): Promise<boolean> => {
+    const run = generator;
+    if (!run) return false;
+    if (!input.manual && (await readConfig?.().catch(() => null))?.sessionTitleRefreshEnabled === false) return false;
+    const session = await read(sessionID);
+    if (session.parentID || isSystemOwnedSession(session)) return false;
+    const title = typeof session.title === 'string' ? session.title : '';
+    if (isMultiRunTitle(title)) return false;
+    const authorityOf = (value: Json) => {
+      const authority = value.metadata?.yuri?.titleAuthority;
+      return authority?.sessionID === sessionID ? authority as Json : undefined;
+    };
+    const lastAutoTitle = session.metadata?.yuri?.titleRefresh?.lastAutoTitle;
+    if (!input.manual) {
+      if (authorityOf(session)?.source === 'manual') return false;
+      const untouched = !title || DEFAULT_TITLE_RE.test(title) || !lastAutoTitle || title === lastAutoTitle;
+      if (!untouched && !(input.fork && FORK_TITLE_RE.test(title))) return false;
+    }
+
+    let records = input.record ? [input.record] : [];
+    if (!input.record) {
+      const page = (await openCodeClient(options.upstream).message.list(
+        { sessionID, limit: TITLE_MESSAGE_LIMIT, order: 'desc' },
+        { signal: AbortSignal.any([job.signal, AbortSignal.timeout(30_000)]) },
+      )) as unknown as Json;
+      if (!Array.isArray(page.data)) throw new Error('invalid message page');
+      records = projectSessionMessages([...page.data].reverse());
+    }
+    const context = buildTitleTranscript(records);
+    if (!context) return false;
+    const assistant = records.findLast((record) => record.info.role === 'assistant')?.info;
+    const hint = title && !DEFAULT_TITLE_RE.test(title)
+      ? `\n\nCurrent title (keep this subject unless the user clearly switched topics): "${title}"`
+      : '';
+    const request = {
+      sessionID,
+      text: `Conversation turns for title generation (name the MAIN SUBJECT of the work, not the last wrap-up step):\n\n${context.transcript}${hint}\n\nWrite the title in the user's language. Use this actual user-message sample as the language source: "${context.languageSample}"`,
+      system: TITLE_SYSTEM_PROMPT,
+      directory: session.location?.directory ?? session.directory,
+      preferredProviderID: assistant?.providerID as string | undefined,
+      preferredModelID: assistant?.modelID as string | undefined,
+    };
+
+    let next = '';
+    for (let attempt = 0; !next; attempt += 1) {
+      if (job.signal.aborted) return false;
+      await patchRefresh(sessionID, {
+        isGenerating: true, generationExpiresAt: now() + attemptTimeout, lastError: null, failedAt: null,
+      }).catch(warn('failed to set generation state'));
+      try {
+        next = await Effect.runPromise(
+          Effect.tryPromise({ try: (signal) => run({ ...request, signal }), catch: (cause) => cause }).pipe(
+            Effect.timeout(attemptTimeout),
+            Effect.map(cleanTitle),
+          ),
+          { signal: job.signal },
+        );
+        if (!next) throw new Error('Title generation returned an empty title');
+      } catch (error) {
+        if (job.signal.aborted) return false;
+        const delay = retryDelays[attempt];
+        if (delay === undefined) {
+          warn('generation failed')(error);
+          await patchRefresh(sessionID, {
+            isGenerating: null, generationExpiresAt: null,
+            lastError: error instanceof Error ? error.message.slice(0, 500) : 'Title generation failed', failedAt: now(),
+          });
+          return false;
+        }
+        await patchRefresh(sessionID, { isGenerating: null, generationExpiresAt: null }).catch(warn('failed to clear generation state'));
+        await Effect.runPromise(Effect.sleep(delay), { signal: job.signal }).catch(() => {});
+      }
+    }
+
+    // A rename from any client while the model ran wins over this result.
+    const fresh = await read(sessionID);
+    if (job.signal.aborted || (fresh.title ?? '') !== title || authorityOf(fresh)?.revision !== authorityOf(session)?.revision) {
       return false;
-    } finally {
-      running.delete(sessionID);
+    }
+    await openCodeClient(options.upstream).session.update({ sessionID, title: next }, { signal: AbortSignal.timeout(10_000) });
+    const generatedAt = now();
+    await patchRefresh(
+      sessionID,
+      { isGenerating: null, generationExpiresAt: null, lastError: null, failedAt: null, lastAutoTitle: next, generatedAt, lastGeneratedAt: generatedAt },
+      { titleAuthority: { sessionID, title: next, revision: crypto.randomUUID(), source: 'summary' } },
+    );
+    return true;
+  };
+
+  /** One job per session; the caller has already decided it may replace a running one. */
+  const start = (sessionID: string, input: Parameters<typeof generate>[2]): Promise<boolean> => {
+    jobs.get(sessionID)?.abort();
+    const job = new AbortController();
+    jobs.set(sessionID, job);
+    return track((async () => {
+      try {
+        return await generate(sessionID, job, input);
+      } catch (error) {
+        warn('failed')(error);
+        return false;
+      } finally {
+        // A superseded job leaves the loading state to its successor.
+        if (jobs.get(sessionID) === job) {
+          const state = (await metadata.get(sessionID).catch(() => undefined))?.yuri?.titleRefresh;
+          if (!stopped && jobs.get(sessionID) === job && (state?.isGenerating !== undefined || (input.manual && state?.requestedAt !== undefined))) {
+            await patchRefresh(sessionID, { isGenerating: null, generationExpiresAt: null, requestedAt: null })
+              .catch(warn('failed to clear generation state'));
+          }
+          if (jobs.get(sessionID) === job) jobs.delete(sessionID);
+        }
+      }
+    })());
+  };
+
+  /** Fork first send, or a new session whose creation event never arrived. */
+  const recover = async (sessionID: string, record: MessageRecord) => {
+    const session = await read(sessionID);
+    if (session.parentID || isSystemOwnedSession(session) || jobs.has(sessionID)) return;
+    const refresh = session.metadata?.yuri?.titleRefresh;
+    const title = typeof session.title === 'string' ? session.title : '';
+    const isFork = forks.has(sessionID) || (Boolean(session.fork?.sessionID) && FORK_TITLE_RE.test(title));
+    if (isFork) {
+      forks.delete(sessionID);
+      if (refresh?.forkFirstSendSessionID === sessionID) return;
+      // Persisted before the model call so replays and restarts never repeat it.
+      await patchRefresh(sessionID, { forkFirstSendSessionID: sessionID });
+    } else if ((title && !DEFAULT_TITLE_RE.test(title)) || refresh?.generatedAt || refresh?.lastAutoTitle) {
+      return;
+    }
+    if (!jobs.has(sessionID) && !stopped) await start(sessionID, { manual: false, record, fork: isFork });
+  };
+
+  const arm = (sessionID: string) => {
+    if (!consumed.has(sessionID)) remember(armed, sessionID);
+  };
+
+  const cancel = (sessionID: string) => jobs.get(sessionID)?.abort();
+
+  const observe = (event: TitleEvent): void => {
+    if (stopped) return;
+    const properties = event.properties as Json;
+    const info = isPlainObject(properties.info) ? properties.info : undefined;
+    const sessionID = event.sessionId ?? properties.sessionID ?? info?.sessionID ?? info?.id;
+    if (typeof sessionID !== 'string' || !sessionID) return;
+    const type = event.type;
+
+    if (type === 'session.forked') {
+      remember(forks, sessionID);
+    } else if (type === 'session.created') {
+      const created = info ?? properties;
+      if (created.parentID || isSystemOwnedSession(created)) return;
+      if (typeof created.title === 'string' && FORK_TITLE_RE.test(created.title)) remember(forks, sessionID);
+      else arm(sessionID);
+    } else if (type === 'session.deleted') {
+      cancel(sessionID);
+      armed.delete(sessionID);
+      forks.delete(sessionID);
+      requested.delete(sessionID);
+    } else if (type === 'session.inbox.enqueued' || type === 'message.updated') {
+      const record = admittedRecord(type, properties);
+      if (!generator || !record || !titleText(record).trim()) return;
+      if (armed.delete(sessionID)) {
+        remember(consumed, sessionID);
+        void start(sessionID, { manual: false, record });
+      } else if (!jobs.has(sessionID) && (type === 'session.inbox.enqueued' || forks.has(sessionID))) {
+        void track(recover(sessionID, record)).catch(warn('failed to inspect the session'));
+      }
+    } else if (type === 'session.execution.succeeded' || type === 'session.execution.failed' || type === 'session.idle') {
+      // Fallback when no admission carried the first message's text.
+      if (!generator || !armed.delete(sessionID)) return;
+      remember(consumed, sessionID);
+      void start(sessionID, { manual: false });
     }
   };
 
   return {
     setGenerator: (next: TitleGenerator | null) => { generator = next; },
-    arm: (sessionID: string) => {
-      armed.add(sessionID);
-      if (armed.size > 512) armed.delete(armed.values().next().value!);
+    setConfigReader: (next: () => Promise<{ sessionTitleRefreshEnabled?: boolean }>) => { readConfig = next; },
+    setSessionIndex: (next: Pick<SessionIndexApi, 'upsert' | 'publishChange'>) => { index = next; },
+    arm,
+    observe,
+    cancel,
+    requestManual: (sessionID: string, requestedAt: number): Promise<boolean> => {
+      if (stopped || !generator || !(requestedAt > (requested.get(sessionID) ?? -Infinity))) return Promise.resolve(false);
+      requested.set(sessionID, requestedAt);
+      if (requested.size > TITLE_TRACKED_SESSIONS) requested.delete(requested.keys().next().value!);
+      return start(sessionID, { manual: true });
     },
-    observeUserMessage: async (sessionID: string, text: string) => {
-      if (!generator || !armed.delete(sessionID) || !text.trim()) return false;
-      return refresh(sessionID, text);
+    whenIdle: async () => {
+      while (pending.size) await Promise.allSettled([...pending]);
     },
-    refresh,
+    stop: () => {
+      stopped = true;
+      for (const job of jobs.values()) job.abort();
+    },
   };
 };
 
@@ -338,18 +697,15 @@ const MetadataLive = Layer.effect(
         persist: false,
       }));
     };
-    const titles = createSessionTitles({ upstream });
+    const metadata = createSessionMetadata({ dataDir: config.dataDir, upstream });
+    const titles = createSessionTitles({ upstream, metadata, publish });
+    yield* Effect.addFinalizer(() => Effect.sync(titles.stop));
     yield* Effect.forkScoped(bus.subscribe().pipe(
-      Stream.filter((event) => event.type === 'message.updated' && !event.targetHostId),
-      Stream.runForEach((event) => Effect.promise(async () => {
-        const info = (event.properties as Json).info as Json | undefined;
-        const parts = (event.properties as Json).parts as Json[] | undefined;
-        if (info?.role !== 'user' || !event.sessionId) return;
-        await titles.observeUserMessage(event.sessionId, (parts ?? []).map((part) => part?.text ?? '').join('\n'));
-      })),
+      Stream.filter((event) => !event.targetHostId),
+      Stream.runForEach((event) => Effect.sync(() => titles.observe(event))),
     ));
     return {
-      metadata: createSessionMetadata({ dataDir: config.dataDir, upstream }),
+      metadata,
       titles,
       folders: createSessionFolders({ dataDir: config.dataDir, publish }),
       conversations: createConversations({ upstream, onSessionCreated: titles.arm }),
@@ -369,7 +725,8 @@ const ProjectorLive = Layer.effect(
 export const SessionMetadataLive = ProjectorLive.pipe(Layer.provideMerge(MetadataLive));
 
 export const registerSessionMetadataRoutes = (router: GatewayRouter, domain: SessionMetadataDomain, index: SessionIndexApi) => {
-  const { metadata, folders, conversations, publish } = domain;
+  const { metadata, titles, folders, conversations, publish } = domain;
+  titles.setSessionIndex(index);
   const failure = (error: unknown) => {
     if (isNotFound(error)) return json({ error: 'session not found', code: 'not_found' }, 404);
     const message = error instanceof Error ? error.message : '';
@@ -388,10 +745,15 @@ export const registerSessionMetadataRoutes = (router: GatewayRouter, domain: Ses
 
   router.put('/api/yuri/sessions/:id/metadata', bodyRoute(async ({ params }, body) => {
     if (!isPlainObject(body.patch)) return json({ error: 'patch must be an object' }, 400);
+    const yuri = body.patch.yuri as Json | undefined;
+    const requestedAt = yuri?.titleRefresh?.requestedAt;
+    // A manual rename voids any generation still in flight.
+    if (yuri?.titleAuthority?.source === 'manual' || yuri?.titleRefresh?.requestedAt === null) titles.cancel(params.id!);
     try {
       const result = await metadata.set(params.id!, body.patch);
       if (result.metadata.yuri?.worker?.parentSessionID) index.remove(params.id!);
       publish('yuri:session-metadata', { sessionID: params.id!, metadata: result.metadata });
+      if (typeof requestedAt === 'number' && Number.isFinite(requestedAt)) void titles.requestManual(params.id!, requestedAt);
       return json({ metadata: result.metadata });
     } catch (error) {
       return failure(error);

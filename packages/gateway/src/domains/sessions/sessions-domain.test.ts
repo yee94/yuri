@@ -10,8 +10,8 @@ import { GatewayRouter } from '../../core/router.ts';
 import { SqliteManagerLive, openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import {
   QUEUE_LIMITS, SessionUpstreamLive, SessionsDomainLive, createContentSearch, createConversations, createMessageQueueService,
-  createSessionFolders, createSessionIndex, createTranscriptCache, registerSessionRoutes, resolveTranscriptCacheDbPath,
-  sessionDomainServices, type SessionUpstreamService,
+  createSessionFolders, createSessionIndex, createSessionMetadata, createSessionTitles, createTranscriptCache, registerSessionRoutes, resolveTranscriptCacheDbPath,
+  sessionDomainServices, type SessionUpstreamService, type TitleGenerator,
 } from './index.ts';
 
 type Json = Record<string, any>;
@@ -496,6 +496,247 @@ describe('conversations and folders', () => {
     expect((await write(['c'], true)).revision).toBe(2);
     expect((await folders.readOrder()).sessionOrderByScope.repo).toEqual(['b', 'a']);
     expect(published).toHaveLength(2);
+  });
+});
+
+describe('session titles', () => {
+  const DEFAULT_TITLE = 'New session - 2026-01-01T00:00:00.000Z';
+
+  const setup = (initial: Json = {}) => {
+    const session: Json = {
+      id: 'ses_t', title: DEFAULT_TITLE, location: { directory: '/repo' }, time: { created: 1, updated: 1 }, ...initial,
+    };
+    const upstream = upstreamOf(async (url, init) => {
+      if (url.pathname.endsWith('/message')) {
+        return Response.json({ data: [
+          { id: 'msg_2', type: 'assistant', content: [{ type: 'text', text: 'Working on it' }], time: { created: 2 } },
+          { id: 'msg_1', type: 'user', text: 'Fix the relay <system-reminder>hidden</system-reminder>', time: { created: 1 } },
+        ], cursor: {} });
+      }
+      const method = init?.method ?? 'GET';
+      if (method === 'GET') return Response.json({ data: session });
+      const raw = init instanceof Request ? await init.text() : String(init?.body ?? '{}');
+      const patch = JSON.parse(raw || '{}') as Json;
+      if (patch.title !== undefined) session.title = patch.title;
+      if (patch.metadata !== undefined) session.metadata = patch.metadata;
+      return new Response(null, { status: 204 });
+    });
+    const metadata = createSessionMetadata({ dataDir: tempDir(), upstream });
+    const events: Array<{ type: string; properties: Json }> = [];
+    const indexed: Json[] = [];
+    const titles = createSessionTitles({
+      upstream, metadata, publish: (type, properties) => events.push({ type, properties }),
+      retryDelaysMs: [1, 1], attemptTimeoutMs: 200,
+    });
+    titles.setSessionIndex({ upsert: (info: Json) => indexed.push(info) > 0, publishChange: () => {} });
+    cleanups.push(() => titles.stop());
+    const refreshState = async () => (await metadata.get('ses_t'))?.yuri?.titleRefresh ?? {};
+    const enqueue = (item: Json = { type: 'user', payload: { text: 'Fix the relay' } }) =>
+      titles.observe({ type: 'session.inbox.enqueued', sessionId: 'ses_t', properties: { sessionID: 'ses_t', inboxID: 'in_1', item } });
+    const create = (info: Json = {}) =>
+      titles.observe({ type: 'session.created', sessionId: 'ses_t', properties: { sessionID: 'ses_t', info: { ...session, ...info } } });
+    return { session, titles, events, indexed, refreshState, enqueue, create };
+  };
+
+  const deferred = () => {
+    let resolve!: (value: string) => void;
+    const promise = new Promise<string>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+
+  it('titles a new session from its first admitted message only', async () => {
+    const { session, titles, events, indexed, enqueue, create, refreshState } = setup();
+    const generator = vi.fn<TitleGenerator>(async () => '<think>x</think>"Relay fix"\nextra');
+    titles.setGenerator(generator);
+    create();
+    enqueue({ type: 'synthetic', payload: { text: 'noise' } });
+    expect(generator).not.toHaveBeenCalled();
+    enqueue();
+    await titles.whenIdle();
+    expect(session.title).toBe('Relay fix');
+    expect(generator.mock.calls[0]![0]).toMatchObject({ sessionID: 'ses_t', directory: '/repo' });
+    expect(generator.mock.calls[0]![0].text).toContain('Fix the relay');
+    expect(generator.mock.calls[0]![0].system).toContain('title generator');
+    expect(await refreshState()).toMatchObject({ lastAutoTitle: 'Relay fix' });
+    expect((await refreshState()).isGenerating).toBeUndefined();
+    expect(events.map((event) => event.type)).toContain('yuri:session-metadata');
+    expect(events.findLast((event) => event.type === 'session.updated')?.properties.info.title).toBe('Relay fix');
+    expect(indexed.at(-1)?.title).toBe('Relay fix');
+
+    create();
+    enqueue();
+    await titles.whenIdle();
+    expect(generator).toHaveBeenCalledTimes(1);
+  });
+
+  it('titles from a message.updated admission', async () => {
+    const { session, titles } = setup();
+    titles.setGenerator(async () => 'From message');
+    titles.arm('ses_t');
+    titles.observe({
+      type: 'message.updated', sessionId: 'ses_t',
+      properties: { sessionID: 'ses_t', message: { id: 'msg_1', type: 'user', text: 'hello' } },
+    });
+    await titles.whenIdle();
+    expect(session.title).toBe('From message');
+  });
+
+  it('recovers an untitled session whose creation event was missed, never a titled one', async () => {
+    const missed = setup();
+    missed.titles.setGenerator(async () => 'Recovered');
+    missed.enqueue();
+    await missed.titles.whenIdle();
+    expect(missed.session.title).toBe('Recovered');
+
+    const named = setup({ title: 'Kept' });
+    const generator = vi.fn(async () => 'Nope');
+    named.titles.setGenerator(generator);
+    named.enqueue();
+    await named.titles.whenIdle();
+    expect(generator).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['subagent', { parentID: 'ses_parent' }],
+    ['assistant', { metadata: { yuri: { assistant: { assistantID: 'asst' } } } }],
+    ['scheduled task', { metadata: { yuri: { scheduledTask: { taskID: 'task' } } } }],
+    ['worker', { metadata: { yuri: { worker: { parentSessionID: 'ses_parent' } } } }],
+    ['system', { metadata: { yuri: { llm: { purpose: 'gateway' } } } }],
+  ])('skips %s sessions', async (_name, initial) => {
+    const { titles, enqueue } = setup(initial);
+    const generator = vi.fn(async () => 'Nope');
+    titles.setGenerator(generator);
+    titles.arm('ses_t');
+    enqueue();
+    await titles.whenIdle();
+    await titles.requestManual('ses_t', 1);
+    expect(generator).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a fork once on its first send', async () => {
+    const { session, titles, enqueue, refreshState } = setup({ title: 'Parent (fork #1)', fork: { sessionID: 'ses_parent' } });
+    const generator = vi.fn(async () => 'Parent (fork #1)');
+    titles.setGenerator(generator);
+    enqueue();
+    await titles.whenIdle();
+    enqueue();
+    await titles.whenIdle();
+    expect(generator).toHaveBeenCalledTimes(1);
+    expect(session.title).toBe('Parent (fork #1)');
+    expect(await refreshState()).toMatchObject({ forkFirstSendSessionID: 'ses_t' });
+  });
+
+  it('honors the disabled setting for background titles but not manual requests', async () => {
+    const { session, titles, enqueue } = setup();
+    titles.setGenerator(async () => 'Manual');
+    titles.setConfigReader(async () => ({ sessionTitleRefreshEnabled: false }));
+    titles.arm('ses_t');
+    enqueue();
+    await titles.whenIdle();
+    expect(session.title).toBe(DEFAULT_TITLE);
+    expect(await titles.requestManual('ses_t', 10)).toBe(true);
+    expect(session.title).toBe('Manual');
+    expect(await titles.requestManual('ses_t', 10)).toBe(false);
+  });
+
+  it('retries twice with a visible deadline, using the recent transcript', async () => {
+    const { session, titles, refreshState } = setup({ title: 'Old' });
+    const states: Json[] = [];
+    let attempt = 0;
+    const generator = vi.fn<TitleGenerator>(async () => {
+      states.push(await refreshState());
+      attempt += 1;
+      if (attempt === 1) throw new Error('boom');
+      return attempt === 2 ? '  ' : 'Third';
+    });
+    titles.setGenerator(generator);
+    expect(await titles.requestManual('ses_t', 10)).toBe(true);
+    expect(generator).toHaveBeenCalledTimes(3);
+    expect(states.every((state) => state.isGenerating === true && state.generationExpiresAt > Date.now())).toBe(true);
+    const prompt = generator.mock.calls[0]![0].text;
+    expect(prompt.indexOf('Fix the relay')).toBeLessThan(prompt.indexOf('Working on it'));
+    expect(prompt).not.toContain('hidden');
+    expect(prompt).toContain('Current title');
+    expect(session.title).toBe('Third');
+    expect((await refreshState()).lastGeneratedAt).toBeGreaterThan(0);
+  });
+
+  it('clears loading and keeps the title when every attempt times out', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { session, titles, refreshState } = setup({ title: 'Old' });
+    const generator = vi.fn(() => new Promise<string>(() => {}));
+    titles.setGenerator(generator);
+    expect(await titles.requestManual('ses_t', 10)).toBe(false);
+    expect(generator).toHaveBeenCalledTimes(3);
+    expect(session.title).toBe('Old');
+    const state = await refreshState();
+    expect(state.isGenerating).toBeUndefined();
+    expect(state.generationExpiresAt).toBeUndefined();
+    expect(state.lastError).toBeTruthy();
+    warn.mockRestore();
+  });
+
+  it('never lets a superseded or renamed attempt overwrite the title', async () => {
+    const { session, titles, refreshState } = setup({ title: 'Old' });
+    const slow = deferred();
+    let calls = 0;
+    titles.setGenerator(() => ((calls += 1) === 1 ? slow.promise : Promise.resolve('Newer')));
+    const first = titles.requestManual('ses_t', 10);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    expect(await titles.requestManual('ses_t', 20)).toBe(true);
+    slow.resolve('Stale');
+    expect(await first).toBe(false);
+    expect(session.title).toBe('Newer');
+
+    const late = deferred();
+    const generator = vi.fn(() => late.promise);
+    titles.setGenerator(generator);
+    const third = titles.requestManual('ses_t', 30);
+    await vi.waitFor(() => expect(generator).toHaveBeenCalled());
+    session.title = 'Renamed by user';
+    late.resolve('Late');
+    expect(await third).toBe(false);
+    expect(session.title).toBe('Renamed by user');
+    expect((await refreshState()).isGenerating).toBeUndefined();
+  });
+
+  it('is wired to the bus and to the metadata route', async () => {
+    const dataDir = tempDir();
+    const session: Json = { id: 'ses_t', title: 'Old', location: { directory: '/repo' }, time: { created: 1, updated: 1 } };
+    const base = Layer.mergeAll(
+      CanonicalEventBusLive,
+      SessionUpstreamLive(upstreamOf(async (url, init) => {
+        if (url.pathname.endsWith('/message')) return Response.json({ data: [{ id: 'msg_1', type: 'user', text: 'hello', time: { created: 1 } }], cursor: {} });
+        if ((init?.method ?? 'GET') === 'GET') return Response.json({ data: url.pathname === '/api/session' ? [] : session, cursor: {} });
+        const patch = JSON.parse((init instanceof Request ? await init.text() : String(init?.body ?? '')) || '{}') as Json;
+        if (patch.title !== undefined) session.title = patch.title;
+        return new Response(null, { status: 204 });
+      })),
+    ).pipe(Layer.provideMerge(SqliteManagerLive), Layer.provideMerge(GatewayConfigLive({ dataDir })));
+    const runtime = ManagedRuntime.make(SessionsDomainLive.pipe(Layer.provideMerge(base)));
+    cleanups.push(() => void runtime.dispose());
+    const services = await runtime.runPromise(sessionDomainServices);
+    const bus = await runtime.runPromise(Effect.gen(function* () { return yield* CanonicalEventBus; }));
+    const router = new GatewayRouter();
+    registerSessionRoutes(router, services);
+    let generated = 0;
+    services.metadata.titles.setGenerator(async () => `Title ${(generated += 1)}`);
+
+    const response = await runtime.runPromise(router.handle(new Request('http://gateway/api/yuri/sessions/ses_t/metadata', {
+      method: 'PUT', body: JSON.stringify({ patch: { yuri: { titleRefresh: { requestedAt: 5 } } } }),
+    })));
+    expect(response.status).toBe(200);
+    await vi.waitFor(() => expect(session.title).toBe('Title 1'));
+
+    await runtime.runPromise(bus.publish({
+      type: 'session.created', sessionId: 'ses_u', properties: { sessionID: 'ses_u', info: { id: 'ses_u', title: '' } },
+    }));
+    session.title = '';
+    await runtime.runPromise(bus.publish({
+      type: 'session.inbox.enqueued', sessionId: 'ses_u',
+      properties: { sessionID: 'ses_u', inboxID: 'in', item: { type: 'user', payload: { text: 'hello' } } },
+    }));
+    await vi.waitFor(() => expect(session.title).toBe('Title 2'));
   });
 });
 

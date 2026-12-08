@@ -5,11 +5,12 @@ import path from 'node:path';
 import type { GatewayConfigData } from '../../core/config.ts';
 import type { GatewayRouter } from '../../core/router.ts';
 import { readJsonObject, writeFileAtomic, type SettingsStore } from '../config/settings-store.ts';
-import { discoverCustomModels } from '../config/service.ts';
+import type { LlmDelegate } from '../llm/index.ts';
 import { body, fail, isRecord, json, route, text, type Body } from '../workspace/http.ts';
 import { createConfigSyncReceiver, type ConfigSyncTransfer } from './config-sync.ts';
 import { createHostUpdateService } from './host-update.ts';
 import { createQuotaService, type QuotaServiceDeps } from './quota.ts';
+import { createSmallModelService, type SmallModelDeps } from './small-model.ts';
 import { createUsageAnalyticsStore, resolveOpenCodeDbSources, type UsageAnalyticsStore } from './usage-analytics.ts';
 import { createVoiceService } from './voice.ts';
 
@@ -103,11 +104,7 @@ export async function detectDesktopTools(home: string, env: NodeJS.ProcessEnv, p
   return Object.fromEntries(entries);
 }
 
-/** Inference over the connected agent runtime, owned by the runtime stream. */
-export interface LlmDelegate {
-  readonly catalog: () => Promise<{ connected: string[]; providers: unknown[]; models: unknown[] }>;
-  readonly complete: (input: Body, signal: AbortSignal) => Promise<Body>;
-}
+export type { LlmDelegate };
 
 export interface BrowserProviderHost {
   readonly catalog: () => Promise<unknown>;
@@ -122,6 +119,7 @@ export interface OpsServiceDeps {
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: typeof fetch;
   readonly llm?: LlmDelegate;
+  readonly defaultModel?: SmallModelDeps['defaultModel'];
   readonly browserProviders?: BrowserProviderHost;
   readonly readCredentials?: QuotaServiceDeps['readCredentials'];
   readonly readProviderConfigs?: QuotaServiceDeps['readProviderConfigs'];
@@ -132,9 +130,6 @@ export interface OpsServiceDeps {
   readonly serverId?: () => Promise<string> | string;
   readonly checkForUpdates?: (query: Record<string, string>) => Promise<unknown>;
 }
-
-const messageContent = (completion: Body) =>
-  String(((completion.choices as Array<{ message?: { content?: unknown } }> | undefined)?.[0]?.message?.content) ?? '').trim();
 
 export function createOpsService(deps: OpsServiceDeps) {
   const { config, settings } = deps;
@@ -153,6 +148,7 @@ export function createOpsService(deps: OpsServiceDeps) {
     serverId: deps.serverId ?? (() => 'local'),
   });
   const prompts = createMagicPromptStore(config.dataDir);
+  const smallModel = createSmallModelService({ settings, llm: deps.llm, fetchImpl, defaultModel: deps.defaultModel });
   let usage: Promise<UsageAnalyticsStore> | null = null;
   let closed = false;
 
@@ -170,54 +166,8 @@ export function createOpsService(deps: OpsServiceDeps) {
     return deps.llm;
   };
 
-  const customSummary = async () => {
-    const saved = await settings.read();
-    const baseURL = text(saved.summaryCustomBaseURL);
-    const apiToken = text(saved.summaryCustomAPIToken);
-    const modelID = text(saved.summaryCustomModelID) || text(saved.summaryModelID);
-    return {
-      saved,
-      custom: saved.summaryModelMode === 'custom' && baseURL && apiToken && modelID ? { baseURL, apiToken, modelID } : null,
-    };
-  };
-
-  async function completeCustom(target: { baseURL: string; apiToken: string; modelID: string }, messages: unknown[], maxTokens?: unknown) {
-    const response = await fetchImpl(`${target.baseURL.replace(/\/+$/, '').replace(/\/chat\/completions$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${target.apiToken}` },
-      body: JSON.stringify({ model: target.modelID, messages, ...(typeof maxTokens === 'number' ? { max_tokens: maxTokens } : {}) }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(60_000),
-    });
-    // Upstream bodies may echo the token; only the status is reported.
-    if (!response.ok) throw fail(502, 'upstream_error', `Custom model returned HTTP ${response.status}`);
-    const content = messageContent((await response.json()) as Body);
-    if (!content) throw fail(502, 'upstream_error', 'Custom model returned no text');
-    return content;
-  }
-
-  const providerModel = (input: Body, saved: Body) => {
-    const providerID = text(input.preferredProviderID) || text(saved.summaryProviderID);
-    const modelID = text(input.preferredModelID) || text(saved.summaryModelID);
-    return text(input.model) || (providerID && modelID ? `${providerID}/${modelID}` : '');
-  };
-
-  async function generate(input: Body, signal: AbortSignal) {
-    const prompt = text(input.prompt);
-    if (!prompt) throw fail(400, 'validation_error', 'prompt is required');
-    const { saved, custom } = await customSummary();
-    const messages = [...(text(input.system) ? [{ role: 'system', content: text(input.system) }] : []), { role: 'user', content: prompt }];
-    if (custom && !text(input.model)) {
-      return { text: await completeCustom(custom, messages, input.maxOutputTokens), model: custom.modelID, source: 'summary-custom' };
-    }
-    const model = providerModel(input, saved);
-    if (!model) throw fail(400, 'no_provider', 'No summary model is configured');
-    const completion = await llm().complete({ model, messages }, signal);
-    return { text: messageContent(completion), model, source: 'provider' };
-  }
-
   function registerModels(router: GatewayRouter) {
-    router.get('/api/yuri/llm/models', route(async () => json({ ok: true, ...(await llm().catalog()) })));
+    router.get('/api/yuri/llm/models', route(async (ctx) => json({ ok: true, ...(await llm().catalog(ctx.request.signal)) })));
     router.post('/api/yuri/llm/chat/completions', route(async (ctx) => {
       const input = await body(ctx, 30 * 1024 * 1024);
       if (input.stream === true) throw fail(400, 'validation_error', 'This gateway is non-streaming; omit stream or set stream:false');
@@ -225,37 +175,21 @@ export function createOpsService(deps: OpsServiceDeps) {
       return json(await llm().complete(input, ctx.request.signal));
     }));
     router.get('/api/small-model', route(async (ctx) => {
-      const { saved, custom } = await customSummary();
-      const model = custom
-        ? { providerID: 'custom', modelID: custom.modelID, source: 'summary-custom' }
-        : (() => {
-            const providerID = ctx.query.get('providerID') || text(saved.summaryProviderID);
-            const modelID = ctx.query.get('modelID') || text(saved.summaryModelID);
-            return providerID && modelID && deps.llm ? { providerID, modelID, source: 'summary-provider' } : null;
-          })();
+      const query = (name: string) => ctx.query.get(name) || undefined;
+      const model = await smallModel.describe({
+        directory: query('directory'),
+        preferredProviderID: query('providerID'),
+        preferredModelID: query('modelID'),
+        purpose: query('purpose'),
+      }, ctx.request.signal);
       return json({ available: Boolean(model), model });
     }));
-    router.post('/api/small-model/generate', route(async (ctx) => json(await generate(await body(ctx), ctx.request.signal))));
+    router.post('/api/small-model/generate', route(async (ctx) => json(await smallModel.generate(await body(ctx), ctx.request.signal))));
     router.post('/api/small-model/test', route(async (ctx) => {
-      const input = await body(ctx);
-      const probe = [{ role: 'user', content: 'Reply with OK.' }];
-      try {
-        if (input.mode === 'provider') {
-          await llm().complete({ model: `${text(input.providerID)}/${text(input.modelID)}`, messages: probe }, ctx.request.signal);
-        } else {
-          const target = { baseURL: text(input.baseURL), apiToken: text(input.apiToken), modelID: text(input.modelID) };
-          if (!target.baseURL || !target.apiToken || !target.modelID) return json({ ok: false, code: 'baseURL' }, 400);
-          await completeCustom(target, probe);
-        }
-        return json({ ok: true });
-      } catch {
-        return json({ ok: false, code: input.mode === 'provider' ? 'generation_failed' : 'baseURL' }, 400);
-      }
+      const result = await smallModel.test(await body(ctx), ctx.request.signal);
+      return json(result, result.ok ? 200 : 400);
     }));
-    router.post('/api/small-model/custom-models', route(async (ctx) => {
-      const models = await discoverCustomModels(await body(ctx), fetchImpl).catch(() => []);
-      return json({ models });
-    }));
+    router.post('/api/small-model/custom-models', route(async (ctx) => json({ models: await smallModel.listCustomModels(await body(ctx), ctx.request.signal) })));
   }
 
   let usageBackfillRunning = false;
@@ -360,6 +294,9 @@ export function createOpsService(deps: OpsServiceDeps) {
     quota,
     prompts,
     configSync,
+    smallModel,
+    generateSummary: smallModel.generate,
+    describeSmallModel: smallModel.describe,
     /** In-process access for the embedding host, which has no HTTP identity to present. */
     hostUpdate: { get: hostUpdate.get, start: hostUpdate.start, isBusy: hostUpdate.isBusy, progress: hostUpdate.progress },
   };

@@ -1711,6 +1711,27 @@ export async function startGatewayServer(
 
   const workspaceReg = services.workspace.register(router, {
     ...options.workspaceOptions,
+    ops: {
+      ...options.workspaceOptions?.ops,
+      llm: options.workspaceOptions?.ops?.llm ?? services.llm.delegate,
+      defaultModel:
+        options.workspaceOptions?.ops?.defaultModel ??
+        (async (directory, signal) => {
+          try {
+            const client = openCodeClient() as any;
+            if (typeof client.model?.default === 'function') {
+              const res = await client.model.default(directory ? { location: { directory } } : undefined, { signal });
+              const data = res?.data ?? res;
+              const providerID = typeof data?.providerID === 'string' ? data.providerID.trim() : '';
+              const modelID = typeof data?.id === 'string' ? data.id.trim() : '';
+              if (providerID && modelID) return { providerID, modelID };
+            }
+          } catch {
+            // Fall through to connected catalog fallback inside small-model service.
+          }
+          return null;
+        }),
+    },
     config: {
       ...options.workspaceOptions?.config,
       onRetryOpenCode: async () => {
@@ -1754,6 +1775,19 @@ export async function startGatewayServer(
     },
   });
   workspaceRegRef = workspaceReg;
+
+  // Wire Smart Summary AI into automatic & manual session title refresh.
+  const { titles } = services.sessions.metadata;
+  titles.setGenerator(async ({ text, system, directory, signal }) => {
+    const res = await workspaceReg.ops.smallModel.generate(
+      { purpose: 'session-title', prompt: text, system, directory },
+      signal,
+    );
+    return res.text || null;
+  });
+  titles.setConfigReader(async () => ({
+    sessionTitleRefreshEnabled: (await workspaceReg.settings.read()).sessionTitleRefreshEnabled !== false,
+  }));
 
   // Wire assistant delivery into MessageQueue so `deliveryTarget.kind === 'assistant'` dispatches cleanly
   const deliverAssistant = async (input: {
@@ -1919,6 +1953,7 @@ export async function startGatewayServer(
     if (stopped) return;
     stopped = true;
     defaultOpenCodeReady = false;
+    services.sessions.metadata.titles.stop();
     if (queueWorker) {
       await queueWorker.stop().catch(() => {});
       queueWorker = null;
