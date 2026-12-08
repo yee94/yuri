@@ -41,3 +41,20 @@ export interface QuestionAutoDelegateSnapshot {
   };
   requests: QuestionAutoDelegateRequestSnapshot[];
 }
+
+export type QuestionAutoDelegateMutationOutcome =
+  | 'ok'
+  | 'paused'
+  | 'delegated'
+  | 'submitted'
+  | 'claimed'
+  | 'uncertain'
+  | 'settled'
+  | 'not_found'
+  | 'disabled'
+  | 'error';
+
+export interface QuestionAutoDelegateMutationResult {
+  outcome: QuestionAutoDelegateMutationOutcome;
+  snapshot: QuestionAutoDelegateSnapshot;
+}

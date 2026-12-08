@@ -235,7 +235,7 @@ jobs:
           echo "NSH OTA shell fingerprint verified for channel '$CHANNEL' (epoch $OTA_EPOCH): $actual"
 
       - name: Create GitHub Release
-        if: inputs.resume_run_id == ''
+        if: inputs.resume_run_id == '' && !inputs.dry_run
         id: create_release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
@@ -350,7 +350,9 @@ jobs:
             echo "Error: expected a Developer ID Application signature"
             exit 1
           fi
-          spctl --assess --type execute --verbose=4 "$APP_PATH"
+          if [[ "${{ inputs.dry_run }}" != "true" ]]; then
+            spctl --assess --type execute --verbose=4 "$APP_PATH"
+          fi
           echo "Developer ID macOS Native app verified at $APP_PATH"
 
       - name: Upload DMG / ZIP installers to release
@@ -614,7 +616,7 @@ jobs:
 
   mobile-release:
     needs: create-release
-    if: inputs.resume_run_id == ''
+    if: inputs.resume_run_id == '' && !inputs.dry_run
     uses: ./.github/workflows/mobile-release.yml
     with:
       version_name: ${{ needs.create-release.outputs.version }}
@@ -1104,7 +1106,7 @@ jobs:
   publish-relay-docker:
     name: Publish Relay image to Docker Hub
     needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && needs.mobile-release.result == 'success')) }}
+    if: ${{ always() && !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && (needs.mobile-release.result == 'success' || (inputs.dry_run && needs.mobile-release.result == 'skipped')))) }}
     uses: ./.github/workflows/relay-docker.yml
     with:
       version: ${{ needs.create-release.outputs.version }}
@@ -1115,7 +1117,7 @@ jobs:
   publish-relay-native-docker:
     name: Publish Relay Native image to Docker Hub
     needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && needs.mobile-release.result == 'success')) }}
+    if: ${{ always() && !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && (needs.mobile-release.result == 'success' || (inputs.dry_run && needs.mobile-release.result == 'skipped')))) }}
     uses: ./.github/workflows/relay-native-docker.yml
     with:
       version: ${{ needs.create-release.outputs.version }}
@@ -1126,7 +1128,7 @@ jobs:
   build-gateway-native-npm:
     name: Build @yuriai/gateway-native (${{ matrix.target }})
     needs: create-release
-    if: ${{ inputs.resume_run_id == '' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run) }}
+    if: ${{ inputs.resume_run_id == '' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: true
@@ -1201,7 +1203,7 @@ jobs:
   build-relay-native-npm-musl:
     name: Build @yuriai/relay-native (${{ matrix.target }})
     needs: create-release
-    if: ${{ inputs.resume_run_id == '' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run) }}
+    if: ${{ inputs.resume_run_id == '' }}
     runs-on: ${{ matrix.runner }}
     container:
       image: rust:1-alpine
@@ -1250,7 +1252,7 @@ jobs:
   build-relay-native-npm-desktop:
     name: Build @yuriai/relay-native (${{ matrix.target }})
     needs: create-release
-    if: ${{ inputs.resume_run_id == '' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run) }}
+    if: ${{ inputs.resume_run_id == '' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: true
@@ -1311,7 +1313,7 @@ jobs:
   publish-npm:
     name: Publish npm packages
     needs: [create-release, build-gateway-native-npm, build-relay-native-npm-musl, build-relay-native-npm-desktop]
-    if: ${{ inputs.resume_run_id == '' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run) }}
+    if: ${{ inputs.resume_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - name: Require verified Yuri publishing identities
@@ -1367,9 +1369,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           IS_PRERELEASE: ${{ needs.create-release.outputs.is_prerelease }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          if [[ -z "${NODE_AUTH_TOKEN}" ]]; then
+          if [[ "${DRY_RUN}" != "true" && -z "${NODE_AUTH_TOKEN}" ]]; then
             echo "NPM_TOKEN is required to publish npm packages." >&2
             exit 1
           fi
@@ -1378,6 +1381,11 @@ jobs:
             shift
             (
               cd "$dir"
+              if [[ "${DRY_RUN}" == "true" ]]; then
+                echo "[dry-run] npm pack --dry-run in ${dir}"
+                npm pack --dry-run
+                exit 0
+              fi
               if npm publish --access public "$@"; then
                 exit 0
               fi

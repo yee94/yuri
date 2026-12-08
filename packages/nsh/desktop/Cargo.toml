@@ -22,9 +22,9 @@ codegen-units = 1
 strip = "symbols"
 
 [dependencies]
-nsh-engine = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", features = ["js-core", "crypto", "zlib", "websocket", "shader"] }
-nsh-base = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", default-features = false, features = ["editor", "highlight", "math", "term"] }
-nsh-core = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", features = ["svg", "updater"] }
+nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "c8a0a34ff6a2cc216d7a710d42d47fcb5d260c1e", features = ["js-core", "crypto", "zlib", "websocket", "shader"] }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "c8a0a34ff6a2cc216d7a710d42d47fcb5d260c1e", default-features = false, features = ["editor", "highlight", "math", "term"] }
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "c8a0a34ff6a2cc216d7a710d42d47fcb5d260c1e", features = ["svg", "updater"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
@@ -43,7 +43,7 @@ log = "0.4"
 env_logger = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg"] }
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "c8a0a34ff6a2cc216d7a710d42d47fcb5d260c1e", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg"] }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
@@ -92,4 +92,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", tag = "v0.8.0", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg", "net", "webview", "media"] }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "c8a0a34ff6a2cc216d7a710d42d47fcb5d260c1e", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg", "net", "webview", "media"] }

@@ -8,9 +8,8 @@ import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { SettingsGroup } from '@/components/sections/shared/SettingsGroup';
 import { ProviderModelRow } from './ProviderModelRow';
 import { useI18n } from '@/lib/i18n';
-import { customProviderModelQueryOptions } from './customProviderModelQueries';
+import { customProviderModelQueryOptions, type DiscoveredProviderModel } from './customProviderModelQueries';
 import type { CustomProviderModelDraft } from './CustomProviderModelDialog';
-import type { DiscoveredProviderModel } from '../../../../../web/server/lib/opencode/custom-provider-models';
 
 export function CustomProviderModels({ input, enabled, models, onSelect, onAdd, onEdit, onRemove, onRemoveAll }: {
   input: Parameters<typeof customProviderModelQueryOptions>[0];

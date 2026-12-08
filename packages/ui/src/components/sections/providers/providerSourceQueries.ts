@@ -2,7 +2,20 @@ import { queryOptions } from '@tanstack/react-query';
 import { opencodeClient } from '@/lib/opencode/client';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeGeneration, getRuntimeTransportIdentity } from '@/lib/runtime-switch';
-import type { ProviderSources } from '../../../../../web/server/lib/opencode/provider-sources';
+
+export interface ProviderSourceFile {
+  scope: 'user' | 'project' | 'custom';
+  path: string;
+}
+
+export interface ProviderSources {
+  auth: { exists: boolean; type?: string };
+  user: { exists: boolean; path: string | null };
+  project: { exists: boolean; path: string | null };
+  custom: { exists: boolean; path: string | null };
+  files: ProviderSourceFile[];
+  origin: 'config' | 'runtime' | 'builtin';
+}
 
 export const providerSourceQueryOptions = (directory = opencodeClient.getDirectory()) => queryOptions({
   queryKey: [getRuntimeTransportIdentity(), getRuntimeGeneration(), 'provider-sources', directory ?? null],

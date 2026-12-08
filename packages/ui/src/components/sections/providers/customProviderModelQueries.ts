@@ -1,7 +1,13 @@
 import { queryOptions } from '@tanstack/react-query';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeGeneration, getRuntimeTransportIdentity } from '@/lib/runtime-switch';
-import type { DiscoveredProviderModel } from '../../../../../web/server/lib/opencode/custom-provider-models';
+
+export interface DiscoveredProviderModel {
+  id: string;
+  name: string;
+  context?: number;
+  output?: number;
+}
 
 export const customProviderModelQueryOptions = (input: {
   draftId: string; revision: number; directory: string | undefined;

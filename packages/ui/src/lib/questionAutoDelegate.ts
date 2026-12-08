@@ -1,7 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
-import type { QuestionAutoDelegateSnapshot, QuestionAutoDelegateMutationResult } from '../../../web/server/lib/question-auto-delegate/core';
+import type { QuestionAutoDelegateSnapshot, QuestionAutoDelegateMutationResult } from '../../../web/shared/question-auto-delegate';
 import { mergeQuestionDelegateData, type QuestionDelegateData } from './questionAutoDelegateData';
 import { runtimeFetch } from './runtime-fetch';
 import { queryClient } from './queryRuntime';

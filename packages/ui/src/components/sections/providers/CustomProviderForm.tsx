@@ -19,7 +19,7 @@ import { providerSourceQueryOptions } from './providerSourceQueries';
 import { CustomProviderModels } from './CustomProviderModels';
 import { CustomProviderModelDialog, type CustomProviderModelDraft } from './CustomProviderModelDialog';
 import { customProviderProtocols as protocols, resolveCustomProviderURL } from '../../../../../web/shared/custom-provider-protocol';
-import type { DiscoveredProviderModel } from '../../../../../web/server/lib/opencode/custom-provider-models';
+import type { DiscoveredProviderModel } from './customProviderModelQueries';
 
 const newModel = (): CustomProviderModelDraft => ({ key: crypto.randomUUID(), id: '', name: '', context: '', output: '', tools: true, vision: false });
 

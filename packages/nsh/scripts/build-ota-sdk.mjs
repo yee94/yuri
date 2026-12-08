@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : pl
   throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = '4568f6d99af5fc91bed73046a09aee86c941d49fef8d163a0d5aee3f09bf0f93';
+const archiveHash = '137180574564b19a2b23a7a09a2386b99ed2447d2c1bf91d101ac72ea5055b8e';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -650,24 +650,6 @@ impl Detents {
         int maxInset = Math.max(0, scroll.getHeight() - px(48));
         scroll.setSheetPaddingBottom(Math.min(Math.round(ty), maxInset));
     }`);
-  // Do not force-draw the hidden lower ScreenBox on every frame: with a deep Home tab hierarchy (~3,800 views),
-  // drawing the covered screen at alpha 0 forces HWUI to sync all of its RenderNodes on every single chat/IME frame.
-  // Use GONE for settled non-top screens so ViewGroup skips them completely until pop/back transition restores VISIBLE.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    @Override
-    protected void dispatchDraw(Canvas canvas) {
-        super.dispatchDraw(canvas);
-        if (shown.size() < 2 || !canvas.isHardwareAccelerated()) return;
-        ScreenBox below = shown.get(shown.size() - 2);
-        if (below.getVisibility() == INVISIBLE && below.getAlpha() == 0 && below.getParent() == this) {
-            drawChild(canvas, below, getDrawingTime());
-        }
-    }`, `    @Override
-    protected void dispatchDraw(Canvas canvas) {
-        super.dispatchDraw(canvas);
-    }`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java',
-    '            s.setVisibility(top ? VISIBLE : INVISIBLE);',
-    '            s.setVisibility(top ? VISIBLE : GONE);');
   // Pause infinite keyframe ValueAnimators while the target view is off-screen, GONE/INVISIBLE, or laid out to 0x0
   // so hidden screens and display:none subtrees never wake Choreographer VSync.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        a.addUpdateListener(animation -> {
@@ -779,72 +761,6 @@ impl Detents {
                         if (v instanceof Box) ((Box) v).syncCollapsed();
                     }
                 }`);
-  // Avoid per-frame Skia CPU mask rasterization and texture upload for uniform-width rounded borders
-  // whose side colors differ (e.g. androidFloatingSurface top/bottom highlight): stroke the uniform
-  // round-rect with hardware paths clipped to simple rectangles instead of filling an EVEN_ODD ring path.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    boolean uniformBorder() {
-        for (int i = 1; i < 4; i++) {
-            if (borderWidths[i] != borderWidths[0] || borderColors[i] != borderColors[0]) return false;
-        }
-        return true;
-    }`, `    boolean uniformBorder() {
-        for (int i = 1; i < 4; i++) {
-            if (borderWidths[i] != borderWidths[0] || borderColors[i] != borderColors[0]) return false;
-        }
-        return true;
-    }
-
-    private boolean uniformBorderWidth() {
-        float w = borderWidths[0];
-        return w > 0 && borderWidths[1] == w && borderWidths[2] == w && borderWidths[3] == w;
-    }`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        // Sides differ: fill the ring between the outer and inner edges, each
-        // color within its sides' parts of the box.
-        ring(b);`, `        // Fast path for uniform-width solid borders with differing top/bottom colors (e.g. subtle top/bottom edge):
-        // stroke the round-rect with disjoint rectangular clips so HWUI uses the GPU RRect shader instead of
-        // CPU-rasterizing an EVEN_ODD ring path and uploading a bitmap mask every frame.
-        if (borderStyle == 0 && uniformBorderWidth() && uniformRadius() && borderColors[1] == borderColors[3]) {
-            float w = borderWidths[0];
-            float inset = w / 2f;
-            float r = Math.max(0f, fit(b)[0] - inset);
-            rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(w);
-            int baseColor = borderColors[1];
-            float band = Math.max(w * 2f, Math.min(r, b.height() * 0.35f));
-            float topCut = borderColors[0] != baseColor ? b.top + band : b.top;
-            float bottomCut = borderColors[2] != baseColor ? b.bottom - band : b.bottom;
-            if (topCut > bottomCut) {
-                float mid = (b.top + b.bottom) * 0.5f;
-                topCut = mid;
-                bottomCut = mid;
-            }
-            if (Color.alpha(baseColor) > 0 && bottomCut > topCut) {
-                canvas.save();
-                canvas.clipRect(b.left, topCut, b.right, bottomCut);
-                paint.setColor(baseColor);
-                canvas.drawRoundRect(rect, r, r, paint);
-                canvas.restore();
-            }
-            if (borderColors[0] != baseColor && Color.alpha(borderColors[0]) > 0) {
-                canvas.save();
-                canvas.clipRect(b.left, b.top, b.right, topCut);
-                paint.setColor(borderColors[0]);
-                canvas.drawRoundRect(rect, r, r, paint);
-                canvas.restore();
-            }
-            if (borderColors[2] != baseColor && Color.alpha(borderColors[2]) > 0) {
-                canvas.save();
-                canvas.clipRect(b.left, bottomCut, b.right, b.bottom);
-                paint.setColor(borderColors[2]);
-                canvas.drawRoundRect(rect, r, r, paint);
-                canvas.restore();
-            }
-            return;
-        }
-        // Sides differ: fill the ring between the outer and inner edges, each
-        // color within its sides' parts of the box.
-        ring(b);`);
   // Use drawRect / drawRoundRect for uniform-radius gradients too so HWUI avoids generic path masks.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        Path box = shape(b, 0, path);
         for (int i = gradients.length - 1; i >= 0; i--) {
@@ -895,23 +811,6 @@ impl Detents {
             } else {
                 canvas.drawPath(shape(b, w / 2, path), paint);
             }`);
-  // Allow single-gradient leaves (e.g. scrims and equalizer bars) to apply alpha directly without an offscreen saveLayer.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    boolean hasSingleDecoration() {
-        if (gradients.length > 0 || backdrop != null || masks.length > 0 || boxShadows.length > 0 || outlineWidth > 0) {
-            return false;
-        }
-        if (Color.alpha(fill) > 0 && hasBorder()) return false;
-        return !hasBorder() || uniformBorder();
-    }`, `    boolean hasSingleDecoration() {
-        if (backdrop != null || masks.length > 0 || boxShadows.length > 0 || outlineWidth > 0) {
-            return false;
-        }
-        boolean hasFill = Color.alpha(fill) > 0;
-        boolean border = hasBorder();
-        int parts = (hasFill ? 1 : 0) + (border ? 1 : 0) + gradients.length;
-        if (parts > 1) return false;
-        return !border || uniformBorder();
-    }`);
   // Avoid offscreen saveLayer on translucent plain TextBox and undecorated Box wrappers with disjoint non-overlapping children.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/TextBox.java', `    @Override
     public boolean hasOverlappingRendering() {

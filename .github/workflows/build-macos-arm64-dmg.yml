@@ -77,7 +77,8 @@ jobs:
       - name: Get bundled OpenCode CLI version
         id: opencode_cli_version
         run: |
-          VERSION=$(node --input-type=module -e "import { createOpenCodeUpdateDiscovery } from './packages/web/server/lib/opencode/update-discovery.js'; console.log(await createOpenCodeUpdateDiscovery()());")
+          bun run --cwd packages/web build:gateway
+          VERSION=$(node --input-type=module -e "import { createOpenCodeUpdateDiscovery } from './packages/web/dist-gateway/cli-support.mjs'; console.log(await createOpenCodeUpdateDiscovery()());")
           echo "YURI_OPENCODE2_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
