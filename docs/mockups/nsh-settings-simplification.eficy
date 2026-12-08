@@ -1,0 +1,1727 @@
+import { signal, computed, component, batch } from 'eficy';
+import * as ui from 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.js';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  SlidersHorizontal,
+  Server,
+  Sparkles,
+  Info,
+  ArrowRight,
+  Check,
+  X,
+  Search,
+  Monitor,
+  Smartphone,
+  Scissors,
+  Ghost,
+  FolderOutput,
+  FileCode2,
+  Layers,
+  Bell,
+  Mic,
+  Cpu,
+  Plug,
+  QrCode,
+  Terminal,
+  RefreshCw,
+  ChevronRight,
+  ShieldCheck,
+  ExternalLink,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as ChartTooltip,
+  Legend as ChartLegend,
+} from 'https://esm.sh/recharts@2.15.4?external=react,react-dom';
+
+const {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardContent,
+  Button,
+  Badge,
+  Input,
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  ChartContainer,
+  ChartTooltipContent,
+  ChartLegendContent,
+} = ui;
+
+type ActionType = 'remove-page' | 'move-out' | 'heavy-trim' | 'keep-core';
+type NewCategoryId = 'general' | 'connections' | 'ai' | 'about';
+
+interface LegacyItemDetail {
+  name: string;
+  action: 'keep' | 'delete' | 'move';
+  ghost?: boolean;
+  reason: string;
+}
+
+interface LegacyPageAudit {
+  id: string;
+  name: string;
+  oldGroup: string;
+  total: number;
+  keep: number;
+  removed: number;
+  disposition: ActionType;
+  target: string;
+  sourceFile: string;
+  summary: string;
+  items: LegacyItemDetail[];
+}
+
+const LEGACY_AUDIT: LegacyPageAudit[] = [
+  {
+    id: 'appearance',
+    name: '外观 (appearance)',
+    oldGroup: '个性化',
+    total: 19,
+    keep: 4,
+    removed: 15,
+    disposition: 'heavy-trim',
+    target: '通用',
+    sourceFile: 'settings-preferences.tsx',
+    summary: '含 7 项 NSH 根本不消费的 Web/PWA/Host-only 幽灵项，以及 4 套独立字号等过度微调。',
+    items: [
+      { name: '主题模式（跟随系统 / 浅色 / 深色）', action: 'keep', reason: '基础高频偏好，保留' },
+      { name: '界面语言', action: 'keep', reason: '基础国际化入口，保留' },
+      { name: '界面缩放 / 字体大小（统一 1 项）', action: 'keep', reason: '合并原 4 套字号与间距密度为 1 个缩放项' },
+      { name: '清除本地聊天记录缓存', action: 'keep', reason: '客户端排障必需，保留' },
+      { name: '侧边栏品牌 (sidebarBrandName)', action: 'delete', ghost: true, reason: 'NSH 明确标注「本应用不显示侧边栏品牌」' },
+      { name: '终端字体大小 (terminalFontSize)', action: 'delete', ghost: true, reason: 'NSH 明确标注「本应用没有终端视图」' },
+      { name: '输入栏底部偏移 (inputBarOffset)', action: 'delete', ghost: true, reason: '仅 Web/Host-only 消费，NSH 无效' },
+      { name: 'PWA 安装名称 / 安装方向 (2 项)', action: 'delete', ghost: true, reason: '仅浏览器 PWA 生效，NSH 是原生应用' },
+      { name: 'Web 移动端键盘模式 / iOS 原生 UI 开关 (2 项)', action: 'delete', ghost: true, reason: 'Capacitor/Web 历史兼容项，NSH 无效' },
+      { name: '发送匿名使用报告 (reportUsage)', action: 'delete', ghost: true, reason: '源码标记 unconnected，NSH 未接入上报' },
+      { name: '独立浅色/深色主题列表、代码字体、代码/编辑器字号、间距密度、时间格式、一周起始日、Vim 键位 (7 项)', action: 'delete', reason: '过度颗粒化微调，采用系统默认/自动随语言适配' },
+    ],
+  },
+  {
+    id: 'chat',
+    name: '聊天 (chat)',
+    oldGroup: '个性化',
+    total: 13,
+    keep: 2,
+    removed: 11,
+    disposition: 'heavy-trim',
+    target: '通用',
+    sourceFile: 'settings-preferences-core.ts',
+    summary: '把底层传输协议、渲染引擎与细碎显示开关全部收敛为合理默认。',
+    items: [
+      { name: '运行中追问行为（排队 / 立即引导）', action: 'keep', reason: '直接影响日常多轮协作心智，保留' },
+      { name: '显示思考过程 (showReasoningTraces)', action: 'keep', reason: '高频可读性偏好，合并折叠开关默认折叠' },
+      { name: '消息流传输 (auto/ws/sse)、渲染模式 (sorted/live)', action: 'delete', reason: '底层传输/渲染机制，不应暴露给用户选择' },
+      { name: 'Diff 布局 (auto/inline/side-by-side)', action: 'delete', reason: '应按屏幕宽度自动适配或在 Diff 顶栏切换' },
+      { name: '会话目标、自动刷新标题、允许子智能体发消息、问题自动委托 (4 项)', action: 'delete', reason: '合理默认开启/关闭即可，极少需要手动改' },
+      { name: '折叠思考块、折叠用户消息、显示生成速度 TPS、持久化草稿 (4 项)', action: 'delete', reason: '草稿持久化与折叠默认开启，TPS 无需独立开关' },
+    ],
+  },
+  {
+    id: 'notifications',
+    name: '通知 (notifications)',
+    oldGroup: '个性化',
+    total: 10,
+    keep: 3,
+    removed: 7,
+    disposition: 'heavy-trim',
+    target: '通用',
+    sourceFile: 'notification-settings.tsx',
+    summary: '砍掉 8 个颗粒度过细的事件子开关，收敛为 3 个直观控制并入「通用」。',
+    items: [
+      { name: '启用系统通知', action: 'keep', reason: '原生推送总开关' },
+      { name: '仅在应用切到后台时提醒', action: 'keep', reason: '避免前台打扰的核心策略' },
+      { name: '仅提醒需确认与异常（替代 8 项事件明细）', action: 'keep', reason: '将完成/子任务/错误/提问/权限/定时/助理/目标 8 开关压缩为 1 项' },
+      { name: '8 个细分事件独立开关（删减 7 项冗余维度）', action: 'delete', reason: '用户难以区分「子任务」「目标」「定时任务」等细粒度提醒' },
+    ],
+  },
+  {
+    id: 'sessions',
+    name: '会话 (sessions)',
+    oldGroup: '个性化',
+    total: 13,
+    keep: 2,
+    removed: 11,
+    disposition: 'heavy-trim',
+    target: 'AI 与模型',
+    sourceFile: 'settings-sessions.tsx / settings-defaults.tsx / settings-retention.tsx',
+    summary: '历史杂物间：混装了默认模型、CLI 路径、浏览器驱动、Passkey 和自动清理任务。整页拆解。',
+    items: [
+      { name: '默认模型（含默认思考强度）', action: 'keep', reason: '移入「AI 与模型」' },
+      { name: '默认智能体', action: 'keep', reason: '移入「AI 与模型」' },
+      { name: 'OpenCode CLI 路径、CLI 更新通知、浏览器提供方 (3 项)', action: 'delete', reason: '服务端/Host 环境配置，不属于原生客户端设置' },
+      { name: 'Passkeys 通行密钥管理与全局登出 (2 项)', action: 'delete', ghost: true, reason: 'Web UI 密码登录专用，NSH 原生端走设备配对授权' },
+      { name: '自动清理开关、保留天数、到期动作、手动扫描清理 (4 项)', action: 'delete', reason: '极低频后台维护任务，400+ 行专属状态机代码包袱重' },
+      { name: '删除确认弹窗开关、Small Model 覆盖开关与选择器 (3 项，含默认思考合并计入)', action: 'delete', reason: '删除确认默认开启，小模型随系统自动选择' },
+    ],
+  },
+  {
+    id: 'archived-sessions',
+    name: '已归档会话 (archived-sessions)',
+    oldGroup: '个性化',
+    total: 3,
+    keep: 0,
+    removed: 3,
+    disposition: 'move-out',
+    target: '移至侧边栏底部',
+    sourceFile: 'settings-archive.tsx',
+    summary: '归档会话是「内容数据」而不是「系统配置」，应放回侧边栏会话筛选中查看与恢复。',
+    items: [
+      { name: '按项目分组的归档列表、归档消息预览、恢复归档 (3 项)', action: 'move', reason: '移出设置弹窗，放到侧边栏底部「已归档」入口' },
+    ],
+  },
+  {
+    id: 'summary-ai',
+    name: '智能摘要 (summary-ai)',
+    oldGroup: '个性化',
+    total: 4,
+    keep: 0,
+    removed: 4,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-defaults.tsx',
+    summary: '摘要模型与 Commit/标题提示词模板几乎无人修改，完全可由后端默认策略接管。',
+    items: [
+      { name: '摘要模型选择、测试连接、Commit 提示词模板、会话标题提示词模板 (4 项)', action: 'delete', reason: '99% 用户不改，自动复用轻量模型 + 内置模板即可' },
+    ],
+  },
+  {
+    id: 'shortcuts',
+    name: '快捷键 (shortcuts · Desktop)',
+    oldGroup: '个性化',
+    total: 3,
+    keep: 0,
+    removed: 3,
+    disposition: 'remove-page',
+    target: '整体删除（仅留 ? 速查）',
+    sourceFile: 'desktop-settings-window.tsx',
+    summary: '自定义快捷键录制器、冲突检测与远端同步过重，桌面端用菜单栏或 ? 键只读速查即可。',
+    items: [
+      { name: '按键录制筛选器、20+ 动作自定义重绑、重置与远端覆盖同步 (3 区块)', action: 'delete', reason: 'NSH 桌面端快捷键数量有限，固定主流键位 + 只读速查浮层足够' },
+    ],
+  },
+  {
+    id: 'projects',
+    name: '项目 (projects)',
+    oldGroup: '工作区',
+    total: 11,
+    keep: 0,
+    removed: 11,
+    disposition: 'remove-page',
+    target: '整体删除（侧边栏右键轻操作）',
+    sourceFile: 'settings-projects.tsx',
+    summary: '重型项目管理台：图标色、背景色、Worktree 脚本、自定义 Actions 均不适合留在 NSH 全局设置。',
+    items: [
+      { name: '项目别名、项目默认模型、多目录 Workspace 路径编辑器 (3 项)', action: 'delete', reason: '重命名/移除放侧边栏右键菜单；多路径编辑归配置文件' },
+      { name: '强调色、项目图标选择器、图标背景色 (3 项)', action: 'delete', reason: '纯装饰性低频项，增加界面噪音' },
+      { name: '自定义运行 Actions CRUD、图标弹窗、自动打开 URL (3 项)', action: 'delete', reason: 'IDE 级任务配置，应读取项目配置文件而非手机/设置里手填' },
+      { name: 'Git Worktree Setup 脚本列表与等待开关 (2 项)', action: 'delete', reason: '纯工程钩子脚本，属于项目仓库配置' },
+    ],
+  },
+  {
+    id: 'git',
+    name: 'Git (git)',
+    oldGroup: '工作区',
+    total: 9,
+    keep: 0,
+    removed: 9,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-git.tsx / settings-github.tsx / settings-git-credentials.tsx',
+    summary: '本机 Git 身份、SSH Key 与 GitHub CLI 早已存在，NSH 无需维护多套 Git Identity CRUD。',
+    items: [
+      { name: 'GitHub OAuth Device 授权、多套 Git 身份 CRUD、默认身份、自动发现凭据导入 (6 项)', action: 'delete', reason: '直接复用宿主机 ~/.gitconfig、SSH 与 gh 认证' },
+      { name: 'Changes 视图模式 (平铺/树形)、Gitmoji 开关、显示 gitignored (3 项)', action: 'delete', reason: '平铺/树形属于视图内按钮，Gitmoji 与 gitignored 极低频' },
+    ],
+  },
+  {
+    id: 'instances',
+    name: '远程实例 (instances)',
+    oldGroup: '工作区 / 连接',
+    total: 4,
+    keep: 3,
+    removed: 1,
+    disposition: 'keep-core',
+    target: '连接与设备',
+    sourceFile: 'desktop-settings-window.tsx / settings-basics.tsx',
+    summary: 'NSH 原生端最核心的灵魂能力：多端配对、实例切换与桌面 SSH 直连。升格为一级分类。',
+    items: [
+      { name: '当前实例与切换连接（含扫码 / 配对码添加）', action: 'keep', reason: 'Mobile + Desktop 核心能力，完整保留' },
+      { name: '已配对设备管理与「添加设备」二维码 (Desktop)', action: 'keep', reason: '桌面主机连接手机端的核心入口，保留' },
+      { name: 'SSH 远端主机直连管理 (Desktop)', action: 'keep', reason: '桌面端直连开发机的高价值能力，保留' },
+      { name: '冗余底层连接手写编辑表单', action: 'delete', reason: '优先引导扫码/配对码/SSH 配置导入，减少手填错误' },
+    ],
+  },
+  {
+    id: 'providers',
+    name: '提供商 (providers)',
+    oldGroup: 'OpenCode',
+    total: 8,
+    keep: 2,
+    removed: 6,
+    disposition: 'heavy-trim',
+    target: 'AI 与模型',
+    sourceFile: 'settings-providers.tsx (1,066 行)',
+    summary: '1,066 行超大页面。保留「连接提供商 / 填 API Key」核心能力，砍掉自定义模型元信息与多作用域表单。',
+    items: [
+      { name: '已连接提供商列表与认证 / API Key 配置', action: 'keep', reason: '新用户跑通对话的必需入口，保留' },
+      { name: '快速添加主流或 OpenAI 兼容提供商', action: 'keep', reason: '保留最小化 URL + API Key 表单' },
+      { name: '单模型 context/output/tools/vision 手填编辑、Project/User 作用域切换、配额凭据子页、100 模型开关列表等 (6 项)', action: 'delete', reason: '重度配置归 opencode.json，NSH 只管连上就能用' },
+    ],
+  },
+  {
+    id: 'agents',
+    name: '智能体配置 (agents)',
+    oldGroup: 'OpenCode',
+    total: 7,
+    keep: 0,
+    removed: 7,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-collections.tsx / settings-permissions.tsx',
+    summary: '完整的 Agent 定义与工具权限矩阵编辑器，属于工程配置文件范畴，聊天中只做消费选择即可。',
+    items: [
+      { name: 'Agent CRUD、Mode、Scope、覆盖模型、System Prompt 编辑器、Tool Permissions allow/ask/deny 矩阵、已保存权限规则 (7 项)', action: 'delete', reason: '由 .opencode/agents/ 管理，在设置弹窗编辑体验差且维护成本极高' },
+    ],
+  },
+  {
+    id: 'assistants',
+    name: '助理 (assistants)',
+    oldGroup: 'OpenCode',
+    total: 6,
+    keep: 0,
+    removed: 6,
+    disposition: 'move-out',
+    target: '保留独立业务入口',
+    sourceFile: 'desktop-settings-window.tsx / assistants-settings.tsx',
+    summary: '助理/Bot 是独立的一级功能模块（Mobile 有独立 Tab，Desktop 有独立面板），不应在设置中重复嵌套。',
+    items: [
+      { name: 'Bot 列表、新建 Bot、头像上传、通道配置、模型绑定、清空对话历史 (6 项)', action: 'move', reason: '直接留在「助理」独立面板/Tab 中管理，不占设置导航' },
+    ],
+  },
+  {
+    id: 'behavior',
+    name: '行为 (behavior)',
+    oldGroup: 'OpenCode',
+    total: 4,
+    keep: 1,
+    removed: 3,
+    disposition: 'heavy-trim',
+    target: 'AI 与模型',
+    sourceFile: 'settings-basics.tsx',
+    summary: '把冗长的全局 AGENTS.md 编辑器和开关收拢为 1 个轻量的「回答风格」选择器。',
+    items: [
+      { name: '回答风格预设（默认 / 简洁 / 详细 / 导师等）', action: 'keep', reason: '轻量化收进「AI 与模型」' },
+      { name: '直接编辑 ~/.config/opencode/AGENTS.md、独立启用开关、20 万字自定义风格文本框 (3 项)', action: 'delete', reason: '全局 AGENTS.md 直接在编辑器中修改，无需嵌在设置里' },
+    ],
+  },
+  {
+    id: 'commands',
+    name: '命令 (commands)',
+    oldGroup: 'OpenCode',
+    total: 5,
+    keep: 0,
+    removed: 5,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-collections.tsx',
+    summary: '自定义 Slash Command 模板编辑器，由仓库/用户目录文件维护，NSH 聊天框消费补全即可。',
+    items: [
+      { name: 'Command CRUD、名称、覆盖 Agent、覆盖模型、Prompt 模板与 Scope 切换 (5 项)', action: 'delete', reason: '文件驱动配置，不应在客户端设置中复制 CRUD 表单' },
+    ],
+  },
+  {
+    id: 'mcp',
+    name: 'MCP (mcp)',
+    oldGroup: 'OpenCode',
+    total: 6,
+    keep: 1,
+    removed: 5,
+    disposition: 'heavy-trim',
+    target: 'AI 与模型',
+    sourceFile: 'settings-collections.tsx / settings-mcp-import.tsx / settings-mcp-live.tsx',
+    summary: '保留最有用的「查看在线状态 + 一键开关/重连」，砍掉复杂 JSON 导入、环境变量与 OAuth 表单。',
+    items: [
+      { name: '已配置 MCP 列表状态与启停开关 / 重连', action: 'keep', reason: '日常高频需求是看 MCP 活没活着、临时开关，保留只读+启停' },
+      { name: '新增/编辑 MCP 表单、Local/Remote 参数、环境变量 KV、OAuth/Headers/Timeout、JSON 批量导入 (5 项)', action: 'delete', reason: '复杂 JSON 配置交给 opencode.json 或 CLI 处理' },
+    ],
+  },
+  {
+    id: 'plugins',
+    name: '插件 (plugins)',
+    oldGroup: 'OpenCode',
+    total: 5,
+    keep: 0,
+    removed: 5,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-collection-plugins.tsx / settings-plugin-runtime.tsx',
+    summary: 'NPM/本地插件声明与 JSONC options 编辑器纯属底层工程配置。',
+    items: [
+      { name: '插件列表、NPM/文件创建、JSONC Options 编辑器、Runtime 详情、Scope 切换 (5 项)', action: 'delete', reason: '在设置里手写 JSONC 易出错且极低频，整体移除' },
+    ],
+  },
+  {
+    id: 'magic-prompts',
+    name: '魔法提示词 (magic-prompts)',
+    oldGroup: '内容与自动化',
+    total: 4,
+    keep: 0,
+    removed: 4,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-magic-prompts.tsx',
+    summary: '内部内置提示词覆写器，对普通用户概念晦涩且基本无修改必要。',
+    items: [
+      { name: '按分组浏览内置模板、可见提示词、隐藏指令模板、全部重置 (4 项)', action: 'delete', reason: '极客调试向能力，直接移出客户端设置' },
+    ],
+  },
+  {
+    id: 'skills.installed',
+    name: '技能 (skills.installed)',
+    oldGroup: '内容与自动化',
+    total: 4,
+    keep: 0,
+    removed: 4,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-collections.tsx / settings-skill-files.tsx',
+    summary: 'Skill 是包含 SKILL.md、scripts/、references/ 的多文件目录，不适合在设置弹窗里编辑。',
+    items: [
+      { name: 'Skill 列表、基础信息、Instructions 编辑器、Supporting Files 多文件编辑器 (4 项)', action: 'delete', reason: '文件型资产由文件系统管理，聊天内触发使用即可' },
+    ],
+  },
+  {
+    id: 'usage-insights',
+    name: '用量统计 (usage-insights)',
+    oldGroup: '系统 / 连接',
+    total: 2,
+    keep: 0,
+    removed: 2,
+    disposition: 'move-out',
+    target: '移至侧边栏 / 顶栏状态',
+    sourceFile: 'usage-insights.tsx',
+    summary: '消费与额度概览是「仪表盘」而非「配置项」，与主界面配额环入口重叠。',
+    items: [
+      { name: 'Token / 费用概览、配额重置倒计时 (2 区块)', action: 'move', reason: '从设置导航移出，由主界面配额指示器直达' },
+    ],
+  },
+  {
+    id: 'usage',
+    name: '用量配置 (usage)',
+    oldGroup: '系统',
+    total: 7,
+    keep: 0,
+    removed: 7,
+    disposition: 'remove-page',
+    target: '整体删除',
+    sourceFile: 'settings-usage.tsx / settings-usage-core.ts (800+ 行)',
+    summary: '为配额展示维护了 800+ 行专属刷新间隔、模型勾选、Magpie URL 手填与独立凭据表单，收益极低。',
+    items: [
+      { name: '自动刷新开关、刷新间隔、已用/剩余模式、显示预测值、Magpie 手动 URL、Provider 模型勾选、独立配额凭据 (7 项)', action: 'delete', reason: '默认自动刷新 + 展示剩余百分比即可，整页删除' },
+    ],
+  },
+  {
+    id: 'voice',
+    name: '语音 (voice)',
+    oldGroup: '系统',
+    total: 26,
+    keep: 3,
+    removed: 23,
+    disposition: 'heavy-trim',
+    target: '通用',
+    sourceFile: 'settings-basics-core.ts / settings-voice-*.tsx (12 个文件)',
+    summary: '当前最膨胀的单一页面（26 项 + 12 个源码文件），像专业音频调音台。压缩为 3 个轻量开关/选项并入「通用」。',
+    items: [
+      { name: '启用语音输入 (STT)', action: 'keep', reason: '原生端核心快捷交互，保留' },
+      { name: '显示消息朗读按钮 (TTS)', action: 'keep', reason: '按需朗读开关，保留' },
+      { name: '语音引擎选择（系统原生 / Host 默认）', action: 'keep', reason: '收敛原 6 套 TTS + 3 套 STT 提供商选择为极简模式' },
+      { name: '语速、音调、音量、4 种 TTS 文本模式、火山 resourceId/asrContext、OpenAI/自定义 10+ 鉴权字段、本地模型管理与音色测试面板 (23 项)', action: 'delete', reason: '极度过度设计，云端语音密钥与高级参数统一归服务端配置' },
+    ],
+  },
+  {
+    id: 'about',
+    name: '关于 (about)',
+    oldGroup: '系统',
+    total: 7,
+    keep: 4,
+    removed: 3,
+    disposition: 'keep-core',
+    target: '关于',
+    sourceFile: 'settings-about.tsx',
+    summary: '保留版本、检查更新、测试版通道和导出诊断日志，合并零散状态行。',
+    items: [
+      { name: '版本信息与一键检查更新（Client + Host 合一）', action: 'keep', reason: '核心升级入口，保留' },
+      { name: '接收测试版 (Beta) 更新', action: 'keep', reason: '高频尝鲜开关，保留' },
+      { name: '导出诊断日志（一键打包）', action: 'keep', reason: '排障刚需，合并原「开关+导出」两步为一步' },
+      { name: 'GitHub 与问题反馈', action: 'keep', reason: '基础关于页链接，保留' },
+      { name: '冗余的独立诊断开关、分散状态行与重复操作区 (3 项)', action: 'delete', reason: '简化交互步骤，保持清爽' },
+    ],
+  },
+];
+
+// ===== Global Signals =====
+const activeTopTab = signal<'prototype' | 'audit' | 'principles'>('prototype');
+const previewPlatform = signal<'desktop' | 'mobile'>('desktop');
+const protoCategory = signal<NewCategoryId>('general');
+
+// Interactive prototype live state
+const protoTheme = signal<'system' | 'light' | 'dark'>('dark');
+const protoLang = signal<'system' | 'zh-CN' | 'en'>('zh-CN');
+const protoScale = signal<'compact' | 'standard' | 'large'>('standard');
+const protoFollowUp = signal<'queue' | 'steer'>('queue');
+const protoReasoning = signal(true);
+const protoNotifyEnabled = signal(true);
+const protoNotifyBgOnly = signal(true);
+const protoNotifyActionOnly = signal(true);
+const protoVoiceInput = signal(true);
+const protoVoiceTts = signal(false);
+const protoVoiceEngine = signal<'native' | 'host'>('native');
+const protoCacheCleared = signal(false);
+
+const protoDefaultModel = signal('anthropic/claude-sonnet-4-5');
+const protoDefaultAgent = signal('build');
+const protoResponseStyle = signal('default');
+const protoMcpStates = signal<Record<string, boolean>>({
+  context7: true,
+  'playwright-mcp': true,
+  'postgres-readonly': false,
+});
+const protoBetaUpdates = signal(false);
+const protoUpdateChecked = signal(false);
+const protoDiagExported = signal(false);
+
+// Audit filters
+const auditQuery = signal('');
+const auditFilter = signal<'all' | ActionType>('all');
+const expandedPages = signal<Record<string, boolean>>({
+  appearance: true,
+  sessions: true,
+  voice: true,
+});
+
+// ===== Computed Metrics =====
+const stats = computed(() => {
+  const totalPages = LEGACY_AUDIT.length;
+  const removedPages = LEGACY_AUDIT.filter(p => p.disposition === 'remove-page').length;
+  const movedPages = LEGACY_AUDIT.filter(p => p.disposition === 'move-out').length;
+  const trimmedPages = LEGACY_AUDIT.filter(p => p.disposition === 'heavy-trim').length;
+  const keptCorePages = LEGACY_AUDIT.filter(p => p.disposition === 'keep-core').length;
+  const totalItems = LEGACY_AUDIT.reduce((s, p) => s + p.total, 0);
+  const keepItems = LEGACY_AUDIT.reduce((s, p) => s + p.keep, 0);
+  const removedItems = LEGACY_AUDIT.reduce((s, p) => s + p.removed, 0);
+  const itemCutPct = ((removedItems / totalItems) * 100).toFixed(1);
+  const pageCutPct = (((totalPages - 4) / totalPages) * 100).toFixed(1);
+  return {
+    totalPages,
+    newPages: 4,
+    removedPages,
+    movedPages,
+    trimmedPages,
+    keptCorePages,
+    totalItems,
+    keepItems,
+    removedItems,
+    itemCutPct,
+    pageCutPct,
+  };
+});
+
+const filteredAudit = computed(() => {
+  const q = auditQuery.value.trim().toLowerCase();
+  const f = auditFilter.value;
+  return LEGACY_AUDIT.filter(p => {
+    if (f !== 'all' && p.disposition !== f) return false;
+    if (!q) return true;
+    const hitPage =
+      p.name.toLowerCase().includes(q) ||
+      p.oldGroup.toLowerCase().includes(q) ||
+      p.summary.toLowerCase().includes(q) ||
+      p.target.toLowerCase().includes(q);
+    const hitItems = p.items.some(
+      i => i.name.toLowerCase().includes(q) || i.reason.toLowerCase().includes(q),
+    );
+    return hitPage || hitItems;
+  });
+});
+
+const chartData = computed(() => {
+  const groups = ['个性化', '工作区', '工作区 / 连接', 'OpenCode', '内容与自动化', '系统', '系统 / 连接'];
+  const merged: Record<string, { group: string; removed: number; keep: number }> = {
+    个性化: { group: '个性化 (7页)', removed: 0, keep: 0 },
+    工作区与连接: { group: '工作区/连接 (3页)', removed: 0, keep: 0 },
+    OpenCode: { group: 'OpenCode (7页)', removed: 0, keep: 0 },
+    内容与自动化: { group: '内容与自动化 (2页)', removed: 0, keep: 0 },
+    系统: { group: '系统 (4页)', removed: 0, keep: 0 },
+  };
+  for (const p of LEGACY_AUDIT) {
+    let key = '系统';
+    if (p.oldGroup === '个性化') key = '个性化';
+    else if (p.oldGroup.startsWith('工作区')) key = '工作区与连接';
+    else if (p.oldGroup === 'OpenCode') key = 'OpenCode';
+    else if (p.oldGroup === '内容与自动化') key = '内容与自动化';
+    else key = '系统';
+    merged[key].removed += p.removed;
+    merged[key].keep += p.keep;
+  }
+  void groups;
+  return Object.values(merged);
+});
+
+const NEW_CATEGORIES: Array<{
+  id: NewCategoryId;
+  label: string;
+  subtitle: string;
+  count: number;
+  absorbedFrom: string[];
+}> = [
+  {
+    id: 'general',
+    label: '通用',
+    subtitle: '外观、聊天偏好、通知与快捷语音',
+    count: 12,
+    absorbedFrom: ['外观', '聊天', '通知', '语音'],
+  },
+  {
+    id: 'connections',
+    label: '连接与设备',
+    subtitle: '实例切换、配对设备与 SSH 远端主机',
+    count: 3,
+    absorbedFrom: ['远程实例', '设备配对'],
+  },
+  {
+    id: 'ai',
+    label: 'AI 与模型',
+    subtitle: '提供商认证、默认模型、MCP 状态与回答风格',
+    count: 6,
+    absorbedFrom: ['提供商', '会话(默认)', 'MCP(状态)', '行为(风格)'],
+  },
+  {
+    id: 'about',
+    label: '关于',
+    subtitle: '版本检查更新、测试版通道与诊断导出',
+    count: 4,
+    absorbedFrom: ['关于'],
+  },
+];
+
+// ===== Helper Components =====
+const TogglePill = component(
+  (props: { checked: boolean; onToggle: () => void; label: string }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.checked}
+      aria-label={props.label}
+      onClick={props.onToggle}
+      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+        props.checked
+          ? 'border-emerald-500/70 bg-emerald-500/80'
+          : 'border-border bg-muted/60'
+      }`}
+    >
+      <span
+        className={`pointer-events-none block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+          props.checked ? 'translate-x-4' : 'translate-x-0.5'
+        }`}
+      />
+    </button>
+  ),
+);
+
+function dispositionBadge(d: ActionType) {
+  if (d === 'remove-page') {
+    return (
+      <Badge variant="destructive" className="font-normal">
+        整页删除
+      </Badge>
+    );
+  }
+  if (d === 'move-out') {
+    return (
+      <Badge variant="outline" className="border-amber-500/40 text-amber-300 bg-amber-500/10 font-normal">
+        移出设置
+      </Badge>
+    );
+  }
+  if (d === 'heavy-trim') {
+    return (
+      <Badge variant="outline" className="border-sky-500/40 text-sky-300 bg-sky-500/10 font-normal">
+        重度瘦身合并
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="border-emerald-500/40 text-emerald-300 bg-emerald-500/10 font-normal">
+      保留核心
+    </Badge>
+  );
+}
+
+function categoryIcon(id: NewCategoryId, cls = 'h-4 w-4') {
+  if (id === 'general') return <SlidersHorizontal className={cls} />;
+  if (id === 'connections') return <Server className={cls} />;
+  if (id === 'ai') return <Sparkles className={cls} />;
+  return <Info className={cls} />;
+}
+
+// ===== Prototype Detail Pane =====
+const PrototypeDetail = component(() => {
+  const cat = protoCategory.value;
+  const isMobile = previewPlatform.value === 'mobile';
+
+  if (cat === 'general') {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h3 className="text-base font-semibold">通用</h3>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            吸收并精简原「外观 19 项 + 聊天 13 项 + 通知 10 项 + 语音 26 项」共 68 项 → 仅留 12 项核心体验控制
+          </p>
+        </div>
+
+        {/* 外观与语言 */}
+        <section className="space-y-2">
+          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider">外观与语言</div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">主题外观</div>
+                <div className="text-xs text-muted-foreground">合并原浅色/深色主题列表，直接跟随系统或切换明暗</div>
+              </div>
+              <div className="flex rounded-lg border border-border/70 bg-muted/30 p-0.5 text-xs">
+                {(['system', 'light', 'dark'] as const).map(mode => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => { protoTheme.value = mode; }}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      protoTheme.value === mode
+                        ? 'bg-background text-foreground shadow-sm font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {mode === 'system' ? '跟随系统' : mode === 'light' ? '浅色' : '深色'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">语言</div>
+                <div className="text-xs text-muted-foreground">时间格式与一周起始日自动随所选语言适配</div>
+              </div>
+              <Select value={protoLang.value} onValueChange={v => { protoLang.value = v as 'system' | 'zh-CN' | 'en'; }}>
+                <SelectTrigger className="w-36 h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="system">跟随系统</SelectItem>
+                  <SelectItem value="zh-CN">简体中文</SelectItem>
+                  <SelectItem value="en">English</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">界面缩放</div>
+                <div className="text-xs text-muted-foreground">取代原 4 套字号与间距密度，一键统一调整</div>
+              </div>
+              <div className="flex rounded-lg border border-border/70 bg-muted/30 p-0.5 text-xs">
+                {(['compact', 'standard', 'large'] as const).map(s => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => { protoScale.value = s; }}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      protoScale.value === s
+                        ? 'bg-background text-foreground shadow-sm font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {s === 'compact' ? '紧凑' : s === 'standard' ? '标准' : '较大'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 对话偏好 */}
+        <section className="space-y-2">
+          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider">对话交互</div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">运行中发送行为</div>
+                <div className="text-xs text-muted-foreground">AI 回复时再次发送消息的处理方式</div>
+              </div>
+              <div className="flex rounded-lg border border-border/70 bg-muted/30 p-0.5 text-xs">
+                {(['queue', 'steer'] as const).map(v => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => { protoFollowUp.value = v; }}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      protoFollowUp.value === v
+                        ? 'bg-background text-foreground shadow-sm font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {v === 'queue' ? '排队等待' : '立即引导'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">显示思考过程</div>
+                <div className="text-xs text-muted-foreground">默认折叠展示模型的推理轨迹</div>
+              </div>
+              <TogglePill
+                checked={protoReasoning.value}
+                onToggle={() => { protoReasoning.value = !protoReasoning.value; }}
+                label="显示思考过程"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* 通知 */}
+        <section className="space-y-2">
+          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+            <Bell className="h-3.5 w-3.5" /> 通知
+          </div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">启用系统通知</div>
+                <div className="text-xs text-muted-foreground">
+                  {isMobile ? '通过 APNs / 系统推送提醒待处理任务' : '桌面原生通知中心提醒'}
+                </div>
+              </div>
+              <TogglePill
+                checked={protoNotifyEnabled.value}
+                onToggle={() => { protoNotifyEnabled.value = !protoNotifyEnabled.value; }}
+                label="启用系统通知"
+              />
+            </div>
+            {protoNotifyEnabled.value && (
+              <>
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                  <div>
+                    <div className="text-sm font-medium">仅在后台时提醒</div>
+                    <div className="text-xs text-muted-foreground">窗口处于前台焦点时静默</div>
+                  </div>
+                  <TogglePill
+                    checked={protoNotifyBgOnly.value}
+                    onToggle={() => { protoNotifyBgOnly.value = !protoNotifyBgOnly.value; }}
+                    label="仅在后台时提醒"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                  <div>
+                    <div className="text-sm font-medium">仅提醒需要确认与异常</div>
+                    <div className="text-xs text-muted-foreground">合并原 8 项事件明细，过滤高频低优噪音</div>
+                  </div>
+                  <TogglePill
+                    checked={protoNotifyActionOnly.value}
+                    onToggle={() => { protoNotifyActionOnly.value = !protoNotifyActionOnly.value; }}
+                    label="仅提醒需要确认与异常"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+
+        {/* 语音快捷项 & 缓存 */}
+        <section className="space-y-2">
+          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+            <Mic className="h-3.5 w-3.5" /> 语音与本地存储
+          </div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">语音输入（听写）</div>
+                <div className="text-xs text-muted-foreground">在输入框启用原生语音转文字</div>
+              </div>
+              <TogglePill
+                checked={protoVoiceInput.value}
+                onToggle={() => { protoVoiceInput.value = !protoVoiceInput.value; }}
+                label="语音输入"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">消息朗读按钮</div>
+                <div className="text-xs text-muted-foreground">在回复气泡显示一键朗读</div>
+              </div>
+              <TogglePill
+                checked={protoVoiceTts.value}
+                onToggle={() => { protoVoiceTts.value = !protoVoiceTts.value; }}
+                label="消息朗读按钮"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">语音引擎</div>
+                <div className="text-xs text-muted-foreground">砍掉 23 项调音台与多厂商密匙手填项，云端凭据由 Host 统一托管</div>
+              </div>
+              <Select value={protoVoiceEngine.value} onValueChange={v => { protoVoiceEngine.value = v as 'native' | 'host'; }}>
+                <SelectTrigger className="w-36 h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="native">系统原生语音</SelectItem>
+                  <SelectItem value="host">跟随 Host 托管</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">本地消息缓存</div>
+                <div className="text-xs text-muted-foreground">仅清除本机离线快照，不影响服务端会话</div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => { protoCacheCleared.value = true; }}
+              >
+                {protoCacheCleared.value ? '已清除' : '清除缓存'}
+              </Button>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (cat === 'connections') {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h3 className="text-base font-semibold">连接与设备</h3>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            NSH 作为原生客户端的灵魂入口：实例切换、手机配对与桌面 SSH 远端主机
+          </p>
+        </div>
+
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">已连接实例</span>
+            <Button variant="outline" size="sm" className="h-7 text-xs gap-1.5">
+              <QrCode className="h-3.5 w-3.5" />
+              {isMobile ? '扫码 / 输入配对码' : '导入配对链接'}
+            </Button>
+          </div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            <div className="flex items-center justify-between px-4 py-3">
+              <div className="flex items-center gap-3">
+                <div className="h-8 w-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+                  <Monitor className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-medium flex items-center gap-2">
+                    MacBook Pro (本机托管)
+                    <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-300">当前</Badge>
+                  </div>
+                  <div className="text-xs text-muted-foreground">直连 · http://127.0.0.1:4120</div>
+                </div>
+              </div>
+              <Badge variant="secondary" className="text-xs">在线</Badge>
+            </div>
+            <div className="flex items-center justify-between px-4 py-3">
+              <div className="flex items-center gap-3">
+                <div className="h-8 w-8 rounded-lg bg-muted text-muted-foreground flex items-center justify-center">
+                  <Server className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-medium">dev-gpu-server</div>
+                  <div className="text-xs text-muted-foreground">
+                    {isMobile ? 'Private Relay · 外出回退可用' : 'SSH 隧道直连 · 10.0.2.18'}
+                  </div>
+                </div>
+              </div>
+              <Button variant="outline" size="sm" className="h-7 text-xs">切换</Button>
+            </div>
+          </div>
+        </section>
+
+        {!isMobile && (
+          <>
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">已配对的移动设备</span>
+                <Button variant="outline" size="sm" className="h-7 text-xs gap-1.5">
+                  <QrCode className="h-3.5 w-3.5" /> 添加设备二维码
+                </Button>
+              </div>
+              <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+                <div className="flex items-center justify-between px-4 py-3">
+                  <div className="flex items-center gap-3">
+                    <Smartphone className="h-4 w-4 text-muted-foreground" />
+                    <div>
+                      <div className="text-sm font-medium">iPhone 16 Pro</div>
+                      <div className="text-xs text-muted-foreground">iOS · 最近活跃 3 分钟前</div>
+                    </div>
+                  </div>
+                  <Button variant="ghost" size="sm" className="h-7 text-xs text-destructive hover:text-destructive">撤销</Button>
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">SSH 远端开发机 (Desktop)</span>
+                <Button variant="outline" size="sm" className="h-7 text-xs gap-1.5">
+                  <Terminal className="h-3.5 w-3.5" /> 从 ~/.ssh/config 导入
+                </Button>
+              </div>
+              <div className="rounded-xl border border-border/70 bg-card/60 px-4 py-3 text-xs text-muted-foreground">
+                保留完整的 SSH 隧道直连与远端 Gateway 自动升级检查能力。
+              </div>
+            </section>
+          </>
+        )}
+
+        {isMobile && (
+          <div className="rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
+            移动端视角：自动隐藏 Desktop 专属的「已配对设备管理」与「SSH 远端主机」，仅保留当前连接与扫码切换。
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (cat === 'ai') {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h3 className="text-base font-semibold">AI 与模型</h3>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            只留「连得上、选默认、看状态」，砍掉 Agents/Commands/Skills/Plugins/Magic Prompts 等重型 JSON 表单
+          </p>
+        </div>
+
+        {/* 默认配置 */}
+        <section className="space-y-2">
+          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+            <Cpu className="h-3.5 w-3.5" /> 默认对话配置
+          </div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">默认模型</div>
+                <div className="text-xs text-muted-foreground">新建会话时默认选中的模型与思考档位</div>
+              </div>
+              <Select value={protoDefaultModel.value} onValueChange={v => { protoDefaultModel.value = v; }}>
+                <SelectTrigger className="w-52 h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="anthropic/claude-sonnet-4-5">Claude Sonnet 4.5</SelectItem>
+                  <SelectItem value="openai/gpt-5.2">GPT-5.2</SelectItem>
+                  <SelectItem value="google/gemini-2.5-pro">Gemini 2.5 Pro</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">默认智能体</div>
+                <div className="text-xs text-muted-foreground">从 Host 已定义的智能体中选择（定义归文件管理）</div>
+              </div>
+              <Select value={protoDefaultAgent.value} onValueChange={v => { protoDefaultAgent.value = v; }}>
+                <SelectTrigger className="w-40 h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="build">build (默认)</SelectItem>
+                  <SelectItem value="plan">plan</SelectItem>
+                  <SelectItem value="general">general</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium">回答风格</div>
+                <div className="text-xs text-muted-foreground">替代原独立「行为」页，一键选择沟通语气</div>
+              </div>
+              <Select value={protoResponseStyle.value} onValueChange={v => { protoResponseStyle.value = v; }}>
+                <SelectTrigger className="w-40 h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">标准默认</SelectItem>
+                  <SelectItem value="concise">极简直接</SelectItem>
+                  <SelectItem value="detailed">详细拆解</SelectItem>
+                  <SelectItem value="mentor">导师引导</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </section>
+
+        {/* 模型提供商 */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">模型提供商认证</span>
+            <Button variant="outline" size="sm" className="h-7 text-xs">+ 添加提供商</Button>
+          </div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            {[
+              { name: 'Anthropic', auth: 'OAuth 已授权', ok: true },
+              { name: 'OpenAI', auth: 'API Key 已配置', ok: true },
+              { name: 'OpenAI Compatible', auth: '未配置', ok: false },
+            ].map(p => (
+              <div key={p.name} className="flex items-center justify-between px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium">{p.name}</div>
+                  <div className="text-xs text-muted-foreground">{p.auth}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={p.ok ? 'secondary' : 'outline'} className="text-xs font-normal">
+                    {p.ok ? '已连接' : '连接'}
+                  </Badge>
+                  <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* MCP 状态与开关 */}
+        <section className="space-y-2">
+          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+            <Plug className="h-3.5 w-3.5" /> MCP 服务状态（只读查看与启停）
+          </div>
+          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+            {Object.entries(protoMcpStates.value).map(([name, enabled]) => (
+              <div key={name} className="flex items-center justify-between px-4 py-3">
+                <div className="flex items-center gap-2.5">
+                  <span className={`h-2 w-2 rounded-full ${enabled ? 'bg-emerald-400' : 'bg-muted-foreground/40'}`} />
+                  <div>
+                    <div className="text-sm font-medium">{name}</div>
+                    <div className="text-xs text-muted-foreground">{enabled ? '已连接 · 可用' : '已停用'}</div>
+                  </div>
+                </div>
+                <TogglePill
+                  checked={enabled}
+                  onToggle={() => {
+                    protoMcpStates.value = { ...protoMcpStates.value, [name]: !enabled };
+                  }}
+                  label={`切换 ${name}`}
+                />
+              </div>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground px-1">
+            高级 JSON / OAuth / 环境变量配置请直接编辑宿主机 opencode.json，NSH 保持零重表单。
+          </p>
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className="text-base font-semibold">关于</h3>
+        <p className="text-xs text-muted-foreground mt-0.5">版本检查更新、测试通道与一键诊断排障</p>
+      </div>
+
+      <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+          <div>
+            <div className="text-sm font-medium">Yuri Native (NSH)</div>
+            <div className="text-xs text-muted-foreground">客户端 v1.8.0 · Host Gateway v1.8.0 · OpenCode 2.1</div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => { protoUpdateChecked.value = true; }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            {protoUpdateChecked.value ? '已是最新' : '检查更新'}
+          </Button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div>
+            <div className="text-sm font-medium">接收测试版更新 (Beta)</div>
+            <div className="text-xs text-muted-foreground">提前体验客户端与 Host 的预发布版本</div>
+          </div>
+          <TogglePill
+            checked={protoBetaUpdates.value}
+            onToggle={() => { protoBetaUpdates.value = !protoBetaUpdates.value; }}
+            label="接收测试版更新"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div>
+            <div className="text-sm font-medium">诊断日志</div>
+            <div className="text-xs text-muted-foreground">一键导出脱敏后的连接与崩溃快照用于排障</div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => { protoDiagExported.value = true; }}
+          >
+            {protoDiagExported.value ? '已导出快照' : '导出诊断日志'}
+          </Button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div>
+            <div className="text-sm font-medium">问题反馈与开源仓库</div>
+            <div className="text-xs text-muted-foreground">github.com/yee94/yuri</div>
+          </div>
+          <Button variant="ghost" size="sm" className="gap-1 text-xs">
+            打开 GitHub <ExternalLink className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+// ===== Main App =====
+const App = component(() => {
+  const s = stats.value;
+
+  return (
+    <main className="min-h-screen bg-background text-foreground p-4 md:p-6">
+      <div className="max-w-6xl mx-auto space-y-6">
+        {/* Header */}
+        <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-border/60 pb-5">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="border-emerald-500/40 text-emerald-300 bg-emerald-500/10">
+                NSH Settings 瘦身方案
+              </Badge>
+              <Badge variant="secondary">基于 packages/nsh 源码全量盘点</Badge>
+            </div>
+            <h1 className="text-2xl font-bold tracking-tight">NSH 设置中心极简化架构设计</h1>
+            <p className="text-sm text-muted-foreground">
+              从 23 个设置页 / 180 个配置项砍至 <span className="text-foreground font-medium">4 大分类 / 25 个核心项</span>（精简 <span className="text-emerald-400 font-semibold">{s.itemCutPct}%</span>，远超 70% 目标）
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 text-xs">
+            <div className="rounded-lg border border-border/70 bg-card/70 px-3 py-2">
+              <div className="text-muted-foreground">设置页面</div>
+              <div className="text-base font-bold mt-0.5">
+                23 <span className="text-muted-foreground font-normal">→</span> <span className="text-emerald-400">4</span>
+                <span className="text-xs font-normal text-emerald-400 ml-1">(-{s.pageCutPct}%)</span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/70 bg-card/70 px-3 py-2">
+              <div className="text-muted-foreground">配置项数</div>
+              <div className="text-base font-bold mt-0.5">
+                {s.totalItems} <span className="text-muted-foreground font-normal">→</span> <span className="text-emerald-400">{s.keepItems}</span>
+                <span className="text-xs font-normal text-emerald-400 ml-1">(-{s.itemCutPct}%)</span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/70 bg-card/70 px-3 py-2">
+              <div className="text-muted-foreground">整页移除</div>
+              <div className="text-base font-bold mt-0.5 text-rose-400">
+                {s.removedPages + s.movedPages} 页
+                <span className="text-xs font-normal text-muted-foreground ml-1">({s.removedPages}删 + {s.movedPages}移出)</span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/70 bg-card/70 px-3 py-2">
+              <div className="text-muted-foreground">当前代码负担</div>
+              <div className="text-base font-bold mt-0.5">
+                97 生产文件
+                <span className="text-xs font-normal text-muted-foreground ml-1">/ 13.5k 行</span>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* Top Navigation Tabs */}
+        <Tabs value={activeTopTab.value} onValueChange={v => { activeTopTab.value = v as 'prototype' | 'audit' | 'principles'; }}>
+          <TabsList className="grid w-full max-w-xl grid-cols-3">
+            <TabsTrigger value="prototype">1. 新版 Setting 分类原型</TabsTrigger>
+            <TabsTrigger value="audit">2. 全量裁剪清单 ({s.removedItems}/{s.totalItems})</TabsTrigger>
+            <TabsTrigger value="principles">3. 删减原则与落地阶段</TabsTrigger>
+          </TabsList>
+
+          {/* TAB 1: Interactive Prototype + Before/After Sidebar */}
+          <TabsContent value="prototype" className="space-y-6 mt-5">
+            {/* Prototype Frame */}
+            <Card className="border-border/80 bg-card/40 overflow-hidden">
+              <CardHeader className="border-b border-border/60 py-3.5 px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base">新版 NSH Settings 交互原型（仅 4 大分类）</CardTitle>
+                  <CardDescription className="text-xs">
+                    无二级分组标题、无搜索框依赖（一眼扫完）、Desktop 与 Mobile 共用同一套极简信息架构
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg border border-border/70 bg-muted/30 p-0.5 text-xs shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => { previewPlatform.value = 'desktop'; }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors ${
+                      previewPlatform.value === 'desktop'
+                        ? 'bg-background text-foreground shadow-sm font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Monitor className="h-3.5 w-3.5" /> Desktop
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { previewPlatform.value = 'mobile'; }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors ${
+                      previewPlatform.value === 'mobile'
+                        ? 'bg-background text-foreground shadow-sm font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" /> Mobile
+                  </button>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-0">
+                <div className={`grid ${previewPlatform.value === 'mobile' ? 'grid-cols-1 max-w-md mx-auto border-x border-border/50' : 'grid-cols-1 md:grid-cols-[240px_1fr]'} min-h-[540px]`}>
+                  {/* New Minimal Sidebar */}
+                  <aside className={`${previewPlatform.value === 'mobile' ? 'border-b' : 'border-b md:border-b-0 md:border-r'} border-border/60 bg-muted/15 p-3 flex flex-col justify-between`}>
+                    <div className="space-y-1">
+                      <div className="px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">
+                        设置 · 4 项核心分类
+                      </div>
+                      {NEW_CATEGORIES.map(c => {
+                        const active = protoCategory.value === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => { protoCategory.value = c.id; }}
+                            className={`w-full text-left flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg transition-colors ${
+                              active
+                                ? 'bg-accent text-accent-foreground font-medium'
+                                : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 text-sm">
+                              {categoryIcon(c.id)}
+                              <span>{c.label}</span>
+                            </span>
+                            <span className="text-[11px] tabular-nums opacity-70">{c.count} 项</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-6 rounded-lg border border-border/60 bg-background/50 p-3 space-y-1.5">
+                      <div className="text-[11px] font-medium text-foreground">移出设置的 3 个业务入口</div>
+                      <div className="text-[11px] text-muted-foreground space-y-1">
+                        <div>• 已归档会话 → 侧边栏底部</div>
+                        <div>• 助理 (Bot) → 独立主入口</div>
+                        <div>• 用量统计 → 顶栏/侧边栏状态</div>
+                      </div>
+                    </div>
+                  </aside>
+
+                  {/* Right Content Pane */}
+                  <div className="p-5 md:p-6 overflow-y-auto">
+                    <PrototypeDetail />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Side-by-Side Navigation Comparison */}
+            <div className="grid grid-cols-1 lg:grid-cols-[1.25fr_auto_1fr] gap-4 items-stretch">
+              <Card className="border-rose-500/25 bg-card/50">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-sm flex items-center justify-between">
+                    <span>改造前：现有左侧导航（23 页 · 6 分组）</span>
+                    <Badge variant="destructive" className="font-normal">信息过载</Badge>
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    红色删除线 = 整页删除（11 页）；琥珀色 = 移出设置（3 页）；蓝色 = 大幅瘦身合并（9 页）
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {LEGACY_AUDIT.map(p => (
+                    <div
+                      key={p.id}
+                      className={`flex items-center justify-between rounded-md border px-2.5 py-1.5 ${
+                        p.disposition === 'remove-page'
+                          ? 'border-rose-500/25 bg-rose-500/5 text-muted-foreground'
+                          : p.disposition === 'move-out'
+                            ? 'border-amber-500/25 bg-amber-500/5 text-amber-200/90'
+                            : 'border-border/60 bg-muted/20 text-foreground'
+                      }`}
+                    >
+                      <span className={p.disposition === 'remove-page' ? 'line-through decoration-rose-400/70' : ''}>
+                        {p.name.split(' (')[0]}
+                      </span>
+                      <span className="text-[10px] tabular-nums opacity-75">
+                        {p.keep === 0 ? `删 ${p.total}` : `${p.total}→${p.keep}`}
+                      </span>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+
+              <div className="hidden lg:flex items-center justify-center text-muted-foreground">
+                <div className="rounded-full border border-border p-2 bg-card">
+                  <ArrowRight className="h-4 w-4" />
+                </div>
+              </div>
+
+              <Card className="border-emerald-500/30 bg-card/50">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-sm flex items-center justify-between">
+                    <span>改造后：新版 NSH 导航（4 页 · 零嵌套）</span>
+                    <Badge variant="outline" className="border-emerald-500/40 text-emerald-300 bg-emerald-500/10 font-normal">
+                      -82.6% 页面
+                    </Badge>
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    按用户高频心智归类，所有项一屏可达，无需翻找 6 个分组
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {NEW_CATEGORIES.map(c => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => { protoCategory.value = c.id; }}
+                      className="w-full text-left rounded-lg border border-border/70 bg-muted/20 hover:bg-accent/50 p-3 transition-colors"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-medium text-sm">
+                          {categoryIcon(c.id, 'h-4 w-4 text-emerald-400')}
+                          <span>{c.label}</span>
+                        </div>
+                        <Badge variant="secondary" className="text-[11px]">{c.count} 个核心项</Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-1">{c.subtitle}</p>
+                      <div className="flex flex-wrap gap-1 mt-2">
+                        {c.absorbedFrom.map(src => (
+                          <span key={src} className="text-[10px] px-1.5 py-0.5 rounded bg-background/80 border border-border/60 text-muted-foreground">
+                            ← {src}
+                          </span>
+                        ))}
+                      </div>
+                    </button>
+                  ))}
+                </CardContent>
+              </Card>
+            </div>
+          </TabsContent>
+
+          {/* TAB 2: Full Audit & Chart */}
+          <TabsContent value="audit" className="space-y-5 mt-5">
+            {/* Bar Chart by Legacy Group */}
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">各旧分组配置项删减分布（共 180 项 → 保留 25 项）</CardTitle>
+                <CardDescription className="text-xs">
+                  绿色为保留进入新版 4 分类的核心项，红色为整体删除或移出设置的项
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <ChartContainer
+                  style={{ height: 260, width: '100%', minWidth: 0 }}
+                  config={{
+                    keep: { label: '保留项', color: '#10b981' },
+                    removed: { label: '删减 / 移出项', color: '#f43f5e' },
+                  }}
+                >
+                  <BarChart data={chartData.value} layout="vertical" margin={{ top: 8, right: 20, left: 20, bottom: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                    <XAxis type="number" fontSize={12} />
+                    <YAxis type="category" dataKey="group" width={130} fontSize={12} />
+                    <ChartTooltip content={<ChartTooltipContent />} />
+                    <ChartLegend content={<ChartLegendContent />} />
+                    <Bar dataKey="keep" stackId="a" fill="var(--color-keep)" radius={[4, 0, 0, 4]} />
+                    <Bar dataKey="removed" stackId="a" fill="var(--color-removed)" radius={[0, 4, 4, 0]} />
+                  </BarChart>
+                </ChartContainer>
+              </CardContent>
+            </Card>
+
+            {/* Filter Toolbar */}
+            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={auditQuery.value}
+                  onChange={e => { auditQuery.value = e.target.value; }}
+                  placeholder="搜索页面、配置项或删除原因（如：幽灵、语音、Git）..."
+                  className="pl-9 h-9 text-sm"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['all', `全部 (${LEGACY_AUDIT.length})`],
+                    ['remove-page', `整页删除 (${s.removedPages})`],
+                    ['move-out', `移出设置 (${s.movedPages})`],
+                    ['heavy-trim', `重度瘦身 (${s.trimmedPages})`],
+                    ['keep-core', `保留核心 (${s.keptCorePages})`],
+                  ] as const
+                ).map(([val, label]) => (
+                  <Button
+                    key={val}
+                    variant={auditFilter.value === val ? 'default' : 'outline'}
+                    size="sm"
+                    className="h-8 text-xs"
+                    onClick={() => { auditFilter.value = val; }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+                {(auditQuery.value || auditFilter.value !== 'all') && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 text-xs"
+                    onClick={() => {
+                      batch(() => {
+                        auditQuery.value = '';
+                        auditFilter.value = 'all';
+                      });
+                    }}
+                  >
+                    重置
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Audit Table + Expandable Details */}
+            <Card>
+              <CardContent className="p-0 overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-[210px]">旧设置页</TableHead>
+                      <TableHead className="w-[105px]">旧分组</TableHead>
+                      <TableHead className="w-[115px]">处置策略</TableHead>
+                      <TableHead className="w-[110px] text-right">项数变化</TableHead>
+                      <TableHead className="w-[150px]">去向 / 新归属</TableHead>
+                      <TableHead>核心问题与删减理由</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredAudit.value.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
+                          没有匹配的设置页，请尝试清除筛选条件。
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      filteredAudit.value.flatMap(page => {
+                        const isOpen = !!expandedPages.value[page.id];
+                        const rows = [
+                          <TableRow
+                            key={page.id}
+                            className="cursor-pointer hover:bg-muted/30"
+                            onClick={() => {
+                              expandedPages.value = {
+                                ...expandedPages.value,
+                                [page.id]: !isOpen,
+                              };
+                            }}
+                          >
+                            <TableCell className="font-medium">
+                              <div className="flex items-center gap-1.5">
+                                <ChevronRight
+                                  className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${
+                                    isOpen ? 'rotate-90' : ''
+                                  }`}
+                                />
+                                <span>{page.name}</span>
+                              </div>
+                              <div className="text-[11px] text-muted-foreground pl-5 font-mono">
+                                {page.sourceFile}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">{page.oldGroup}</TableCell>
+                            <TableCell>{dispositionBadge(page.disposition)}</TableCell>
+                            <TableCell className="text-right tabular-nums text-xs">
+                              <span className="text-muted-foreground">{page.total}</span>
+                              <span className="mx-1 text-muted-foreground">→</span>
+                              <span className={page.keep === 0 ? 'text-rose-400 font-semibold' : 'text-emerald-400 font-semibold'}>
+                                {page.keep}
+                              </span>
+                              <div className="text-[10px] text-muted-foreground">
+                                -{Math.round((page.removed / page.total) * 100)}%
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs">{page.target}</TableCell>
+                            <TableCell className="text-xs text-muted-foreground">{page.summary}</TableCell>
+                          </TableRow>,
+                        ];
+                        if (isOpen) {
+                          rows.push(
+                            <TableRow key={`${page.id}-detail`} className="bg-muted/15 hover:bg-muted/15">
+                              <TableCell colSpan={6} className="p-4">
+                                <div className="space-y-1.5 pl-4 border-l-2 border-border">
+                                  {page.items.map((item, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs py-1"
+                                    >
+                                      <div className="flex items-center gap-2">
+                                        {item.action === 'keep' ? (
+                                          <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                                        ) : item.action === 'move' ? (
+                                          <FolderOutput className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                                        ) : (
+                                          <X className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                                        )}
+                                        <span
+                                          className={
+                                            item.action === 'delete'
+                                              ? 'text-muted-foreground line-through'
+                                              : 'text-foreground font-medium'
+                                          }
+                                        >
+                                          {item.name}
+                                        </span>
+                                        {item.ghost && (
+                                          <Badge variant="outline" className="text-[10px] border-purple-500/40 text-purple-300 bg-purple-500/10 py-0">
+                                            NSH 幽灵项
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      <span className="text-muted-foreground sm:text-right">{item.reason}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </TableCell>
+                            </TableRow>,
+                          );
+                        }
+                        return rows;
+                      })
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* TAB 3: Principles & Implementation Roadmap */}
+          <TabsContent value="principles" className="space-y-5 mt-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[
+                {
+                  icon: <Ghost className="h-4 w-4 text-purple-400" />,
+                  title: '原则一：零「幽灵配置」',
+                  desc: '立即消灭 8+ 项在 NSH 中完全不生效的 Web/PWA/Host-only 兼容字段（侧边栏品牌、终端字号、PWA 安装名与方向、Web 键盘模式、iOS WebView 开关、未接入的匿名上报、Passkeys）。',
+                },
+                {
+                  icon: <FolderOutput className="h-4 w-4 text-amber-400" />,
+                  title: '原则二：内容与设置分离',
+                  desc: '「已归档会话」「助理」「用量统计」「项目管理」属于业务内容或视图操作，不该寄生在 Settings 弹窗内；归位到侧边栏、独立 Tab 和顶栏指示器。',
+                },
+                {
+                  icon: <FileCode2 className="h-4 w-4 text-sky-400" />,
+                  title: '原则三：重型工程配置留给文件与 CLI',
+                  desc: 'Agents、Commands、Skills、Plugins、Magic Prompts、Git Identities、Worktree Setup 脚本都由 opencode.json / .opencode/ / ~/.gitconfig 承载，NSH 做轻量消费端，不在弹窗里造 IDE 表单。',
+                },
+                {
+                  icon: <Scissors className="h-4 w-4 text-emerald-400" />,
+                  title: '原则四：约定优于配置',
+                  desc: '取消 WS/SSE 协议选择、Sorted/Live 渲染切换、4 套独立字号、8 个通知细开关、26 个音频调音台参数与配额轮询间隔，提供开箱即用的最佳默认值。',
+                },
+              ].map(card => (
+                <Card key={card.title} className="bg-card/60">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      {card.icon}
+                      {card.title}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="text-xs text-muted-foreground leading-relaxed">
+                    {card.desc}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-emerald-400" />
+                  建议分阶段落地路径（预计删除 68+ 生产文件 / ~9,500 行代码）
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  后端 Gateway API 与 Web 端设置契约保持兼容，本次裁剪仅聚焦 packages/nsh 原生客户端表面
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                {[
+                  {
+                    phase: 'P0 · 止血与整页摘除',
+                    impact: '立即砍掉 14 个一级设置页（-61% 页面）',
+                    detail:
+                      '从 SETTINGS_ENTRIES 与 DESKTOP_SETTINGS_ENTRIES 移除 projects / git / agents / commands / plugins / magic-prompts / skills.installed / summary-ai / usage / shortcuts / archived-sessions / assistants / usage-insights；同步清空 appearance 里 7 个 NSH 幽灵项。',
+                  },
+                  {
+                    phase: 'P1 · 4 大分类重组',
+                    impact: '23 页 → 4 页，180 项 → 25 项（-86.1%）',
+                    detail:
+                      '落地「通用 / 连接与设备 / AI 与模型 / 关于」4 页新架构；把 voice 从 26 项压至 3 项，notifications 从 10 项压至 3 项，providers 精简为纯认证与添加，mcp 降级为只读状态 + 启停开关。',
+                  },
+                  {
+                    phase: 'P2 · 死代码与测试夹具大扫除',
+                    impact: '减负 ~68 个生产文件 + ~85 个测试/夹具文件',
+                    detail:
+                      '删除不再被引用的 settings-git* / settings-github* / settings-magic-* / settings-usage* / settings-retention* / settings-projects* / settings-collection-plugins* / settings-voice-models* 等文件，并更新 settings-search-core.ts 与 packages/nsh/DOCUMENTATION.md。',
+                  },
+                ].map(step => (
+                  <div key={step.phase} className="rounded-lg border border-border/70 bg-muted/15 p-3.5 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-sm text-foreground flex items-center gap-1.5">
+                        <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                        {step.phase}
+                      </span>
+                      <Badge variant="secondary" className="text-[11px] font-normal">{step.impact}</Badge>
+                    </div>
+                    <p className="text-muted-foreground leading-relaxed">{step.detail}</p>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </main>
+  );
+});
+
+export default App;
