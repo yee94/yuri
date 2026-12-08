@@ -15,6 +15,7 @@ import type { Theme } from '../ui/src/types/theme';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import { createStore, createTimeout } from './kit';
+import { NativeShimmerText } from './text-motion';
 
 export type TaskRailAction = { id: 'read' | 'pin' | 'settle' | 'restore'; label: I18nKey; accessibilityLabel?: I18nKey; icon: IconName; disabled?: boolean; fullSwipe?: boolean; destructive?: boolean };
 const inset = 18, bodyInset = inset + 54, actionSize = 36, railActionWidth = 64, rubberBand = 56, meta = { fontSize: 11, lineHeight: 14, numberOfLines: 1 } as const, noActions: readonly TaskRailAction[] = [];
@@ -45,11 +46,12 @@ function TaskRunningStatus(props: { startedAt?: number; observedRunningAt?: numb
 
 /** Full-width flat task row; only this row's transform changes while panning. */
 export function ProjectsTaskCard(props: {
-  id: string; identity: string; title: string; project?: string; projectIcon?: string; projectColor?: string;
+  id: string; identity: string; title: string; titleGenerating?: boolean; project?: string; projectIcon?: string; projectColor?: string;
   projectMark?: Parameters<typeof NativeProjectIcon>[0]['project']; branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
   activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
   onReveal?: (id: string | null) => void; onSelect: () => void; onMenu?: () => void; onAction?: (id: TaskRailAction['id']) => void;
+  dragHandlers?: Record<string, unknown>; dragActive?: () => boolean; dragMoved?: () => boolean; consumeDragClick?: () => boolean; cancelDrag?: () => void;
 }) {
   const [st, setSt] = createStore({ offset: 0, dragging: false, width: 0 });
   const actions = () => props.actions ?? noActions, railWidth = () => actions().length * railActionWidth, full = () => actions().find(a => a.fullSwipe && !a.disabled);
@@ -69,6 +71,7 @@ export function ProjectsTaskCard(props: {
   const abandon = () => { if (!claimed) return; claimed = false; setSt({ dragging: false, offset: start }); if (!start) props.onReveal?.(null); };
   effect(() => { const id = props.identity, cur = props.current; availability(); if (claimed) { suppress = true; if (id !== grabbed || !cur) untracked(abandon); return; } untracked(close); });
   effect(() => { if (props.revealed !== props.identity) { if (claimed) { suppress = true; untracked(abandon); } else untracked(close); } });
+  effect(() => { if (props.dragActive?.()) untracked(close); });
   const action = (id: TaskRailAction['id']) => { const item = actions().find(e => e.id === id); if (props.current && item && !item.disabled) { close(); props.onReveal?.(null); props.onAction?.(id); } };
   const settle = (terminated: boolean, vx: number) => {
     if (!claimed) return;
@@ -80,17 +83,18 @@ export function ProjectsTaskCard(props: {
   };
   const pan = props.onReveal && PanResponder.create({
     onPanResponderGrant: e => {
+      props.cancelDrag?.();
       start = st.offset(); base = start + (fingerX === undefined ? 0 : e.pageX - fingerX); grabbed = props.identity; suppress = claimed = true; impactDelivered = false;
-      if (!props.current) return abandon();
+      if (!props.current || props.dragActive?.()) return abandon();
       batch(() => { setSt('dragging', true); props.onReveal?.(props.identity); follow(base); });
     },
-    onPanResponderMove: (_, g) => { if (claimed) (!props.current || g.numberActiveTouches !== 1) ? abandon() : follow(base + g.dx); },
+    onPanResponderMove: (_, g) => { if (claimed) (!props.current || props.dragActive?.() || g.numberActiveTouches !== 1) ? abandon() : follow(base + g.dx); },
     onPanResponderRelease: (_, g) => settle(false, g.vx), onPanResponderTerminate: () => settle(true, 0),
     onPanResponderTerminationRequest: () => !claimed, onShouldBlockNativeResponder: () => claimed,
   });
   const openMenu = () => { if (props.current) { close(); props.onReveal?.(null); props.onMenu?.(); } };
   const waiting = () => props.indicator === 'question' || props.indicator === 'permission', muted = () => String(token('muted-foreground'));
-  return <View {...pan?.panHandlers} panActivation={!pan || !props.current ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation} class="relative flex-col overflow-hidden" testID={`projects-task-row-${props.id}`}
+  return <View {...pan?.panHandlers} panActivation={!pan || !props.current || props.dragActive?.() ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation} class="relative flex-col overflow-hidden" testID={`projects-task-row-${props.id}`}
     onTouchStart={e => { fingerX = e.pageX; suppress = false; if (props.revealed && props.revealed !== props.identity) props.onReveal?.(null); }}
     onTouchCancel={() => { if (!claimed && st.offset() !== 0) { close(); props.onReveal?.(null); } }}
     onLayout={pan ? e => setSt('width', e.bounds.size.width) : undefined}>
@@ -105,10 +109,10 @@ export function ProjectsTaskCard(props: {
       }}</Each>
     </View></If>
     <View class="relative flex-col bg-background" style={{ transform: [{ translateX: st.offset() }], transitionProperty: 'transform', transitionDuration: st.dragging() || reduceMotion() ? 0 : 150, transitionTimingFunction: 'ease-out' }}>
-      <View testID={`projects-task-${props.id}`} class={`relative flex-col active:bg-accent ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
+      <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col active:bg-accent ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
         accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: bodyInset, paddingRight: inset, paddingVertical: 14 }}
-        onLongPress={props.onMenu ? () => { if (!suppress) { suppress = true; openMenu(); } } : undefined}
-        onPress={() => { if (!props.current || suppress) return; if (st.offset()) { close(); props.onReveal?.(null); return; } props.onReveal?.(null); props.onSelect(); }}>
+        onLongPress={props.onMenu ? () => { if (props.dragMoved?.()) return; props.cancelDrag?.(); if (!suppress) { suppress = true; openMenu(); } } : undefined}
+        onPress={() => { if (props.consumeDragClick?.()) return; if (!props.current || suppress) return; if (st.offset()) { close(); props.onReveal?.(null); return; } props.onReveal?.(null); props.onSelect(); }}>
         <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
           <View class="absolute inset-0 rounded-full border" style={{ backgroundColor: `color-mix(in srgb, ${token('muted')} 45%, transparent)`, borderColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} />
           <NativeProjectIcon project={props.projectMark} size={22} active={props.current} fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={22} color={taskProjectIconColor(props.projectColor)} />} />
@@ -120,7 +124,17 @@ export function ProjectsTaskCard(props: {
             <View class="flex-row items-center gap-1" style={{ maxWidth: '55%' }}><Icon name={props.indicator === 'question' ? 'question' : 'shield'} size={12} color={projectsStatusColor('warning')} /><Text class="font-medium" style={{ ...meta, color: projectsStatusColor('warning'), flexShrink: 1 }}>{t(props.indicator === 'question' ? 'sessions.sidebar.session.status.questionRequired' : 'sessions.sidebar.session.status.permissionRequired')}</Text></View>
           </If>
         </View>
-        <Text class={`text-foreground ${props.unread ? 'font-medium' : 'font-normal'}`} style={{ marginTop: 4, fontSize: 14, lineHeight: 20, letterSpacing: -.14, numberOfLines: 2 }}>{props.title}</Text>
+        <View style={{ marginTop: 4 }}>
+          <NativeShimmerText
+            active={props.titleGenerating === true}
+            text={props.title}
+            class={`text-foreground ${props.unread ? 'font-medium' : 'font-normal'}`}
+            shimmerBaseColor={muted()}
+            highlightColor={String(token('foreground'))}
+            style={{ width: '100%', fontSize: 14, lineHeight: 20, letterSpacing: -.14, numberOfLines: 2, color: token('foreground') }}
+            current={() => props.current}
+          />
+        </View>
         <View class="flex-row items-center" style={{ marginTop: 6, height: 14, gap: 4 }}>
           <If when={props.branch || props.branchState === 'loading'} else={<If when={props.pathLabel} else={<View class="flex-1" />}><Icon name="folder-open" size={12} color={muted()} /><Text testID={`projects-task-path-${props.id}`} class="flex-1 text-muted-foreground" style={meta}>{props.pathLabel}</Text></If>}>
             <Icon name="git-branch" size={12} color={muted()} /><Text testID={`projects-task-branch-${props.id}`} class="flex-1 text-muted-foreground" style={{ ...meta, opacity: props.branch ? 1 : .6 }}>{props.branch}</Text>

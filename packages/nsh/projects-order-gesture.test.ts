@@ -36,7 +36,8 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
     nativeDensity: () => nativeLayoutDensity(),
     geometry: projectHomeGeometry, homeGeometry: () => projectHomeDensityGeometry(), projectArchiveRailColors, projectHomeDivider,
     homePressStyle: () => ({}), mutedIcon: () => '#ffffff', token: () => '#ffffff', colorScheme: () => 'light', reduceMotion: () => false,
-    relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}), ProjectsSessionIndicator: 'Indicator', Input: 'Input',
+    relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}), ProjectsSessionIndicator: 'Indicator', Input: 'Input', NativeShimmerText: 'NativeShimmerText',
+    createSessionTitleGeneratingSignal: () => () => false,
     sessionWork: () => ({ running: new Set() }),
   };
   // Load the same import-free gesture implementation used by production, when present.

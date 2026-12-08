@@ -117,7 +117,7 @@ function SessionSwitcherTasks(props: SessionSwitcherActions & { controller: Retu
     </View>
     <Scroll testID="session-switcher-tasks" class="flex-1" ref={scroll.ref} onScroll={e => { scroll.onScroll(e); viewport.onScroll?.(e); }} onScrollDragStart={scroll.onScrollDragStart} onTouchStartCapture={scroll.onTouchStartCapture} scrollEventThrottle={16} scrollable={!scroll.dragging()} contentStyle={{ paddingBottom: safeArea().bottom + 12 }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout}>
-        <ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport} hideEmpty={remote.entries().length > 0 || !remote.ready()} selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} />
+        <ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport} scroll={scroll} hideEmpty={remote.entries().length > 0 || !remote.ready()} selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} />
         <Each of={remote.orderedEntries()} key={e => e.key}>{entry => <RemoteProjectCard entry={entry()} list={remote} scroll={scroll} activeSession={remoteActive()} onNewRemoteSession={props.onNewSession ? newRemote : undefined} onOpenRemoteSession={(target: RemoteProjectSessionTarget, remoteProject?: RemoteProjectDraftTarget) => { if (remoteProject) select({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target, remoteProject }); }} />}</Each>
       </View>
     </Scroll>

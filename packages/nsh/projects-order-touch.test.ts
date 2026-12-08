@@ -145,3 +145,142 @@ describe('homepage body hold-to-sort production owner', () => {
     const other = fixture(); await other.hold('foreign'); expect(other.claim).not.toHaveBeenCalled();
   });
 });
+
+describe('desktop mouse distance activation and virtualized list geometry', () => {
+  const mouseTouch = (y: number, x = 20, count = 1, extra?: { pointerType?: 'mouse' | 'touch' | 'pen'; modifiers?: { control?: boolean } }) => ({
+    identifier: 1,
+    pageX: x,
+    pageY: y,
+    touches: Array.from({ length: count }, (_, i) => ({ identifier: i + 1 })),
+    ...extra,
+  });
+
+  it('activates mouse drag at 8pt distance without a hold delay and lets clicks under 8pt through', async () => {
+    const f = fixture();
+    const drag = createProjectsSessionDrag({ ...f.options, activation: 'auto', distancePx: 8 });
+
+    // Small movement under 8pt stays a plain click.
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s0', mouseTouch(31, 20, 1, { pointerType: 'mouse' }));
+    expect(drag.claimed('s0')).toBe(false);
+    expect(f.claim).not.toHaveBeenCalled();
+    drag.finish('s0', mouseTouch(31, 20, 0, { pointerType: 'mouse' }));
+    expect(drag.consumeClick('s0')).toBe(false);
+    expect(f.commit).not.toHaveBeenCalled();
+
+    // Movement >= 8pt activates immediately with zero hold timer.
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s0', mouseTouch(32, 20, 1, { pointerType: 'mouse' }));
+    expect(drag.claimed('s0')).toBe(true);
+    expect(f.claim).toHaveBeenCalledOnce();
+    await settle();
+    drag.move('s0', mouseTouch(104, 20, 1, { pointerType: 'mouse' }));
+    expect(f.last()?.over).toBe('s1');
+    drag.finish('s0', mouseTouch(104, 20, 0, { pointerType: 'mouse' }));
+    expect(f.commit).toHaveBeenCalledExactlyOnceWith('s0', 's1', ['s0', 's1', 's2']);
+    expect(drag.consumeClick('s0')).toBe(true);
+    drag.dispose();
+  });
+
+  it('ignores Ctrl+Click mouse events and preserves 350ms hold for touch pointers in auto mode', async () => {
+    const f = fixture();
+    const drag = createProjectsSessionDrag({ ...f.options, activation: 'auto', distancePx: 8 });
+
+    // macOS Ctrl+Click opens context menu instead of starting a drag.
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'mouse', modifiers: { control: true } }));
+    drag.move('s0', mouseTouch(80, 20, 1, { pointerType: 'mouse', modifiers: { control: true } }));
+    expect(drag.claimed('s0')).toBe(false);
+    expect(f.claim).not.toHaveBeenCalled();
+
+    // Touch pointer in auto mode still requires 350ms hold and cancels on >6pt swipe.
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'touch' }));
+    drag.move('s0', mouseTouch(34, 20, 1, { pointerType: 'touch' }));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(drag.claimed('s0')).toBe(false);
+
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'touch' }));
+    await vi.advanceTimersByTimeAsync(350);
+    await settle();
+    expect(drag.claimed('s0')).toBe(true);
+    drag.dispose();
+  });
+
+  it('supports partial virtualized geometry and lazily measures newly mounted rows while scrolling', async () => {
+    const f = fixture(5);
+    // Simulate virtualized List: s3 and s4 are off-screen when drag begins.
+    const s3Measure = f.geometry.get('s3')!;
+    const s4Measure = f.geometry.get('s4')!;
+    f.geometry.delete('s3');
+    f.geometry.delete('s4');
+
+    const drag = createProjectsSessionDrag({
+      ...f.options,
+      activation: 'auto',
+      allowPartialGeometry: true,
+    });
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s0', mouseTouch(34, 20, 1, { pointerType: 'mouse' }));
+    await settle();
+    expect(drag.claimed('s0')).toBe(true);
+    expect(f.last()?.id).toBe('s0');
+
+    // Scroll down 120pt and mount s3 with its scrolled screen coordinate.
+    f.offset(120);
+    const s3Frame = f.frames[3]!;
+    f.geometry.set('s3', {
+      measure: vi.fn(async () => ({
+        pagePosition: { x: 12, y: s3Frame.y - 120 },
+        bounds: { size: { width: 300, height: s3Frame.height } },
+      })),
+    });
+    drag.move('s0', mouseTouch(s3Frame.y - 120 + s3Frame.height / 2, 20, 1, { pointerType: 'mouse' }));
+    await settle();
+    expect(f.last()?.over).toBe('s3');
+    drag.finish('s0', mouseTouch(s3Frame.y - 120 + s3Frame.height / 2, 20, 0, { pointerType: 'mouse' }));
+    expect(f.commit).toHaveBeenCalledExactlyOnceWith('s0', 's3', ['s0', 's1', 's2', 's3', 's4']);
+    // Unused reference kept only to satisfy lint.
+    expect(s3Measure).toBeDefined();
+    expect(s4Measure).toBeDefined();
+    drag.dispose();
+  });
+
+  it('omits sibling shifts when computeShifts is false (e.g. project headers with nested sessions)', async () => {
+    const f = fixture(3);
+    const drag = createProjectsSessionDrag({
+      ...f.options,
+      activation: 'auto',
+      computeShifts: false,
+    });
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s0', mouseTouch(104, 20, 1, { pointerType: 'mouse' }));
+    await settle();
+    drag.move('s0', mouseTouch(108, 20, 1, { pointerType: 'mouse' }));
+    expect(f.last()?.over).toBe('s1');
+    expect(f.last()?.shifts.size).toBe(0);
+    drag.finish('s0', mouseTouch(108, 20, 0, { pointerType: 'mouse' }));
+    expect(f.commit).toHaveBeenCalledExactlyOnceWith('s0', 's1', ['s0', 's1', 's2']);
+    drag.dispose();
+  });
+
+  it('tracks moved(id) cleanly and activates mouse pointers at 8pt even in default hold mode (iPad/desktop mouse on shared lists)', async () => {
+    const f = fixture(3);
+    const drag = createProjectsSessionDrag(f.options);
+
+    // Touch hold without movement: claimed=true, moved=false (allows stationary long-press menu coexistence).
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'touch' }));
+    await vi.advanceTimersByTimeAsync(350);
+    await settle();
+    expect(drag.claimed('s0')).toBe(true);
+    expect(drag.moved('s0')).toBe(false);
+    drag.move('s0', mouseTouch(40, 20, 1, { pointerType: 'touch' }));
+    expect(drag.moved('s0')).toBe(true);
+    drag.cancel();
+
+    // Mouse pointer in default hold mode still activates immediately on 8pt drag.
+    drag.start('s0', mouseTouch(24, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s0', mouseTouch(33, 20, 1, { pointerType: 'mouse' }));
+    expect(drag.claimed('s0')).toBe(true);
+    expect(drag.moved('s0')).toBe(true);
+    drag.dispose();
+  });
+});

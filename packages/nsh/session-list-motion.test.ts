@@ -6,8 +6,6 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestNshRuntime } from './kit/test-signals';
 import type {
-  AnimatedListEntry,
-  RowMotionCue,
   SessionListMotionController,
   SessionListMotionOptions,
 } from './session-list-motion';
@@ -25,50 +23,70 @@ function transpile(file: string): string {
   }).outputText;
 }
 
-type MotionSpy = {
-  opacity: { value: number; set: (v: number) => void };
-  translateX: { value: number; set: (v: number) => void };
-  translateY: { value: number; set: (v: number) => void };
-  scale: { value: number; set: (v: number) => void };
-  play: ReturnType<typeof vi.fn>;
+type FakeAnimatedValue = {
+  value: number;
+  offset: number;
+  shown: () => number;
+  set: ReturnType<typeof vi.fn>;
+  setOffset: ReturnType<typeof vi.fn>;
+  timing: ReturnType<typeof vi.fn>;
+  spring: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
-  reset: ReturnType<typeof vi.fn>;
+  resolvePending: (finished?: boolean) => void;
 };
 
 type VNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 
+function createFakeAnimatedValue(initial: number): FakeAnimatedValue {
+  let pendingResolvers: Array<(res: { finished: boolean }) => void> = [];
+  const av: FakeAnimatedValue = {
+    value: initial,
+    offset: 0,
+    shown: () => av.value + av.offset,
+    set: vi.fn((v: number) => {
+      av.value = v;
+    }),
+    setOffset: vi.fn((v: number) => {
+      av.offset = v;
+    }),
+    timing: vi.fn((to: number) => new Promise<{ finished: boolean }>(resolve => {
+      pendingResolvers.push(res => {
+        if (res.finished) av.value = to;
+        resolve(res);
+      });
+    })),
+    spring: vi.fn((to: number) => new Promise<{ finished: boolean }>(resolve => {
+      pendingResolvers.push(res => {
+        if (res.finished) av.value = to;
+        resolve(res);
+      });
+    })),
+    stop: vi.fn(() => {
+      const prev = pendingResolvers;
+      pendingResolvers = [];
+      for (const resolve of prev) resolve({ finished: false });
+      return Promise.resolve({ value: av.value });
+    }),
+    resolvePending(finished = true) {
+      const prev = pendingResolvers;
+      pendingResolvers = [];
+      for (const resolve of prev) resolve({ finished });
+    },
+  };
+  return av;
+}
+
 function loadSessionListMotion(reduced: () => boolean) {
   const rt = createTestNshRuntime();
-  const motions: MotionSpy[] = [];
+  const values: FakeAnimatedValue[] = [];
   const nsh = {
     ...rt,
     View: 'View',
     reduceMotion: reduced,
-    createMotion: () => {
-      const opacity = { value: 1, set(v: number) { this.value = v; } };
-      const translateX = { value: 0, set(v: number) { this.value = v; } };
-      const translateY = { value: 0, set(v: number) { this.value = v; } };
-      const scale = { value: 1, set(v: number) { this.value = v; } };
-      const play = vi.fn(() => Promise.resolve({ finished: true }));
-      const stop = vi.fn();
-      const reset = vi.fn(() => {
-        opacity.value = 1;
-        translateX.value = 0;
-        translateY.value = 0;
-        scale.value = 1;
-      });
-      const rec: MotionSpy = { opacity, translateX, translateY, scale, play, stop, reset };
-      motions.push(rec);
-      return {
-        style: { opacity, transform: [{ translateX }, { translateY }, { scale }] },
-        opacity,
-        translateX,
-        translateY,
-        scale,
-        play,
-        stop,
-        reset,
-      };
+    createAnimatedValue: (initial = 0) => {
+      const av = createFakeAnimatedValue(initial);
+      values.push(av);
+      return av;
     },
   };
 
@@ -90,192 +108,256 @@ function loadSessionListMotion(reduced: () => boolean) {
     Date,
   });
 
+  const createSessionListMotion = exports.createSessionListMotion as <T>(
+    options: SessionListMotionOptions<T>,
+  ) => SessionListMotionController<T>;
+  const SessionListAnimatedRow = exports.SessionListAnimatedRow as (props: {
+    controller: SessionListMotionController<unknown>;
+    itemKey: () => string;
+    exiting: () => boolean;
+    slotRef?: (node: unknown) => void;
+    style?: () => Record<string, unknown> | undefined;
+    children: unknown;
+  }) => VNode;
+
+  function mountRow<T>(
+    controller: SessionListMotionController<T>,
+    keyOrSignal: string | (() => string),
+    exiting: () => boolean = () => false,
+    height?: number,
+  ) {
+    const startIdx = values.length;
+    const animateLayout = vi.fn();
+    const itemKey = typeof keyOrSignal === 'function' ? keyOrSignal : () => keyOrSignal;
+    const node = SessionListAnimatedRow({
+      controller: controller as SessionListMotionController<unknown>,
+      itemKey,
+      exiting,
+      children: 'row',
+    });
+    const refFn = node.props.ref as ((ref: unknown) => void) | undefined;
+    refFn?.({ animateLayout });
+    if (height !== undefined) {
+      const onLayout = node.props.onLayout as ((e: { bounds: { size: { height: number } } }) => void) | undefined;
+      onLayout?.({ bounds: { size: { height } } });
+    }
+    const translateY = values[startIdx];
+    const opacity = values[startIdx + 1];
+    const scale = values[startIdx + 2];
+    const innerView = node.children[0] as VNode;
+    return { node, innerView, animateLayout, translateY, opacity, scale };
+  }
+
   return {
     rt,
-    motions,
-    createSessionListMotion: exports.createSessionListMotion as <T>(
-      options: SessionListMotionOptions<T>,
-    ) => SessionListMotionController<T>,
-    SessionListAnimatedRow: exports.SessionListAnimatedRow as (props: {
-      controller: SessionListMotionController<unknown>;
-      itemKey: () => string;
-      exiting: () => boolean;
-      slotRef?: (node: unknown) => void;
-      style?: () => Record<string, unknown> | undefined;
-      children: unknown;
-    }) => VNode,
-    SESSION_LIST_EXIT_COMPOSITOR_MS: 120,
-    SESSION_LIST_EXIT_LAYOUT_MS: 200,
+    values,
+    createSessionListMotion,
+    SessionListAnimatedRow,
+    mountRow,
   };
 }
 
 type Row = { id: string; title?: string };
 const row = (id: string, title = id): Row => ({ id, title });
 
-describe('createSessionListMotion', () => {
+describe('createSessionListMotion (single-phase zero-flash native FLIP)', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it('does not animate initial mount or same-order item payload updates', () => {
-    const { rt, createSessionListMotion } = loadSessionListMotion(() => false);
+  it('does not animate initial mount or same-order refreshes, and keeps in-flight springs untouched', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
     const items = rt.signal<readonly Row[]>([row('a'), row('b'), row('c')]);
-    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 40 });
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 40, exitMode: 'compositor' });
+
+    const rA = mountRow(ctrl, 'a', () => false, 40);
+    const rB = mountRow(ctrl, 'b', () => false, 40);
+    const rC = mountRow(ctrl, 'c', () => false, 40);
 
     expect(ctrl.entries().map(e => e.key)).toEqual(['a', 'b', 'c']);
-    expect(ctrl.cueFor('a')).toBeNull();
-    expect(ctrl.cueFor('b')).toBeNull();
-    expect(ctrl.cueFor('c')).toBeNull();
+    expect(rA.translateY.spring).not.toHaveBeenCalled();
+    expect(rB.translateY.spring).not.toHaveBeenCalled();
+    expect(rC.translateY.spring).not.toHaveBeenCalled();
 
     // Unrelated reference update with identical item instances preserves display reference.
     const beforeRef = ctrl.entries();
     items.set([...items()]);
     expect(ctrl.entries()).toBe(beforeRef);
 
-    // Renaming a row updates payload with zero motion cues.
-    items.set([row('a', 'Renamed'), items()[1], items()[2]]);
-    expect(ctrl.entries()[0].item.title).toBe('Renamed');
-    expect(ctrl.cueFor('a')).toBeNull();
-    expect(ctrl.cueFor('b')).toBeNull();
-  });
-
-  it('emits zero-layout directional reorder cues only for rows whose index moved', () => {
-    const { rt, createSessionListMotion } = loadSessionListMotion(() => false);
-    const items = rt.signal<readonly Row[]>([row('a'), row('b'), row('c'), row('d')]);
-    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 36 });
-
-    // Promote `c` from index 2 to index 0; `d` stays at index 3.
-    const wakes = { a: 0, b: 0, c: 0, d: 0 };
-    rt.effect(() => { ctrl.cueFor('a'); wakes.a += 1; });
-    rt.effect(() => { ctrl.cueFor('b'); wakes.b += 1; });
-    rt.effect(() => { ctrl.cueFor('c'); wakes.c += 1; });
-    rt.effect(() => { ctrl.cueFor('d'); wakes.d += 1; });
-    wakes.a = wakes.b = wakes.c = wakes.d = 0;
-
-    items.set([items()[2], items()[0], items()[1], items()[3]]);
-
-    expect(ctrl.entries().map(e => e.key)).toEqual(['c', 'a', 'b', 'd']);
-    expect(ctrl.cueFor('c')).toMatchObject({ kind: 'reorder', offsetY: 72 });
-    expect(ctrl.cueFor('a')).toMatchObject({ kind: 'reorder', offsetY: -36 });
-    expect(ctrl.cueFor('b')).toMatchObject({ kind: 'reorder', offsetY: -36 });
-    expect(ctrl.cueFor('d')).toBeNull();
-    // O(1) key isolation: untouched row `d` never woke up.
-    expect(wakes).toEqual({ a: 1, b: 1, c: 1, d: 0 });
-  });
-
-  it('animates single delete in compositor mode: fades out first, then glides remaining rows up', () => {
-    vi.useFakeTimers();
-    const { rt, createSessionListMotion, SESSION_LIST_EXIT_COMPOSITOR_MS } = loadSessionListMotion(() => false);
-    const items = rt.signal<readonly Row[]>([row('a'), row('b'), row('c'), row('d')]);
-    const ctrl = createSessionListMotion({
-      items,
-      keyOf: r => r.id,
-      rowStep: 34,
-      exitMode: 'compositor',
-    });
-
-    items.set([items()[0], items()[2], items()[3]]);
-
-    // Phase 1: `b` stays briefly as an exiting placeholder in its original slot.
-    expect(ctrl.entries().map(e => `${e.key}:${e.exiting ? 'exit' : 'live'}`)).toEqual([
-      'a:live', 'b:exit', 'c:live', 'd:live',
-    ]);
-    expect(ctrl.cueFor('b')).toMatchObject({ kind: 'exit', mode: 'compositor' });
-    expect(ctrl.cueFor('c')).toBeNull();
-    expect(ctrl.cueFor('d')).toBeNull();
-
-    // Phase 2: after exit timer finishes, `b` unmounts and `c`/`d` glide up smoothly.
-    vi.advanceTimersByTime(SESSION_LIST_EXIT_COMPOSITOR_MS);
-    expect(ctrl.entries().map(e => e.key)).toEqual(['a', 'c', 'd']);
-    expect(ctrl.cueFor('a')).toBeNull();
-    expect(ctrl.cueFor('c')).toMatchObject({ kind: 'reorder', offsetY: 34 });
-    expect(ctrl.cueFor('d')).toMatchObject({ kind: 'reorder', offsetY: 34 });
-  });
-
-  it('animates single delete in layout mode via scoped animateLayout without double-sliding siblings on unmount', () => {
-    vi.useFakeTimers();
-    const {
-      rt,
-      motions,
-      createSessionListMotion,
-      SessionListAnimatedRow,
-      SESSION_LIST_EXIT_LAYOUT_MS,
-    } = loadSessionListMotion(() => false);
-    const items = rt.signal<readonly Row[]>([row('a'), row('b'), row('c')]);
-    const ctrl = createSessionListMotion({
-      items,
-      keyOf: r => r.id,
-      rowStep: 48,
-      exitMode: 'layout',
-    });
-
-    const animateLayout = vi.fn();
-    const exitingB = () => ctrl.entries().find(e => e.key === 'b')?.exiting === true;
-    const node = SessionListAnimatedRow({
-      controller: ctrl as SessionListMotionController<unknown>,
-      itemKey: () => 'b',
-      exiting: exitingB,
-      children: 'row-b',
-    });
-    (node.props.ref as (ref: unknown) => void)({ animateLayout });
-
+    // Archive `b`: `c` starts springing from +40 -> 0.
     items.set([items()[0], items()[2]]);
+    expect(rC.translateY.offset).toBe(40);
+    expect(rC.translateY.spring).toHaveBeenCalledTimes(1);
+
+    // Follow-up refresh returns same order with fresh object payloads -> in-flight spring must NOT reset/restart.
+    items.set([row('a', 'Refreshed A'), row('c', 'Refreshed C')]);
+    expect(ctrl.entries()[1].item.title).toBe('Refreshed C');
+    expect(rC.translateY.offset).toBe(40);
+    expect(rC.translateY.spring).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses passive onLayout heights for pixel-accurate compositor archive without two-phase gap or replacement bounce', async () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    // Project 1 has 3 visible rows (35px, 49px worktree row, 35px), show-more (28px), Project 2 header (30px).
+    const initial = [row('p1'), row('s1'), row('s2_wt'), row('s3'), row('more'), row('p2')];
+    const items = rt.signal<readonly Row[]>(initial);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 35, exitMode: 'compositor' });
+
+    const mP1 = mountRow(ctrl, 'p1', () => false, 30);
+    const mS1 = mountRow(ctrl, 's1', () => false, 35);
+    mountRow(ctrl, 's2_wt', () => false, 49);
+    const mS3 = mountRow(ctrl, 's3', () => false, 35);
+    const mMore = mountRow(ctrl, 'more', () => false, 28);
+    const mP2 = mountRow(ctrl, 'p2', () => false, 30);
+
+    // Archive `s2_wt` (49px) in a single commit (no replacement): rows below shift by exact +49px immediately.
+    items.set([initial[0], initial[1], initial[3], initial[4], initial[5]]);
+
+    // Single-phase: `s2_wt` leaves immediately — no blank placeholder lingering in the list.
+    expect(ctrl.entries().map(e => e.key)).toEqual(['p1', 's1', 's3', 'more', 'p2']);
+    expect(mP1.translateY.spring).not.toHaveBeenCalled();
+    expect(mS1.translateY.spring).not.toHaveBeenCalled();
+    expect(mS3.translateY.offset).toBe(49);
+    expect(mS3.translateY.spring).toHaveBeenCalledWith(-49, expect.objectContaining({ stiffness: 420, damping: 38 }));
+    expect(mMore.translateY.offset).toBe(49);
+    expect(mP2.translateY.offset).toBe(49);
+
+    // Settle springs -> offset & value flatten cleanly back to 0.
+    mS3.translateY.resolvePending(true);
+    mMore.translateY.resolvePending(true);
+    mP2.translateY.resolvePending(true);
+    await Promise.resolve();
+    expect(mS3.translateY.offset).toBe(0);
+    expect(mS3.translateY.value).toBe(0);
+
+    // Now archive `s1` (35px) while replacement `s4` (35px fallback) enters before `more`:
+    // `s3` glides up +35px, `s4` fades in, while `more` and `p2` have 0 delta and stay rock steady!
+    mMore.translateY.spring.mockClear();
+    mP2.translateY.spring.mockClear();
+    items.set([initial[0], initial[3], row('s4'), initial[4], initial[5]]);
+
+    expect(mS3.translateY.offset).toBe(35);
+    expect(mMore.translateY.spring).not.toHaveBeenCalled();
+    expect(mP2.translateY.spring).not.toHaveBeenCalled();
+
+    // New row `s4` mounts with opacity synchronously preset to 0 (no frame-0 flash).
+    const mS4 = mountRow(ctrl, 's4', () => false, 35);
+    expect(mS4.opacity.value).toBe(0);
+    expect(mS4.opacity.timing).toHaveBeenCalledWith(1, expect.any(Object));
+  });
+
+  it('accumulates offsets smoothly across rapid consecutive archives without snapping velocity', async () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const initial = [row('a'), row('b'), row('c'), row('d')];
+    const items = rt.signal<readonly Row[]>(initial);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 60, exitMode: 'compositor' });
+
+    mountRow(ctrl, 'a', () => false, 64);
+    mountRow(ctrl, 'b', () => false, 72);
+    mountRow(ctrl, 'c', () => false, 60);
+    const mD = mountRow(ctrl, 'd', () => false, 60);
+
+    // 1st archive: delete `b` (72px). `d` offsets by +72 and springs toward -72.
+    items.set([initial[0], initial[2], initial[3]]);
+    expect(mD.translateY.offset).toBe(72);
+    expect(mD.translateY.spring).toHaveBeenLastCalledWith(-72, expect.any(Object));
+
+    // Mid-flight (simulate spring at value -20, shown = +52), user rapidly archives `c` (60px).
+    mD.translateY.value = -20;
+    items.set([initial[0], initial[3]]);
+    expect(mD.translateY.offset).toBe(132);
+    expect(mD.translateY.shown()).toBe(112); // +52 + 60 = +112, exact visual continuity!
+    expect(mD.translateY.spring).toHaveBeenLastCalledWith(-132, expect.any(Object));
+
+    // When final spring completes, bias flattens back to 0 cleanly.
+    mD.translateY.resolvePending(true);
+    await Promise.resolve();
+    expect(mD.translateY.offset).toBe(0);
+    expect(mD.translateY.value).toBe(0);
+  });
+
+  it('computes exact asymmetric FLIP offsets for reordered rows of different heights', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const initial = [row('a'), row('b'), row('c')];
+    const items = rt.signal<readonly Row[]>(initial);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 40, exitMode: 'compositor' });
+
+    const mA = mountRow(ctrl, 'a', () => false, 56);
+    const mB = mountRow(ctrl, 'b', () => false, 78);
+    const mC = mountRow(ctrl, 'c', () => false, 60);
+
+    // Swap `a` (56px) and `b` (78px): `b` moves from y=56 -> y=0 (+56), `a` moves from y=0 -> y=78 (-78), `c` stays at y=134 (0).
+    items.set([initial[1], initial[0], initial[2]]);
+    expect(mB.translateY.offset).toBe(56);
+    expect(mA.translateY.offset).toBe(-78);
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
+  });
+
+  it('keeps native AnimatedValue transforms on a dedicated static inner View separate from outer dynamic props', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const items = rt.signal<readonly Row[]>([row('a')]);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, exitMode: 'compositor' });
+
+    const mounted = mountRow(ctrl, 'a', () => false, 40);
+    expect(mounted.node.props.style).not.toHaveProperty('opacity');
+    expect(mounted.innerView.props.style).toMatchObject({
+      opacity: mounted.opacity,
+      transform: [{ translateY: mounted.translateY }, { scale: mounted.scale }],
+    });
+  });
+
+  it('animates single delete in layout mode via scoped animateLayout without stacking conflicting translateY on siblings', () => {
+    vi.useFakeTimers();
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const initial = [row('a'), row('b'), row('c')];
+    const items = rt.signal<readonly Row[]>(initial);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 48, exitMode: 'layout' });
+
+    mountRow(ctrl, 'a', () => false, 48);
+    const exitingB = () => ctrl.entries().find(e => e.key === 'b')?.exiting === true;
+    const mB = mountRow(ctrl, 'b', exitingB, 48);
+    const mC = mountRow(ctrl, 'c', () => false, 48);
+
+    items.set([initial[0], initial[2]]);
 
     expect(ctrl.entries().map(e => `${e.key}:${e.exiting}`)).toEqual(['a:false', 'b:true', 'c:false']);
-    expect(animateLayout).toHaveBeenCalledTimes(1);
-    expect(motions[0].play).toHaveBeenCalledWith(
-      { keyframes: [{ opacity: 1, scale: 1 }, { opacity: 0, scale: 0.98 }] },
-      expect.objectContaining({ easing: 'easeOut' }),
-    );
+    expect(mB.animateLayout).toHaveBeenCalledTimes(1);
+    expect(mB.opacity.timing).toHaveBeenCalledWith(0, expect.objectContaining({ easing: 'easeOut' }));
+    // Sibling `c` is moved natively by `animateLayout`, not double-translated by JS FLIP.
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(SESSION_LIST_EXIT_LAYOUT_MS);
+    vi.advanceTimersByTime(220);
     expect(ctrl.entries().map(e => e.key)).toEqual(['a', 'c']);
-    // Layout mode already moved `c` via animateLayout; no extra reorder cue is emitted on unmount.
-    expect(ctrl.cueFor('c')).toBeNull();
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
   });
 
-  it('cancels exit and plays enter when a deleted row is restored (undo delete)', () => {
+  it('cancels layout exit and smoothly restores when undone before unmount', () => {
     vi.useFakeTimers();
-    const { rt, createSessionListMotion, SESSION_LIST_EXIT_LAYOUT_MS } = loadSessionListMotion(() => false);
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
     const initial = [row('a'), row('b'), row('c')];
     const items = rt.signal<readonly Row[]>(initial);
     const ctrl = createSessionListMotion({ items, keyOf: r => r.id, exitMode: 'layout' });
 
-    items.set([initial[0], initial[2]]);
-    expect(ctrl.entries().find(e => e.key === 'b')?.exiting).toBe(true);
+    const exitingB = () => ctrl.entries().find(e => e.key === 'b')?.exiting === true;
+    const mB = mountRow(ctrl, 'b', exitingB, 48);
 
-    // Undo before exit timer settles.
+    items.set([initial[0], initial[2]]);
+    expect(exitingB()).toBe(true);
+    expect(mB.animateLayout).toHaveBeenCalledTimes(1);
+
     vi.advanceTimersByTime(60);
     items.set([initial[0], initial[1], initial[2]]);
-    expect(ctrl.entries().find(e => e.key === 'b')?.exiting).toBe(false);
-    expect(ctrl.cueFor('b')).toMatchObject({ kind: 'enter' });
+    expect(exitingB()).toBe(false);
+    expect(mB.animateLayout).toHaveBeenCalledTimes(2);
+    expect(mB.opacity.timing).toHaveBeenLastCalledWith(1, expect.any(Object));
 
-    // Original timer must have been cleared.
-    vi.advanceTimersByTime(SESSION_LIST_EXIT_LAYOUT_MS * 2);
+    vi.advanceTimersByTime(400);
     expect(ctrl.entries().map(e => e.key)).toEqual(['a', 'b', 'c']);
   });
 
-  it('animates new row enter and shifts siblings down smoothly, while skipping bulk mutations', () => {
-    const { rt, createSessionListMotion } = loadSessionListMotion(() => false);
-    const items = rt.signal<readonly Row[]>([row('a'), row('b')]);
-    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 40 });
-
-    items.set([row('new'), ...items()]);
-    expect(ctrl.cueFor('new')).toMatchObject({ kind: 'enter' });
-    expect(ctrl.cueFor('a')).toMatchObject({ kind: 'reorder', offsetY: -40 });
-    expect(ctrl.cueFor('b')).toMatchObject({ kind: 'reorder', offsetY: -40 });
-
-    // Bulk append (> 3 additions) commits immediately with zero cues.
-    items.set([...items(), row('d'), row('e'), row('f'), row('g')]);
-    expect(ctrl.entries().map(e => e.key)).toEqual(['new', 'a', 'b', 'd', 'e', 'f', 'g']);
-    expect(ctrl.cueFor('d')).toBeNull();
-    expect(ctrl.cueFor('g')).toBeNull();
-  });
-
-  it('resets immediately on resetKey change, suppressNext, disabled, or reduceMotion', () => {
-    vi.useFakeTimers();
+  it('resets immediately on resetKey change, suppressNext, disabled, bulk change, or reduceMotion', () => {
     const reduced = { current: false };
-    const { rt, createSessionListMotion } = loadSessionListMotion(() => reduced.current);
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => reduced.current);
     const items = rt.signal<readonly Row[]>([row('a'), row('b'), row('c')]);
     const view = rt.signal('projects');
     const dragging = rt.signal(false);
@@ -286,78 +368,64 @@ describe('createSessionListMotion', () => {
       disabled: dragging,
       exitMode: 'compositor',
     });
+    const mA = mountRow(ctrl, 'a', () => false, 40);
+    const mB = mountRow(ctrl, 'b', () => false, 40);
+    const mC = mountRow(ctrl, 'c', () => false, 40);
 
-    // Suppress next commit (e.g. project collapse/expand).
+    // Suppress next commit (project fold/unfold, show-more).
     ctrl.suppressNext();
     items.set([items()[0]]);
-    expect(ctrl.entries().map(e => e.key)).toEqual(['a']);
-    expect(ctrl.cueFor('b')).toBeNull();
+    expect(mA.translateY.spring).not.toHaveBeenCalled();
 
-    // Dragging suppresses reorder cues.
+    // Dragging suppresses reorder motion.
     items.set([row('a'), row('b'), row('c')]);
+    mB.translateY.spring.mockClear();
+    mC.translateY.spring.mockClear();
     dragging.set(true);
     items.set([items()[2], items()[1], items()[0]]);
-    expect(ctrl.cueFor('c')).toBeNull();
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
     dragging.set(false);
 
-    // Start exit, then switch view (resetKey): exiting placeholder clears immediately.
-    items.set([items()[0], items()[1]]);
-    expect(ctrl.entries().some(e => e.exiting)).toBe(true);
+    // Bulk append (>3) commits silently.
+    items.set([...items(), row('d'), row('e'), row('f'), row('g')]);
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
+
+    // View switch resets immediately.
     view.set('tasks');
-    expect(ctrl.entries().some(e => e.exiting)).toBe(false);
+    expect(mA.translateY.offset).toBe(0);
 
-    // reduceMotion disables animations.
+    // reduceMotion disables all animations.
     reduced.current = true;
-    items.set([items()[1], items()[0]]);
-    expect(ctrl.cueFor('b')).toBeNull();
+    items.set([items()[1], items()[0], ...items().slice(2)]);
+    expect(mB.translateY.spring).not.toHaveBeenCalled();
   });
 
-  it('resets motion cleanly when a recycled <List> cell switches to another item key and never replays consumed cues', () => {
-    const { rt, motions, createSessionListMotion, SessionListAnimatedRow } = loadSessionListMotion(() => false);
-    const items = rt.signal<readonly Row[]>([row('a'), row('b'), row('c')]);
-    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 34, exitMode: 'compositor' });
-
-    const boundKey = rt.signal('a');
-    SessionListAnimatedRow({
-      controller: ctrl as SessionListMotionController<unknown>,
-      itemKey: boundKey,
-      exiting: () => false,
-      children: 'cell',
-    });
-
-    // Trigger reorder for `a`.
-    items.set([items()[1], items()[0], items()[2]]);
-    expect(motions[0].play).toHaveBeenCalledTimes(1);
-
-    // Cell is recycled to `c` (no cue): prior animation is stopped and reset.
-    boundKey.set('c');
-    expect(motions[0].stop).toHaveBeenCalled();
-    expect(motions[0].reset).toHaveBeenCalled();
-
-    // Cell is recycled back to `a`: already-consumed cue must NOT replay.
-    boundKey.set('a');
-    expect(motions[0].play).toHaveBeenCalledTimes(1);
-  });
-
-  it('suppresses reorder cues cleanly when a cue is stale (e.g. offscreen virtualized row scrolled into view later)', () => {
+  it('resets motion cleanly when a recycled <List> cell switches key and ignores stale offscreen moves', () => {
     vi.useFakeTimers();
-    const { rt, motions, createSessionListMotion, SessionListAnimatedRow } = loadSessionListMotion(() => false);
-    const items = rt.signal<readonly Row[]>([row('a'), row('b')]);
-    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 34, exitMode: 'compositor' });
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const initial = [row('a'), row('b'), row('c'), row('d')];
+    const items = rt.signal<readonly Row[]>(initial);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 36, exitMode: 'compositor' });
 
-    // Reorder happens while row `b` is offscreen (no mounted cell).
-    items.set([items()[1], items()[0]]);
-    const cue = ctrl.cueFor('b') as RowMotionCue | null;
-    expect(cue?.kind).toBe('reorder');
+    const boundKey = rt.signal('b');
+    const cell = mountRow(ctrl, boundKey, () => false, 36);
 
-    // 500ms later user scrolls `b` into view and a cell binds to it -> stale cue is dropped.
-    vi.advanceTimersByTime(500);
-    SessionListAnimatedRow({
-      controller: ctrl as SessionListMotionController<unknown>,
-      itemKey: () => 'b',
-      exiting: () => false,
-      children: 'cell-b',
-    });
-    expect(motions[0].play).not.toHaveBeenCalled();
+    // Delete `a`: `b` starts springing, `c` and `d` are offscreen (stored in pendingMoves).
+    items.set([initial[1], initial[2], initial[3]]);
+    expect(cell.translateY.offset).toBe(36);
+    expect(cell.translateY.spring).toHaveBeenCalledTimes(1);
+
+    // Within 20ms, cell recycles to newly-revealed `c`: old `b` motion stops/resets, fresh `c` move runs immediately.
+    vi.advanceTimersByTime(20);
+    boundKey.set('c');
+    expect(cell.translateY.stop).toHaveBeenCalled();
+    expect(cell.translateY.offset).toBe(36);
+    expect(cell.translateY.spring).toHaveBeenCalledTimes(2);
+
+    // 250ms later, cell recycles to `d`: `d`'s pendingMove is now stale -> drops silently at rest (offset 0).
+    vi.advanceTimersByTime(250);
+    boundKey.set('d');
+    expect(cell.translateY.offset).toBe(0);
+    expect(cell.translateY.spring).toHaveBeenCalledTimes(2);
   });
 });

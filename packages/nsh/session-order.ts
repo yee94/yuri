@@ -1,0 +1,181 @@
+import { record, sessionActivityAt, type Row } from './model';
+
+/** Matches Electron `PINNED_SESSION_ORDER_SCOPE` (`packages/ui/src/components/session/sidebar/pinnedSessions.ts`). */
+export const PINNED_SESSION_ORDER_SCOPE = '__pinned__';
+
+export type SessionOrderSnapshot = {
+  revision: number;
+  sessionOrderByScope: Record<string, string[]>;
+  sessionOrderActivityByScope: Record<string, Record<string, number>>;
+};
+
+export const EMPTY_SESSION_ORDER_SNAPSHOT: SessionOrderSnapshot = {
+  revision: 0,
+  sessionOrderByScope: {},
+  sessionOrderActivityByScope: {},
+};
+
+type OrderableSession = {
+  id: string;
+  updated: number;
+  created?: number;
+  metadata?: Row;
+};
+
+export function parseSessionOrderSnapshot(payload: unknown): SessionOrderSnapshot {
+  const v = record(payload);
+  const rawOrders = v.sessionOrderByScope;
+  const rawActivity = v.sessionOrderActivityByScope;
+  if (
+    !Number.isSafeInteger(v.revision) ||
+    Number(v.revision) < 0 ||
+    !rawOrders ||
+    typeof rawOrders !== 'object' ||
+    Array.isArray(rawOrders) ||
+    !rawActivity ||
+    typeof rawActivity !== 'object' ||
+    Array.isArray(rawActivity)
+  ) {
+    throw new Error('Invalid session order snapshot');
+  }
+  const orders = rawOrders as Record<string, unknown>;
+  const activity = rawActivity as Record<string, unknown>;
+  if (
+    !Object.values(orders).every(ids => Array.isArray(ids) && ids.every(id => typeof id === 'string')) ||
+    !Object.values(activity).every(
+      entry =>
+        entry &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        Object.values(entry as Record<string, unknown>).every(t => typeof t === 'number' && Number.isFinite(t)),
+    )
+  ) {
+    throw new Error('Invalid session order entries');
+  }
+  return {
+    revision: Number(v.revision),
+    sessionOrderByScope: orders as Record<string, string[]>,
+    sessionOrderActivityByScope: activity as Record<string, Record<string, number>>,
+  };
+}
+
+/**
+ * Ranks pinned sessions by saved `__pinned__` manual order, falling back to
+ * creation time (then activity) descending — matching Electron `derivePinnedSessions`.
+ */
+export function orderPinnedSessions<T extends OrderableSession>(
+  sessions: readonly T[],
+  snapshot: SessionOrderSnapshot | null | undefined,
+): T[] {
+  const manualOrder = snapshot?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE];
+  const rank = manualOrder && manualOrder.length > 0 ? new Map(manualOrder.map((id, i) => [id, i])) : null;
+  const fallbackRank = manualOrder?.length ?? 0;
+  return [...sessions].sort((a, b) => {
+    if (rank) {
+      const diff = (rank.get(a.id) ?? fallbackRank) - (rank.get(b.id) ?? fallbackRank);
+      if (diff !== 0) return diff;
+    }
+    const createdDiff = (b.created ?? 0) - (a.created ?? 0);
+    if (createdDiff !== 0) return createdDiff;
+    return sessionActivityAt(b) - sessionActivityAt(a);
+  });
+}
+
+/**
+ * Applies saved manual drag order + activity-bump promotion matching Electron
+ * `buildEffectiveSessionOrder` (`packages/ui/src/components/session/sidebar/sessionSortableOrder.ts`).
+ */
+export function orderScopedSessions<T extends OrderableSession>(
+  sessions: readonly T[],
+  scopeKey: string,
+  snapshot: SessionOrderSnapshot | null | undefined,
+  getActivity: (item: T) => number = sessionActivityAt,
+): T[] {
+  const natural = [...sessions].sort((a, b) => getActivity(b) - getActivity(a));
+  const saved = snapshot?.sessionOrderByScope[scopeKey];
+  if (!saved || saved.length === 0) return natural;
+
+  const savedRank = new Map(saved.map((id, i) => [id, i]));
+  const baseOrder = [...natural].sort(
+    (a, b) => (savedRank.get(a.id) ?? Number.POSITIVE_INFINITY) - (savedRank.get(b.id) ?? Number.POSITIVE_INFINITY),
+  );
+  const savedActivity = snapshot?.sessionOrderActivityByScope[scopeKey];
+  if (!savedActivity) return baseOrder;
+
+  const isBumped = (item: T): boolean => {
+    const baseline = savedActivity[item.id];
+    if (baseline === undefined) return !savedRank.has(item.id);
+    return getActivity(item) > baseline;
+  };
+
+  const bumped: T[] = [];
+  const stable: T[] = [];
+  for (const item of baseOrder) {
+    if (isBumped(item)) bumped.push(item);
+    else stable.push(item);
+  }
+  if (bumped.length === 0) return baseOrder;
+
+  const baseIndex = new Map(baseOrder.map((item, i) => [item.id, i]));
+  bumped.sort((left, right) => {
+    const activityDelta = getActivity(right) - getActivity(left);
+    if (activityDelta !== 0) return activityDelta;
+    return (baseIndex.get(left.id) ?? 0) - (baseIndex.get(right.id) ?? 0);
+  });
+  return [...bumped, ...stable];
+}
+
+export function buildSessionReorderMutation(input: {
+  snapshot: SessionOrderSnapshot | null | undefined;
+  scopeKey: string;
+  visibleIds: readonly string[];
+  allScopeIds: readonly string[];
+  activityById: Readonly<Record<string, number>>;
+  activeId: string;
+  overId: string;
+}): {
+  order: string[];
+  activity: Record<string, number>;
+  optimistic: SessionOrderSnapshot;
+} | null {
+  const { snapshot, scopeKey, visibleIds, allScopeIds, activityById, activeId, overId } = input;
+  if (!scopeKey || activeId === overId) return null;
+  const nextVisible = [...visibleIds];
+  const from = nextVisible.indexOf(activeId);
+  const to = nextVisible.indexOf(overId);
+  if (from < 0 || to < 0 || from === to) return null;
+
+  nextVisible.splice(from, 1);
+  nextVisible.splice(to, 0, activeId);
+
+  const seen = new Set(nextVisible);
+  const hidden: string[] = [];
+  const previousOrder = snapshot?.sessionOrderByScope[scopeKey] ?? [];
+  for (const id of previousOrder) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      hidden.push(id);
+    }
+  }
+  for (const id of allScopeIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      hidden.push(id);
+    }
+  }
+
+  const order = [...nextVisible, ...hidden];
+  const activity = scopeKey === PINNED_SESSION_ORDER_SCOPE ? {} : { ...activityById };
+  const optimistic: SessionOrderSnapshot = {
+    revision: snapshot?.revision ?? 0,
+    sessionOrderByScope: {
+      ...(snapshot?.sessionOrderByScope ?? {}),
+      [scopeKey]: order,
+    },
+    sessionOrderActivityByScope: {
+      ...(snapshot?.sessionOrderActivityByScope ?? {}),
+      [scopeKey]: activity,
+    },
+  };
+  return { order, activity, optimistic };
+}

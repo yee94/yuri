@@ -21,11 +21,14 @@ import * as worktreeSourcePreference from '../ui/src/lib/worktrees/worktreeSourc
 import * as branchNameGenerator from '../ui/src/lib/git/branchNameGenerator';
 import * as sessionMenuModel from '../ui/src/mobile/sessionMenuModel';
 import * as sessionOwnership from '../ui/src/components/session/sidebar/sessionOwnership';
+import * as taskTransientOrder from '../ui/src/components/session/sidebar/taskTransientOrder';
 import * as workspacePaths from '../ui/src/lib/workspacePaths';
 import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import * as archiveProtocol from './settings-protocol';
 import * as readSWR from './read-swr';
 import * as runtimeScope from './runtime-scope';
+import * as sessionCatalog from './session-catalog';
+import * as textMotionModel from './text-motion-model';
 import { emptySessionWork } from './session-work';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx'), 'utf8');
@@ -71,7 +74,7 @@ beforeEach(() => {
       './projects-order-touch': orderTouch,
        './projects-presentation': presentation,
         './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
-        './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], cueFor: () => null, consumeCue: () => false, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: () => null },
+        './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], recordHeight: () => {}, bindRow: () => () => {}, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: () => null },
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,
       '../ui/src/lib/time-format-core': timeCore,
@@ -80,6 +83,7 @@ beforeEach(() => {
       '../ui/src/lib/git/branchNameGenerator': branchNameGenerator,
        '../ui/src/mobile/sessionMenuModel': sessionMenuModel,
        '../ui/src/components/session/sidebar/sessionOwnership': sessionOwnership,
+       '../ui/src/components/session/sidebar/taskTransientOrder': taskTransientOrder,
        '../ui/src/lib/workspacePaths': workspacePaths,
        '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata,
        './projects-worktree-fields': {},
@@ -90,6 +94,10 @@ beforeEach(() => {
         './projects-task-presentation': {},
         './projects-icon': {},
         './navigation-actions': {},
+        './session-catalog': sessionCatalog,
+        './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
+        './text-motion': { NativeShimmerText: 'NativeShimmerText' },
+        './text-motion-model': textMotionModel,
        './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
        './confirm-dialog': { showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
@@ -894,5 +902,15 @@ describe('native projects authority', () => {
     expect(request).toHaveBeenLastCalledWith('/api/git/check?directory=%2Frepo');
     handle = () => ({ isGitRepository: false }); expect(await controller.loadRepository(project)).toBe(false);
     handle = () => { throw new Error('probe unavailable'); }; expect(await controller.loadRepository(project)).toBeUndefined(); expect(controller.error()).toContain('probe unavailable');
+  });
+  it('applies live yuri:session-metadata and session.renamed events for smart-title shimmer without waiting for session-index', async () => {
+    const controller = module.createProjectsController(); await controller.refresh();
+    const deadline = Date.now() + 30_000;
+    emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-metadata', properties: { sessionID: 'head', metadata: { yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: deadline } } } } }) });
+    expect(textMotionModel.readSessionTitleGeneration(controller.sessions()[0]?.metadata)).toEqual({ active: true, expiresAt: deadline });
+    emit({ key: 'global', data: JSON.stringify({ type: 'session.renamed', properties: { sessionID: 'head', title: 'AI 摘要标题' } }) });
+    emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-metadata', properties: { sessionID: 'head', metadata: { yuri: { titleRefresh: {} } } } }) });
+    expect(controller.sessions()[0]?.title).toBe('AI 摘要标题');
+    expect(textMotionModel.readSessionTitleGeneration(controller.sessions()[0]?.metadata)).toEqual({ active: false, expiresAt: 0 });
   });
 });

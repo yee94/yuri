@@ -35,6 +35,8 @@ import { listWorkspaceDirectory, sameWorkspacePaths } from './settings-projects-
 import { app, epoch } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
+import { createSessionTitleGeneratingSignal } from './session-title-generation';
+import { NativeShimmerText } from './text-motion';
 import { createDebouncedCallback, createRuntimeEvent, createScopeLane, createStore, createTimeout } from './kit';
 
 const dimensions = computed(() => projectHomeDensityGeometry(nativeAppearance.current()?.padding, platform.os));
@@ -176,6 +178,7 @@ export function RemoteProjectCard(props: {
   selected?: (target: RemoteProjectSessionTarget) => boolean; activeSession?: { id: string; directory: string; remote: RemoteRuntimeTarget };
   revealed?: string | null; onReveal?: (id: string | null) => void; projectMove?: { up: boolean; down: boolean; move: (delta: -1 | 1) => void };
   scroll?: { drag: ProjectsOrderScroll; register: (stop: () => void) => () => void };
+  taskDrag?: Pick<Parameters<typeof ProjectsTaskCard>[0], 'dragHandlers' | 'dragActive' | 'dragMoved' | 'consumeDragClick' | 'cancelDrag'>;
 } & RemoteProjectNavigation) {
   const defaultVisible = 3;
   const [ui, setUi] = createStore({
@@ -449,6 +452,7 @@ export function RemoteProjectCard(props: {
             <Each of={treeMotion.entries()} key={e => e.key}>{(animated, idx) => {
               const node = () => animated().item;
               const row = () => node().row!, title = () => row().title.trim() || t('mobile.sessions.untitled'), folder = () => node().folder!;
+              const titleGenerating = createSessionTitleGeneratingSignal(() => node().row?.metadata);
               const branch = computed(() => { state(); const w = props.list.worktree(props.entry.key, node().directory); return w ? formatWorktreeFooterLabel({ ...w, label: '' }) : null; });
               const collapsed = () => state().summary?.folders?.collapsedFolderIds.includes(folder().id) === true, inset = () => dimensions().headerInset + 12 * Math.min(6, node().depth);
               return <SessionListAnimatedRow controller={treeMotion} itemKey={() => animated().key} exiting={() => animated().exiting}>
@@ -458,7 +462,7 @@ export function RemoteProjectCard(props: {
                     <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : isCurrentSession(row()) }} accessibilityLabel={title()} disabled={!state().online} activeStyle={rowPress()} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) toggleSelected(row()); } else openSession(row()); }} style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth) }}>
                       <If when={ui.selection()?.has(sessionKey(row()))} else={<ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
                       <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
-                        <Text class={`text-foreground ${unread(row().id)?.unreadCount ? 'font-semibold' : 'font-medium'}`} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1 }}>{title()}</Text>
+                        <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount ? 'font-semibold' : 'font-medium'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1, color: token('foreground') }} current={props.list.current} />
                         <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text></View></If>
                       </View>
                       <If when={pinned().has(row().id)}><Icon name="pushpin" size={13} color={muted()} /></If>
@@ -486,14 +490,15 @@ export function RemoteProjectCard(props: {
     </>}>
       <Each of={rows().slice(0, defaultVisible)} key={r => JSON.stringify([r.directory, r.id])}>{row => {
         const summary = () => indexed().get(row().id), hasUnread = () => !!unread(row().id)?.unreadCount;
+        const titleGenerating = createSessionTitleGeneratingSignal(() => row().metadata);
         const startedAt = () => state().online && summary() ? readRemoteTaskRunStartedAt(summary()!) ?? undefined : undefined;
         const actions = computed<TaskRailAction[]>(() => row().archived ? [{ id: 'restore', icon: 'undo-2', label: 'sessions.sidebar.session.menu.unsettle', disabled: ui.pending(), fullSwipe: true }] : [
           { id: 'read', icon: hasUnread() ? 'mail-open' : 'mail', label: hasUnread() ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread', disabled: ui.pending(), fullSwipe: false },
           { id: 'pin', icon: pinned().has(row().id) ? 'unpin' : 'pushpin', label: pinned().has(row().id) ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin', disabled: ui.pending() },
           { id: 'settle', icon: 'archive', label: 'sessions.sidebar.bulkActions.archive', disabled: ui.pending(), destructive: true, fullSwipe: true },
         ]);
-        if (props.compact) return <View class="flex-row items-center gap-2 px-3" style={{ minHeight: dimensions().rowHeight }} role="button" accessible accessibilityState={{ disabled: !state().online }} activeStyle={rowPress()} onPress={() => openSession(row())} onLongPress={() => { void openSessionMenu(row()); }}><View class="flex-1 min-w-0"><Text class="text-foreground" style={{ numberOfLines: 1 }}>{row().title || t('mobile.sessions.untitled')}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{label()} · {hostLabel()}</Text></View><Icon name={pinned().has(row().id) ? 'pushpin' : 'computer'} size={13} color={muted()} /></View>;
-        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} />;
+        if (props.compact) return <View class="flex-row items-center gap-2 px-3" style={{ minHeight: dimensions().rowHeight }} role="button" accessible accessibilityState={{ disabled: !state().online }} activeStyle={rowPress()} onPress={() => openSession(row())} onLongPress={() => { void openSessionMenu(row()); }}><View class="flex-1 min-w-0"><NativeShimmerText active={titleGenerating()} text={row().title || t('mobile.sessions.untitled')} class="text-foreground" shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, color: token('foreground') }} current={() => state().online} /><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{label()} · {hostLabel()}</Text></View><Icon name={pinned().has(row().id) ? 'pushpin' : 'computer'} size={13} color={muted()} /></View>;
+        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />

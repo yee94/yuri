@@ -1,37 +1,37 @@
 import {
   batch,
   cleanup,
-  createMotion,
+  createAnimatedValue,
   effect,
   reduceMotion,
   signal,
   untracked,
   View,
   type Accessor,
+  type AnimatedValue,
   type JSX,
   type LayoutAnimationAnimation,
-  type Signal,
   type ViewRef,
   type ViewStyle,
 } from 'nsh';
 
 /** Shared exponential deceleration curve matching Electron & NSH desktop motion. */
 const SESSION_LIST_MOTION_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
-const SESSION_LIST_REORDER_MS = 210;
-const SESSION_LIST_ENTER_MS = 200;
-const SESSION_LIST_EXIT_COMPOSITOR_MS = 120;
+/** Critically-damped native spring (~210ms settle, zero overshoot, preserves velocity across rapid deletes). */
+const SESSION_LIST_SLIDE_SPRING = { stiffness: 420, damping: 38, mass: 1 } as const;
+const SESSION_LIST_ENTER_OPACITY_MS = 180;
+const SESSION_LIST_EXIT_FADE_MS = 130;
 const SESSION_LIST_EXIT_LAYOUT_MS = 200;
+const SESSION_LIST_EXIT_UNMOUNT_MS = 215;
 
 /** Bulk thresholds: paging, search filtering, or large folds commit immediately without motion. */
 const SESSION_LIST_MAX_PRESENCE_CHANGES = 3;
 const SESSION_LIST_MAX_REORDER_ROWS = 300;
-const SESSION_LIST_MAX_REORDER_MOVES = 28;
+const SESSION_LIST_MAX_REORDER_MOVES = 36;
 
-const CUE_STALE_MS = 160;
+const PENDING_CUE_TTL_MS = 90;
 const DEFAULT_ROW_STEP_PX = 40;
-const MAX_SLIDE_FLOOR_PX = 28;
-const MAX_SLIDE_CEIL_PX = 96;
-const SLIDE_MULTIPLIER = 2.2;
+const MAX_FLIP_OFFSET_PX = 240;
 
 export type SessionListExitMode = 'compositor' | 'layout';
 
@@ -41,11 +41,6 @@ export type AnimatedListEntry<T> = {
   readonly exiting: boolean;
 };
 
-export type RowMotionCue =
-  | { readonly seq: number; readonly at: number; readonly kind: 'enter'; readonly offsetY: number }
-  | { readonly seq: number; readonly at: number; readonly kind: 'reorder'; readonly offsetY: number }
-  | { readonly seq: number; readonly at: number; readonly kind: 'exit'; readonly mode: SessionListExitMode };
-
 export type SessionListMotionOptions<T> = {
   /** Authoritative source rows. */
   items: () => readonly T[];
@@ -53,7 +48,7 @@ export type SessionListMotionOptions<T> = {
   keyOf: (item: T) => string;
   /**
    * Optional reset key (view mode, host/scope generation, filter, search query).
-   * Changes clear all in-flight exits and reset position baselines with zero motion.
+   * Changes clear all in-flight exits/motions and reset baselines with zero animation.
    */
   resetKey?: () => string;
   /**
@@ -62,31 +57,53 @@ export type SessionListMotionOptions<T> = {
    */
   disabled?: () => boolean;
   /**
-   * Approximate row pitch in points used to derive zero-layout reorder slide distance.
+   * Fallback row pitch in points for items not yet measured via `onLayout`.
    * Defaults to 40pt.
    */
   rowStep?: number | (() => number);
   /**
    * Exit animation strategy:
-   * - `'compositor'` (for virtualized `<List>`): exiting row fades/slides out on the native
-   *   compositor with zero height mutation, then removes cleanly while remaining rows glide up via GPU `translateY`.
-   * - `'layout'` (for `<Each>` lists): exiting row collapses height to `0` once via node-scoped
-   *   `ViewRef.animateLayout` + native fade-out so sibling rows and enclosing cards settle smoothly together.
+   * - `'compositor'` (for virtualized `<List>`): single-phase commit — removed row leaves immediately
+   *   while surviving rows synchronously receive exact `-deltaY` native `AnimatedValue` offsets in the
+   *   same commit turn and spring smoothly to rest (zero blank gap, zero two-stage hitch, zero 1-frame flash).
+   * - `'layout'` (for `<Each>` card lists): exiting row collapses height to `0` once via node-scoped
+   *   `ViewRef.animateLayout` + native compositor fade/scale so sibling rows and enclosing card borders
+   *   contract together without clipping.
    */
   exitMode?: SessionListExitMode;
-  /** Optional predicate restricting enter/exit/reorder cues to specific items (e.g. skip empty placeholders). */
+  /** Optional predicate restricting enter/reorder motion to specific items (e.g. skip empty placeholders). */
   canAnimateItem?: (item: T) => boolean;
-  /** Optional predicate restricting exit presence retention to specific items (defaults to `canAnimateItem`). */
+  /** Optional predicate restricting exit presence retention in `'layout'` mode (defaults to `canAnimateItem`). */
   canExitItem?: (item: T) => boolean;
 };
 
+type RowBinding = {
+  key: string;
+  readonly translateY: AnimatedValue;
+  readonly opacity: AnimatedValue;
+  readonly scale: AnimatedValue;
+  bias: number;
+  slideSeq: number;
+  onExitCollapse?: (animate: boolean) => void;
+  onExitRestore?: (animate: boolean) => void;
+};
+
 export type SessionListMotionController<T> = {
-  /** Rendered entries including brief exiting placeholders when presence exit is active. */
+  /** Rendered entries (includes brief exiting entries only in `'layout'` mode). */
   readonly entries: Accessor<readonly AnimatedListEntry<T>[]>;
-  /** Key-indexed O(1) cue reader so unchanged rows never wake up on sibling changes. */
-  cueFor(key: string): RowMotionCue | null;
-  /** Marks a cue sequence consumed so recycled `<List>` cells never replay historical cues. */
-  consumeCue(key: string, seq: number): boolean;
+  /** Records a row's natural laid-out height passively via `onLayout` (zero `measure()`, zero signals). */
+  recordHeight(key: string, height: number): void;
+  /** Registers a mounted row's native `AnimatedValue` channels for synchronous zero-flash updates. */
+  bindRow(
+    key: string,
+    channels: {
+      translateY: AnimatedValue;
+      opacity: AnimatedValue;
+      scale: AnimatedValue;
+      onExitCollapse?: (animate: boolean) => void;
+      onExitRestore?: (animate: boolean) => void;
+    },
+  ): () => void;
   /** Suppresses motion for the next source list commit (e.g. project fold/unfold or show-more pagination). */
   suppressNext(): void;
   /** Clears all exiting placeholders and resets baselines immediately. */
@@ -102,66 +119,69 @@ type ExitingRecord<T> = {
   timer: ReturnType<typeof setTimeout> | undefined;
 };
 
+type PendingMove = { readonly deltaY: number; readonly at: number };
+type PendingEnter = { readonly offsetY: number; readonly at: number };
+
 const LAYOUT_COLLAPSE_TRANSITION: LayoutAnimationAnimation = {
   type: 'bezier',
   bezier: SESSION_LIST_MOTION_EASE,
   duration: SESSION_LIST_EXIT_LAYOUT_MS,
 };
 
-function clampSlideOffset(indexDelta: number, rowStep: number): number {
-  const step = Number.isFinite(rowStep) && rowStep > 0 ? rowStep : DEFAULT_ROW_STEP_PX;
-  const cap = Math.min(MAX_SLIDE_CEIL_PX, Math.max(MAX_SLIDE_FLOOR_PX, Math.round(step * SLIDE_MULTIPLIER)));
-  const raw = Math.round(indexDelta * step);
-  if (raw > cap) return cap;
-  if (raw < -cap) return -cap;
-  return raw;
+function clampFlipOffset(deltaY: number): number {
+  if (deltaY > MAX_FLIP_OFFSET_PX) return MAX_FLIP_OFFSET_PX;
+  if (deltaY < -MAX_FLIP_OFFSET_PX) return -MAX_FLIP_OFFSET_PX;
+  return deltaY;
+}
+
+function resetBindingVisuals(binding: RowBinding): void {
+  binding.slideSeq += 1;
+  binding.bias = 0;
+  void binding.translateY.stop().catch(() => {});
+  void binding.opacity.stop().catch(() => {});
+  void binding.scale.stop().catch(() => {});
+  binding.translateY.setOffset(0);
+  binding.translateY.set(0);
+  binding.opacity.set(1);
+  binding.scale.set(1);
 }
 
 /**
  * Shared native-thread list motion controller for NSH desktop (`<List>`) and mobile (`<Each>`) session lists.
  *
- * - Zero layout reads (`measure()` is never called).
- * - O(1) per-key cue signals so unchanged rows do zero work on unrelated updates.
- * - Safe with `<List>` cell recycling, undo restore during exit, rapid deletes, bulk folds, and `reduceMotion`.
+ * - Passive `onLayout` height cache gives pixel-accurate prefix-sum FLIP offsets without calling `measure()`.
+ * - Synchronous `AnimatedValue.setOffset` + native spring inside the same `batch()` as `entries.set()`
+ *   eliminates 1-frame flashes, two-phase pauses, and replacement-row bounce when archiving/deleting.
+ * - Native animation channels live on an inner `<View>` with a permanently static style object so dynamic
+ *   outer props (hover/drag/collapse) never force a late transform rebind.
+ * - Safe with `<List>` cell recycling, rapid consecutive archives/deletes, undo restore, bulk folds, and `reduceMotion`.
  */
 export function createSessionListMotion<T>(
   options: SessionListMotionOptions<T>,
 ): SessionListMotionController<T> {
   const exitMode: SessionListExitMode = options.exitMode ?? 'layout';
-  const exitDurationMs = exitMode === 'compositor'
-    ? SESSION_LIST_EXIT_COMPOSITOR_MS
-    : SESSION_LIST_EXIT_LAYOUT_MS;
-  const readRowStep = (): number => (typeof options.rowStep === 'function' ? options.rowStep() : (options.rowStep ?? DEFAULT_ROW_STEP_PX));
+  const readRowStep = (): number => {
+    const raw = typeof options.rowStep === 'function' ? options.rowStep() : (options.rowStep ?? DEFAULT_ROW_STEP_PX);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_ROW_STEP_PX;
+  };
   const canAnimate = (item: T): boolean => (options.canAnimateItem ? options.canAnimateItem(item) : true);
   const canExit = (item: T): boolean => (options.canExitItem ? options.canExitItem(item) : canAnimate(item));
 
   const entries = signal<readonly AnimatedListEntry<T>[]>([]);
-  const cueValues = new Map<string, RowMotionCue | null>();
-  const cueSignals = new Map<string, Signal<RowMotionCue | null>>();
-  const consumedSeqs = new Map<string, number>();
+  const heights = new Map<string, number>();
+  const bindings = new Map<string, RowBinding>();
+  const pendingMoves = new Map<string, PendingMove>();
+  const pendingEnters = new Map<string, PendingEnter>();
   const exiting = new Map<string, ExitingRecord<T>>();
 
   let initialized = false;
   let lastResetKey = options.resetKey ? untracked(options.resetKey) : '';
   let previousSourceItems: readonly T[] = [];
   let previousSourceKeys: string[] = [];
-  let previousDisplayPositions = new Map<string, number>();
+  let previousDisplayKeys: string[] = [];
   let previousEntryByKey = new Map<string, AnimatedListEntry<T>>();
-  let seqCounter = 0;
   let suppressNextCommit = false;
   let disposed = false;
-
-  function setCue(key: string, cue: RowMotionCue | null): void {
-    if (cue === null) {
-      if (!cueValues.has(key)) return;
-      cueValues.delete(key);
-      cueSignals.get(key)?.set(null);
-      return;
-    }
-    cueValues.set(key, cue);
-    const sig = cueSignals.get(key);
-    if (sig) sig.set(cue);
-  }
 
   function clearAllExiting(): void {
     for (const rec of exiting.values()) {
@@ -171,18 +191,86 @@ export function createSessionListMotion<T>(
     exiting.clear();
   }
 
-  function pruneStaleMaps(activeKeys: ReadonlySet<string>): void {
-    for (const key of [...cueValues.keys()]) {
-      if (!activeKeys.has(key)) {
-        cueValues.delete(key);
-        cueSignals.get(key)?.set(null);
+  function computePrefixY(keys: readonly string[], fallbackStep: number): Map<string, number> {
+    const positions = new Map<string, number>();
+    let y = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      positions.set(k, y);
+      y += heights.get(k) ?? fallbackStep;
+    }
+    return positions;
+  }
+
+  function applySlideToBinding(binding: RowBinding, rawDeltaY: number): void {
+    const deltaY = clampFlipOffset(rawDeltaY);
+    if (Math.abs(deltaY) < 0.5) return;
+    const seq = ++binding.slideSeq;
+    // Preserve current position & velocity when consecutive archives/reorders interrupt an active slide.
+    binding.bias += deltaY;
+    binding.translateY.setOffset(binding.bias);
+    void binding.translateY
+      .spring(-binding.bias, SESSION_LIST_SLIDE_SPRING)
+      .then(result => {
+        if (!disposed && result.finished && binding.slideSeq === seq && binding.bias !== 0) {
+          binding.bias = 0;
+          binding.translateY.setOffset(0);
+          binding.translateY.set(0);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function applyEnterToBinding(binding: RowBinding, offsetY: number): void {
+    const seq = ++binding.slideSeq;
+    binding.bias = 0;
+    void binding.translateY.stop().catch(() => {});
+    void binding.opacity.stop().catch(() => {});
+    void binding.scale.stop().catch(() => {});
+    binding.translateY.setOffset(0);
+    binding.opacity.set(0);
+    binding.scale.set(0.985);
+    binding.translateY.set(offsetY);
+    void binding.opacity
+      .timing(1, { duration: SESSION_LIST_ENTER_OPACITY_MS, easing: SESSION_LIST_MOTION_EASE })
+      .catch(() => {});
+    void binding.scale.spring(1, SESSION_LIST_SLIDE_SPRING).catch(() => {});
+    if (Math.abs(offsetY) >= 0.5) {
+      void binding.translateY
+        .spring(0, SESSION_LIST_SLIDE_SPRING)
+        .then(result => {
+          if (!disposed && result.finished && binding.slideSeq === seq) {
+            binding.translateY.set(0);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  function applyExitToBinding(binding: RowBinding): void {
+    binding.onExitCollapse?.(true);
+    void binding.opacity.stop().catch(() => {});
+    void binding.scale.stop().catch(() => {});
+    void binding.opacity
+      .timing(0, { duration: SESSION_LIST_EXIT_FADE_MS, easing: 'easeOut' })
+      .catch(() => {});
+    void binding.scale
+      .timing(0.98, { duration: SESSION_LIST_EXIT_FADE_MS + 20, easing: 'easeOut' })
+      .catch(() => {});
+  }
+
+  function pruneInactiveState(activeKeys: ReadonlySet<string>): void {
+    for (const key of [...pendingMoves.keys()]) {
+      if (!activeKeys.has(key)) pendingMoves.delete(key);
+    }
+    for (const key of [...pendingEnters.keys()]) {
+      if (!activeKeys.has(key)) pendingEnters.delete(key);
+    }
+    // Keep height cache bounded while retaining measurements for all live rows.
+    if (heights.size > SESSION_LIST_MAX_REORDER_ROWS * 2) {
+      for (const key of [...heights.keys()]) {
+        if (!activeKeys.has(key)) heights.delete(key);
       }
-    }
-    for (const key of [...cueSignals.keys()]) {
-      if (!activeKeys.has(key)) cueSignals.delete(key);
-    }
-    for (const key of [...consumedSeqs.keys()]) {
-      if (!activeKeys.has(key)) consumedSeqs.delete(key);
     }
   }
 
@@ -197,9 +285,9 @@ export function createSessionListMotion<T>(
     liveKeys: readonly string[],
   ): readonly AnimatedListEntry<T>[] {
     if (exiting.size === 0) {
-      const next: AnimatedListEntry<T>[] = new Array(liveItems.length);
-      let same = entries().length === liveItems.length;
       const current = untracked(entries);
+      let same = current.length === liveItems.length;
+      const next: AnimatedListEntry<T>[] = new Array(liveItems.length);
       for (let i = 0; i < liveItems.length; i++) {
         const entry = makeEntry(liveKeys[i], liveItems[i], false);
         next[i] = entry;
@@ -209,7 +297,6 @@ export function createSessionListMotion<T>(
     }
 
     const result: AnimatedListEntry<T>[] = liveItems.map((item, i) => makeEntry(liveKeys[i], item, false));
-    // Insert exiting items in ascending originalIndex order so multi-deletes keep stable relative slots.
     const sortedExiting = [...exiting.values()].sort((a, b) => a.originalIndex - b.originalIndex);
     for (const rec of sortedExiting) {
       let insertAt = -1;
@@ -227,74 +314,84 @@ export function createSessionListMotion<T>(
 
   function commitDisplay(
     nextDisplay: readonly AnimatedListEntry<T>[],
-    emitReorderFromDisplayShift: boolean,
+    emitFlipSlides: boolean,
     skipKeys?: ReadonlySet<string>,
   ): void {
-    const nextPositions = new Map<string, number>();
+    const nextKeys = new Array<string>(nextDisplay.length);
     const nextEntryMap = new Map<string, AnimatedListEntry<T>>();
     const activeKeys = new Set<string>();
     for (let i = 0; i < nextDisplay.length; i++) {
       const e = nextDisplay[i];
-      nextPositions.set(e.key, i);
+      nextKeys[i] = e.key;
       nextEntryMap.set(e.key, e);
       activeKeys.add(e.key);
     }
 
-    const moves: Array<{ key: string; delta: number }> = [];
+    const moves: Array<{ key: string; deltaY: number }> = [];
     if (
-      emitReorderFromDisplayShift
+      emitFlipSlides
+      && previousDisplayKeys.length > 0
       && nextDisplay.length <= SESSION_LIST_MAX_REORDER_ROWS
     ) {
+      const step = readRowStep();
+      const oldOffsets = computePrefixY(previousDisplayKeys, step);
+      const newOffsets = computePrefixY(nextKeys, step);
       for (let i = 0; i < nextDisplay.length; i++) {
         const e = nextDisplay[i];
         if (e.exiting || skipKeys?.has(e.key) || !canAnimate(e.item)) continue;
-        const oldIdx = previousDisplayPositions.get(e.key);
-        if (oldIdx !== undefined && oldIdx !== i) {
-          moves.push({ key: e.key, delta: oldIdx - i });
+        const oldY = oldOffsets.get(e.key);
+        const newY = newOffsets.get(e.key);
+        if (oldY !== undefined && newY !== undefined) {
+          const deltaY = oldY - newY;
+          if (Math.abs(deltaY) >= 0.5) {
+            moves.push({ key: e.key, deltaY });
+          }
         }
       }
     }
 
-    previousDisplayPositions = nextPositions;
+    previousDisplayKeys = nextKeys;
     previousEntryByKey = nextEntryMap;
 
     batch(() => {
       if (moves.length > 0 && moves.length <= SESSION_LIST_MAX_REORDER_MOVES) {
-        const step = readRowStep();
         const now = Date.now();
-        for (const m of moves) {
-          const offsetY = clampSlideOffset(m.delta, step);
-          if (offsetY !== 0) {
-            setCue(m.key, { seq: ++seqCounter, at: now, kind: 'reorder', offsetY });
+        for (const move of moves) {
+          const binding = bindings.get(move.key);
+          if (binding) {
+            pendingMoves.delete(move.key);
+            applySlideToBinding(binding, move.deltaY);
+          } else {
+            pendingMoves.set(move.key, { deltaY: move.deltaY, at: now });
           }
         }
       }
       entries.set(nextDisplay);
-      pruneStaleMaps(activeKeys);
+      pruneInactiveState(activeKeys);
     });
   }
 
-  function finishExit(key: string): void {
+  function finishLayoutExit(key: string): void {
     if (disposed) return;
     const rec = exiting.get(key);
     if (!rec) return;
     if (rec.timer !== undefined) clearTimeout(rec.timer);
     rec.timer = undefined;
     exiting.delete(key);
-    setCue(key, null);
 
     const nextDisplay = buildDisplayEntries(previousSourceItems, previousSourceKeys);
-    // In layout mode, siblings already animated up via `animateLayout`; avoid double-sliding them.
-    // In compositor mode (<List>), siblings stayed put during the fade and now glide up smoothly via GPU translateY.
-    const shouldGlideSiblings = exitMode === 'compositor' && !reduceMotion() && !(options.disabled?.() ?? false);
-    commitDisplay(nextDisplay, shouldGlideSiblings);
+    // In layout mode, `animateLayout` already slid siblings into place; unmount cleanly with zero extra motion.
+    commitDisplay(nextDisplay, false);
   }
 
   function resetImmediate(sourceItems: readonly T[]): void {
     clearAllExiting();
-    cueValues.clear();
-    for (const sig of cueSignals.values()) sig.set(null);
-    consumedSeqs.clear();
+    pendingMoves.clear();
+    pendingEnters.clear();
+    for (const binding of bindings.values()) {
+      binding.onExitRestore?.(false);
+      resetBindingVisuals(binding);
+    }
 
     const keys = sourceItems.map(options.keyOf);
     previousSourceItems = sourceItems;
@@ -323,7 +420,7 @@ export function createSessionListMotion<T>(
       const nextKeySet = new Set(nextKeys);
       const prevKeySet = new Set(previousSourceKeys);
 
-      // Fast path: identical keys in identical order — update item payloads only with zero motion work.
+      // Fast path: identical keys in identical order — update payloads without disturbing any in-flight springs.
       let sameOrder = nextKeys.length === previousSourceKeys.length;
       if (sameOrder) {
         for (let i = 0; i < nextKeys.length; i++) {
@@ -387,31 +484,34 @@ export function createSessionListMotion<T>(
         return;
       }
 
-      // Register newly removed items as briefly exiting placeholders in their previous visual slots.
       const now = Date.now();
       const newlyExitingKeys = new Set<string>();
-      for (const idx of removedIndices) {
-        const key = previousSourceKeys[idx];
-        const item = previousSourceItems[idx];
-        let anchorPrevKey: string | null = null;
-        for (let j = idx - 1; j >= 0; j--) {
-          const candidate = previousSourceKeys[j];
-          if (nextKeySet.has(candidate) || exiting.has(candidate)) {
-            anchorPrevKey = candidate;
-            break;
+
+      if (exitMode === 'layout') {
+        // `<Each>` lists (wrapped in card borders): collapse exiting row smoothly via node-scoped `animateLayout`.
+        for (const idx of removedIndices) {
+          const key = previousSourceKeys[idx];
+          const item = previousSourceItems[idx];
+          let anchorPrevKey: string | null = null;
+          for (let j = idx - 1; j >= 0; j--) {
+            const candidate = previousSourceKeys[j];
+            if (nextKeySet.has(candidate) || exiting.has(candidate)) {
+              anchorPrevKey = candidate;
+              break;
+            }
           }
+          const existingRec = exiting.get(key);
+          if (existingRec?.timer !== undefined) clearTimeout(existingRec.timer);
+          const rec: ExitingRecord<T> = {
+            key,
+            item,
+            anchorPrevKey,
+            originalIndex: idx,
+            timer: setTimeout(() => finishLayoutExit(key), SESSION_LIST_EXIT_UNMOUNT_MS),
+          };
+          exiting.set(key, rec);
+          newlyExitingKeys.add(key);
         }
-        const existingRec = exiting.get(key);
-        if (existingRec?.timer !== undefined) clearTimeout(existingRec.timer);
-        const rec: ExitingRecord<T> = {
-          key,
-          item,
-          anchorPrevKey,
-          originalIndex: idx,
-          timer: setTimeout(() => finishExit(key), exitDurationMs),
-        };
-        exiting.set(key, rec);
-        newlyExitingKeys.add(key);
       }
 
       previousSourceItems = nextItems;
@@ -420,16 +520,42 @@ export function createSessionListMotion<T>(
       const nextDisplay = buildDisplayEntries(nextItems, nextKeys);
       const enterKeys = new Set<string>([...addedKeys, ...restoredKeys]);
       const step = readRowStep();
-      const enterOffsetY = -Math.min(12, Math.max(6, Math.round(step * 0.25)));
+      // When a replacement row fills in from the bottom during a delete, rise subtly (+8px);
+      // when a brand-new row is prepended at the top, drop gently (-8px).
+      const enterOffsetY =
+        exitMode === 'layout' && newlyExitingKeys.size > 0
+          ? 0
+          : totalRemoved > 0 && totalAdded > 0
+            ? Math.min(10, Math.max(6, Math.round(step * 0.2)))
+            : -Math.min(10, Math.max(6, Math.round(step * 0.2)));
+
+      // In `'layout'` mode, `animateLayout` already moves sibling rows when an item exits or restores;
+      // avoid stacking a conflicting `translateY` FLIP on top of the native layout animation.
+      const emitFlipSlides = exitMode === 'compositor' || (newlyExitingKeys.size === 0 && restoredKeys.size === 0);
 
       batch(() => {
         for (const key of newlyExitingKeys) {
-          setCue(key, { seq: ++seqCounter, at: now, kind: 'exit', mode: exitMode });
+          const binding = bindings.get(key);
+          if (binding) applyExitToBinding(binding);
         }
-        for (const key of enterKeys) {
-          setCue(key, { seq: ++seqCounter, at: now, kind: 'enter', offsetY: enterOffsetY });
+        for (const key of restoredKeys) {
+          const binding = bindings.get(key);
+          if (binding) {
+            binding.onExitRestore?.(true);
+            applyEnterToBinding(binding, 0);
+          } else {
+            pendingEnters.set(key, { offsetY: 0, at: now });
+          }
         }
-        commitDisplay(nextDisplay, true, enterKeys);
+        for (const key of addedKeys) {
+          const binding = bindings.get(key);
+          if (binding) {
+            applyEnterToBinding(binding, enterOffsetY);
+          } else {
+            pendingEnters.set(key, { offsetY: enterOffsetY, at: now });
+          }
+        }
+        commitDisplay(nextDisplay, emitFlipSlides, enterKeys);
       });
     });
   });
@@ -437,27 +563,59 @@ export function createSessionListMotion<T>(
   cleanup(() => {
     disposed = true;
     clearAllExiting();
-    cueValues.clear();
-    cueSignals.clear();
-    consumedSeqs.clear();
+    for (const binding of bindings.values()) {
+      resetBindingVisuals(binding);
+    }
+    bindings.clear();
+    pendingMoves.clear();
+    pendingEnters.clear();
+    heights.clear();
   });
 
   return {
     entries,
     exitMode,
-    cueFor(key: string): RowMotionCue | null {
-      let sig = cueSignals.get(key);
-      if (!sig) {
-        sig = signal<RowMotionCue | null>(cueValues.get(key) ?? null);
-        cueSignals.set(key, sig);
+    recordHeight(key: string, height: number): void {
+      if (height > 0 && Number.isFinite(height)) {
+        heights.set(key, height);
       }
-      return sig();
     },
-    consumeCue(key: string, seq: number): boolean {
-      const last = consumedSeqs.get(key) ?? 0;
-      if (seq <= last) return false;
-      consumedSeqs.set(key, seq);
-      return true;
+    bindRow(key, channels): () => void {
+      const binding: RowBinding = {
+        key,
+        translateY: channels.translateY,
+        opacity: channels.opacity,
+        scale: channels.scale,
+        bias: 0,
+        slideSeq: 0,
+        onExitCollapse: channels.onExitCollapse,
+        onExitRestore: channels.onExitRestore,
+      };
+      bindings.set(key, binding);
+
+      const now = Date.now();
+      const pendingEnter = pendingEnters.get(key);
+      if (pendingEnter) {
+        pendingEnters.delete(key);
+        if (!reduceMotion() && now - pendingEnter.at <= PENDING_CUE_TTL_MS) {
+          applyEnterToBinding(binding, pendingEnter.offsetY);
+        }
+      } else {
+        const pendingMove = pendingMoves.get(key);
+        if (pendingMove) {
+          pendingMoves.delete(key);
+          if (!reduceMotion() && now - pendingMove.at <= PENDING_CUE_TTL_MS) {
+            applySlideToBinding(binding, pendingMove.deltaY);
+          }
+        }
+      }
+
+      return () => {
+        if (bindings.get(key) === binding) {
+          bindings.delete(key);
+        }
+        resetBindingVisuals(binding);
+      };
     },
     suppressNext(): void {
       suppressNextCommit = true;
@@ -482,122 +640,94 @@ export type SessionListAnimatedRowProps<T> = {
 /**
  * Native-thread animated row wrapper paired with `createSessionListMotion`.
  *
- * - In `'compositor'` mode (virtualized `<List>`), renders a single `<View>` driven by native `createMotion()`
- *   and resets cleanly whenever a recycled cell binds to a new item key.
- * - In `'layout'` mode (`<Each>` lists), triggers node-scoped `slotRef.animateLayout` once on exit collapse
- *   while fading content on the native compositor, so sibling rows and enclosing cards move in lockstep.
+ * Keeps native `AnimatedValue` transforms on a dedicated inner `<View>` whose style object
+ * never changes identity, preventing 1-frame transform rebinds when outer hover/drag/collapse styles update.
  */
 export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>): JSX.Element {
-  const motion = createMotion();
+  const translateY = createAnimatedValue(0);
+  const opacity = createAnimatedValue(1);
+  const scale = createAnimatedValue(1);
   const collapsed = signal(false);
   let slot: ViewRef | null = null;
-  let lastKey = untracked(props.itemKey);
+  let boundKey: string | null = null;
+  let unbindRow: (() => void) | null = null;
+
+  // Permanently static style object: only binds native AnimatedValues, never recreated on reactive updates.
+  const motionStyle: ViewStyle = {
+    width: '100%',
+    minWidth: 0,
+    flexShrink: props.controller.exitMode === 'layout' ? 0 : undefined,
+    opacity,
+    transform: [{ translateY }, { scale }],
+  };
+
+  const onExitCollapse = props.controller.exitMode === 'layout'
+    ? (animate: boolean) => {
+        if (animate && !reduceMotion()) slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
+        collapsed.set(true);
+      }
+    : undefined;
+
+  const onExitRestore = props.controller.exitMode === 'layout'
+    ? (animate: boolean) => {
+        if (!untracked(collapsed)) return;
+        if (animate && !reduceMotion()) slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
+        collapsed.set(false);
+      }
+    : undefined;
+
+  function attachKey(nextKey: string): void {
+    if (boundKey === nextKey) return;
+    unbindRow?.();
+    unbindRow = null;
+    if (untracked(collapsed)) collapsed.set(false);
+    boundKey = nextKey;
+    unbindRow = props.controller.bindRow(nextKey, {
+      translateY,
+      opacity,
+      scale,
+      onExitCollapse,
+      onExitRestore,
+    });
+  }
+
+  // Synchronously bind initial key BEFORE returning JSX so frame 0 already carries any enter/slide offset.
+  attachKey(untracked(props.itemKey));
 
   effect(() => {
     const key = props.itemKey();
     const isExiting = props.exiting();
-    const cue = props.controller.cueFor(key);
-
     untracked(() => {
-      // Cell recycled to another item inside `<List>`: immediately discard any prior item's motion.
-      if (key !== lastKey) {
-        lastKey = key;
-        motion.stop();
-        motion.reset();
-        if (untracked(collapsed)) collapsed.set(false);
+      if (key !== boundKey) {
+        attachKey(key);
       }
-
-      if (reduceMotion()) {
-        motion.stop();
-        motion.reset();
-        if (props.controller.exitMode === 'layout') collapsed.set(isExiting);
-        return;
-      }
-
-      if (cue && props.controller.consumeCue(key, cue.seq)) {
-        const fresh = Date.now() - cue.at <= CUE_STALE_MS;
-        if (!fresh && cue.kind !== 'exit') return;
-
-        if (cue.kind === 'reorder') {
-          motion.stop();
-          motion.opacity.set(1);
-          motion.translateX.set(0);
-          motion.scale.set(1);
-          void motion.play(
-            {
-              keyframes: [
-                { translateY: cue.offsetY },
-                { translateY: 0 },
-              ],
-            },
-            { duration: SESSION_LIST_REORDER_MS, easing: SESSION_LIST_MOTION_EASE },
-          );
-          return;
+      if (props.controller.exitMode === 'layout') {
+        if (isExiting && !untracked(collapsed)) {
+          if (!reduceMotion()) slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
+          collapsed.set(true);
+          opacity.set(0);
+        } else if (!isExiting && untracked(collapsed)) {
+          collapsed.set(false);
+          opacity.set(1);
+          scale.set(1);
         }
-
-        if (cue.kind === 'enter') {
-          if (untracked(collapsed)) {
-            slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
-            collapsed.set(false);
-          }
-          motion.stop();
-          motion.translateX.set(0);
-          void motion.play(
-            {
-              keyframes: [
-                { opacity: 0, translateY: cue.offsetY, scale: 0.98 },
-                { opacity: 1, translateY: 0, scale: 1 },
-              ],
-            },
-            { duration: SESSION_LIST_ENTER_MS, easing: SESSION_LIST_MOTION_EASE },
-          );
-          return;
-        }
-
-        if (cue.kind === 'exit') {
-          motion.stop();
-          if (cue.mode === 'layout') {
-            slot?.animateLayout(LAYOUT_COLLAPSE_TRANSITION);
-            collapsed.set(true);
-            void motion.play(
-              {
-                keyframes: [
-                  { opacity: 1, scale: 1 },
-                  { opacity: 0, scale: 0.98 },
-                ],
-              },
-              { duration: Math.min(160, SESSION_LIST_EXIT_LAYOUT_MS), easing: 'easeOut' },
-            );
-          } else {
-            void motion.play(
-              {
-                keyframes: [
-                  { opacity: 1, translateX: 0, scale: 1 },
-                  { opacity: 0, translateX: -10, scale: 0.98 },
-                ],
-              },
-              { duration: SESSION_LIST_EXIT_COMPOSITOR_MS, easing: 'easeOut' },
-            );
-          }
-          return;
-        }
-      }
-
-      // Keep exiting visual state coherent if a recycled cell rebinds mid-exit.
-      if (isExiting) {
-        if (props.controller.exitMode === 'layout') collapsed.set(true);
-        motion.opacity.set(0);
-      } else if (untracked(collapsed)) {
-        collapsed.set(false);
-        motion.reset();
       }
     });
   });
 
   cleanup(() => {
-    motion.stop();
+    unbindRow?.();
+    unbindRow = null;
+    boundKey = null;
     slot = null;
   });
+
+  const handleLayout = (event: { bounds: { size: { height: number } } }) => {
+    const h = event.bounds.size.height;
+    if (h > 0 && !untracked(props.exiting) && !untracked(collapsed)) {
+      props.controller.recordHeight(untracked(props.itemKey), h);
+    }
+  };
 
   if (props.controller.exitMode === 'compositor') {
     return (
@@ -606,15 +736,14 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
           slot = node;
           props.slotRef?.(node);
         }}
+        onLayout={handleLayout}
         style={{
           width: '100%',
           minWidth: 0,
-          pointerEvents: props.exiting() ? 'none' : undefined,
           ...props.style?.(),
-          ...motion.style,
         }}
       >
-        {props.children}
+        <View style={motionStyle}>{props.children}</View>
       </View>
     );
   }
@@ -625,6 +754,7 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
         slot = node;
         props.slotRef?.(node);
       }}
+      onLayout={handleLayout}
       style={{
         width: '100%',
         minWidth: 0,
@@ -633,9 +763,7 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
         pointerEvents: props.exiting() || collapsed() ? 'none' : undefined,
       }}
     >
-      <View style={{ flexShrink: 0, width: '100%', minWidth: 0, ...motion.style }}>
-        {props.children}
-      </View>
+      <View style={motionStyle}>{props.children}</View>
     </View>
   );
 }
