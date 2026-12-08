@@ -1,6 +1,6 @@
-import { cleanup, computed, createAnimatedValue, createMotion, effect, lifecycle, platform, reduceMotion, ShaderEffect, signal, Text, token, untracked, View, type TextStyle } from 'nsh';
+import { cleanup, createAnimatedValue, createMotion, effect, lifecycle, platform, reduceMotion, ShaderEffect, signal, Text, token, untracked, View, type TextStyle } from 'nsh';
 import { androidMotionInFlight } from './glass-surface';
-import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFadeDelay, characterFadePlan, characterFadeTotal, flipPlan, FLIP_DURATION, numberCells, opaqueGlyphColor } from './text-motion-model';
+import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFadeDelay, characterFadePlan, characterFadeTotal, flipPlan, FLIP_DURATION, opaqueGlyphColor } from './text-motion-model';
 
 /** Motions only while the app is visible on screen and the user allows motion.
  * On desktop (macOS/Windows), an unfocused but visible window (`inactive`) still animates
@@ -186,34 +186,6 @@ export function NativeShimmerText(props: {
   return <ShaderEffect source={on() ? SHIMMER_SOURCE : undefined} progress={progress} uniforms={{ base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'), highlight: props.highlightColor ?? token('foreground') }} style={{ minWidth: props.style?.minWidth, maxWidth: props.style?.maxWidth, flexShrink: props.style?.flexShrink ?? 1 }}>
     <Text testID={props.testID} class={props.class} style={glyphStyle()}>{props.text}</Text>
   </ShaderEffect>;
-}
-
-/** Stable place-value cells: 9→10 retains the units cell instead of remounting it. */
-export function NativeAnimatedNumber(props: { text: string; active: boolean; class?: string; style?: TextStyle; testID?: string; current?: () => boolean }) {
-  const cells = computed(() => numberCells(props.text));
-  return <View testID={props.testID} class={props.class} accessibilityLabel={props.text} accessible style={{ position: 'relative', overflow: 'hidden', flexShrink: 0, opacity: props.style?.opacity }}>
-    <Text accessibilityElementsHidden style={{ ...props.style, opacity: 0, fontVariant: ['tabular-nums'], lineHeight: lineHeight(props.style) }}>{props.text}</Text>
-    <View accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, flexDirection: 'row', alignItems: 'center' }}>
-      <Each of={cells()} key={c => c.key}>{cell => <NumberCell text={cell().text} digit={cell().digit} active={props.active} style={props.style} current={props.current} />}</Each>
-    </View>
-  </View>;
-}
-
-function NumberCell(props: { text: string; digit: boolean; active: boolean; style?: TextStyle; current?: () => boolean }) {
-  const enter = createMotion(), x = createAnimatedValue(0), on = () => props.active && isLive(props.current);
-  let position: number | undefined;
-  effect(() => { if (!on()) { enter.reset(); x.set(0); } });
-  cleanup(() => { enter.stop(); void x.stop(); });
-  return <View accessibilityElementsHidden style={{ position: 'relative', opacity: enter.opacity, transform: [{ translateX: x }, { translateY: enter.translateY }] }} onLayout={e => {
-    const next = e.bounds.origin.x;
-    if (position !== undefined && next !== position && on()) { x.set(position - next); void x.timing(0, { duration: FLIP_DURATION, easing: 'easeOut' }); }
-    else if (position === undefined && on()) void enter.play({ keyframes: [{ opacity: 0, translateY: props.digit ? lineHeight(props.style) : 0 }, { opacity: 1, translateY: 0 }], duration: FLIP_DURATION, easing: 'easeOut' });
-    position = next;
-  }}>
-    <If when={props.digit} else={<Text style={{ ...props.style, opacity: 1, lineHeight: lineHeight(props.style) }}>{props.text}</Text>}>
-      <NativeFlipUpText text={props.text} active={on()} style={{ ...props.style, opacity: 1, fontVariant: ['tabular-nums'] }} current={props.current} />
-    </If>
-  </View>;
 }
 
 /**

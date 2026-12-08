@@ -27,22 +27,6 @@ export function opaqueGlyphColor(color: string | undefined): string | undefined 
   if (/^#[\da-f]{4}$/i.test(trimmed)) return `${trimmed.slice(0, 4)}f`;
   return color;
 }
-
-/** Within each unit, integer places count from the right and fractions from the left. */
-export function numberCells(text: string): Array<{ key: string; text: string; digit: boolean }> {
-  const cells: Array<{ key: string; text: string; digit: boolean }> = [], parts = [...text.matchAll(/([0-9]+)(?:([.,])([0-9]+))?([^0-9]*)/gu)];
-  const prefix = text.slice(0, parts[0]?.index ?? text.length), seen = new Map<string, number>();
-  if (prefix) cells.push({ key: 'prefix', text: prefix, digit: false });
-  for (const part of parts) {
-    const unit = part[4].trim(), occ = seen.get(unit) ?? 0, key = `${unit}:${occ}`;
-    seen.set(unit, occ + 1);
-    Array.from(part[1]).forEach((d, i) => cells.push({ key: `${key}:integer:${part[1].length - i - 1}`, text: d, digit: true }));
-    if (part[2]) cells.push({ key: `${key}:point`, text: part[2], digit: false });
-    Array.from(part[3] ?? '').forEach((d, i) => cells.push({ key: `${key}:fraction:${i}`, text: d, digit: true }));
-    if (part[4]) cells.push({ key: `${key}:unit`, text: part[4], digit: false });
-  }
-  return cells;
-}
 /** Web generate-effect: 140ms per character. */
 export const CHARACTER_FADE_DURATION = 140;
 /** Web generate-effect caps the stagger at 140ms for every later character. */

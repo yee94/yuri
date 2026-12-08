@@ -33,6 +33,8 @@ test('shell tool opens NativeSheet inspector directly without inline expansion a
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
     input: [
       'await app.waitFor("id:tool-expand-literal-shell");',
+      'expect(app.shows("id:tool-duration-literal-shell")).toBe(true);',
+      'expect(app.texts()).toContain("11.4s");',
       'expect(app.shows("id:tool-shell-inspector-sheet")).toBe(false);',
       'expect(app.shows("text:**literal output**")).toBe(false);',
       'const shellRow = app.layout("id:tool-expand-literal-shell"), nextRow = app.layout("id:tool-expand-json-shell");',
