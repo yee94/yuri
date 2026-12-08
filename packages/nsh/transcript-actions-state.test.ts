@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureIssuedStream, issuedStream, resetIssuedStreams } from './tests/session-stream-fixture';
 const h = vi.hoisted(() => ({ call: vi.fn(), storage: new Map<string, string>(), storageWrite: null as null | ((key: string, value: string) => Promise<void>), cleanups: [] as Array<() => void>, disposers: [] as Array<() => void>, listeners: new Map<string, Set<(value: unknown) => void>>() }));
@@ -558,4 +562,86 @@ it('keeps post-commit prompt failures retryable with the optimistic send ID iden
   expect(promptWrites).toHaveLength(2);
   expect(promptWrites[1]?.body).toMatchObject({ id: previews[0]?.id, text: '[shot.jpg] Retry edited prompt', files: [{ uri: image.uri, name: 'shot.jpg' }] });
   expect(requests().filter(input => input.path.includes('/revert/stage?'))).toHaveLength(1);
+});
+
+const sessionCard = async () => (await import('../ui/src/composer/session-mention-instruction')).buildSessionMentionInstruction([{ id: 'ses_other', title: 'Other chat', directory: '/other', messages: [] }])!;
+const referencedMessage = async () => ({ id: 'a-boundary', type: 'user', text: `ask @Other chat with [skill:review] and @build on @src/a b.ts\n${await sessionCard()}`, agents: [{ name: 'build' }], files: [{ source: { type: 'uri', uri: 'file:///repo/src/a%20b.ts' }, name: 'a b.ts', mime: 'text/plain' }] });
+/** The production history owner over the real chat/draft owner; its JSX stays unevaluated. */
+async function history(c: unknown, state: typeof import('./state')) {
+  const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'transcript-actions.tsx');
+  const source = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const fn = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createNativeTranscriptHistory')!;
+  const output = ts.transpileModule(fn.getText(source).replace(/^export /, ''), { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React } }).outputText;
+  const nsh = await import('nsh'), core = await import('./transcript-actions-core'), { record, messageFrom } = await import('./model');
+  const ports = { ...await import('./transcript-actions-backup'), ...await import('./transcript-actions-storage'), createTranscriptActions: core.createTranscriptActions, nativeRevertFrom: core.nativeRevertFrom, record, query: (await import('./runtime')).query, app: state.app, captureHostRequest: state.captureHostRequest,
+    signal: nsh.signal, effect: nsh.effect, cleanup: nsh.cleanup, lifecycle: nsh.lifecycle, Storage: nsh.Storage, platform: { os: 'ios' }, t: (value: string) => value };
+  const make = new Function(...Object.keys(ports), `${output}; return createNativeTranscriptHistory;`)(...Object.values(ports));
+  const lane = { current: () => true, request: state.captureHostRequest(), generation: (c as { messageScope: { generation: number } }).messageScope.generation };
+  const owner = make({ chat: c, target, current: () => true, key: 'reference-history', storageKey: 'reference-history', onOpenChat: vi.fn(),
+    operation: () => lane });
+  const raw = await referencedMessage(), original = handle;
+  handle = (at, method, body) => {
+    if (at.startsWith('/api/session/s/message/a-boundary?')) return raw;
+    if (at.includes('/revert/stage?')) { staged = { messageID: 'a-boundary' }; return staged; }
+    return original(at, method, body);
+  };
+  return { owner, actions: () => core.createTranscriptActions(owner.props(() => messageFrom(raw)!)) };
+}
+const kinds = ['session', 'skill', 'agent', 'file'];
+
+it('Edit restores every reference, cancel restores the replaced draft, and resend keeps the wire semantics', async () => {
+  staged = null; const { state, chat: c } = await chat(), f = await history(c, state);
+  c.insertReference({ kind: 'skill', value: 'kept', label: 'kept', scope: c.referenceScope });
+  c.attachments.set([{ uri: 'file:///host/unsent', name: 'unsent', mime: 'text/plain' }]);
+  const before = c.referenceDocument(), files = c.attachments();
+  await f.actions().edit();
+  expect(c.draft()).toBe('ask @Other chat with @review and @build on @src/a b.ts');
+  expect(c.references().map(r => r.kind)).toEqual(kinds); expect(c.attachments()).toEqual([]);
+  f.owner.cancelEdit();
+  expect(c.referenceDocument()).toEqual(before); expect(c.attachments()).toEqual(files); expect(c.stagedEdit()).toBeNull();
+  await f.actions().edit();
+  expect(await c.send()).toBe(true);
+  const body = requests().find(input => input.path.includes('/prompt?'))!.body!;
+  expect(body.text).toContain('ask @Other chat with [skill:review] and @build on @src/a b.ts\n');
+  expect(body.text).toContain('"id":"ses_other"');
+  expect(body.skills).toEqual([{ id: 'review' }]); expect(body.agents).toEqual([{ name: 'build' }]);
+  expect(body.files).toMatchObject([{ uri: 'file:///repo/src/a%20b.ts' }]);
+});
+it('cancel keeps text typed after Edit, and a failed draft write rolls the Edit back', async () => {
+  staged = null; const { state, chat: c } = await chat(), f = await history(c, state);
+  await f.actions().edit(); c.setDraftText(`${c.draft()} more`);
+  f.owner.cancelEdit(); expect(c.draft()).toMatch(/ more$/);
+  c.setDraftText('unsent'); await c.flushDraft();
+  h.storageWrite = async () => { throw new Error('disk full'); };
+  await expect(f.actions().edit()).rejects.toThrow();
+  expect(c.draft()).toBe('unsent'); expect(c.references()).toEqual([]); expect(c.stagedEdit()).toBeNull();
+});
+it('Revert refills the composer with the same references', async () => {
+  staged = null; const { state, chat: c } = await chat(), f = await history(c, state);
+  await f.actions().revert();
+  expect(c.references().map(r => r.kind)).toEqual(kinds); expect(c.draft()).not.toContain('referenced these OpenCode sessions');
+});
+it('queued-message Edit persists restored references before cancelling the queued item', async () => {
+  staged = null; const { chat: c } = await chat(), raw = await referencedMessage(), original = handle;
+  let queued = true, saved: string[] = [];
+  handle = (at, method, body) => {
+    if (at.includes('/inbox?')) return queued ? [{ id: 'q', sessionID: 's', type: 'user', delivery: 'queue', payload: { text: raw.text, agents: raw.agents, files: raw.files } }] : [];
+    if (at.includes('/inbox/q?') && method === 'DELETE') {
+      saved = [...h.storage.values()].map(value => JSON.parse(value)).find(value => value?.queueEdit?.id === 'q').queueEdit.references.map((r: { kind: string }) => r.kind);
+      queued = false; return null;
+    }
+    if (at.includes('/message/q?')) throw Object.assign(new Error('not found'), { status: 404 });
+    return original(at, method, body);
+  };
+  expect(await c.editInbox('q')).toBe(true);
+  expect(saved).toEqual(kinds); expect(c.references().map(r => r.kind)).toEqual(kinds); expect(c.queueEdit()).toBeNull();
+});
+it('failed-send Edit keeps both the failed and the later typed references', async () => {
+  staged = null; const { chat: c } = await chat();
+  c.insertReference({ kind: 'skill', value: 'first', label: 'first', scope: c.referenceScope });
+  const references = c.referenceDocument();
+  c.pendingSend.set({ id: 'msg_failed', text: references.text, references, files: [], delivery: 'steer', uncertain: false });
+  c.setDraftText(''); c.insertReference({ kind: 'agent', value: 'later', label: 'later', scope: c.referenceScope });
+  expect(await c.editPendingSend()).toBe(true);
+  expect(c.references().map(r => [r.value, c.draft().slice(r.start, r.end)])).toEqual([['first', '@first'], ['later', '@later']]);
 });

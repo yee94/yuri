@@ -41,6 +41,9 @@ export function historyDraftBackupJSON(snapshots: HistoryDraftSnapshot[]) {
   const value = JSON.stringify({ version: 2, snapshots }); if (value.length > 750_000) throw new Error('History recovery journal is too large');
   return value;
 }
+export const sameHistoryDraft = (a: HistoryDraftSnapshot, b: HistoryDraftSnapshot) =>
+  a.text === b.text && a.files.length === b.files.length && a.files.every((f, i) => sameAttachmentValue(f, b.files[i]!))
+  && a.references.references.length === b.references.references.length && a.references.references.every((r, i) => { const o = b.references.references[i]!; return r.kind === o.kind && r.value === o.value && r.start === o.start && r.end === o.end; });
 /** Existing durable document CAS owns text/reference replacement; files follow synchronously. */
 export function replaceHistoryDraft(owner: HistoryDraftOwner, next: HistoryDraftSnapshot, expected: HistoryDraftSnapshot) {
   const files = owner.attachments();

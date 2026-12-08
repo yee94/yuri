@@ -50,7 +50,7 @@ describe('production transcript actions with fixture-only Host requests', () => 
   it.each([
     [{ type: 'file', uri: 'local-attachment:00000000-0000-0000-0000-000000000001' }],
     [{ type: 'file', uri: 'data:text/plain,hidden' }],
-    [{ type: 'agent', name: 'build' }],
+    [{ type: 'subtask', agent: 'build' }],
   ])('rejects an unsafe or unsupported historical attachment before staging: %j', async part => {
     const original = handle;
     handle = (path, method, body) => path.includes('/message/message') ? { ...raw, content: [...raw.content, part] } : original(path, method, body);

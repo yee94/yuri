@@ -1,5 +1,6 @@
 import { inlineDataURI } from './attachments';
-import { restoreAttachmentCitations } from './composer-attachments';
+import type { NativeReference } from './composer-references';
+import { composerSourceFromMessage, restoreNativeComposer } from './composer-restoration';
 import { messageFrom, record, text, type Attachment, type ChatTarget, type Message, type Row } from './model';
 import { query, type request, sessionPath } from './runtime';
 import { resolveNativeForkBoundary } from '../ui/src/sync/session-fork-boundary';
@@ -8,12 +9,12 @@ import { resolveRevertUndoTarget, resolveRevertRedoTarget } from '../ui/src/sync
 export type NativeSessionHistorySnapshot = { messages: readonly Message[]; revert: NativeRevert | null; more: boolean; ready: boolean; /** Changes even for marker A → B → A. Pagination does not change it. */ revision: number; cursor: string | null };
 export type NativeSessionHistoryReceipt = { action: 'undo' | 'redo' | 'fork'; status: 'pending' | 'unknown' };
 export type NativeSessionHistoryAdapter = { refresh: () => Promise<void>; snapshot: () => NativeSessionHistorySnapshot; loadOlder: () => Promise<void>; receipt: () => NativeSessionHistoryReceipt | null; setReceipt: (receipt: NativeSessionHistoryReceipt | null) => void | Promise<void> };
-export type NativeEditDraft = { target: ChatTarget; messageID: string; text: string; files: Attachment[] };
+export type NativeEditDraft = { target: ChatTarget; messageID: string; text: string; files: Attachment[]; references?: NativeReference[] };
 export type NativeRevert = { messageID: string; files?: Row[] };
 export type TranscriptScope = { /** Include Host generation + target identity; all rows of a chat share this key. */ key: string; current: () => boolean; busy: () => boolean; message: () => Message | undefined };
 export type TranscriptActionOptions = {
   send: typeof request; target: ChatTarget; scope: TranscriptScope; onEditDraft?: (draft: NativeEditDraft) => void | Promise<void>; onRevertDraft?: (draft: NativeEditDraft) => void | Promise<void>;
-  canEditDraft?: () => boolean; onPending?: (pending: boolean) => void; onUncertain?: () => void; onOpenChat?: (target: ChatTarget) => void;
+  canEditDraft?: () => boolean; /** Local catalog used only to name durable session references. */ sessions?: () => readonly { id: string; title?: string }[]; onPending?: (pending: boolean) => void; onUncertain?: () => void; onOpenChat?: (target: ChatTarget) => void;
   /** Fork progress before the new session exists; `null` once the fork failed. The loading step belongs to the opened page. */ onForkStage?: (stage: 'preparing' | 'copying' | 'opening' | null) => void;
   onRevert?: (revert: NativeRevert | null) => void; /** Refresh authority, never optimistically remove history on a failed request. */ onChanged?: () => void | Promise<void>; sessionHistory?: NativeSessionHistoryAdapter;
 };
@@ -86,9 +87,9 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
   const buildDraft = (raw: Row, messageID: string, strict: boolean): NativeEditDraft | undefined => {
     const auth = messageFrom(raw);
     if (!auth) { ensure(!strict, 'Selected message is unavailable'); return undefined; }
-    if (auth.content?.some(p => !['text', 'file'].includes(text(p.type)))) { ensure(!strict, '此消息包含尚不支持编辑的结构化内容，不能安全编辑'); return undefined; }
-    const files = nativeEditFiles(auth.files);
-    return { target, messageID, text: restoreAttachmentCitations(auth.text, files), files };
+    if (auth.content?.some(p => !['text', 'file', 'agent', 'skill'].includes(text(p.type)))) { ensure(!strict, '此消息包含尚不支持编辑的结构化内容，不能安全编辑'); return undefined; }
+    const restored = restoreNativeComposer({ ...composerSourceFromMessage(raw, auth), files: nativeEditFiles(auth.files), directory: target.directory, sessions: options.sessions?.() });
+    return { target, messageID, text: restored.text, files: restored.files, ...(restored.references.length ? { references: restored.references } : {}) };
   };
   async function sessionAction(action: 'undo' | 'redo' | 'fork') {
     const history = options.sessionHistory; ensure(history, 'Session history adapter unavailable');
