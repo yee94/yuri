@@ -7,6 +7,7 @@ import {
   keymap,
   lifecycle,
   Overlay,
+  platform,
   reduceMotion,
   signal,
   Text,
@@ -322,6 +323,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   let holdTriggered = false;
   let holdOrigin: { x: number; y: number } | null = null;
+  let pendingHoldPosition: { x: number; y: number } | null = null;
   let pendingHoldTicket = 0;
   let inputHoldActive = false;
   let suppressNextPress = false;
@@ -333,6 +335,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
       holdTimer = undefined;
     }
     holdOrigin = null;
+    pendingHoldPosition = null;
   };
   const alive = () => untracked(isAlive);
   const surfaceReady = () => options.surfaceActive?.() !== false;
@@ -376,11 +379,13 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   function armInputHold(x: number, y: number, delayMs: number) {
     if (holdOrigin || holdTimer !== undefined) return;
     holdOrigin = { x, y };
-    cursorPos.set({ x, y });
+    pendingHoldPosition ??= holdOrigin;
     inputHoldActive = false;
     holdTimer = setTimeout(() => {
       holdTimer = undefined;
       holdOrigin = null;
+      const position = pendingHoldPosition;
+      pendingHoldPosition = null;
       if (
         !alive() ||
         !surfaceReady() ||
@@ -393,6 +398,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         return;
       }
       inputHoldActive = true;
+      cursorPos.set(position);
       options.blurInput?.();
       void start({ held: true });
     }, Math.max(0, delayMs));
@@ -407,9 +413,11 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         if (!inputHoldActive) cursorPos.set(null);
         return;
       }
+      pendingHoldPosition = { x, y };
     }
-    if (inputHoldActive || (untracked(heldMode) && (untracked(starting) || untracked(recording)))) {
-      cursorPos.set({ x, y });
+    if (inputHoldActive || untracked(heldCursorVisible)) {
+      const current = untracked(cursorPos);
+      if (current?.x !== x || current.y !== y) cursorPos.set({ x, y });
     }
   }
 
@@ -471,6 +479,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
           const phase = typeof payload?.phase === 'string' ? payload.phase : '';
           if (phase === 'down') {
             if (
+              holdTimer !== undefined ||
               !surfaceReady() ||
               options.disabled?.() ||
               options.hasSelection?.() ||
@@ -490,16 +499,21 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
             const startedAt = Date.now();
             const ticket = ++pendingHoldTicket;
             holdOrigin = { x, y };
+            pendingHoldPosition = holdOrigin;
             void box
               .measure()
               .then(layout => {
-                if (ticket !== pendingHoldTicket || !alive() || !surfaceReady() || !layout) return;
+                if (ticket !== pendingHoldTicket) return;
+                if (!alive() || !surfaceReady() || !layout) {
+                  clearHoldTimer();
+                  return;
+                }
                 const left = layout.pagePosition.x;
                 const top = layout.pagePosition.y;
                 const right = left + layout.bounds.size.width;
                 const bottom = top + layout.bounds.size.height;
                 if (x < left || x > right || y < top || y > bottom) {
-                  if (ticket === pendingHoldTicket) holdOrigin = null;
+                  clearHoldTimer();
                   return;
                 }
                 const elapsed = Date.now() - startedAt;
@@ -508,7 +522,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
                 armInputHold(x, y, Math.max(0, HOLD_THRESHOLD_MS - elapsed));
               })
               .catch(() => {
-                if (ticket === pendingHoldTicket) holdOrigin = null;
+                if (ticket === pendingHoldTicket) clearHoldTimer();
               });
           } else if (phase === 'move') {
             const x = typeof payload?.x === 'number' ? payload.x : NaN;
@@ -602,6 +616,8 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     if (currentStatus === 'starting') {
       pendingFinish = true;
       restoreFocusOnFinish = restoreFocusOnFinish || Boolean(opts?.restoreFocus);
+      heldMode.set(false);
+      cursorPos.set(null);
       return;
     }
     if (currentStatus !== 'recording') return;
@@ -921,13 +937,20 @@ export function DesktopDictationLoading(props: { size?: number; testID?: string 
 /**
  * Full-window listening cursor overlay shown during held dictation (matches Electron
  * `DesktopDictationButton` `[data-listening-cursor]`):
- * - Hides the system pointer (`cursor: 'none'`) and blocks drag selection across the window.
+ * - Hides the system pointer and blocks drag selection across the window.
  * - Shows B2 orbiting dots while initializing, then switches to 3 animated theme-green bars.
  */
 function DesktopListeningCursorOverlay(props: { dictation: DesktopDictation }) {
   const p = () => desktopPalette();
   const visible = () => props.dictation.heldCursorVisible();
   const isStarting = () => props.dictation.starting();
+  effect(() => {
+    if (platform.os !== 'macos' || !visible()) return;
+    void native('desktop.dictationCursor', { hidden: true }).catch(() => {});
+    cleanup(() => {
+      void native('desktop.dictationCursor', { hidden: false }).catch(() => {});
+    });
+  });
   const bars = LISTENING_BAR_DELAYS_MS.map(delay => {
     const motion = createMotion({ initial: { scaleY: 0.65 } });
     effect(() => {
@@ -953,58 +976,52 @@ function DesktopListeningCursorOverlay(props: { dictation: DesktopDictation }) {
 
   return (
     <If when={visible()}>
-      <Overlay>
+      <Overlay
+        testID="desktop-listening-cursor-backdrop"
+        style={{ top: 0, left: 0, right: 0, bottom: 0, cursor: 'none', pointerEvents: 'auto' }}
+        onMouseMove={props.dictation.onOverlayMouseMove}
+        onMouseUp={props.dictation.onOverlayMouseUp}
+      >
         <View
-          testID="desktop-listening-cursor-backdrop"
+          testID="desktop-listening-cursor"
+          accessible={false}
           style={{
             position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            cursor: 'none',
-            pointerEvents: 'auto',
+            left: -20,
+            top: -20,
+            transform: [
+              { translateX: props.dictation.cursorPos()?.x ?? 0 },
+              { translateY: props.dictation.cursorPos()?.y ?? 0 },
+            ],
+            width: 40,
+            height: 40,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            pointerEvents: 'none',
           }}
-          onMouseMove={props.dictation.onOverlayMouseMove}
-          onMouseUp={props.dictation.onOverlayMouseUp}
         >
-          <View
-            testID="desktop-listening-cursor"
-            accessible={false}
-            style={{
-              position: 'absolute',
-              left: (props.dictation.cursorPos()?.x ?? 0) - 20,
-              top: (props.dictation.cursorPos()?.y ?? 0) - 20,
-              width: 40,
-              height: 40,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 4,
-              pointerEvents: 'none',
-            }}
+          <If
+            when={isStarting()}
+            else={
+              <>
+                {bars.map(bar => (
+                  <View
+                    style={{
+                      ...bar.style,
+                      width: 3,
+                      height: 24,
+                      borderRadius: 999,
+                      backgroundColor: p().voiceActive,
+                    }}
+                  />
+                ))}
+              </>
+            }
           >
-            <If
-              when={isStarting()}
-              else={
-                <>
-                  {bars.map(bar => (
-                    <View
-                      style={{
-                        ...bar.style,
-                        width: 3,
-                        height: 24,
-                        borderRadius: 999,
-                        backgroundColor: p().voiceActive,
-                      }}
-                    />
-                  ))}
-                </>
-              }
-            >
-              <DesktopDictationLoading size={20} />
-            </If>
-          </View>
+            <DesktopDictationLoading size={20} />
+          </If>
         </View>
       </Overlay>
     </If>

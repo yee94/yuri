@@ -11,26 +11,28 @@ mod macos {
     use block2::RcBlock;
     use dispatch2::DispatchQueue;
     use nsh_engine::HostChannel;
-    use objc2::{msg_send, sel};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool, ProtocolObject};
+    use objc2::{MainThreadMarker, msg_send, sel};
     use objc2_app_kit::{
-        NSApplicationDidResignActiveNotification, NSEvent, NSEventMask, NSEventModifierFlags,
-        NSEventType,
+        NSApplicationDidResignActiveNotification, NSCursor, NSEvent, NSEventMask,
+        NSEventModifierFlags, NSEventType, NSWindow,
     };
     use objc2_foundation::{
-        NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSPoint, NSRect,
+        NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSPoint,
+        NSRunLoop, NSRunLoopCommonModes, NSTimer,
     };
     use serde_json::json;
 
     static INSTALLED: AtomicBool = AtomicBool::new(false);
+    static HIDE_DICTATION_CURSOR: AtomicBool = AtomicBool::new(false);
 
     const BIT_PRIMARY: u8 = 1 << 0;
     const BIT_COMMAND: u8 = 1 << 1;
     const BIT_CONTROL: u8 = 1 << 2;
     const BIT_ALT: u8 = 1 << 3;
     const BIT_SHIFT: u8 = 1 << 4;
-    const DRAG_EMIT_INTERVAL: Duration = Duration::from_millis(12);
+    const POINTER_SAMPLE_INTERVAL: f64 = 1.0 / 90.0;
     const MACOS_KEYCODE_Q: u16 = 12;
     const QUIT_SHORTCUT_CANCEL_WINDOW: Duration = Duration::from_millis(3000);
 
@@ -97,6 +99,14 @@ mod macos {
         static EVENT_MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
         static RESIGN_OBSERVER: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
             const { RefCell::new(None) };
+        static POINTER_TRACKING: RefCell<Option<PointerTracking>> = const { RefCell::new(None) };
+        static CURSOR_HIDDEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    struct PointerTracking {
+        window: Retained<NSWindow>,
+        timer: Retained<NSTimer>,
+        last_position: (f64, f64),
     }
 
     fn encode_bits(primary: bool, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> u8 {
@@ -136,48 +146,95 @@ mod macos {
         );
     }
 
-    /// Convert an AppKit `NSEvent`'s `locationInWindow` into top-left window content
-    /// coordinates matching NSH's `pagePosition`.
-    fn event_top_left_point(e: &NSEvent) -> Option<(f64, f64)> {
-        let loc = e.locationInWindow();
-        // SAFETY: `window` and `contentView` are standard AppKit accessors on `NSEvent`/`NSWindow`,
-        // always called on the main thread inside the local event monitor.
-        unsafe {
-            let win: *mut AnyObject = msg_send![e, window];
-            if win.is_null() {
-                return None;
-            }
-            let content_view: *mut AnyObject = msg_send![win, contentView];
-            if content_view.is_null() {
-                return None;
-            }
-            let pt: NSPoint =
-                msg_send![content_view, convertPoint: loc, fromView: ptr::null::<AnyObject>()];
-            let flipped: Bool = msg_send![content_view, isFlipped];
-            let bounds: NSRect = msg_send![content_view, bounds];
-            let y = if flipped.as_bool() {
-                pt.y
+    /// Convert a window point into the top-left content coordinates used by NSH's `pagePosition`.
+    fn content_position(window: &NSWindow, location: NSPoint) -> Option<((f64, f64), bool)> {
+        let view = window.contentView()?;
+        let point = view.convertPoint_fromView(location, None);
+        let bounds = view.bounds();
+        let x = point.x - bounds.origin.x;
+        let y = point.y - bounds.origin.y;
+        let y = if view.isFlipped() {
+            y
+        } else {
+            bounds.size.height - y
+        };
+        let inside = x >= 0.0 && x < bounds.size.width && y >= 0.0 && y < bounds.size.height;
+        (x.is_finite() && y.is_finite()).then_some(((x, y), inside))
+    }
+
+    fn set_cursor_hidden(hidden: bool) {
+        if CURSOR_HIDDEN.with(|state| state.replace(hidden)) != hidden {
+            if hidden {
+                NSCursor::hide();
             } else {
-                bounds.size.height - pt.y
-            };
-            if pt.x.is_finite() && y.is_finite() {
-                Some((pt.x, y))
-            } else {
-                None
+                NSCursor::unhide();
             }
         }
     }
 
+    fn end_pointer_tracking(host: &HostChannel, phase: &str) {
+        HIDE_DICTATION_CURSOR.store(false, Ordering::Relaxed);
+        set_cursor_hidden(false);
+        if let Some(tracking) = POINTER_TRACKING.with(|state| state.borrow_mut().take()) {
+            tracking.timer.invalidate();
+            let _ = host.send("desktop.pointer", json!({ "phase": phase }));
+        }
+    }
+
+    fn begin_pointer_tracking(
+        host: &HostChannel,
+        window: Retained<NSWindow>,
+        position: (f64, f64),
+    ) {
+        let host = host.clone();
+        // NSTextView consumes drag and release in a nested tracking loop, bypassing the local monitor.
+        let sample = RcBlock::new(move |_: NonNull<NSTimer>| {
+            if NSEvent::pressedMouseButtons() & 1 == 0 {
+                end_pointer_tracking(&host, "up");
+                return;
+            }
+            POINTER_TRACKING.with(|state| {
+                let mut state = state.borrow_mut();
+                let Some(tracking) = state.as_mut() else {
+                    return;
+                };
+                let location = tracking.window.mouseLocationOutsideOfEventStream();
+                let Some((position, inside)) = content_position(&tracking.window, location) else {
+                    set_cursor_hidden(false);
+                    return;
+                };
+                set_cursor_hidden(inside && HIDE_DICTATION_CURSOR.load(Ordering::Relaxed));
+                if tracking.last_position != position {
+                    tracking.last_position = position;
+                    let (x, y) = position;
+                    let _ = host.send(
+                        "desktop.pointer",
+                        json!({ "phase": "move", "x": x, "y": y }),
+                    );
+                }
+            });
+        });
+        // SAFETY: The block captures a Send + Sync host and the timer fires on AppKit's main thread.
+        let timer = unsafe {
+            NSTimer::timerWithTimeInterval_repeats_block(POINTER_SAMPLE_INTERVAL, true, &sample)
+        };
+        // SAFETY: Common modes include AppKit's event-tracking mode on this run loop.
+        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        POINTER_TRACKING.with(|state| {
+            *state.borrow_mut() = Some(PointerTracking {
+                window,
+                timer,
+                last_position: position,
+            });
+        });
+    }
+
     fn install_on_main(host: HostChannel) {
         let last_bits = Rc::new(Cell::new(0u8));
-        let left_down = Rc::new(Cell::new(false));
-        let last_drag_emit = Rc::new(Cell::new(None::<Instant>));
         let last_quit_press = Rc::new(Cell::new(None::<Instant>));
 
         let monitor_host = host.clone();
         let monitor_bits = Rc::clone(&last_bits);
-        let monitor_left_down = Rc::clone(&left_down);
-        let monitor_drag_emit = Rc::clone(&last_drag_emit);
         let monitor_quit_press = Rc::clone(&last_quit_press);
         let event_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             // SAFETY: AppKit passes a valid NSEvent pointer for the duration of the handler.
@@ -199,7 +256,7 @@ mod macos {
                         // Any non-modifier key while Command is held suppresses the Cmd-hold hint immediately.
                         emit_if_changed(&monitor_host, &monitor_bits, prev & !BIT_PRIMARY);
                     }
-                    if monitor_left_down.get() {
+                    if POINTER_TRACKING.with(|state| state.borrow().is_some()) {
                         let _ = monitor_host.send("desktop.pointer", json!({ "phase": "key" }));
                     }
                     if is_quit_shortcut_event(e) {
@@ -223,11 +280,13 @@ mod macos {
                     }
                 }
                 NSEventType::LeftMouseDown => {
-                    if let Some((x, y)) = event_top_left_point(e) {
+                    if let Some(window) = MainThreadMarker::new().and_then(|mtm| e.window(mtm))
+                        && let Some(((x, y), _)) = content_position(&window, e.locationInWindow())
+                    {
                         let flags = e.modifierFlags();
                         let click_count = e.clickCount();
-                        monitor_left_down.set(true);
-                        monitor_drag_emit.set(None);
+                        end_pointer_tracking(&monitor_host, "cancel");
+                        begin_pointer_tracking(&monitor_host, window, (x, y));
                         let _ = monitor_host.send(
                             "desktop.pointer",
                             json!({
@@ -245,41 +304,8 @@ mod macos {
                         );
                     }
                 }
-                NSEventType::LeftMouseDragged => {
-                    if monitor_left_down.get() {
-                        let now = Instant::now();
-                        let should_emit = monitor_drag_emit
-                            .get()
-                            .is_none_or(|prev| now.duration_since(prev) >= DRAG_EMIT_INTERVAL);
-                        if should_emit && let Some((x, y)) = event_top_left_point(e) {
-                            monitor_drag_emit.set(Some(now));
-                            let _ = monitor_host.send(
-                                "desktop.pointer",
-                                json!({
-                                    "phase": "move",
-                                    "x": x,
-                                    "y": y,
-                                }),
-                            );
-                        }
-                    }
-                }
                 NSEventType::LeftMouseUp => {
-                    if monitor_left_down.replace(false) {
-                        monitor_drag_emit.set(None);
-                        if let Some((x, y)) = event_top_left_point(e) {
-                            let _ = monitor_host.send(
-                                "desktop.pointer",
-                                json!({
-                                    "phase": "up",
-                                    "x": x,
-                                    "y": y,
-                                }),
-                            );
-                        } else {
-                            let _ = monitor_host.send("desktop.pointer", json!({ "phase": "up" }));
-                        }
-                    }
+                    end_pointer_tracking(&monitor_host, "up");
                 }
                 _ => {}
             }
@@ -289,7 +315,6 @@ mod macos {
         let mask = NSEventMask::FlagsChanged
             | NSEventMask::KeyDown
             | NSEventMask::LeftMouseDown
-            | NSEventMask::LeftMouseDragged
             | NSEventMask::LeftMouseUp;
         // SAFETY: The handler returns either the incoming event unchanged or null when consuming
         // pure Cmd+Q for double-press quit confirmation (AppKit's documented local-monitor contract).
@@ -301,13 +326,10 @@ mod macos {
 
         let resign_host = host;
         let resign_bits = last_bits;
-        let resign_left_down = left_down;
         let resign_quit_press = last_quit_press;
         let resign_block = RcBlock::new(move |_: NonNull<NSNotification>| {
             emit_if_changed(&resign_host, &resign_bits, 0);
-            if resign_left_down.replace(false) {
-                let _ = resign_host.send("desktop.pointer", json!({ "phase": "cancel" }));
-            }
+            end_pointer_tracking(&resign_host, "cancel");
             if resign_quit_press.replace(None).is_some() {
                 let _ = resign_host.send("desktop.quitShortcut", json!({ "phase": "cancel" }));
             }
@@ -332,6 +354,18 @@ mod macos {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return;
         }
+        host.handle("desktop.dictationCursor", |call| {
+            let Some(hidden) = call
+                .data()
+                .get("hidden")
+                .and_then(serde_json::Value::as_bool)
+            else {
+                call.reject("expected_cursor_visibility");
+                return;
+            };
+            HIDE_DICTATION_CURSOR.store(hidden, Ordering::Relaxed);
+            call.resolve(json!(true));
+        });
         let host = host.clone();
         // Dispatch asynchronously to the main queue so installation runs right after
         // `platform::run_app` initializes NSApplication and enters the AppKit runloop.

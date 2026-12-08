@@ -240,6 +240,7 @@ function loadDesktopVoice(options?: {
         createMotion: () => ({ style: {}, play: () => Promise.resolve(), stop: () => {}, reset: () => {} }),
         reduceMotion: () => false,
         Overlay: 'Overlay',
+        platform: { os: 'macos' },
         Text: 'Text',
         View: 'View',
       };
@@ -709,6 +710,48 @@ describe('desktop-voice', () => {
       expect(draft).toBe('全局长按确认');
       expect(focusInput).toHaveBeenCalledTimes(1);
 
+      env.dispose();
+    });
+
+    it('follows the latest pointer from the start of a hold and restores it on release before ASR is ready', async () => {
+      vi.useFakeTimers();
+      let ready!: (result: unknown) => void;
+      const starting = new Promise(resolve => { ready = resolve; });
+      const env = loadDesktopVoice({
+        nativeCall: async name => {
+          if (name === 'voiceRecognition.capabilities') return { supported: true };
+          if (name === 'voiceRecognition.start') return starting;
+          if (name === 'voiceRecognition.finish') return { text: 'confirmed' };
+          return true;
+        },
+      });
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        getInputBoxRef: () => ({
+          measure: async () => ({ pagePosition: { x: 0, y: 0 }, bounds: { size: { width: 400, height: 80 } } }),
+        }),
+      });
+      await flushMicrotasks();
+
+      env.emitHost('desktop.pointer', { phase: 'down', x: 100, y: 20 });
+      env.emitHost('desktop.pointer', { phase: 'move', x: 104, y: 22 });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      expect(dictation.status()).toBe('starting');
+      expect(dictation.heldCursorVisible()).toBe(true);
+      expect(dictation.cursorPos()).toEqual({ x: 104, y: 22 });
+
+      env.emitHost('desktop.pointer', { phase: 'move', x: 550, y: 140 });
+      expect(dictation.cursorPos()).toEqual({ x: 550, y: 140 });
+      env.emitHost('desktop.pointer', { phase: 'up' });
+      expect(dictation.heldCursorVisible()).toBe(false);
+
+      ready({ ok: true });
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+      expect(draft).toBe('confirmed');
       env.dispose();
     });
 

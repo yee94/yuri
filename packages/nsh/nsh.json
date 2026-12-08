@@ -132,6 +132,7 @@
       "desktop.revealInFolder",
       "desktop.openInApp",
       "desktop.getInstalledApps",
+      "desktop.dictationCursor",
       "desktop.githubStar",
       "desktop.saveFile",
       "desktop.pickFile",
