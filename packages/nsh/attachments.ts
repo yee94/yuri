@@ -33,13 +33,22 @@ export function attachmentFrom(value: unknown, owner: AttachmentOwner): Attachme
     return { ...d, kind: 'contact', hostID: owner.hostID, assistantID: owner.target.id, name: r.name };
   }
   // Reject hybrid or malformed new records rather than treating them as legacy URI drafts.
-  if (owner.target.kind !== 'session' || (r.kind !== undefined && r.kind !== 'session') || ['attachmentID', 'sha256', 'size', 'assistantID', 'hostID', 'type'].some(k => Object.hasOwn(r, k))
+  if ((r.kind !== undefined && r.kind !== 'session') || ['attachmentID', 'sha256', 'size', 'assistantID', 'hostID', 'type'].some(k => Object.hasOwn(r, k))
     || typeof r.uri !== 'string' || !r.uri || /^data:/i.test(r.uri) || typeof r.name !== 'string' || typeof r.mime !== 'string') throw new Error('invalid_session_attachment');
+  if (owner.target.kind === 'assistant') {
+    // Assistant drafts may hold staged local device copies (`local-attachment:<uuid>`) uploaded lazily on send,
+    // never arbitrary filesystem/network URIs.
+    if (!localAttachmentURI(r.uri)) throw new Error('invalid_session_attachment');
+    return { ...(r.kind === 'session' ? { kind: 'session' as const } : {}), uri: r.uri, name: r.name, mime: r.mime };
+  }
+  if (owner.target.kind !== 'session') throw new Error('invalid_session_attachment');
   return { ...(r.kind === 'session' ? { kind: 'session' as const } : {}), uri: r.uri, name: r.name, mime: r.mime };
 }
 
 export function pickedAttachmentFrom(value: unknown, owner: AttachmentOwner): Attachment {
   if (owner.target.kind === 'session') return attachmentFrom(value, owner);
+  const r = record(value);
+  if (typeof r.uri === 'string' && localAttachmentURI(r.uri)) return attachmentFrom(value, owner);
   const d = contactDescriptorFrom(value);
   if (d.generation === undefined) throw new Error('contact_attachment_generation_required');
   if (owner.contactGeneration !== undefined && d.generation !== owner.contactGeneration) throw new Error('contact_attachment_generation_conflict');
@@ -47,7 +56,10 @@ export function pickedAttachmentFrom(value: unknown, owner: AttachmentOwner): At
 }
 export function pickedAttachmentsFrom(value: unknown, owner: AttachmentOwner): Attachment[] {
   if (!Array.isArray(value)) return [pickedAttachmentFrom(value, owner)];
-  if (owner.target.kind !== 'session' || !value.length || value.length > 10) throw new Error('invalid_attachment_batch');
+  if (!value.length || value.length > 10) throw new Error('invalid_attachment_batch');
+  if (owner.target.kind !== 'session' && !value.every(file => typeof record(file).uri === 'string' && localAttachmentURI(record(file).uri as string))) {
+    throw new Error('invalid_attachment_batch');
+  }
   return value.map(file => pickedAttachmentFrom(file, owner));
 }
 export const sessionFiles = (files: readonly CompiledFile[]): Array<{ uri: string; name?: string }> => files.map(file => {

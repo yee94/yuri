@@ -9,7 +9,7 @@ import {
   validateGuiPluginWireRequest,
   type GuiPluginWireRequest,
 } from './gui-plugin-transport';
-import { record, type ChatTarget, type Project, type Row, type Session } from './model';
+import { record, type Attachment, type ChatTarget, type Project, type Row, type Session } from './model';
 import type { ChangesSource } from './chat-changes-model';
 import type { RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';

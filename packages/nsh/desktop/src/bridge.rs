@@ -2025,6 +2025,16 @@ pub fn register(
                     let args = call.data().clone();
                     let uri = args.get("uri").and_then(Value::as_str).unwrap_or("");
                     let expected = args.get("expectedHost");
+                    let assistant_id = args
+                        .get("assistantID")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let contact_generation = args.get("contactGeneration").and_then(Value::as_u64);
+                    if assistant_id.is_some() && contact_generation.is_none() {
+                        call.reject("contact_attachment_generation_required");
+                        return;
+                    }
                     let (conn, tunnel, entry) = {
                         let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                         let Some(entry) = guard.staged_attachments.get(uri).cloned() else {
@@ -2039,6 +2049,13 @@ pub fn register(
                             }
                         }
                     };
+                    if let (Some(aid), Some(generation)) = (assistant_id, contact_generation) {
+                        match upload_contact_attachment(&conn, tunnel, &aid, generation, &entry).await {
+                            Ok(desc) => call.resolve(desc),
+                            Err(e) => call.reject(e),
+                        }
+                        return;
+                    }
                     let read_path = entry.path.clone();
                     let raw_name = args
                         .get("name")

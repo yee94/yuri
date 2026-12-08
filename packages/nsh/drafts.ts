@@ -99,7 +99,8 @@ function queueEditFrom(value: unknown, owner: AttachmentOwner): QueueEdit | null
   if (value === null || value === undefined) return null;
   const r = record(value);
   assert(typeof r.id === 'string' && r.id && typeof r.text === 'string', 'Invalid saved queue edit');
-  return { id: r.id as string, text: r.text as string, files: filesFrom(r.files, owner) };
+  const references = referencesFrom(r.references, r.text as string);
+  return { id: r.id as string, text: r.text as string, files: filesFrom(r.files, owner), ...(references.length ? { references } : {}) };
 }
 function decode(raw: string | null, scope: ReferenceScope, owner: AttachmentOwner): DraftRecord {
   if (raw === null) return { version: 1, revision: 0, draft: '', references: [], attachments: [], pendingSend: null, queueEdit: null };

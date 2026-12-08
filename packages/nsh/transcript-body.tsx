@@ -22,7 +22,7 @@ import { NativeFlipUpText, NativeShimmerText } from './text-motion';
 import type { ActivityMaterialization } from './transcript-materialization';
 import { AssistantTextBubble, assistantContactTextStyle } from './assistants-bubble';
 import { NativeConversationMessageText, NativeMessageText, NativeMessageReference } from './message-text';
-import { nativeMessageReferenceContext } from './message-references';
+import { nativeMessageReferenceContext, type NativeMessageReferenceSession } from './message-references';
 import { NativeAttachmentCard } from './attachment-card';
 import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import type { NativeMessageImageGallery } from './native-image-preview';
@@ -44,6 +44,7 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   renderCard: (card: Row) => JSX.Element; contactBot?: Row; sendFlight?: Pick<ReturnType<typeof createNativeSendFlight>, 'hidesBubble' | 'destination' | 'textTranslation'>; onOpenAttachment?: (file: Row) => void;
   stagedAttachmentPreview?: boolean; /** Delivery mark beside the row's own user bubble. */ userSendState?: 'sending' | 'failed'; onRetrySend?: () => void; onOpenSkill?: (name: string) => void; onOpenLink?: (href: string) => void;
   onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void; imageGallery?: (messageID: string) => NativeMessageImageGallery; sessionGallery?: NativeMessageImageGallery; rowOrder?: number; retained?: NativeRetainedState; containerWidth?: () => number | undefined;
+  sessions?: () => readonly NativeMessageReferenceSession[];
 };
 
 const rowToggleBtn = 'min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6', metaStyle = (extra?: Record<string, unknown>) => ({ ...nativeChatTextStyle('meta'), ...extra }), labelStyle = (extra?: Record<string, unknown>) => ({ ...nativeToolLabelStyle(), ...extra });
@@ -245,9 +246,17 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
   const expanded = () => props.enabled && choice.get(), clamped = () => props.enabled && !expanded(), limit = () => { const h = nativeChatTextStyle('user').lineHeight; return h === undefined ? undefined : h * 10; };
   const preview = () => { const v = measured(), h = limit(); return clamped() && v?.key === props.part.key && h !== undefined && v.height > h + .5; };
   effect(() => { if (!props.enabled) untracked(choice.clear); const k = props.part.key, hidden = preview(); untracked(() => props.onClamp(k, hidden)); });
+  const referenceContext = () => {
+    const raw = text(props.part.source.text);
+    const message = props.body.row.messages.find(m => m.id === props.part.messageID);
+    const entry = message ? nativeMessageEntry(message) : undefined;
+    const rawParts = entry ? (entry.sourceParts ?? entry.parts) : [];
+    const sessions = !props.body.target.remote && raw.includes('@') ? props.body.sessions?.() : undefined;
+    return nativeMessageReferenceContext(rawParts, raw, { sessions, agents: message?.contextRaw?.agents, skills: message?.contextRaw?.skills });
+  };
   return <View style={{ position: 'relative', paddingBottom: expanded() ? 12 : 0 }}>
     <View testID={`user-text-viewport-${props.part.key}`} style={{ maxHeight: clamped() ? limit() : undefined, overflow: clamped() ? 'hidden' : 'visible' }}>
-      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, false)} referenceContext={nativeMessageReferenceContext(props.body.row.messages.find(m => m.id === props.part.messageID) ? nativeMessageEntry(props.body.row.messages.find(m => m.id === props.part.messageID)!).parts : [], text(props.part.source.text))} onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill} onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? p => { if (!props.body.target.remote) props.body.onOpenFile?.(p, props.body.target); } : undefined} current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />} class="text-foreground" style={stableMarkdownTextStyle('user')} styles={stableTranscriptMarkdownStyles('user', clamped())} onLayout={props.enabled || props.onFlightReady ? e => { const height = e.bounds.size.height; if (height > 0) { measured.set({ key: props.part.key, height }); if (!preview()) props.onFlightReady?.(props.part.key); } } : undefined} codeBlockActions={CODE_BLOCK_ACTIONS} />
+      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, false)} referenceContext={referenceContext()} onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill} onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? p => { if (!props.body.target.remote) props.body.onOpenFile?.(p, props.body.target); } : undefined} current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />} class="text-foreground" style={stableMarkdownTextStyle('user')} styles={stableTranscriptMarkdownStyles('user', clamped())} onLayout={props.enabled || props.onFlightReady ? e => { const height = e.bounds.size.height; if (height > 0) { measured.set({ key: props.part.key, height }); if (!preview()) props.onFlightReady?.(props.part.key); } } : undefined} codeBlockActions={CODE_BLOCK_ACTIONS} />
       <If when={preview()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: nativeChatTextStyle('user').lineHeight, pointerEvents: 'none', backgroundImage: `linear-gradient(to bottom, transparent, ${nativeSessionUserBubbleStyle().backgroundColor ?? token('chat-user')})` }} /></If>
     </View>
     <If when={preview()}><Button testID={`user-show-more-${props.part.key}`} class="min-h-0 flex-row items-center gap-1" style={{ alignSelf: 'flex-start' }} accessibilityLabel={t('chat.message.userText.showMore')} onPress={() => { if (props.current()) choice.set(true); }}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('user'), color: token('muted-foreground') }}>{t('chat.message.userText.showMore')}</Text><View style={{ width: 14, height: 14, flexShrink: 0 }} onLayout={props.onFlightReady ? () => props.onFlightReady?.(props.part.key) : undefined}><Icon name="arrow-down-s" size={14} /></View></Button></If>
@@ -356,12 +365,22 @@ const TranscriptBodyWithGallery = (props: BodyProps) => props.target.kind === 'a
 const isContactBubblePart = (part: NativeBodyPart | undefined) => part?.source.type === 'text' || part?.source.type === 'card';
 function ContactBody(props: { body: BodyProps }) {
   const body = props.body, message = () => body.row.head, parts = computed(() => contactParts(message())), excerpt = () => body.row.contactReplies?.get(message().id);
+  const outgoing = () => message().role === 'user' && message().contextRaw?.role !== 'peer';
+  const showSendMark = () => outgoing() && !!body.userSendState;
+  const content = () => <>
+    <If when={message().contextRaw?.role === 'peer'}><Text class="px-1 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('assistants.contact.peer.from', { name: text(message().contextRaw?.fromAssistantName) || text(message().contextRaw?.fromAssistantID) })}</Text></If>
+    <If when={excerpt() !== undefined}><Text testID={`assistant-reply-origin-${parts()[0]?.key}`} class="px-1 text-muted-foreground" style={metaStyle({ numberOfLines: 1 })}>{excerpt() ? t('assistants.contact.turn.replyTo', { excerpt: excerpt()! }) : t('assistants.contact.turn.replyToAttachment')}</Text></If>
+    <Each of={parts()} key={p => p.key}>{(p, i) => <Part part={p()} body={body} inActivity={false} filesHidden={false} onClamp={() => {}} joinedBefore={i() === 0 ? body.row.contact?.joinedBefore : isContactBubblePart(parts()[i() - 1])} joinedAfter={i() === parts().length - 1 ? body.row.contact?.joinedAfter : isContactBubblePart(parts()[i() + 1])} />}</Each>
+  </>;
   return <View class="gap-2" testID={`turn-body-${body.row.key}`}>
-    <If when={!!message().error} else={<>
-      <If when={message().contextRaw?.role === 'peer'}><Text class="px-1 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('assistants.contact.peer.from', { name: text(message().contextRaw?.fromAssistantName) || text(message().contextRaw?.fromAssistantID) })}</Text></If>
-      <If when={excerpt() !== undefined}><Text testID={`assistant-reply-origin-${parts()[0]?.key}`} class="px-1 text-muted-foreground" style={metaStyle({ numberOfLines: 1 })}>{excerpt() ? t('assistants.contact.turn.replyTo', { excerpt: excerpt()! }) : t('assistants.contact.turn.replyToAttachment')}</Text></If>
-      <Each of={parts()} key={p => p.key}>{(p, i) => <Part part={p()} body={body} inActivity={false} filesHidden={false} onClamp={() => {}} joinedBefore={i() === 0 ? body.row.contact?.joinedBefore : isContactBubblePart(parts()[i() - 1])} joinedAfter={i() === parts().length - 1 ? body.row.contact?.joinedAfter : isContactBubblePart(parts()[i() + 1])} />}</Each>
-    </>}><Text role="alert" class="self-center text-center text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{t('assistants.contact.sendFailed')}</Text></If>
+    <If when={!!message().error} else={
+      <If when={showSendMark()} else={content()}>
+        <View class="flex-row items-center justify-end gap-2">
+          <UserSendMark body={body} messageID={message().id} />
+          <View class="gap-2 min-w-0" style={{ flexShrink: 1 }}>{content()}</View>
+        </View>
+      </If>
+    }><Text role="alert" class="self-center text-center text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{t('assistants.contact.sendFailed')}</Text></If>
   </View>;
 }
 

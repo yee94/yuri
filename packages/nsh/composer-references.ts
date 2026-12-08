@@ -37,10 +37,11 @@ function diffBounds(before: string, next: string) {
   return { start, oldEnd, newEnd };
 }
 const shiftRefs = (refs: NativeReference[], start: number, oldEnd: number, delta: number) => refs.flatMap(r => r.end <= start ? [r] : r.start >= oldEnd ? [{ ...r, start: r.start + delta, end: r.end + delta }] : []);
-const rebaseNativeReferences = (refs: NativeReference[], next: string, start: number, oldEnd: number, newEnd: number): ReferenceDocument => ({ text: next, references: shiftRefs(refs, start, oldEnd, newEnd - oldEnd).filter(r => (!r.start || /\s/.test(next[r.start - 1])) && (r.end === next.length || /\s/.test(next[r.end]))) });
+/** A chip survives while each neighbor is a boundary or the one it already had (restored prose may use punctuation). */
+const rebaseNativeReferences = (doc: ReferenceDocument, next: string, start: number, oldEnd: number, newEnd: number): ReferenceDocument => ({ text: next, references: doc.references.flatMap(r => shiftRefs([r], start, oldEnd, newEnd - oldEnd).filter(s => (!s.start || /\s/.test(next[s.start - 1]) || next[s.start - 1] === doc.text[r.start - 1]) && (s.end === next.length || /\s/.test(next[s.end]) || next[s.end] === doc.text[r.end]))) });
 /** Native Input reports the entire value. Rebase an unchanged suffix; editing a chip removes its semantics. */
-export const editNativeReferences = (doc: ReferenceDocument, next: string): ReferenceDocument => { const refs = validateNativeReferences(doc), { start, oldEnd, newEnd } = diffBounds(doc.text, next); return rebaseNativeReferences(refs, next, start, oldEnd, newEnd); };
-export const replaceNativeReferenceText = (doc: ReferenceDocument, start: number, end: number, replacement: string): ReferenceDocument => rebaseNativeReferences(doc.references, doc.text.slice(0, start) + replacement + doc.text.slice(end), start, end, start + replacement.length);
+export const editNativeReferences = (doc: ReferenceDocument, next: string): ReferenceDocument => { const refs = validateNativeReferences(doc), { start, oldEnd, newEnd } = diffBounds(doc.text, next); return rebaseNativeReferences({ text: doc.text, references: refs }, next, start, oldEnd, newEnd); };
+export const replaceNativeReferenceText = (doc: ReferenceDocument, start: number, end: number, replacement: string): ReferenceDocument => rebaseNativeReferences(doc, doc.text.slice(0, start) + replacement + doc.text.slice(end), start, end, start + replacement.length);
 /** Expand an actual Input deletion to whole referenced runs; ordinary edits remain literal. */
 export function normalizeNativeReferenceDeletion(document: { text: string; references: readonly NativeReference[] }, next: string): { text: string; caret: number } | null {
   const before = document.text; if (!document.references.length || next.length >= before.length) return null;

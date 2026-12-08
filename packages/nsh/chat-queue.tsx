@@ -17,7 +17,7 @@ import {
 } from './desktop-theme';
 import { t } from './i18n';
 import { list, record, text, type Row } from './model';
-import { nativeReferenceLabel } from './message-references';
+import { nativeMessageReferenceContext, nativeReferenceLabel, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction, type NativeMessageReferenceSession } from './message-references';
 import type { createChat } from './state';
 import { Icon } from './Icon';
 
@@ -57,12 +57,19 @@ const desktopPressActive: ViewStyle = { transform: [{ scale: 0.97 }] };
 const desktopIconPressActive: ViewStyle = { transform: [{ scale: 0.96 }] };
 const statusText = { queuing: ['chat.queuedMessage.queuing', 'chat.queuedMessage.queuingAria'], compacting: ['chat.queuedMessage.waitingForCompaction', 'chat.queuedMessage.waitingForCompactionAria'], steering: ['chat.queuedMessage.sending', 'chat.queuedMessage.sendingAria'] } as const;
 
-function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; onSource: (view: ViewRef | null) => void }) {
+function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; sessions?: () => readonly NativeMessageReferenceSession[]; onSource: (view: ViewRef | null) => void }) {
   const preview = computed(() => {
-    const payload = record(props.payload), raw = text(payload.text), quoted = splitQuotedConversationMessage(raw), source = quoted ? (quoted.body.trim() || quoted.quotes[0] || '') : raw;
+    const payload = record(props.payload), raw = text(payload.text), stripped = stripNativeSessionMentionInstruction(raw), quoted = splitQuotedConversationMessage(stripped), source = quoted ? (quoted.body.trim() || quoted.quotes[0] || '') : stripped;
     const nl = source.search(/[\r\n\u2028\u2029]/), line = nl < 0 ? source : `${source.slice(0, nl)}...`, files = list(payload.files);
     const citations = line.includes('[') ? files.flatMap(f => { const name = nativeAttachmentName(f).trim(); if (!name) return []; const src = record(f.source); return [{ name, uri: text(f.uri) || (src.type === 'uri' ? text(src.uri) : ''), mime: text(f.mime), image: nativeAttachmentImage(f) }]; }) : [];
-    const parts = buildMessageReferenceParts(restoreAttachmentCitations(line, citations), { citationIcons: new Map(citations.map(f => [f.name.toLowerCase(), f.image ? 'image' as const : 'attachment' as const])), allowPathHeuristics: true });
+    const sessionContext = line.includes('@') ? nativeSessionMentionsFromText(raw, line, props.sessions?.()) : {};
+    const { agentNames, filePaths } = nativeMessageReferenceContext(files.map(f => ({ ...f, type: 'file' }) as never), line, { agents: payload.agents });
+    const parts = buildMessageReferenceParts(restoreAttachmentCitations(line, citations), {
+      agentNames, filePaths,
+      citationIcons: new Map(citations.map(f => [f.name.toLowerCase(), f.image ? 'image' as const : 'attachment' as const])),
+      ...sessionContext,
+      allowPathHeuristics: true,
+    });
     return { line, parts: parts ?? [], label: parts?.map(p => p.type === 'text' ? p.text : nativeReferenceLabel(p.decoration)).join('') ?? line, attachmentCount: parts?.some(p => p.type === 'reference' && (p.decoration.kind === 'image' || p.decoration.kind === 'attachment')) ? 0 : files.length };
   });
   const colors = computed(() => { const s = colorScheme(); return referenceChipColors(nativeAppearance.current()?.webTheme?.[s], s === 'dark'); });
@@ -97,7 +104,7 @@ function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; 
   </View>;
 }
 
-export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; docked?: boolean; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
+export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; docked?: boolean; sessions?: () => readonly NativeMessageReferenceSession[]; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
   const { chat } = props, disabled = () => !!chat.queueBusy() || chat.sending() || !chat.active();
   const desktop = platform?.desktop === true;
   const items = computed(() => {
@@ -215,7 +222,7 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
                         <Icon name="delete-bin" size={13} color={p().mutedForeground} />
                       </Button>
                     </View>
-                    <QueuePreview id={id} payload={item().payload} desktop onSource={v => props.onFlightSource?.(id, v, viewport)} />
+                    <QueuePreview id={id} payload={item().payload} desktop sessions={props.sessions} onSource={v => props.onFlightSource?.(id, v, viewport)} />
                     <If when={status()} else={<View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                       <Button
                         testID={`queue-edit-${text(item().id)}`}
@@ -319,7 +326,7 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
               return <View testID={`queue-row-${text(item().id)}`} class="flex-row min-w-0 items-center gap-1 py-0.5" accessibilityElementsHidden={held()} style={held() ? { pointerEvents: 'none' } : undefined}>
                 <Button testID={`queue-reorder-disabled-${text(item().id)}`} disabled accessibilityLabel={t('chat.queuedMessage.reorderAria')} class="items-center justify-center" style={{ width: 12, height: 28, flexShrink: 0, opacity: .5 }}><Icon name="draggable" size={12} color={token('muted-foreground')} /></Button>
                 <Button testID={`queue-remove-${text(item().id)}`} class="items-center justify-center disabled:opacity-50" style={{ width: 12, height: 28, flexShrink: 0 }} disabled={queuing() || disabled()} accessibilityLabel={t('chat.queuedMessage.removeAria')} onPress={() => { void chat.cancelInbox(text(item().id)); }}><Icon name="delete-bin" size={12} color={token('muted-foreground')} /></Button>
-                <QueuePreview id={id} payload={item().payload} onSource={v => props.onFlightSource?.(id, v, viewport)} />
+                <QueuePreview id={id} payload={item().payload} sessions={props.sessions} onSource={v => props.onFlightSource?.(id, v, viewport)} />
                 <If when={status()} else={<View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
                   <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={async () => { if (await chat.editInbox(id)) props.onEdited?.(); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.edit')}</Text></Button>
                   <Button testID={`queue-steer-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.send')} onPress={() => { void chat.steerInbox(id); }}><Icon name="corner-down-left" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.send')}</Text></Button>

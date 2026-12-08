@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { decorateNativeMessageDocument, nativeMessageReferenceContext } from './message-references';
+import { buildSessionMentionInstruction } from '../ui/src/composer/session-mention-instruction';
+import { decorateNativeMessageDocument, nativeMessageReferenceContext, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction } from './message-references';
 import { messageFrom, messagesFrom } from './model';
-import { nativeBodyPlan, nativeBodyRows } from './transcript-body-model';
+import { nativeBodyPlan, nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 
 describe('native message references', () => {
   it('shares durable skill/command/citation rules while retaining Markdown and literal code/link sources', () => {
@@ -33,5 +34,74 @@ describe('native message references', () => {
     const plan = nativeBodyPlan(nativeBodyRows([msg])[0]);
     expect(plan.inline.map(node => node.kind === 'part' && node.part.source.type)).toEqual(['text', 'file']);
     expect(JSON.stringify(plan.inline)).not.toContain('private skill instructions');
+  });
+  it('decorates @Session title chips from OpenCode 2 joined instructions and OpenCode 1 synthetic sourceParts', () => {
+    const instruction = buildSessionMentionInstruction([{ id: 'ses_scroll', title: 'Session 自动滚动', directory: '/repo', messages: [] }])!;
+    // OpenCode 2 / NSH compileNativeReferences joins the retrieval card onto authored text.
+    const joined = messageFrom({
+      id: 'u-joined',
+      type: 'user',
+      text: `@Session 自动滚动 看看这个还是\n${instruction}`,
+    })!;
+    const joinedPlan = nativeBodyPlan(nativeBodyRows([joined])[0]);
+    const joinedText = String(joinedPlan.inline[0]?.kind === 'part' ? joinedPlan.inline[0].part.source.text : '');
+    expect(joinedText).toBe('@Session 自动滚动 看看这个还是');
+    const joinedEntry = nativeMessageEntry(joined);
+    const joinedDoc = decorateNativeMessageDocument(
+      { blocks: [{ type: 'paragraph', content: [{ type: 'text', text: joinedText }] }] },
+      nativeMessageReferenceContext(joinedEntry.sourceParts ?? joinedEntry.parts, joinedText),
+    );
+    expect(JSON.stringify(joinedDoc)).toContain('"kind":"session"');
+    expect(JSON.stringify(joinedDoc)).toContain('"label":"Session 自动滚动"');
+    expect(JSON.stringify(joinedDoc)).toContain('"icon":"chat-thread"');
+    expect(JSON.stringify(joinedDoc)).toContain('"sessionId":"ses_scroll"');
+
+    // OpenCode 1 / Electron keeps the retrieval card on a separate synthetic text part.
+    const synthetic = messageFrom({
+      id: 'u-syn',
+      type: 'user',
+      parts: [
+        { id: 't1', type: 'text', text: '@Session 自动滚动 看看这个还是' },
+        { id: 't2', type: 'text', synthetic: true, text: instruction },
+      ],
+    })!;
+    const synEntry = nativeMessageEntry(synthetic);
+    expect(synEntry.sourceParts?.length).toBe(2);
+    const synDoc = decorateNativeMessageDocument(
+      { blocks: [{ type: 'paragraph', content: [{ type: 'text', text: '@Session 自动滚动 看看这个还是' }] }] },
+      nativeMessageReferenceContext(synEntry.sourceParts ?? synEntry.parts, '@Session 自动滚动 看看这个还是'),
+    );
+    expect(JSON.stringify(synDoc)).toContain('"kind":"session"');
+    expect(JSON.stringify(synDoc)).toContain('"sessionId":"ses_scroll"');
+  });
+  it('supports session catalog fallback, agent parts, and queue preview session stripping', () => {
+    const fallbackContext = nativeMessageReferenceContext([], '@Session 自动滚动 看看这个还是', {
+      sessions: [{ id: 'ses_scroll', title: 'Session 自动滚动' }],
+    });
+    const fallbackDoc = decorateNativeMessageDocument(
+      { blocks: [{ type: 'paragraph', content: [{ type: 'text', text: '@Session 自动滚动 看看这个还是' }] }] },
+      fallbackContext,
+    );
+    expect(JSON.stringify(fallbackDoc)).toContain('"kind":"session"');
+    expect(JSON.stringify(fallbackDoc)).toContain('"label":"Session 自动滚动"');
+
+    const agentContext = nativeMessageReferenceContext(
+      [{ id: 'a1', sessionID: 's', messageID: 'm', type: 'agent', name: 'reviewer' }],
+      '请 @reviewer 检查一下',
+    );
+    const agentDoc = decorateNativeMessageDocument(
+      { blocks: [{ type: 'paragraph', content: [{ type: 'text', text: '请 @reviewer 检查一下' }] }] },
+      agentContext,
+    );
+    expect(JSON.stringify(agentDoc)).toContain('"kind":"agent"');
+    expect(JSON.stringify(agentDoc)).toContain('"agentName":"reviewer"');
+
+    const instruction = buildSessionMentionInstruction([{ id: 'ses_q', title: 'Queue Session', directory: '/repo', messages: [] }])!;
+    const queuedRaw = `@Queue Session 继续处理\n${instruction}`;
+    const visible = stripNativeSessionMentionInstruction(queuedRaw);
+    expect(visible).toBe('@Queue Session 继续处理');
+    expect(nativeSessionMentionsFromText(queuedRaw, visible)).toEqual({
+      sessionMentions: [{ sessionId: 'ses_q', sessionLabel: 'Queue Session' }],
+    });
   });
 });

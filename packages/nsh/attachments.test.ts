@@ -70,3 +70,12 @@ it('aligns inline 20 MiB image threshold and <system-reminder> fallback with Ele
   expect(body).toContain('/tmp/huge.png');
   expect(stripSystemReminders(body)).toBe('look at these');
 });
+
+it('allows staged local-attachment drafts for assistants while keeping arbitrary URIs and unsent parts blocked', () => {
+  const staged = { uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'shot.png', mime: 'image/png' };
+  expect(attachmentFrom(staged, owner)).toEqual(staged);
+  expect(pickedAttachmentFrom(staged, owner)).toEqual(staged);
+  expect(() => attachmentFrom({ ...staged, uri: 'file:///tmp/shot.png' }, owner)).toThrow('invalid_session_attachment');
+  expect(() => attachmentFrom({ ...staged, attachmentID: 'att_hybrid' }, owner)).toThrow('invalid_session_attachment');
+  expect(() => contactSendParts([staged], owner)).toThrow();
+});

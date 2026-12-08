@@ -95,6 +95,7 @@ describe('native protocol projections', () => {
             id: 's_active',
             title: 'Active task',
             projectID: 'git_hash_yuri',
+            model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon', variant: 'high' },
             time: { created: 100, updated: 200 },
             metadata: { yuri: { titleRefresh: { activityUpdatedAt: 900 }, workspaceId: 'path_yuri' } },
           },
@@ -121,7 +122,13 @@ describe('native protocol projections', () => {
     const active = rows.find(r => r.id === 's_active')!;
     const settled = rows.find(r => r.id === 's_settled')!;
     const archived = rows.find(r => r.id === 's_archived')!;
-    expect(active).toMatchObject({ created: 100, updated: 200, projectID: 'git_hash_yuri' });
+    expect(active).toMatchObject({
+      created: 100,
+      updated: 200,
+      projectID: 'git_hash_yuri',
+      model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon', variant: 'high' },
+    });
+    expect(settled.model).toBeUndefined();
     expect(active.settledAt).toBeUndefined();
     expect(active.archivedAt).toBeUndefined();
     expect(settled.settledAt).toBe(400);

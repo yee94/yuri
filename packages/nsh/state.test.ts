@@ -231,7 +231,7 @@ describe('production session attachment citations', () => {
     expect(await chat.send({ delivery: 'queue' })).toBe(true);
     const payload = requests().find(input => input.path.includes('/prompt?')).body;
     expect(payload.text.trim()).toBe('See [/host/photo one.png] [report.pdf]');
-    expect(inboxDraft({ payload }).text).toBe(original);
+    expect(inboxDraft({ payload }, { directory: target.directory }).text).toBe(original);
     expect(chat.attachments()).toEqual([]);
   });
 });
@@ -1723,6 +1723,85 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.draft()).toBe(`${document.text}\ntyped after the failure`);
     expect(chat.attachments()).toEqual([expect.objectContaining({ uri: file.uri, name: file.name })]);
     expect(harness.call.mock.calls.some(([name]) => name === 'runtime.discardStagedAttachment')).toBe(false);
+  });
+  it('stages assistant attachments locally, emits onContactPreview before upload, and retries only remaining staged files', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path.includes('/contact/messages')) return { generation: 5, revision: 1, messages: [], complete: true };
+      if (path.includes('/api/yuri/assistants/snapshot')) return { revision: 1, assistants: [{ id: 'bot-1', name: 'Bot', working: false }] };
+      if (path.includes('/api/yuri/assistants/bot-1/messages') && method === 'POST') {
+        const sent = body as { messageID: string };
+        return { admitted: true, messageID: sent.messageID };
+      }
+      return normal(path, method, body);
+    };
+    const botTarget = { kind: 'assistant' as const, id: 'bot-1', title: 'Bot', directory: '/repo' };
+    const chat = state.createChat(botTarget);
+    await chat.draftReady;
+    await chat.load(true);
+    const files = [
+      { uri: 'local-attachment:00000000-0000-4000-8000-000000000021', name: 'a.png', mime: 'image/png' },
+      { uri: 'local-attachment:00000000-0000-4000-8000-000000000022', name: 'b.png', mime: 'image/png' },
+    ];
+    expect(chat.captureAttachment().adopt(files)).toBe(true);
+    expect(chat.attachments()).toEqual(files);
+    expect(harness.call.mock.calls.some(([name]) => name === 'runtime.uploadStagedAttachment')).toBe(false);
+    chat.setDraftText('hello bot');
+    const bridge = harness.call.getMockImplementation()!;
+    const order: string[] = [];
+    let rejectSecond = true;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.uploadStagedAttachment') {
+        order.push(`upload:${input.name}`);
+        if (input.uri === files[1]!.uri && rejectSecond) throw new Error('offline');
+        const idx = input.uri === files[0]!.uri ? '1' : '2';
+        return {
+          type: 'file',
+          attachmentID: `att_${idx}`,
+          sha256: idx.repeat(64),
+          size: 128,
+          mime: 'image/png',
+          filename: input.name,
+          generation: input.contactGeneration,
+        };
+      }
+      return bridge(name, input);
+    });
+    const previews: Array<{ id: string; text: string; files: unknown[] }> = [];
+    expect(await chat.send({
+      onContactPreview: (id, text, _rev, previewFiles) => {
+        order.push('preview');
+        previews.push({ id, text, files: previewFiles });
+      },
+    })).toBe(false);
+    expect(order).toEqual(['preview', 'upload:a.png', 'upload:b.png']);
+    expect(previews[0]?.files).toEqual([
+      { uri: files[0]!.uri, name: 'a.png' },
+      { uri: files[1]!.uri, name: 'b.png' },
+    ]);
+    expect(chat.pendingSend()).toMatchObject({ id: previews[0]?.id, uncertain: false });
+    expect(requests().some(input => input.path.includes('/api/yuri/assistants/bot-1/messages'))).toBe(false);
+
+    rejectSecond = false;
+    expect(await chat.retrySend()).toBe(true);
+    expect(order).toEqual(['preview', 'upload:a.png', 'upload:b.png', 'upload:b.png']);
+    const uploads = harness.call.mock.calls.filter(([name]) => name === 'runtime.uploadStagedAttachment');
+    expect(uploads.map(([, input]) => ({ uri: input.uri, assistantID: input.assistantID, contactGeneration: input.contactGeneration }))).toEqual([
+      { uri: files[0]!.uri, assistantID: 'bot-1', contactGeneration: 5 },
+      { uri: files[1]!.uri, assistantID: 'bot-1', contactGeneration: 5 },
+      { uri: files[1]!.uri, assistantID: 'bot-1', contactGeneration: 5 },
+    ]);
+    const post = requests().find(input => input.path.includes('/api/yuri/assistants/bot-1/messages'));
+    expect(post.body.messageID).toBe(previews[0]?.id);
+    expect(post.body.parts).toEqual([
+      { type: 'text', text: 'hello bot' },
+      expect.objectContaining({ type: 'file', attachmentID: 'att_1', filename: 'a.png', generation: 5 }),
+      expect.objectContaining({ type: 'file', attachmentID: 'att_2', filename: 'b.png', generation: 5 }),
+    ]);
+    expect(chat.attachments()).toEqual([]);
+    expect(harness.call.mock.calls.filter(([name]) => name === 'runtime.discardStagedAttachment').map(([, input]) => input.uri)).toEqual(files.map(file => file.uri));
   });
   it('sends a staged remote attachment through the same captured target as its prompt', async () => {
     const state = await import('./state');

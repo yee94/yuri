@@ -222,7 +222,12 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
           record: (v: unknown) => (v && typeof v === 'object' ? v : {}),
           text: (v: unknown) => (typeof v === 'string' ? v : ''),
         };
-        if (id === './message-references') return { nativeReferenceLabel: () => '' };
+        if (id === './message-references') return {
+          nativeReferenceLabel: () => '',
+          stripNativeSessionMentionInstruction: (s: string) => s,
+          nativeSessionMentionsFromText: () => ({}),
+          nativeMessageReferenceContext: () => ({}),
+        };
         if (id === './Icon') return { Icon: 'Icon' };
         throw new Error(`Unexpected chat-queue import: ${id}`);
       },

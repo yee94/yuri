@@ -6,6 +6,7 @@ import { Icon } from './Icon';
 import { NativeAgentAvatar } from './chat-identity';
 import type { ComposerAutocompleteListRow } from '../ui/src/lib/composer-autocomplete/types';
 import { nativeAppearance } from './appearance';
+import { nativeCssVarsForVariant } from './appearance-core';
 import { referenceDescriptionStyle, referenceHighlightColor, referencePanelMetrics, referenceQuerySpans, referenceQuerySpanStyle, referenceRowClass, referenceRowDensity, referenceTitleStyle } from './composer-references-presentation';
 import type { NativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import type { ReferenceKeyboardOwner } from './composer-reference-keyboard';
@@ -14,7 +15,10 @@ import { androidFloatingSurface } from './glass-surface';
 
 export const NativeAutocompleteRowIcon = (props: { row: ComposerAutocompleteListRow }) => <View class="items-center justify-center" style={{ width: referenceRowDensity.iconWell, height: referenceRowDensity.iconWell }}><If when={props.row.agentName !== undefined} else={<Icon name={props.row.iconName} size={referenceRowDensity.icon} strokeWidth={1.5} tintColor={props.row.iconColor === 'muted-foreground' ? token('muted-foreground') : props.row.iconColor} />}><NativeAgentAvatar name={props.row.agentName} size={referenceRowDensity.iconWell} /></If></View>;
 export function NativeAutocompleteRowText(props: { value: string; query: string; color?: string; description?: boolean; path?: boolean }) {
-  const color = () => props.color ?? referenceHighlightColor(nativeAppearance.current()?.cssVars[colorScheme()], nativeAppearance.current()?.themeIDs[colorScheme()], colorScheme() === 'dark');
+  const color = () => {
+    const scheme = colorScheme(), v = nativeAppearance.current();
+    return props.color ?? referenceHighlightColor(v ? nativeCssVarsForVariant(v, scheme) : undefined, v?.themeIDs[scheme], scheme === 'dark');
+  };
   return <Text class={props.description ? 'text-muted-foreground' : 'flex-1 text-foreground'} style={{ ...(props.description ? referenceDescriptionStyle : referenceTitleStyle), numberOfLines: 1, textOverflow: props.path ? 'ellipsis-middle' : 'ellipsis' }}><Each of={referenceQuerySpans(props.value, props.query)}>{span => <Text style={referenceQuerySpanStyle(span().matched, color())}>{span().text}</Text>}</Each></Text>;
 }
 /** Shared scrollable autocomplete list with keyboard-selection auto-reveal and non-focusable press rows. */

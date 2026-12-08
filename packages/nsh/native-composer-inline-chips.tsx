@@ -7,8 +7,10 @@ import { buildInlineChipConfig, inlineChipColor, referenceChipColors, type Inlin
 const Registration = nativeComponent<{ config: NativeInlineChipConfig; foreground: string }>('yuri.composer.inlineChips', { props: ['config', 'foreground'] });
 
 function chipColors(): InlineChipColors {
-  const dark = colorScheme() === 'dark';
-  return referenceChipColors(nativeAppearance.current()?.webTheme?.[dark ? 'dark' : 'light'], dark);
+  const scheme = colorScheme(), dark = scheme === 'dark';
+  const webTheme = nativeAppearance.current()?.webTheme?.[scheme];
+  const matched = webTheme && (!webTheme.metadata?.variant || webTheme.metadata.variant === scheme) ? webTheme : undefined;
+  return referenceChipColors(matched, dark);
 }
 
 /**

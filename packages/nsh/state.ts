@@ -14,7 +14,7 @@ import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, 
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
-import { appendPromptAttachmentReminders, contactSendParts, filePathFromUri, isImagePromptAttachment, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
+import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isImagePromptAttachment, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
 import { inboxDraft } from './inbox';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { openNativeHistoryLane } from './transcript-actions-lane';
@@ -752,9 +752,17 @@ export function promptPreview(submission: Submission, draftRevision: number): Na
     files: files.map(f => isLocalFile(f) ? { uri: f.uri, ...(f.name === undefined ? {} : { name: f.name }) } : sessionFiles([f])[0]!),
   };
 }
+type NativeContactPreviewFile = { uri: string; name?: string } | ReturnType<typeof contactDescriptor>;
+function contactPreviewFiles(submission: Submission): NativeContactPreviewFile[] {
+  const files = submission.compiled?.files ?? submission.files;
+  return files.map(f => f.kind === 'contact' ? contactDescriptor(f) : { uri: f.uri, ...(f.name === undefined ? {} : { name: f.name }) });
+}
 export type SendOptions = {
   inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot; quotes?: readonly string[];
+  /** Mod+Enter during a running turn: admit through the queue, then steer that item. */
+  steerAfterAdmit?: boolean;
   onDraftCaptured?: (revision: number, text: string, queuing: boolean) => void;
+  onContactPreview?: (messageID: string, text: string, draftRevision: number, files: NativeContactPreviewFile[]) => void;
   onContactDispatch?: (messageID: string, text: string, draftRevision: number, files: ReturnType<typeof contactSendParts>) => void;
   onPromptPreview?: (input: NativePromptDispatch) => void; onPromptDispatch?: (input: NativePromptDispatch) => void;
 };
@@ -1095,8 +1103,26 @@ export function createChat(target: ChatTarget, dependencies: {
   const referenceSnapshot = () => cloneDocument(durable.document());
   const assertRefScope = (refs: ScopedReferenceDocument, check = referenceCurrent) => { if (refs.references.length && !check()) throw new Error('native-reference-scope-changed'); };
   const assertContactFiles = (files: Attachment[], compiled?: CompiledFile[]) => {
-    const parts = contactSendParts(files, { hostID: durable.scope.host, target });
-    if (compiled && JSON.stringify(parts) !== JSON.stringify(contactSendParts(compiled, { hostID: durable.scope.host, target }))) throw new Error('contact_attachment_snapshot_changed');
+    const owner = { hostID: durable.scope.host, target };
+    if (!files.every(f => f.kind === 'contact' || isLocalFile(f))) throw new Error('invalid_contact_attachment');
+    const uploadedOriginal = files.filter((f): f is Extract<Attachment, { kind: 'contact' }> => f.kind === 'contact');
+    const parts = contactSendParts(uploadedOriginal, owner);
+    if (compiled) {
+      if (compiled.length !== files.length) throw new Error('contact_attachment_snapshot_changed');
+      const uploadedCompiled: CompiledFile[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const orig = files[i]!, comp = compiled[i]!;
+        if (orig.kind === 'contact') {
+          if (comp.kind !== 'contact' || !sameAttachment(orig, comp)) throw new Error('contact_attachment_snapshot_changed');
+          uploadedCompiled.push(comp);
+        } else if (comp.kind === 'contact') {
+          uploadedCompiled.push(comp);
+        } else if (!isLocalFile(comp) || comp.uri !== orig.uri) {
+          throw new Error('contact_attachment_snapshot_changed');
+        }
+      }
+      contactSendParts(uploadedCompiled, owner);
+    }
     return parts;
   };
   const validatePayloadFiles = (files: Attachment[], compiled?: CompiledSubmission, refs?: ScopedReferenceDocument) => {
@@ -1162,14 +1188,19 @@ export function createChat(target: ChatTarget, dependencies: {
     const revision = durable.revision(), draftRevision = durable.draftRevision(), capturedGeneration = contactGeneration;
     const pageOperation = `attachment_${owner}_${++attachmentOperation}`, authoritative = !isAssistant || messagesResolved() && isNonNegInt(capturedGeneration);
     let checkpoint: number | undefined, adoptionWrite: Promise<void> | undefined, caret: number | undefined, caretRevision: number | undefined, settled = false;
-    const valid = () => !settled && authoritative && !!expectedHost && expectedHost.hostID === connectionID && laneForeground(lane) && pub.active() && !subagentPromptReadOnly() && durable.status() === 'ready'
+    const valid = (stagedLocal = false) => !settled && (stagedLocal || authoritative) && !!expectedHost && expectedHost.hostID === connectionID && laneForeground(lane) && pub.active() && !subagentPromptReadOnly() && durable.status() === 'ready'
       && target.kind === capturedTarget.kind && target.id === capturedTarget.id && target.directory === capturedTarget.directory
       && (!page || page.current() && sameRuntimeScope(page.scope, expectedHost)) && durable.revision() === revision && durable.draftRevision() === draftRevision
-      && (!isAssistant || messagesResolved() && contactGeneration === capturedGeneration);
+      && (stagedLocal || !isAssistant || messagesResolved() && contactGeneration === capturedGeneration);
     function adopt(value: unknown, restoringRevision?: number) {
-      if (!valid() || value === null) return false;
+      const stagedLocal = isAssistant && value !== null && (
+        Array.isArray(value)
+          ? value.length > 0 && value.every(v => typeof record(v).uri === 'string' && localAttachmentURI(record(v).uri as string))
+          : typeof record(value).uri === 'string' && localAttachmentURI(record(value).uri as string)
+      );
+      if (!valid(stagedLocal) || value === null) return false;
       let files: Attachment[];
-      try { files = pickedAttachmentsFrom(value, { hostID: durable.scope.host, target: capturedTarget, ...(isAssistant ? { contactGeneration: capturedGeneration } : {}) }); } catch { return false; }
+      try { files = pickedAttachmentsFrom(value, { hostID: durable.scope.host, target: capturedTarget, ...(isAssistant && !stagedLocal ? { contactGeneration: capturedGeneration } : {}) }); } catch { return false; }
       if (restoringRevision !== undefined && restoringRevision !== checkpoint) {
         // An ACK/storage interruption may leave this exact descriptor already
         // persisted. Confirm it without appending a second attachment.
@@ -1732,7 +1763,7 @@ export function createChat(target: ChatTarget, dependencies: {
       if (!curr() || queueEdit() !== edit) return false;
       terminalInbox(edit.id, 'delivered');
       // Do not erase text the user changed while this transfer was being checked.
-      if (durable.matches(edit.text, edit.files)) await clearLocalDraft();
+      if (durable.matches(edit.text, edit.files, edit.references)) await clearLocalDraft();
       if (curr()) pub.error.set(t('chat.chatInput.toast.queueOperationFailed'));
       return false;
     }
@@ -1783,9 +1814,14 @@ export function createChat(target: ChatTarget, dependencies: {
       const rev = durable.revision(), item = await queuedAuthority(inboxID, lane);
       if (subagentPromptReadOnly()) return false;
       if (!item || item.delivery !== 'queue') throw new Error('该项已不在待发送队列中');
-      const restored = inboxDraft(item);
+      const restored = inboxDraft(item, { directory: durable.scope.directory, sessions: remote ? undefined : singletonApp.sessions() });
       if (!curr() || durable.revision() !== rev) throw new Error('草稿已改变，未覆盖新输入');
-      draft.set(restored.text); attachments.set(restored.files); queueEdit.set({ id: inboxID, ...restored }); await durable.flush();
+      const references = restored.references.map(r => ({ ...r, scope: { ...durable.scope } }));
+      batch(() => {
+        durable.setDocument({ text: restored.text, references, scope: durable.scope }); attachments.set(restored.files);
+        queueEdit.set({ id: inboxID, text: restored.text, files: restored.files, ...(references.length ? { references } : {}) });
+      });
+      await durable.flush();
     }
     if (!curr()) return false;
     if (inboxTerminals.get(inboxID) !== 'delivered') await lane.request(inboxPath(inboxID), 'DELETE');
@@ -1815,7 +1851,15 @@ export function createChat(target: ChatTarget, dependencies: {
     })().finally(() => { if (recoveryFlight === fl) recoveryFlight = undefined; });
     return recoveryFlight = fl;
   }
-  const pendingPreview = () => { const p = pendingSend(); if (!p) return null; try { return promptPreview(p, durable.draftRevision()); } catch { return null; } };
+  const pendingPreview = () => {
+    const p = pendingSend();
+    if (!p) return null;
+    try {
+      return isAssistant
+        ? { id: p.id, text: p.text, files: contactPreviewFiles(p), draftRevision: durable.draftRevision(), delivery: p.delivery }
+        : promptPreview(p, durable.draftRevision());
+    } catch { return null; }
+  };
   /** Return a failed, never-dispatched prompt to the composer. An unknown result stays pending because the Host may already hold it. */
   async function editPendingSend() {
     const lane = operationLane; await durable.whenReady();
@@ -1826,7 +1870,9 @@ export function createChat(target: ChatTarget, dependencies: {
       if (typed !== pending.text) {
         // Keep anything typed after the failed send below the restored message.
         const extra = typed.trim() && typed.trim() !== original.text.trim() ? `${original.text ? '\n' : ''}${typed}` : '';
-        durable.setDocument({ text: original.text + extra, references: original.references, scope: durable.scope });
+        const offset = original.text.length + extra.length - typed.length;
+        const later = extra ? durable.references().map(r => ({ ...r, start: r.start + offset, end: r.end + offset })) : [];
+        durable.setDocument({ text: original.text + extra, references: [...original.references, ...later].slice(0, 64), scope: durable.scope });
       }
       const present = attachments(), restored = pending.files.filter(f => !present.some(v => sameAttachment(v, f)));
       if (restored.length) attachments.set([...restored, ...present]);
@@ -1859,6 +1905,38 @@ export function createChat(target: ChatTarget, dependencies: {
 
   async function uploadStagedFiles(submission: Submission, lane: OperationLane, curr: () => boolean, canDispatch: () => boolean, retainedCurrent: () => boolean, onUpdate: (next: Submission) => void): Promise<Submission | null> {
     const prepared = submission.compiled?.files ?? submission.files;
+    if (isAssistant) {
+      if (!prepared.some(isLocalFile)) return submission;
+      if (contactGeneration === undefined) {
+        await load(false, ['messages'], lane);
+        if (!curr()) return null;
+      }
+      if (contactGeneration === undefined) throw new Error('contact_attachment_generation_required');
+      const generation = contactGeneration;
+      const files = [...prepared];
+      for (const [index, file] of prepared.entries()) {
+        if (!isLocalFile(file)) continue;
+        if (!canDispatch() || (!pub.active() && !retainedCurrent())) throw new Error('host_operation_stale');
+        const original = submission.files.find(i => i.kind !== 'contact' && i.uri === file.uri);
+        if (!original || original.kind === 'contact') throw new Error('invalid_contact_attachment');
+        const uploaded = record(await native('runtime.uploadStagedAttachment', {
+          uri: file.uri,
+          name: original.name,
+          mime: original.mime,
+          expectedHost: lane.scope,
+          assistantID: target.id,
+          contactGeneration: generation,
+        }));
+        if (!curr()) return null;
+        const descriptor = pickedAttachmentFrom(uploaded, { hostID: durable.scope.host, target, contactGeneration: generation });
+        if (descriptor.kind !== 'contact') throw new Error('invalid_contact_attachment');
+        files[index] = descriptor;
+        submission = { ...submission, compiled: { ...(submission.compiled ?? { text: submission.text }), files: [...files] } };
+        onUpdate(submission);
+        await persistPending(submission);
+      }
+      return submission;
+    }
     const needsHostImageStat = (file: CompiledFile) =>
       file.kind !== 'contact'
       && !file.referenceOnly
@@ -1988,6 +2066,9 @@ export function createChat(target: ChatTarget, dependencies: {
         if (options.onPromptPreview && isSession && captured.delivery === 'steer' && captured.inputMode !== 'shell' && !captured.command && !captured.uncertain && (newInput || retryPending) && fg()) {
           // Staged attachments preview from their device copies; upload continues behind the optimistic message.
           try { options.onPromptPreview(promptPreview(captured, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
+        } else if (options.onContactPreview && isAssistant && !captured.uncertain && (newInput || retryPending) && fg()) {
+          // Staged contact attachments preview from their device copies; upload continues behind the optimistic bubble.
+          try { options.onContactPreview(captured.id, captured.text, draftAtStart, contactPreviewFiles(captured)); } catch { /* Presentation cannot prevent send preparation. */ }
         }
       });
       const prepareInput = !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell' && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));

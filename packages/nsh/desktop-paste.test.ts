@@ -289,4 +289,17 @@ describe('desktop attachment citation lifecycle (no unrendered em-space slot)', 
     const removed = removeAttachmentCitation(inserted.document, 'image-1.png');
     expect(removed.text).toBe('Check this ');
   });
+
+  it('keeps paste/pick staging local-only in desktop chat and delegates new-session uploads to optimistic handoff', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const chatSource = readFileSync(path.join(dir, 'desktop-chat.tsx'), 'utf8');
+    const newSessionSource = readFileSync(path.join(dir, 'desktop-new-session.tsx'), 'utf8');
+    // Desktop chat paste/pick must not pass assistantID to upload eagerly before send.
+    expect(chatSource).toContain('await stagePastedAttachments(event, scope)');
+    expect(chatSource).not.toContain('stagePastedAttachments(event, scope, assistantCtx)');
+    expect(chatSource).toContain('onContactPreview: stage');
+    // Desktop new-session hands off staged local-attachment files to DesktopChat + state.ts instead of blocking on upload.
+    expect(newSessionSource).not.toContain("native('runtime.uploadStagedAttachment'");
+    expect(newSessionSource).toContain('firstSend: handoff');
+  });
 });
