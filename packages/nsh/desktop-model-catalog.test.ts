@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Project, Row } from './model';
 import {
@@ -431,6 +434,41 @@ describe('desktop-model-catalog', () => {
 
       clearDesktopCatalogCache('host-1:auth-1');
       expect(cachedCatalogFor('host-1:auth-1', '/repo/a')).toBeUndefined();
+    });
+  });
+
+  describe('NSH mobile alignment in desktop-new-session.tsx', () => {
+    const nshDir = path.dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(path.join(nshDir, 'desktop-new-session.tsx'), 'utf8');
+
+    it('uses shared createNewSessionCatalog + stableCatalogScope + catalogHydrationRevision like NSH mobile', () => {
+      expect(source).toContain("import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence'");
+      expect(source).toContain("import { createNewSessionCatalog } from './new-session-selection'");
+      expect(source).toContain('createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, false)');
+      expect(source).toContain('catalogHydrationRevision()');
+      expect(source).toContain('selCat.syncFromCache()');
+    });
+
+    it('decouples starter commands/skills loading from model/agent default selection and retries cold-start empty catalogs', () => {
+      expect(source).toContain("await nextCatalog.load('model')");
+      expect(source).toContain("await nextCatalog.load('agent')");
+      expect(source).toContain('nextCatalog.loadOpencode()');
+      expect(source).toContain('selectionRetryTimer.schedule');
+      expect(source).toContain('startersHydrateSerial');
+      expect(source).not.toContain(
+        "req(`/api/config/catalog/providers${dir ? `?${query(dir)}` : ''}`),\n        req('/api/config/settings'),\n        req(`/api/agent${dir ? `?${query(dir)}` : ''}`),\n        req(`/api/config${dir ? `?${query(dir)}` : ''}`),\n        req(`/api/command${dir ? `?${query(dir)}` : ''}`)",
+      );
+    });
+
+    it('resets manual selection override when switching to a different project', () => {
+      const selectProjectStart = source.indexOf('function selectProject(proj: Project)');
+      const selectProjectEnd = source.indexOf('function openProjectPicker()');
+      expect(selectProjectStart).toBeGreaterThan(-1);
+      expect(selectProjectEnd).toBeGreaterThan(selectProjectStart);
+      const selectProjectBody = source.slice(selectProjectStart, selectProjectEnd);
+      expect(selectProjectBody).toContain('proj.id !== selectedProject()?.id');
+      expect(selectProjectBody).toContain('userManuallyPickedModel: false');
+      expect(selectProjectBody).toContain('userManuallyPickedAgent: false');
     });
   });
 });

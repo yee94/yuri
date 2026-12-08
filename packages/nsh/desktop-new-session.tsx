@@ -9,7 +9,6 @@ import {
   type PasteSelectionRange,
 } from './desktop-paste';
 import { Button, Input, Popover } from 'nsh/base';
-import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
 import { isWorkspaceId } from '../ui/src/lib/workspacePaths';
@@ -23,16 +22,9 @@ import {
 } from '../ui/src/lib/worktrees/branchSearch';
 import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { NativeAttachmentCard } from './attachment-card';
-import {
-  appendPromptAttachmentReminders,
-  discardLocalAttachments,
-  filePathFromUri,
-  isImagePromptAttachment,
-  isOversizedImageAttachment,
-  localAttachmentURI,
-  partitionSessionPromptFiles,
-} from './attachments';
+import { localAttachmentURI } from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
+import { openDraft } from './drafts';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { planGoalSubmission } from './chat-goal-model';
@@ -42,12 +34,8 @@ import {
   desktopRemoveConversationQuote,
 } from './desktop-selection';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
-import { compactVariantLabel, variantLabel } from './chat-models-helpers';
-import { createLazyComponent } from './lazy-component';
-
-const LazyChatModels = createLazyComponent<
-  Parameters<typeof import('./chat-models').ChatModels>[0]
->(() => import('./chat-models').then(m => m.ChatModels));
+import { compactVariantLabel, modelRefs, variantLabel, wireModelOf } from './chat-models-helpers';
+import { ChatModels } from './chat-models';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import {
@@ -58,16 +46,41 @@ import {
   createTimeout,
   type ScopeLaneRequest,
 } from './kit';
-import { list, nameOf, projectsFrom, record, text, unwrap, type Attachment, type Project, type Row } from './model';
+import {
+  id as generateId,
+  list,
+  messageFrom,
+  nameOf,
+  projectsFrom,
+  record,
+  slashCommand,
+  text,
+  unwrap,
+  type Attachment,
+  type Project,
+  type Row,
+  type Session,
+  type Submission,
+} from './model';
+import { NativeTranscriptBody } from './transcript-body';
+import { nativeBodyRows, type NativeBodyRow } from './transcript-body-model';
+import {
+  createNativeReplyStatusPresentation,
+  NativeSessionReplyStatus,
+  NativeTurnHeader,
+} from './transcript-tools-turn';
+import { nativeSessionReplyStatus } from './transcript-tools-turn-model';
+import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import type { NativeNewSessionSelection } from './new-session';
+import { createNewSessionCatalog } from './new-session-selection';
 import {
   agentDraftSelection,
   BUILTIN_STARTERS,
   DEFAULT_GLOBAL_STARTERS,
+  findDraftAgent,
   getBuiltInStarter,
   globalStarterRefs,
   normalizeStarterLabel,
-  projectDraftAgent,
   resolveStarters,
   starterKey,
   type DraftStarterRef,
@@ -77,6 +90,7 @@ import { requestWorktree } from './projects-worktree-form';
 import { native, query, sessionPath } from './runtime';
 import { deviceChatPreferences } from './settings-preferences-device';
 import { app, createSession, refresh, run, sessionIndexCheckouts } from './state';
+import { desktopHostPool, runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
 import {
   createDesktopNewSessionDraft,
   resolveDesktopNewSessionDraftScope,
@@ -89,9 +103,8 @@ import {
   cacheDesktopCatalog,
   cachedCatalogFor,
   cachedCatalogProvidersFor,
-  extractProviderRows,
   nextThinkingVariant,
-  parseOpencodeConfig,
+  parseDesktopProviderCatalog,
   resolveModelDisplayName,
   resolveNewSessionDefaultSelection,
   type DesktopCatalogModel,
@@ -110,7 +123,13 @@ import {
   desktopSpringTransition,
   desktopStarterHoverStyle,
 } from './desktop-motion';
-import { DesktopKbd, DesktopLeaderKeyHint, subscribeDesktopShortcutCommand } from './desktop-shortcuts';
+import {
+  DesktopKbd,
+  DesktopLeaderKeyHint,
+  nextDesktopFavoriteModel,
+  stageDesktopWindowFirstSend,
+  subscribeDesktopShortcutCommand,
+} from './desktop-shortcuts';
 import {
   desktopClearPendingComposerFocus,
   desktopCurrentDirectory,
@@ -119,6 +138,9 @@ import {
   desktopOpenSettings,
   desktopSetLastDraftTarget,
   desktopState,
+  runWithDesktopWindowState,
+  useDesktopWindowState,
+  type DesktopFirstSendHandoff,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
@@ -127,6 +149,8 @@ import {
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
+  DESKTOP_GLASS_POPOVER_FADE_CLASS,
+  DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassPopoverStyle,
   desktopPalette,
 } from './desktop-theme';
@@ -136,6 +160,7 @@ import {
   DesktopComposerAttachButton,
   DesktopDictationButton,
   DesktopDictationCaret,
+  desktopDictationRingStyle,
   desktopVoiceInputPlaceholder,
 } from './desktop-voice';
 
@@ -200,10 +225,7 @@ const popoverPopupStyle = (opts: {
   ...(opts.maxHeight !== undefined ? { maxHeight: opts.maxHeight } : {}),
   overflow: 'hidden' as const,
   flexDirection: 'column' as const,
-  transformOrigin: opts.origin,
-  transitionProperty: 'opacity, transform',
-  transitionDuration: '150ms' as const,
-  transitionTimingFunction: 'ease-out' as const,
+  ...DESKTOP_GLASS_POPOVER_TRANSITION,
 });
 
 function PopoverSearchBar(props: {
@@ -538,20 +560,65 @@ function BranchFollowupOption(props: {
   );
 }
 
+function createMiniChatDraftState(initialDirectory?: string, initialProjectId?: string | null) {
+  const directory = initialDirectory?.trim() ?? '';
+  const project = initialProjectId ? untracked(app.projects).find(item => item.id === initialProjectId) ?? null : null;
+  return {
+    draftSourceSessionId: signal<string | null>(null),
+    draftDirectory: signal(directory),
+    draftDirectoryExplicit: signal(Boolean(directory)),
+    draftProject: signal<Project | null>(project),
+    activeProjectId: signal<string | null>(initialProjectId ?? null),
+    lastDraftTarget: signal(directory || initialProjectId ? null : untracked(desktopState.lastDraftTarget)),
+    draftInitialPrompt: signal(''),
+  };
+}
+
 export type DesktopNewSessionWelcomeProps = {
   animateEntrance?: boolean;
+  /** Hosted in a MiniChat window: draft target and input ownership stay local to this surface. */
+  miniChat?: boolean;
+  windowId?: string;
+  initialDirectory?: string;
+  initialProjectId?: string | null;
+  /** The host shows the created session itself; the main window is not navigated. */
+  onSessionCreated?: (session: Session) => void;
+  registerStarPromptBlocker?: (blocked: () => boolean) => () => void;
 };
 
 export function DesktopNewSessionWelcome(props?: DesktopNewSessionWelcomeProps) {
   return (
     <Each of={[desktopConnectionScopeKey()]} key={k => k}>
-      {() => <DesktopNewSessionWelcomeBody animateEntrance={props?.animateEntrance} />}
+      {() => (
+        <DesktopNewSessionWelcomeBody
+          animateEntrance={props?.animateEntrance}
+          miniChat={props?.miniChat}
+          windowId={props?.windowId}
+          initialDirectory={props?.initialDirectory}
+          initialProjectId={props?.initialProjectId}
+          onSessionCreated={props?.onSessionCreated}
+          registerStarPromptBlocker={props?.registerStarPromptBlocker}
+        />
+      )}
     </Each>
   );
 }
 
 function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const p = () => desktopPalette();
+  const ownerHost = useHostRuntime();
+  const ownerWindow = useDesktopWindowState();
+  const miniChat = props?.miniChat === true;
+  const quoteWindowId = miniChat ? props?.windowId : undefined;
+  // `desktopState` resolves to the main window from inside MiniChat, so MiniChat keeps its own draft target.
+  const draftState = miniChat
+    ? createMiniChatDraftState(props?.initialDirectory, props?.initialProjectId)
+    : desktopState;
+  const rememberDraftTarget: typeof desktopSetLastDraftTarget = target => {
+    if (!miniChat) desktopSetLastDraftTarget(target);
+  };
+  const mainWindowBlocksInput = () =>
+    !miniChat && (desktopHasOpenModal() || desktopState.setupTourOpen() || desktopState.sessionSwitcherOpen());
   const entranceMotion = createDesktopSessionEntranceMotion({
     animate: props?.animateEntrance === true,
   });
@@ -560,6 +627,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const actionToastTimer = createTimeout();
   const pickerOpenTimer = createTimeout();
   const draftFocusTimer = createTimeout();
+  const selectionRetryTimer = createTimeout();
 
   const [draft, setDraft] = createStore({
     submitting: false,
@@ -638,6 +706,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   let draftInputRef: InputRef | null = null;
   const draftInputReady = signal(false);
   let draftInputBoxRef: ViewRef | null = null;
+  let draftEditorHeight: number | undefined;
   let draftSelectionNonEmpty = false;
   let draftSelection: PasteSelectionRange | undefined;
   let draftComposing = false;
@@ -645,10 +714,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   let agentPickerFocusSearch: (() => void) | null = null;
   let modelPickerFocusSearch: (() => void) | null = null;
   let hydrateSerial = 0;
+  let startersHydrateSerial = 0;
   let branchHydrateSerial = 0;
   let restoreDraftFocusAfterPicker = false;
   let lastHydratedDir = '';
   let lastHydratedBranchScope = '';
+  const activeSelectionCatalog = signal<ReturnType<typeof createNewSessionCatalog> | null>(null);
+  const settingsProjects = signal<Row[]>([]);
 
   function showActionToast(
     title: string,
@@ -667,15 +739,23 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     return conn ? `${conn.id}:${conn.authorizationID ?? ''}` : '';
   });
 
+  const catalogScope = computed(() => {
+    const conn = app.connection();
+    const scope = stableCatalogScope(conn);
+    if (scope) return scope;
+    const rt = app.runtimeScope();
+    return rt ? JSON.stringify(rt) : undefined;
+  });
+
   const sourceSession = computed(() => {
-    const sid = desktopState.draftSourceSessionId();
+    const sid = draftState.draftSourceSessionId();
     if (!sid) return null;
     return app.sessions().find(item => item.id === sid) ?? null;
   });
 
   const knownWorktreeRoot = computed(() => {
     const disc = git.discoveredWorktreeRoot();
-    const draftDir = normalizePath(desktopState.draftDirectory());
+    const draftDir = normalizePath(draftState.draftDirectory());
     if (!disc || disc.scopeKey !== hostScope()) return '';
     if (draftDir && disc.directory === draftDir) return disc.root;
     return '';
@@ -686,15 +766,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const baseDraftTarget = computed(() =>
     resolveDesktopDraftTarget({
       projects: app.projects(),
-      explicitProject: desktopState.draftProject(),
-      draftDirectory: desktopState.draftDirectory(),
-      draftDirectoryExplicit: desktopState.draftDirectoryExplicit(),
+      explicitProject: draftState.draftProject(),
+      draftDirectory: draftState.draftDirectory(),
+      draftDirectoryExplicit: draftState.draftDirectoryExplicit(),
       sourceSession: sourceSession(),
       sessions: app.sessions(),
       knownWorktreeRoot: knownWorktreeRoot(),
-      activeProjectId: desktopState.activeProjectId(),
+      activeProjectId: draftState.activeProjectId(),
       serverActiveProjectId: app.activeProjectId(),
-      lastDraftTarget: desktopState.lastDraftTarget(),
+      lastDraftTarget: draftState.lastDraftTarget(),
     }),
   );
 
@@ -731,16 +811,16 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const draftTarget = computed(() =>
     resolveDesktopDraftTarget({
       projects: app.projects(),
-      explicitProject: desktopState.draftProject(),
-      draftDirectory: desktopState.draftDirectory(),
-      draftDirectoryExplicit: desktopState.draftDirectoryExplicit(),
+      explicitProject: draftState.draftProject(),
+      draftDirectory: draftState.draftDirectory(),
+      draftDirectoryExplicit: draftState.draftDirectoryExplicit(),
       sourceSession: sourceSession(),
       sessions: app.sessions(),
       knownWorktreeRoot: knownWorktreeRoot(),
       canonicalRoots: canonicalRoots(),
-      activeProjectId: desktopState.activeProjectId(),
+      activeProjectId: draftState.activeProjectId(),
       serverActiveProjectId: app.activeProjectId(),
-      lastDraftTarget: desktopState.lastDraftTarget(),
+      lastDraftTarget: draftState.lastDraftTarget(),
     }),
   );
 
@@ -761,6 +841,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     directory: directory(),
   }));
 
+  const retainedLocalUris = new Set<string>();
+  const optimisticFirstSend = signal<{ handoff: DesktopFirstSendHandoff; row: NativeBodyRow } | null>(null);
   const newSessionDraft = createDesktopNewSessionDraft({
     scope: () =>
       resolveDesktopNewSessionDraftScope({
@@ -770,12 +852,30 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       }),
     persistChatDraft: () => deviceChatPreferences()?.persistChatDraft ?? null,
     discardLocalAttachment: async uri => {
+      if (retainedLocalUris.has(uri)) return;
       const activeLane = untracked(lane.lane);
       if (activeLane?.current() && activeLane.scope) {
         await native('runtime.discardStagedAttachment', { uri, expectedHost: activeLane.scope });
       }
     },
   });
+
+  const previewReplyStatus = computed(() => {
+    const preview = optimisticFirstSend();
+    if (!preview || !alive()) return null;
+    return nativeSessionReplyStatus(preview.row, {
+      sending: true,
+      pendingID: preview.handoff.messageID,
+      establishing: true,
+      live: false,
+      sessionID: 'draft',
+      translate: t,
+      retry: null,
+      permission: false,
+      executionFailed: false,
+    });
+  });
+  const previewStatusPresentation = createNativeReplyStatusPresentation(previewReplyStatus, alive);
 
   effect(() => {
     if (newSessionDraft.status() !== 'error' || !alive()) return;
@@ -800,10 +900,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     hasSelection: () => draftSelectionNonEmpty,
     getInputBoxRef: () => draftInputBoxRef,
     surfaceActive: () =>
-      desktopState.activeMainTab() === 'chat' &&
-      !desktopState.activeChat() &&
-      !desktopState.settingsOpen() &&
-      !desktopState.commandPaletteOpen(),
+      miniChat ||
+      (desktopState.activeMainTab() === 'chat' &&
+        !desktopState.activeChat() &&
+        !desktopState.settingsOpen() &&
+        !desktopState.commandPaletteOpen()),
     onError: (msg, meta) => {
       if (meta?.needsConfig) {
         showActionToast(msg, 'error', {
@@ -827,17 +928,21 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   // Consume initialPrompt handoff from Setup Tour Ready starter suggestions
   effect(() => {
-    const incoming = desktopState.draftInitialPrompt();
+    const incoming = draftState.draftInitialPrompt();
     if (!incoming) return;
     untracked(() => {
       newSessionDraft.setText(incoming);
-      desktopState.draftInitialPrompt.set('');
+      draftState.draftInitialPrompt.set('');
     });
   });
 
   cleanup(() => {
     hydrateSerial++;
+    startersHydrateSerial++;
     branchHydrateSerial++;
+    selectionRetryTimer.clear();
+    untracked(activeSelectionCatalog)?.dispose();
+    activeSelectionCatalog.set(null);
     dictation.cancel();
   });
 
@@ -855,11 +960,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const target = draftTarget();
     if (!scopeKey) return;
     untracked(() => {
-      if (target.project && desktopState.activeProjectId() !== target.project.id) {
-        desktopState.activeProjectId.set(target.project.id);
+      if (target.project && draftState.activeProjectId() !== target.project.id) {
+        draftState.activeProjectId.set(target.project.id);
       }
       if (target.project || target.directory) {
-        desktopSetLastDraftTarget({
+        rememberDraftTarget({
           projectId: target.project?.id ?? null,
           directory: target.directory || null,
         });
@@ -1009,108 +1114,184 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     untracked(() => hydrateGitBranches(dir, scopeKey, rootDir));
   });
 
-  // Hydrate model display names, primary agents, /api/config, starters, commands, skills, and Electron-aligned default model/agent
+  // Hydrate model/agent selection catalog using the same persistent `createNewSessionCatalog`
+  // + `nativeCatalogCache` + default selection cascade as NSH mobile (`new-session-page.tsx`),
+  // decoupled from starter commands/skills and keyed on stable primitives so unrelated
+  // `app.projects()`/`app.sessions()` refreshes never cancel in-flight selection hydration.
+  let lastSettingsScope = '';
   effect(() => {
     const dir = directory();
-    const project = selectedProject();
+    const scopeKey = hostScope();
+    const cScope = catalogScope();
+    const currentLane = lane.lane();
+    const serial = ++hydrateSerial;
+    untracked(() => {
+      selectionRetryTimer.clear();
+      const prevCatalog = activeSelectionCatalog();
+      if (prevCatalog) {
+        prevCatalog.dispose();
+        activeSelectionCatalog.set(null);
+      }
+      if (scopeKey !== lastSettingsScope) {
+        lastSettingsScope = scopeKey;
+        settingsProjects.set([]);
+      }
+      if (!scopeKey || !currentLane?.current()) return;
+
+      const isCurrent = () => alive() && serial === hydrateSerial && currentLane.current();
+      const catalogRequest: typeof currentLane.request = async (path, method, body) => {
+        const result = await currentLane.request(path, method, body);
+        if (isCurrent() && (!method || method === 'GET') && path === '/api/config/settings') {
+          const raw = record(result);
+          setCatalog('starterRefs', globalStarterRefs(raw));
+          if (Array.isArray(raw.projects)) {
+            settingsProjects.set(
+              list(raw.projects).map(entry => ({
+                ...(text(entry.id) ? { id: text(entry.id) } : {}),
+                ...(text(entry.path) ? { path: text(entry.path) } : {}),
+                ...(Array.isArray(entry.paths) ? { paths: entry.paths } : {}),
+                ...(entry.defaultModel !== undefined ? { defaultModel: entry.defaultModel } : {}),
+              })),
+            );
+          }
+        }
+        return result;
+      };
+
+      const nextCatalog = createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, false);
+      activeSelectionCatalog.set(nextCatalog);
+
+      const RETRY_DELAYS_MS = [1000, 2000, 4000] as const;
+      const loadSelection = async (retryAttempt: number) => {
+        if (!isCurrent()) return;
+        nextCatalog.syncFromCache();
+        void nextCatalog.loadOpencode();
+        await nextCatalog.load('model');
+        if (!isCurrent()) return;
+        await nextCatalog.load('agent');
+        if (!isCurrent()) return;
+        const sel = untracked(draft.selection);
+        if (
+          !untracked(draft.userManuallyPickedModel) &&
+          !sel.model &&
+          parseDesktopProviderCatalog(nextCatalog.providers()).length === 0 &&
+          retryAttempt < RETRY_DELAYS_MS.length
+        ) {
+          selectionRetryTimer.schedule(() => {
+            if (isCurrent()) void loadSelection(retryAttempt + 1);
+          }, RETRY_DELAYS_MS[retryAttempt]!);
+        }
+      };
+
+      void loadSelection(0);
+    });
+  });
+
+  // Sync persisted catalog hydration (same as NSH mobile `new-session-page.tsx`).
+  effect(() => {
+    catalogHydrationRevision();
+    const selCat = activeSelectionCatalog();
+    if (!selCat) return;
+    untracked(() => selCat.syncFromCache());
+  });
+
+  // Project catalog updates into local display state and apply NSH mobile / Electron-aligned default model & agent.
+  effect(() => {
+    const selCat = activeSelectionCatalog();
+    if (!selCat) return;
+    const rawProviders = selCat.providers();
+    const rawAgents = selCat.agents();
+    const prefs = selCat.preferences();
+    const opencode = selCat.opencode();
+    const projRows = settingsProjects();
+    const dir = directory();
+    const projectId = selectedProject()?.id ?? '';
+    const scopeKey = hostScope();
+
+    untracked(() => {
+      void projectId;
+      const project = selectedProject();
+      const effectiveProviders =
+        rawProviders.length > 0
+          ? rawProviders
+          : (cachedCatalogProvidersFor(scopeKey, dir) ?? []);
+      const parsedModels =
+        effectiveProviders.length > 0
+          ? cacheDesktopCatalog(scopeKey, dir, effectiveProviders)
+          : (cachedCatalogFor(scopeKey, dir) ?? []);
+
+      const catalogPatch: Partial<ReturnType<typeof setCatalog.peek>> = {};
+      if (effectiveProviders.length > 0 && effectiveProviders !== catalog.providers()) {
+        catalogPatch.providers = effectiveProviders;
+      }
+      if (parsedModels.length > 0) {
+        catalogPatch.models = parsedModels;
+      }
+      if (rawAgents.length > 0) {
+        catalogPatch.agents = rawAgents;
+        const names = [...new Set(rawAgents.map(agent => text(agent.name)).filter(Boolean))];
+        if (names.length > 0) catalogPatch.primaryAgents = names;
+      }
+      if (Object.keys(catalogPatch).length > 0) setCatalog(catalogPatch);
+
+      const mergedSettings: Row =
+        projRows.length > 0 ? { ...prefs, projects: projRows } : prefs;
+      const resolved = resolveNewSessionDefaultSelection({
+        project,
+        directory: dir,
+        agents: rawAgents.length > 0 ? rawAgents : catalog.agents(),
+        providers: effectiveProviders,
+        settings: mergedSettings,
+        opencode,
+      });
+
+      const prev = draft.selection();
+      const storedAgent = prev.agent ? findDraftAgent(rawAgents, prev.agent) : undefined;
+      const canonicalAgent =
+        storedAgent && text(storedAgent.name) !== prev.agent ? text(storedAgent.name) : undefined;
+      const nextAgent = draft.userManuallyPickedAgent()
+        ? (canonicalAgent ?? prev.agent)
+        : (resolved.agent ?? canonicalAgent ?? prev.agent);
+      const nextModel = draft.userManuallyPickedModel()
+        ? prev.model
+        : (resolved.model ?? prev.model);
+      const changed =
+        nextAgent !== prev.agent ||
+        nextModel?.providerID !== prev.model?.providerID ||
+        nextModel?.id !== prev.model?.id ||
+        nextModel?.variant !== prev.model?.variant;
+      if (changed) {
+        setDraft('selection', {
+          ...(nextAgent ? { agent: nextAgent } : {}),
+          ...(nextModel ? { model: nextModel } : {}),
+        });
+      }
+    });
+  });
+
+  // Hydrate starter commands & skills independently so slow workspace scans never delay default model selection.
+  effect(() => {
+    const dir = directory();
     const scopeKey = hostScope();
     const currentLane = lane.lane();
     if (!scopeKey || !currentLane?.current()) return;
-    const serial = ++hydrateSerial;
-    const capturedScope = scopeKey;
+    const serial = ++startersHydrateSerial;
     untracked(() => {
-      const cachedModels = cachedCatalogFor(capturedScope, dir);
-      const cachedProviders = cachedCatalogProvidersFor(capturedScope, dir);
-      if ((cachedModels && cachedModels.length > 0) || (cachedProviders && cachedProviders.length > 0)) {
-        setCatalog({
-          ...(cachedModels && cachedModels.length > 0 ? { models: cachedModels } : {}),
-          ...(cachedProviders && cachedProviders.length > 0 ? { providers: cachedProviders } : {}),
-        });
-      }
-
       const req = currentLane.request;
       void Promise.allSettled([
-        req(`/api/config/catalog/providers${dir ? `?${query(dir)}` : ''}`),
-        req('/api/config/settings'),
-        req(`/api/agent${dir ? `?${query(dir)}` : ''}`),
-        req(`/api/config${dir ? `?${query(dir)}` : ''}`),
         req(`/api/command${dir ? `?${query(dir)}` : ''}`),
         req(`/api/config/skills?summary=true${dir ? `&${query(dir)}` : ''}`),
-      ]).then(([catalogRes, settingsRes, agentsRes, configRes, commandsRes, skillsRes]) => {
-        if (!alive() || serial !== hydrateSerial || !currentLane.current()) return;
-
-        const catalogPatch: Partial<ReturnType<typeof setCatalog.peek>> = {};
-        let rawProviders = catalog.providers();
-        if (catalogRes.status === 'fulfilled') {
-          const extracted = extractProviderRows(catalogRes.value);
-          if (extracted.length > 0) {
-            rawProviders = extracted;
-            catalogPatch.providers = extracted;
-          }
-          const parsedCatalog = cacheDesktopCatalog(capturedScope, dir, extracted);
-          if (parsedCatalog.length > 0) {
-            catalogPatch.models = parsedCatalog;
-          }
-        }
-
-        let effectiveAgents = catalog.agents();
-        if (agentsRes.status === 'fulfilled') {
-          const rawAgents = unwrap(agentsRes.value);
-          if (Array.isArray(rawAgents)) {
-            const filtered = list(rawAgents)
-              .filter(
-                agent =>
-                  agent.hidden !== true &&
-                  Boolean(text(agent.id) || text(agent.name)) &&
-                  isPrimaryMode(typeof agent.mode === 'string' ? agent.mode : undefined),
-              )
-              .map(projectDraftAgent);
-            effectiveAgents = filtered;
-            catalogPatch.agents = filtered;
-            const names = [...new Set(filtered.map(agent => text(agent.name)).filter(Boolean))];
-            if (names.length > 0) catalogPatch.primaryAgents = names;
-          }
-        }
-
+      ]).then(([commandsRes, skillsRes]) => {
+        if (!alive() || serial !== startersHydrateSerial || !currentLane.current()) return;
+        const patch: Partial<ReturnType<typeof setCatalog.peek>> = {};
         if (commandsRes.status === 'fulfilled') {
-          catalogPatch.starterCommands = extractCommandRows(commandsRes.value);
+          patch.starterCommands = extractCommandRows(commandsRes.value);
         }
-
         if (skillsRes.status === 'fulfilled') {
           const skills = extractSkillRows(skillsRes.value);
-          if (skills) catalogPatch.starterSkills = skills;
+          if (skills) patch.starterSkills = skills;
         }
-
-        const settings = settingsRes.status === 'fulfilled' ? record(settingsRes.value) : {};
-        if (settingsRes.status === 'fulfilled') {
-          catalogPatch.starterRefs = globalStarterRefs(settings);
-        }
-        if (Object.keys(catalogPatch).length > 0) setCatalog(catalogPatch);
-
-        const opencode = configRes.status === 'fulfilled' ? parseOpencodeConfig(configRes.value) : {};
-        const resolved = resolveNewSessionDefaultSelection({
-          project,
-          directory: dir,
-          agents: effectiveAgents,
-          providers: rawProviders,
-          settings,
-          opencode,
-        });
-
-        const prev = draft.selection();
-        const nextAgent = draft.userManuallyPickedAgent() ? prev.agent : (resolved.agent ?? prev.agent);
-        const nextModel = draft.userManuallyPickedModel() ? prev.model : (resolved.model ?? prev.model);
-        const changed =
-          nextAgent !== prev.agent ||
-          nextModel?.providerID !== prev.model?.providerID ||
-          nextModel?.id !== prev.model?.id ||
-          nextModel?.variant !== prev.model?.variant;
-        if (changed) {
-          setDraft('selection', {
-            ...(nextAgent ? { agent: nextAgent } : {}),
-            ...(nextModel ? { model: nextModel } : {}),
-          });
-        }
+        if (Object.keys(patch).length > 0) setCatalog(patch);
       });
     });
   });
@@ -1168,6 +1349,26 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     );
   }
 
+  function cycleFavoriteModel(delta: 1 | -1) {
+    const selectionCatalog = untracked(activeSelectionCatalog);
+    if (draft.submitting() || !selectionCatalog) return;
+    const current = draft.selection().model;
+    const next = nextDesktopFavoriteModel(
+      modelRefs(selectionCatalog.preferences().favoriteModels),
+      { providerID: current?.providerID, modelID: current?.id },
+      delta,
+    );
+    if (!next) return;
+    const known = catalog.models().find(m => m.providerID === next.providerID && m.id === next.modelID);
+    const variant = next.variant && known?.variants.includes(next.variant) ? next.variant : undefined;
+    const ref = { providerID: next.providerID, modelID: next.modelID, ...(variant ? { variant } : {}) };
+    setDraft({
+      userManuallyPickedModel: true,
+      selection: { ...draft.selection(), model: wireModelOf(ref) },
+    });
+    void selectionCatalog.persistPreference('recent', ref).catch(() => {});
+  }
+
   const selectedModelLabel = computed(() => {
     const m = draft.selection().model;
     if (!m) return t('chat.modelControls.model');
@@ -1199,13 +1400,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   const isDraftActive = computed(
     () =>
-      desktopState.activeMainTab() === 'chat' &&
-      desktopState.newSessionDraftOpen() &&
-      !desktopState.activeChat(),
+      miniChat ||
+      (desktopState.activeMainTab() === 'chat' &&
+        desktopState.newSessionDraftOpen() &&
+        !desktopState.activeChat()),
   );
 
   function isMainChatPaneVisible(): boolean {
-    return (
+    return miniChat || (
       !(desktopState.contextPanelOpen() && desktopState.contextPanelExpanded()) &&
       !(desktopState.bottomTerminalOpen() && desktopState.bottomTerminalExpanded())
     );
@@ -1213,12 +1415,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   function focusDraftInputNow(): boolean {
     if (!alive() || !isDraftActive() || draft.submitting() || !isMainChatPaneVisible()) return false;
-    if (
-      untracked(pickers.open) !== null ||
-      desktopHasOpenModal() ||
-      desktopState.setupTourOpen() ||
-      desktopState.sessionSwitcherOpen()
-    ) {
+    if (untracked(pickers.open) !== null || mainWindowBlocksInput()) {
       return false;
     }
     if (!draftInputRef) return false;
@@ -1237,7 +1434,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   }
 
   let lastConsumedDraftFocusNonce = 0;
+  let miniChatAutoFocused = false;
   effect(() => {
+    if (miniChat) {
+      if (miniChatAutoFocused || !draftInputReady()) return;
+      miniChatAutoFocused = true;
+      untracked(() => draftFocusTimer.schedule(focusDraftInputForNavigation, 0));
+      return;
+    }
     const pending = desktopState.pendingComposerFocus();
     const ready = draftInputReady();
     const active = isDraftActive();
@@ -1271,6 +1475,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   function closePicker(restoreFocus: boolean) {
     restoreDraftFocusAfterPicker = restoreFocus;
     setPickers('open', null);
+    untracked(activeSelectionCatalog)?.syncFromCache();
     if (restoreFocus) scheduleDraftInputFocus();
   }
 
@@ -1295,7 +1500,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   effect(() => {
     if (!isDraftActive()) return;
     cleanup(
-      subscribeDesktopShortcutCommand(cmd => {
+      subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
+        if (miniChat ? !targetWindowId || targetWindowId !== props?.windowId : targetWindowId && targetWindowId !== ownerWindow.windowId) return;
         if (!alive() || !isDraftActive() || draft.submitting()) return;
         if (cmd === 'toggle-model-picker') {
           toggleShortcutPicker('model');
@@ -1303,6 +1509,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           toggleShortcutPicker('agent');
         } else if (cmd === 'cycle-thinking-variant') {
           cycleThinkingVariant();
+        } else if (cmd === 'cycle-favorite-model-forward') {
+          cycleFavoriteModel(1);
+        } else if (cmd === 'cycle-favorite-model-backward') {
+          cycleFavoriteModel(-1);
         } else if (cmd === 'open-draft-project-picker') {
           openProjectPicker();
         } else if (cmd === 'open-draft-branch-picker') {
@@ -1328,12 +1538,18 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   function selectProject(proj: Project) {
     setPickers({ projectOpen: false, projectSearch: '' });
     setGit({ pendingBranch: null, creatingBranch: false, creatingWorktree: false });
-    desktopState.draftProject.set(proj);
-    desktopState.activeProjectId.set(proj.id);
-    desktopState.draftDirectory.set(proj.path);
-    desktopState.draftDirectoryExplicit.set(false);
-    desktopState.draftSourceSessionId.set(null);
-    desktopSetLastDraftTarget({ projectId: proj.id, directory: proj.path });
+    if (proj.id !== selectedProject()?.id) {
+      setDraft({
+        userManuallyPickedModel: false,
+        userManuallyPickedAgent: false,
+      });
+    }
+    draftState.draftProject.set(proj);
+    draftState.activeProjectId.set(proj.id);
+    draftState.draftDirectory.set(proj.path);
+    draftState.draftDirectoryExplicit.set(false);
+    draftState.draftSourceSessionId.set(null);
+    rememberDraftTarget({ projectId: proj.id, directory: proj.path });
   }
 
   function openProjectPicker() {
@@ -1548,10 +1764,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   }
 
   async function submitPrompt(overrideText?: string) {
-    const rawPrompt = (overrideText ?? newSessionDraft.text()).trim();
-    const pendingQuotes = untracked(() => desktopConversationQuotes('draft'));
+    const sourceText = overrideText ?? newSessionDraft.text();
+    const rawPrompt = sourceText.trim();
+    const pendingQuotes = untracked(() => desktopConversationQuotes('draft', quoteWindowId));
     const prompt = messageWithComposerQuotes(pendingQuotes, rawPrompt);
-    const pendingFiles = newSessionDraft.attachments();
+    const pendingFiles = newSessionDraft.attachments().map(f => ({ ...f }));
+    const sourceRefs = overrideText === undefined ? newSessionDraft.references() : [];
     const project = selectedProject();
     const targetDir = directory() || project?.path || '';
     if ((!prompt && pendingFiles.length === 0) || draft.submitting()) return;
@@ -1560,13 +1778,74 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       return;
     }
 
+    const normalizedSlash = rawPrompt.replace(/^(\s*)\/\u2003/, '$1/');
+    const goalPlan = planGoalSubmission({ text: normalizedSlash, armed: false });
+    if (goalPlan.kind === 'invalid') {
+      showActionToast(t('chat.goal.toast.actionFailed'), 'error');
+      return;
+    }
+    const parsedCommand =
+      goalPlan.kind === 'command'
+        ? { name: 'goal', text: goalPlan.command.text }
+        : sourceRefs.length === 0
+          ? slashCommand(normalizedSlash)
+          : undefined;
+
     const currentLane = untracked(lane.lane);
     if (!currentLane?.current()) return;
     const isStillCurrent = () => alive() && currentLane.current();
+    const targetHost =
+      (currentLane.scope?.hostID ? desktopHostPool.get(currentLane.scope.hostID) : undefined) ??
+      ownerHost;
+    const hostID = currentLane.scope?.hostID || app.connection()?.id || '';
+    if (!hostID) return;
+
+    const sel = draft.selection();
+    const messageID = generateId();
+    const createdAt = Date.now();
+    const activeQuotes = pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/') ? [...pendingQuotes] : [];
+    const handoff: DesktopFirstSendHandoff = {
+      messageID,
+      text: sourceText,
+      files: pendingFiles,
+      quotes: activeQuotes,
+      createdAt,
+      ...(sel.model ? { model: { ...sel.model } } : {}),
+      ...(sel.agent ? { agent: sel.agent } : {}),
+      ...(parsedCommand ? { isCommand: true } : {}),
+    };
+
+    if (!parsedCommand) {
+      const previewBody = messageWithComposerQuotes(
+        activeQuotes,
+        deliverAttachmentCitations(sourceText, pendingFiles),
+      );
+      const previewMessage = messageFrom({
+        messageID,
+        role: 'user',
+        createdAt,
+        time: { created: createdAt },
+        ...(sel.model ? { model: sel.model } : {}),
+        ...(sel.agent ? { agent: sel.agent } : {}),
+        parts: [
+          ...(previewBody.trim() ? [{ type: 'text', text: previewBody }] : []),
+          ...pendingFiles.map(f =>
+            f.kind === 'contact'
+              ? f
+              : { type: 'file', uri: f.uri, name: f.name, filename: f.name, mime: f.mime },
+          ),
+        ],
+      });
+      const previewRow = previewMessage ? nativeBodyRows([previewMessage])[0] : undefined;
+      if (previewRow) {
+        optimisticFirstSend.set({ handoff, row: previewRow });
+      }
+    }
 
     setDraft('submitting', true);
+    let handedOff = false;
     try {
-      await run(async () => {
+      const executeSubmit = async () => {
         const req = currentLane.request;
         let resolvedProject = project;
         if (!resolvedProject) {
@@ -1574,7 +1853,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           resolvedProject = await ensureLocalProjectRegistered(req, registrationRoot, isStillCurrent);
           if (!isStillCurrent()) return;
           if (resolvedProject) {
-            desktopState.activeProjectId.set(resolvedProject.id);
+            runWithDesktopWindowState(ownerWindow, () => {
+              draftState.activeProjectId.set(resolvedProject!.id);
+            });
           }
         }
         const sessionTarget: Project = resolvedProject
@@ -1584,9 +1865,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               name: draftProjectLabel() || nameOf(targetDir),
               path: targetDir,
             };
-        const created = await createSession(sessionTarget);
+        const created = await (targetHost
+          ? targetHost.createSession(sessionTarget)
+          : createSession(sessionTarget));
         if (!isStillCurrent()) return;
-        const sel = draft.selection();
 
         if (sel.agent) {
           await req(
@@ -1611,100 +1893,49 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           if (!isStillCurrent()) return;
         }
 
-        const compiledFiles: Array<{ uri: string; name?: string; referenceOnly?: boolean; sourceUri?: string }> = [];
-        const citationFiles: Attachment[] = [];
-        const scope = currentLane.scope;
-        for (const att of pendingFiles) {
-          if (att.kind === 'contact') continue;
-          if (localAttachmentURI(att.uri) && scope) {
-            const uploaded = record(
-              await native('runtime.uploadStagedAttachment', {
-                uri: att.uri,
-                name: att.name,
-                mime: att.mime,
-                expectedHost: scope,
-              }),
-            );
-            if (!isStillCurrent()) return;
-            const remoteUri = text(uploaded.uri);
-            if (remoteUri) {
-              const uploadedName = text(uploaded.name) || att.name;
-              const uploadedMime = text(uploaded.mime) || att.mime;
-              const uploadedSize = typeof uploaded.size === 'number' ? uploaded.size : undefined;
-              const referenceOnly = isOversizedImageAttachment({
-                uri: remoteUri,
-                name: uploadedName,
-                mime: uploadedMime,
-                size: uploadedSize,
-              });
-              compiledFiles.push({
-                uri: remoteUri,
-                name: uploadedName,
-                sourceUri: att.uri,
-                ...(referenceOnly ? { referenceOnly: true } : {}),
-              });
-              citationFiles.push({ ...att, uri: remoteUri });
-            }
-          } else if (att.uri) {
-            let referenceOnly = false;
-            if (att.uri.toLowerCase().startsWith('file://') && isImagePromptAttachment(att)) {
-              try {
-                const stat = record(unwrap(await req(`/api/fs/stat?path=${encodeURIComponent(filePathFromUri(att.uri))}`)));
-                if (!isStillCurrent()) return;
-                if (typeof stat.size === 'number' && isOversizedImageAttachment({ ...att, size: stat.size })) {
-                  referenceOnly = true;
-                }
-              } catch {
-                // Best-effort stat: legacy hosts without /api/fs/stat keep inline image behavior.
-              }
-            }
-            compiledFiles.push({ uri: att.uri, name: att.name, ...(referenceOnly ? { referenceOnly: true } : {}) });
-            citationFiles.push(att);
-          }
-        }
-
-        const promptFiles = partitionSessionPromptFiles(compiledFiles);
-        const uploadedFiles = promptFiles.files;
-        const deliveredPrompt = appendPromptAttachmentReminders(
-          messageWithComposerQuotes(
-            pendingQuotes,
-            deliverAttachmentCitations(rawPrompt, citationFiles),
-          ),
-          promptFiles.reminders,
-        );
-
-        const goalPlan = planGoalSubmission({
-          text: deliveredPrompt,
-          armed: false,
-          ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
+        // Persist the unsent first message (including staged `local-attachment:` files) directly into the
+        // new session's durable draft so `DesktopChat` + `state.ts` upload and dispatch it in the background.
+        const targetDraft = openDraft(hostID, created, {
+          persistChatDraft: () => deviceChatPreferences()?.persistChatDraft ?? null,
         });
-        if (goalPlan.kind === 'invalid') {
-          throw new Error(t('chat.goal.toast.actionFailed'));
-        }
-        if (goalPlan.kind === 'command') {
-          await req(
-            `${sessionPath(created.id, 'command')}?${query(created.directory)}`,
-            'POST',
-            goalPlan.command,
-          );
-        } else {
-          const promptId = `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-          await req(
-            `${sessionPath(created.id, 'prompt')}?${query(created.directory)}`,
-            'POST',
-            {
-              id: promptId,
-              text: deliveredPrompt,
-              delivery: 'steer',
-              ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
+        try {
+          await targetDraft.ready;
+          if (!isStillCurrent()) return;
+          const submission: Submission = {
+            id: messageID,
+            text: sourceText,
+            files: pendingFiles.map(f => ({ ...f })),
+            delivery: 'steer',
+            uncertain: false,
+            inputMode: 'normal',
+            references: {
+              text: sourceText,
+              references: sourceRefs.map(r => ({
+                kind: r.kind,
+                value: r.value,
+                label: r.label,
+                display: r.display,
+                start: r.start,
+                end: r.end,
+                ...(r.directory !== undefined ? { directory: r.directory } : {}),
+                ...(r.description !== undefined ? { description: r.description } : {}),
+              })),
+              scope: { ...targetDraft.scope },
             },
-          );
+            ...(activeQuotes.length > 0 ? { quotes: activeQuotes } : {}),
+            ...(parsedCommand ? { command: parsedCommand } : {}),
+          };
+          targetDraft.pendingSend.set(submission);
+          await targetDraft.flush();
+        } finally {
+          await targetDraft.close().catch(() => {});
         }
         if (!isStillCurrent()) return;
-        if (scope) {
-          discardLocalAttachments(pendingFiles, uri =>
-            native('runtime.discardStagedAttachment', { uri, expectedHost: scope }),
-          );
+
+        for (const att of pendingFiles) {
+          if (att.kind !== 'contact' && localAttachmentURI(att.uri)) {
+            retainedLocalUris.add(att.uri);
+          }
         }
         await newSessionDraft.clear();
         setDraft({
@@ -1712,13 +1943,25 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           userManuallyPickedAgent: false,
         });
         if (pendingQuotes.length > 0 && !rawPrompt.startsWith('/')) {
-          desktopClearAdmittedConversationQuotes('draft', pendingQuotes);
+          desktopClearAdmittedConversationQuotes('draft', pendingQuotes, quoteWindowId);
         }
-        desktopOpenSession(created);
-        void refresh();
-      });
+        handedOff = true;
+        if (props?.onSessionCreated) {
+          stageDesktopWindowFirstSend(props.windowId ?? ownerWindow.windowId, created, handoff);
+          props.onSessionCreated({ id: created.id, title: created.title, directory: created.directory, updated: createdAt });
+        } else {
+          runWithDesktopWindowState(ownerWindow, () => {
+            desktopOpenSession(created, { firstSend: handoff });
+          });
+        }
+        void (targetHost ? targetHost.refresh() : refresh()).catch(() => {});
+      };
+      await (targetHost ? runWithHostRuntime(targetHost, () => run(executeSubmit)) : run(executeSubmit));
     } finally {
-      if (alive()) setDraft('submitting', false);
+      if (alive()) {
+        setDraft('submitting', false);
+        if (!handedOff) optimisticFirstSend.set(null);
+      }
     }
   }
 
@@ -1817,10 +2060,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   function selectWorktreeDirectory(entry: BranchWorktreeEntry) {
     if (!entry.path || git.checkingOut()) return;
     if (entry.branch) recordDesktopBranchUsage(projectRootDirectory() || entry.path, entry.branch);
-    desktopState.draftDirectory.set(entry.path);
-    desktopState.draftDirectoryExplicit.set(true);
-    desktopState.draftSourceSessionId.set(null);
-    desktopSetLastDraftTarget({
+    draftState.draftDirectory.set(entry.path);
+    draftState.draftDirectoryExplicit.set(true);
+    draftState.draftSourceSessionId.set(null);
+    rememberDraftTarget({
       projectId: selectedProject()?.id ?? null,
       directory: entry.path,
     });
@@ -1909,10 +2152,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       });
       if (!alive() || !currentLane.current() || !createdPath) return;
       recordDesktopBranchUsage(rootDir, branchName);
-      desktopState.draftDirectory.set(createdPath);
-      desktopState.draftDirectoryExplicit.set(true);
-      desktopState.draftSourceSessionId.set(null);
-      desktopSetLastDraftTarget({
+      draftState.draftDirectory.set(createdPath);
+      draftState.draftDirectoryExplicit.set(true);
+      draftState.draftSourceSessionId.set(null);
+      rememberDraftTarget({
         projectId: selectedProject()?.id ?? null,
         directory: createdPath,
       });
@@ -1957,10 +2200,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       });
       if (!alive() || !currentLane.current() || !createdPath) return;
       recordDesktopBranchUsage(rootDir, name);
-      desktopState.draftDirectory.set(createdPath);
-      desktopState.draftDirectoryExplicit.set(true);
-      desktopState.draftSourceSessionId.set(null);
-      desktopSetLastDraftTarget({
+      draftState.draftDirectory.set(createdPath);
+      draftState.draftDirectoryExplicit.set(true);
+      draftState.draftSourceSessionId.set(null);
+      rememberDraftTarget({
         projectId: selectedProject()?.id ?? null,
         directory: createdPath,
       });
@@ -2050,6 +2293,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
 
   const draftInputFocused = signal(false);
+  if (props?.registerStarPromptBlocker) {
+    cleanup(props.registerStarPromptBlocker(() =>
+      (draftInputFocused() && !!newSessionDraft.text().trim()) ||
+      pickers.open() !== null || pickers.projectOpen() || pickers.branchOpen() || pickers.starterOpen(),
+    ));
+  }
   const projectRowRefs = new Map<string, ViewRef>();
   const branchRowRefs = new Map<number, ViewRef>();
   const starterRowRefs = new Map<string, ViewRef>();
@@ -2235,7 +2484,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       pickers.projectOpen() ||
       pickers.branchOpen() ||
       pickers.starterOpen() ||
-      desktopHasOpenModal()
+      (!miniChat && desktopHasOpenModal())
     ) {
       return;
     }
@@ -2297,7 +2546,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     });
   }
 
-  const draftQuotes = () => desktopConversationQuotes('draft');
+  const draftQuotes = () => desktopConversationQuotes('draft', quoteWindowId);
   const canSend = () =>
     (newSessionDraft.text().trim().length > 0 || newSessionDraft.attachments().length > 0 || draftQuotes().length > 0) &&
     !draft.submitting();
@@ -2327,6 +2576,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     p().dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.10)';
 
   return (
+    <If
+      when={optimisticFirstSend()}
+      else={() => (
     <View
       testID="desktop-new-session-welcome"
       style={{
@@ -2335,19 +2587,19 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         backgroundColor: 'transparent',
         alignItems: 'center',
         justifyContent: 'center',
-        paddingHorizontal: 24,
-        paddingTop: DESKTOP_GEOMETRY.headerHeight,
-        paddingBottom: 56,
+        paddingHorizontal: miniChat ? 12 : 24,
+        paddingTop: DESKTOP_GEOMETRY.headerHeight + (miniChat ? 8 : 0),
+        paddingBottom: miniChat ? 16 : 56,
       }}
     >
       <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth, ...entranceMotion.style }}>
         <Text
           style={{
-            fontSize: 30,
+            fontSize: miniChat ? 20 : 30,
             fontWeight: '400',
             color: p().foreground,
             textAlign: 'center',
-            marginBottom: 24,
+            marginBottom: miniChat ? 16 : 24,
           }}
         >
           {headingText()}
@@ -2427,8 +2679,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 }
               }}
               popupStyle={popoverPopupStyle({ radius: 14, width: 320, maxHeight: 380, origin: 'top left' })}
-              popupStartingClass="opacity-0 scale-95"
-              popupEndingClass="opacity-0 scale-95"
+              popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+              popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
               trigger={
                 <View
                   testID="desktop-draft-project-chip"
@@ -2484,7 +2736,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                           : p().dark
                             ? 'rgba(222, 222, 222, 0.80)'
                             : 'rgba(33, 33, 33, 0.80)',
-                      maxWidth: 240,
+                      maxWidth: miniChat ? 140 : 240,
                       numberOfLines: 1,
                       textOverflow: 'ellipsis',
                     }}
@@ -2663,8 +2915,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 }
               }}
               popupStyle={popoverPopupStyle({ radius: 14, width: 320, maxHeight: 410, origin: 'top left' })}
-              popupStartingClass="opacity-0 scale-95"
-              popupEndingClass="opacity-0 scale-95"
+              popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+              popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
               trigger={
                 <View
                   testID="desktop-draft-branch-chip"
@@ -2693,7 +2945,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       fontSize: 12,
                       fontWeight: '500',
                       color: draftChipTextColor(pickers.branchHovered() || pickers.branchOpen()),
-                      maxWidth: 220,
+                      maxWidth: miniChat ? 130 : 220,
                       numberOfLines: 1,
                       textOverflow: 'ellipsis',
                     }}
@@ -3150,7 +3402,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               paddingTop: 14,
               paddingBottom: 10,
               gap: 8,
-              ...(dictation.active() ? { borderWidth: 1.5, borderColor: p().voiceActive } : {}),
+              ...desktopDictationRingStyle(dictation.active()),
             }}
           >
           <If when={newSessionDraft.attachments().length > 0}>
@@ -3180,13 +3432,21 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             quotes={draftQuotes()}
             disabled={draft.submitting()}
             onRemove={idx => {
-              if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx);
+              if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx, quoteWindowId);
             }}
           />
           <View
             testID="desktop-new-session-editor"
             ref={r => { draftInputBoxRef = r; }}
-            style={{ position: 'relative' }}
+            style={{
+              position: 'relative',
+              minHeight: dictation.active() && draftEditorHeight ? draftEditorHeight : undefined,
+            }}
+            onLayout={({ bounds }) => {
+              if (bounds.size.height > 0 && !dictation.active()) {
+                draftEditorHeight = bounds.size.height;
+              }
+            }}
             onPressDown={dictation.onInputPressDown}
             onMouseMove={dictation.onInputMouseMove}
             onPressUp={dictation.onInputPressUp}
@@ -3309,8 +3569,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 }}
                 onClose={handlePickerClosed}
                 popupStyle={popoverPopupStyle({ radius: 16, width: 300, maxWidth: '90%', maxHeight: 340, origin: 'bottom right' })}
-                popupStartingClass="opacity-0 scale-95"
-                popupEndingClass="opacity-0 scale-95"
+                popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+                popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
                 trigger={
                   <View
                     testID="desktop-new-session-agent-button"
@@ -3337,7 +3597,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               >
                 <View testID="desktop-new-session-agent-popover" style={{ width: '100%', flexDirection: 'column' }}>
                   <If when={pickers.open() === 'agent'}>
-                    <LazyChatModels
+                    <ChatModels
                       draft={draftPickerAdapter()}
                       active={() => pickers.open() === 'agent'}
                       initialTab="agent"
@@ -3371,8 +3631,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 }}
                 onClose={handlePickerClosed}
                 popupStyle={popoverPopupStyle({ radius: 18, width: 388, maxWidth: '90%', height: 390, origin: 'bottom right' })}
-                popupStartingClass="opacity-0 scale-95"
-                popupEndingClass="opacity-0 scale-95"
+                popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+                popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
                 trigger={
                   <View
                     testID="desktop-new-session-model-button"
@@ -3407,7 +3667,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                         fontSize: 14,
                         fontWeight: '500',
                         color: draft.selection().model ? p().foreground : p().mutedForeground,
-                        maxWidth: 260,
+                        maxWidth: miniChat ? 150 : 260,
                         flexShrink: 1,
                         minWidth: 0,
                         numberOfLines: 1,
@@ -3426,7 +3686,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               >
                 <View testID="desktop-new-session-model-picker-modal" style={{ flex: 1, flexDirection: 'column' }}>
                   <If when={pickers.open() === 'model'}>
-                    <LazyChatModels
+                    <ChatModels
                       draft={draftPickerAdapter()}
                       active={() => pickers.open() === 'model'}
                       initialTab="model"
@@ -3562,8 +3822,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               }
             }}
             popupStyle={popoverPopupStyle({ radius: 14, width: 300, maxWidth: '90%', maxHeight: 360, origin: 'bottom right' })}
-            popupStartingClass="opacity-0 scale-95"
-            popupEndingClass="opacity-0 scale-95"
+            popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+            popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
             trigger={
               <View
                 testID="desktop-new-session-add-starter"
@@ -3712,5 +3972,62 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         onDismiss={() => setDraft('actionToast', null)}
       />
     </View>
+      )}
+    >
+      {preview => (
+        <View
+          testID="desktop-new-session-send-preview"
+          style={{
+            flex: 1,
+            position: 'relative',
+            backgroundColor: 'transparent',
+            alignItems: 'center',
+            paddingHorizontal: miniChat ? 12 : 24,
+            paddingTop: DESKTOP_GEOMETRY.headerHeight + (miniChat ? 8 : 24),
+            paddingBottom: 24,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: DESKTOP_GEOMETRY.chatMaxWidth,
+              flex: 1,
+              minWidth: 0,
+            }}
+          >
+            <View class="pt-2">
+              <NativeTranscriptBody
+                row={preview().row}
+                stagedAttachmentPreview
+                userSendState="sending"
+                target={draftAttachmentTarget()}
+                current={alive}
+                renderCard={() => null}
+              />
+            </View>
+            <View style={{ marginTop: 28 }}>
+              <NativeTurnHeader
+                message={preview().row.head}
+                modelName={resolveModelDisplayName(
+                  preview().handoff.model?.providerID,
+                  preview().handoff.model?.id,
+                  catalog.models(),
+                )}
+                identityKey={preview().row.turn?.turnId}
+              />
+              <NativeSessionReplyStatus
+                presentation={previewStatusPresentation}
+                current={alive}
+              />
+            </View>
+          </View>
+          <DesktopToastHost
+            testID="desktop-new-session-toast"
+            message={draft.actionToast()}
+            onDismiss={() => setDraft('actionToast', null)}
+          />
+        </View>
+      )}
+    </If>
   );
 }
