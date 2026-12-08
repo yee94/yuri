@@ -11,7 +11,7 @@ mod macos {
     use block2::RcBlock;
     use dispatch2::DispatchQueue;
     use nsh_engine::HostChannel;
-    use objc2::msg_send;
+    use objc2::{msg_send, sel};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool, ProtocolObject};
     use objc2_app_kit::{
@@ -31,6 +31,67 @@ mod macos {
     const BIT_ALT: u8 = 1 << 3;
     const BIT_SHIFT: u8 = 1 << 4;
     const DRAG_EMIT_INTERVAL: Duration = Duration::from_millis(12);
+    const MACOS_KEYCODE_Q: u16 = 12;
+    const QUIT_SHORTCUT_CANCEL_WINDOW: Duration = Duration::from_millis(3000);
+
+    pub(super) fn matches_macos_quit_shortcut_key(
+        key_code: u16,
+        chars_ignoring_modifiers: Option<&str>,
+        cmd: bool,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        is_composing: bool,
+    ) -> bool {
+        if !cmd || ctrl || alt || shift || is_composing {
+            return false;
+        }
+        if key_code == MACOS_KEYCODE_Q {
+            return true;
+        }
+        chars_ignoring_modifiers.is_some_and(|chars| chars.eq_ignore_ascii_case("q"))
+    }
+
+    fn is_composing_in_event_window(e: &NSEvent) -> bool {
+        // SAFETY: Querying the key event's window and firstResponder on AppKit's main thread.
+        unsafe {
+            let win: *mut AnyObject = msg_send![e, window];
+            if win.is_null() {
+                return false;
+            }
+            let responder: *mut AnyObject = msg_send![win, firstResponder];
+            if responder.is_null() {
+                return false;
+            }
+            let responds: Bool = msg_send![responder, respondsToSelector: sel!(hasMarkedText)];
+            if !responds.as_bool() {
+                return false;
+            }
+            let marked: Bool = msg_send![responder, hasMarkedText];
+            marked.as_bool()
+        }
+    }
+
+    fn is_quit_shortcut_event(e: &NSEvent) -> bool {
+        let flags = e.modifierFlags();
+        let cmd = flags.contains(NSEventModifierFlags::Command);
+        let ctrl = flags.contains(NSEventModifierFlags::Control);
+        let alt = flags.contains(NSEventModifierFlags::Option);
+        let shift = flags.contains(NSEventModifierFlags::Shift);
+        if !cmd || ctrl || alt || shift {
+            return false;
+        }
+        let chars = e.charactersIgnoringModifiers().map(|s| s.to_string());
+        matches_macos_quit_shortcut_key(
+            e.keyCode(),
+            chars.as_deref(),
+            cmd,
+            ctrl,
+            alt,
+            shift,
+            is_composing_in_event_window(e),
+        )
+    }
 
     thread_local! {
         static EVENT_MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
@@ -111,11 +172,13 @@ mod macos {
         let last_bits = Rc::new(Cell::new(0u8));
         let left_down = Rc::new(Cell::new(false));
         let last_drag_emit = Rc::new(Cell::new(None::<Instant>));
+        let last_quit_press = Rc::new(Cell::new(None::<Instant>));
 
         let monitor_host = host.clone();
         let monitor_bits = Rc::clone(&last_bits);
         let monitor_left_down = Rc::clone(&left_down);
         let monitor_drag_emit = Rc::clone(&last_drag_emit);
+        let monitor_quit_press = Rc::clone(&last_quit_press);
         let event_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             // SAFETY: AppKit passes a valid NSEvent pointer for the duration of the handler.
             let e = unsafe { event.as_ref() };
@@ -138,6 +201,25 @@ mod macos {
                     }
                     if monitor_left_down.get() {
                         let _ = monitor_host.send("desktop.pointer", json!({ "phase": "key" }));
+                    }
+                    if is_quit_shortcut_event(e) {
+                        if !e.isARepeat() {
+                            monitor_quit_press.set(Some(Instant::now()));
+                            let _ = monitor_host
+                                .send("desktop.quitShortcut", json!({ "phase": "press" }));
+                        }
+                        // Consume Cmd+Q so AppKit's Quit menu keyEquivalent does not terminate immediately;
+                        // clicking Quit from the menu bar or Dock does not produce a KeyDown and still quits directly.
+                        return ptr::null_mut();
+                    }
+                    if let Some(pressed_at) = monitor_quit_press.get() {
+                        if pressed_at.elapsed() <= QUIT_SHORTCUT_CANCEL_WINDOW {
+                            monitor_quit_press.set(None);
+                            let _ = monitor_host
+                                .send("desktop.quitShortcut", json!({ "phase": "cancel" }));
+                        } else {
+                            monitor_quit_press.set(None);
+                        }
                     }
                 }
                 NSEventType::LeftMouseDown => {
@@ -209,7 +291,8 @@ mod macos {
             | NSEventMask::LeftMouseDown
             | NSEventMask::LeftMouseDragged
             | NSEventMask::LeftMouseUp;
-        // SAFETY: The handler always returns the incoming event unchanged and never consumes it.
+        // SAFETY: The handler returns either the incoming event unchanged or null when consuming
+        // pure Cmd+Q for double-press quit confirmation (AppKit's documented local-monitor contract).
         let monitor =
             unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &event_block) };
         EVENT_MONITOR.with(|slot| {
@@ -219,10 +302,14 @@ mod macos {
         let resign_host = host;
         let resign_bits = last_bits;
         let resign_left_down = left_down;
+        let resign_quit_press = last_quit_press;
         let resign_block = RcBlock::new(move |_: NonNull<NSNotification>| {
             emit_if_changed(&resign_host, &resign_bits, 0);
             if resign_left_down.replace(false) {
                 let _ = resign_host.send("desktop.pointer", json!({ "phase": "cancel" }));
+            }
+            if resign_quit_press.replace(None).is_some() {
+                let _ = resign_host.send("desktop.quitShortcut", json!({ "phase": "cancel" }));
             }
         });
 
@@ -261,3 +348,21 @@ pub fn install(host: &HostChannel) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn install(_host: &HostChannel) {}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::macos::matches_macos_quit_shortcut_key;
+
+    #[test]
+    fn matches_pure_cmd_q_by_keycode_or_character() {
+        assert!(matches_macos_quit_shortcut_key(12, Some("q"), true, false, false, false, false));
+        assert!(matches_macos_quit_shortcut_key(12, Some("a"), true, false, false, false, false));
+        assert!(matches_macos_quit_shortcut_key(0, Some("Q"), true, false, false, false, false));
+        assert!(!matches_macos_quit_shortcut_key(12, Some("q"), false, false, false, false, false));
+        assert!(!matches_macos_quit_shortcut_key(12, Some("q"), true, true, false, false, false));
+        assert!(!matches_macos_quit_shortcut_key(12, Some("q"), true, false, true, false, false));
+        assert!(!matches_macos_quit_shortcut_key(12, Some("q"), true, false, false, true, false));
+        assert!(!matches_macos_quit_shortcut_key(12, Some("q"), true, false, false, false, true));
+        assert!(!matches_macos_quit_shortcut_key(13, Some("w"), true, false, false, false, false));
+    }
+}

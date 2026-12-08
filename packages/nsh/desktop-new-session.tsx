@@ -126,10 +126,15 @@ import {
 import {
   DesktopKbd,
   DesktopLeaderKeyHint,
+  desktopLeaderKey,
+  desktopShortcutCaptureActive,
+  isDesktopTerminalFocused,
   nextDesktopFavoriteModel,
   stageDesktopWindowFirstSend,
   subscribeDesktopShortcutCommand,
 } from './desktop-shortcuts';
+import { hasDesktopEscapeBlocker } from './desktop-abort-escape';
+import { hasNativeConfirmation } from './confirm-dialog';
 import {
   desktopClearPendingComposerFocus,
   desktopCurrentDirectory,
@@ -2514,6 +2519,51 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           },
         },
         { when: 'always', overFocused: true },
+      ),
+    );
+  });
+
+  // Preserve composer focus on Escape when no popup/picker/modal is open
+  // (preventing NSH macOS `<Input>` cancelOperation from blurring the field).
+  effect(() => {
+    if (typeof keymap?.bind !== 'function') return;
+    const effectiveWinId = props?.windowId ?? ownerWindow.windowId;
+    if (
+      !alive() ||
+      !isDraftActive() ||
+      !draftInputFocused() ||
+      draft.submitting() ||
+      dictation.active() ||
+      composer.activePopup() !== null ||
+      composer.isShellMode() ||
+      pickers.open() !== null ||
+      pickers.projectOpen() ||
+      pickers.branchOpen() ||
+      pickers.starterOpen() ||
+      desktopShortcutCaptureActive() ||
+      hasNativeConfirmation() ||
+      hasDesktopEscapeBlocker(effectiveWinId) ||
+      (!miniChat &&
+        (desktopHasOpenModal() ||
+          desktopState.sessionSwitcherOpen() ||
+          desktopState.servicesMenuOpen() ||
+          desktopState.workStatusOverlayOpen() ||
+          desktopState.promptNavigatorPanelOpen() ||
+          desktopState.setupTourOpen() ||
+          desktopLeaderKey.pending() ||
+          isDesktopTerminalFocused(effectiveWinId) ||
+          !ownerWindow.windowFocused()))
+    ) {
+      return;
+    }
+    const isSecondaryOrMini = miniChat || effectiveWinId !== 'main';
+    cleanup(
+      keymap.bind(
+        'escape',
+        () => {},
+        isSecondaryOrMini
+          ? { when: 'always', overFocused: true, scope: 'window' }
+          : { when: 'always', overFocused: true },
       ),
     );
   });

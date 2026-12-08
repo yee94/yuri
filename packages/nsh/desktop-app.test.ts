@@ -766,6 +766,28 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.keyboard.press("o");
       await app.keyboard.press("k");
       await app.waitUntil(() => app.value("id:desktop-new-session-input") === "ok");
+
+      // The New Session composer owns the same slash and mention popups as a chat
+      await app.clear("id:desktop-new-session-input");
+      await app.type("id:desktop-new-session-input", "/");
+      await app.waitFor("id:desktop-slash-popup");
+      await app.waitFor("id:desktop-slash-row-debug");
+      await app.clear("id:desktop-new-session-input");
+      await app.waitFor("id:desktop-slash-popup", { state: "gone" });
+      await app.type("id:desktop-new-session-input", "@");
+      await app.waitFor("id:desktop-mention-popup");
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-mention-popup", { state: "gone" });
+
+      // Enter accepts the highlighted row without also sending the draft
+      await app.clear("id:desktop-new-session-input");
+      await app.type("id:desktop-new-session-input", "/deb");
+      await app.waitFor("id:desktop-slash-row-debug");
+      await app.keyboard.press("enter");
+      await app.waitUntil(() => app.value("id:desktop-new-session-input").trim().endsWith("debug"));
+      await app.waitFor("id:desktop-slash-popup", { state: "gone" });
+      await app.wait(220);
+      expect(app.value("id:desktop-new-session-input").trim().endsWith("debug")).toBe(true);
     `, { platform: 'macos' });
   }, 60_000);
 

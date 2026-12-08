@@ -3639,6 +3639,7 @@ export const dict = {
   'contextSidebar.tokens.cacheHit': 'Succès du cache',
   'contextSidebar.tokens.tps': 'TPS',
   'contextSidebar.actions.copyJson': 'Copier JSON',
+  'desktop.quitShortcutHint': 'Appuyez à nouveau sur ⌘Q pour quitter Yuri',
 } as const;
 
 export type I18nKey = keyof typeof dict;

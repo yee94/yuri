@@ -3641,4 +3641,5 @@ export const dict: Record<I18nKey, string> = {
   'contextSidebar.tokens.cacheHit': '캐시 적중',
   'contextSidebar.tokens.tps': 'TPS',
   'contextSidebar.actions.copyJson': 'JSON 복사',
+  'desktop.quitShortcutHint': 'Yuri를 종료하려면 ⌘Q를 한 번 더 누르세요',
 };

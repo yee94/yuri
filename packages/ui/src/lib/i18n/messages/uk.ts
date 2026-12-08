@@ -3642,4 +3642,5 @@ export const dict: Record<I18nKey, string> = {
   "contextSidebar.tokens.cacheHit": "Влучання в кеш",
   "contextSidebar.tokens.tps": "TPS",
   "contextSidebar.actions.copyJson": "Скопіювати JSON",
+  "desktop.quitShortcutHint": "Натисніть ⌘Q ще раз, щоб вийти з Yuri",
 };

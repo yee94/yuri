@@ -8,8 +8,9 @@ import { workspaceChangesDirectories } from './chat-changes-owner';
 import { createNativeChatStatusPopovers, NativeTaskList, NativeTaskProgress } from './chat-tasks';
 import { summarizeTasks, type NativeTask } from './chat-tasks-model';
 import { createDesktopComposerChanges } from './desktop-composer-status-model';
+import { bindDesktopEscapeBlocker } from './desktop-abort-escape';
 import { DESKTOP_BTN_TRANSITION, DESKTOP_SOLID_ACTIVE_STYLE, desktopFloatingPillHoverStyle } from './desktop-motion';
-import { desktopOpenFileDiff, desktopOpenRightSidebar, desktopState } from './desktop-state';
+import { desktopOpenFileDiff, desktopOpenRightSidebar, desktopState, useDesktopWindowState } from './desktop-state';
 import { DESKTOP_GLASS_POPOVER_FADE_CLASS, DESKTOP_GLASS_POPOVER_TRANSITION, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassPillStyle, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { Icon } from './Icon';
@@ -141,6 +142,8 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
   effect(() => { if (changes.summary().count === 0) untracked(() => popovers.changes(false)); });
   effect(() => { if (!tasks().show) untracked(() => popovers.tasks(false)); });
   effect(() => { if (!props.active) untracked(() => setUi('sheet', null)); });
+  const currentWinState = useDesktopWindowState();
+  bindDesktopEscapeBlocker(() => currentWinState.windowId, () => ui.sheet() !== null);
 
   // The sheet reuses these owners, so it opens on a status that can already authorize writes.
   const openSheet = (directory: string) => setUi('sheet', {

@@ -136,10 +136,18 @@ import {
 import { createDesktopScrollController, desktopScrollSnapshots } from './desktop-scroll-controller';
 import {
   consumeDesktopWindowFirstSend,
+  desktopLeaderKey,
+  desktopShortcutCaptureActive,
   DesktopLeaderKeyHint,
+  isDesktopTerminalFocused,
   nextDesktopFavoriteModel,
   subscribeDesktopShortcutCommand,
 } from './desktop-shortcuts';
+import {
+  createDesktopAbortEscapeController,
+  hasDesktopEscapeBlocker,
+} from './desktop-abort-escape';
+import { hasNativeConfirmation } from './confirm-dialog';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { deliverAttachmentCitations } from './composer-attachments';
 import {
@@ -564,6 +572,8 @@ export type DesktopChatProps = {
   miniChat?: boolean;
   /** Native window hosting this surface when it has no window state of its own (MiniChat). */
   windowId?: string;
+  /** Focus state of the hosting window (used by MiniChat; main/secondary windows read DesktopWindowState). */
+  windowFocused?: () => boolean;
   /** Embedded inside the right workbench context panel (e.g. subagent session tab). */
   contextPanel?: boolean;
   /** Play crisp session-switch entrance motion once transcript reveal settles. */
@@ -2367,6 +2377,7 @@ export function DesktopChat(props: DesktopChatProps) {
           return;
         }
         if (cmd === 'abort-active-run') {
+          abortEscape.clear();
           if (chat.busy()) void chat.stop();
           return;
         }
@@ -2537,6 +2548,101 @@ export function DesktopChat(props: DesktopChatProps) {
         (!composer.isShellMode() && conversationQuotes().length > 0)) &&
       !chat.sending(),
   );
+
+  // Double-Escape abort confirmation (3000ms window, matching Electron useKeyboardShortcuts.ts)
+  // and input-focus preservation (preventing NSH macOS `<Input>` cancelOperation from blurring on Esc).
+  const abortPromptActive = signal(false);
+  const canAbortRun = computed(() => chat.busy() || chat.sending() || firstSendPending());
+  const abortEscape = createDesktopAbortEscapeController({
+    onArm: () => abortPromptActive.set(true),
+    onClear: () => abortPromptActive.set(false),
+    onAbort: () => {
+      if (untracked(canAbortRun)) {
+        void chat.stop();
+      }
+    },
+  });
+  cleanup(() => abortEscape.clear());
+
+  const hostWindowFocused = () =>
+    props.windowFocused ? props.windowFocused() : desktopWindow.windowFocused();
+  const composerHasFocus = () =>
+    assistantSurface() ? assistantInputFocused() : composer.inputFocused();
+  const escapeOverlayBlocking = computed(() => {
+    if (desktopShortcutCaptureActive() || hasNativeConfirmation() || hasDesktopEscapeBlocker(effectiveWindowId)) {
+      return true;
+    }
+    if (!props.miniChat) {
+      if (
+        desktopHasOpenModal() ||
+        desktopState.sessionSwitcherOpen() ||
+        desktopState.servicesMenuOpen() ||
+        desktopState.workStatusOverlayOpen() ||
+        desktopState.promptNavigatorPanelOpen() ||
+        desktopState.setupTourOpen() ||
+        desktopLeaderKey.pending() ||
+        isDesktopTerminalFocused(effectiveWindowId)
+      ) {
+        return true;
+      }
+      if (desktopState.activeMainTab() !== (assistantSurface() ? 'assistant' : 'chat')) {
+        return true;
+      }
+    }
+    return (
+      (!assistantSurface() && (composer.activePopup() !== null || composer.isShellMode())) ||
+      ui.pickerOpen() !== null ||
+      ui.goalPanelOpen() ||
+      ui.assistantPreview() !== null ||
+      statusPopovers.opened() !== null ||
+      dictation.active()
+    );
+  });
+
+  const canHandleEscape = computed(
+    () =>
+      !contextPanel() &&
+      current() &&
+      chat.active() &&
+      viewActive() &&
+      hostWindowFocused() &&
+      !escapeOverlayBlocking(),
+  );
+
+  effect(() => {
+    if (!canAbortRun() || !canHandleEscape()) {
+      untracked(() => abortEscape.clear());
+    }
+  });
+
+  effect(() => {
+    if (typeof keymap?.bind !== 'function') return;
+    if (!canHandleEscape()) return;
+    const abortable = canAbortRun();
+    const focused = composerHasFocus();
+    if (!abortable && !focused) return;
+    const isSecondaryOrMini = props.miniChat === true || effectiveWindowId !== 'main';
+    cleanup(
+      keymap.bind(
+        'escape',
+        () => {
+          if (untracked(canAbortRun)) {
+            abortEscape.press();
+          }
+          // When idle with composer focused, consuming Escape prevents macOS NSTextView's
+          // `cancelOperation:` from blurring the input (matching Electron's textarea behavior).
+        },
+        isSecondaryOrMini
+          ? { when: 'always', overFocused: true, scope: 'window' }
+          : { when: 'always', overFocused: true },
+      ),
+    );
+  });
+
+  const showTranscriptAbortPrompt = () =>
+    session && !assistantSurface() && abortPromptActive() && statusBelowRows() && !scroll.showJumpToBottom();
+  const showComposerAbortPrompt = () =>
+    abortPromptActive() && !showTranscriptAbortPrompt();
 
   const btwModelBadge = computed(() => {
     const info = meta.modelInfo();
@@ -3563,6 +3669,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                   <NativeSessionReplyStatus
                                     presentation={replyStatusPresentation!}
                                     current={statusCurrent}
+                                    abortPrompt={showTranscriptAbortPrompt}
                                   />
                                 </If>
                               </View>
@@ -3943,6 +4050,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                     <NativeSessionReplyStatus
                                       presentation={replyStatusPresentation!}
                                       current={statusCurrent}
+                                      abortPrompt={showTranscriptAbortPrompt}
                                     />
                                   </If>
 
@@ -4250,6 +4358,35 @@ export function DesktopChat(props: DesktopChatProps) {
             when={assistantSurface()}
             else={() => (
               <View style={{ width: '100%', flexDirection: 'column', gap: 0, pointerEvents: 'box-none' }}>
+                <If when={showComposerAbortPrompt()}>
+                  <View
+                    testID="desktop-composer-abort-prompt"
+                    accessibilityLiveRegion="polite"
+                    accessibilityLabel={t('chat.statusRow.abortPrompt')}
+                    accessible
+                    style={{
+                      width: '100%',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 12,
+                      paddingBottom: 6,
+                      minHeight: 24,
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <Icon name="error-warning" size={14} color={p().mutedForeground} />
+                    <NativeShimmerText
+                      testID="desktop-composer-abort-prompt-label"
+                      active
+                      text={t('chat.statusRow.abortPrompt')}
+                      shimmerBaseColor={p().mutedForeground}
+                      highlightColor={p().foreground}
+                      style={{ fontSize: 13, lineHeight: 20, color: p().mutedForeground, numberOfLines: 1 }}
+                      current={statusCurrent}
+                    />
+                  </View>
+                </If>
                 <If when={session && !readOnlyPrompt() && !contextPanel()}>
                   <DesktopComposerStatus
                     target={props.target}
@@ -4320,7 +4457,6 @@ export function DesktopChat(props: DesktopChatProps) {
                     ...desktopDictationRingStyle(dictation.active()),
                   }}
                 >
-                  <DesktopComposerShellBanner controller={composer} />
                   <If when={displayedAttachments().length > 0}>
                     <View
                       ref={v => { composerAttachmentStrip = v; }}
@@ -4623,6 +4759,34 @@ export function DesktopChat(props: DesktopChatProps) {
             )}
           >
             <View style={{ width: '100%', gap: 8 }}>
+              <If when={showComposerAbortPrompt()}>
+                <View
+                  testID="desktop-composer-abort-prompt"
+                  accessibilityLiveRegion="polite"
+                  accessibilityLabel={t('chat.statusRow.abortPrompt')}
+                  accessible
+                  style={{
+                    width: '100%',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    minHeight: 24,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <Icon name="error-warning" size={14} color={p().mutedForeground} />
+                  <NativeShimmerText
+                    testID="desktop-composer-abort-prompt-label"
+                    active
+                    text={t('chat.statusRow.abortPrompt')}
+                    shimmerBaseColor={p().mutedForeground}
+                    highlightColor={p().foreground}
+                    style={{ fontSize: 13, lineHeight: 20, color: p().mutedForeground, numberOfLines: 1 }}
+                    current={statusCurrent}
+                  />
+                </View>
+              </If>
               <NativeChatQueue
                 chat={chat}
                 visible={chat.active()}

@@ -43,6 +43,12 @@ import {
   emitDesktopShortcutCommand,
   type DesktopShortcutCommand,
 } from './desktop-shortcuts';
+import { DesktopQuitShortcutHint } from './desktop-quit-shortcut-hint';
+import {
+  bindDesktopEscapeBlocker,
+  DESKTOP_ABORT_ESCAPE_WINDOW_MS,
+} from './desktop-abort-escape';
+import { cancelDesktopQuitShortcut } from './desktop-quit-shortcut';
 import {
   desktopOpenMainTab,
   desktopOpenNewSession,
@@ -496,9 +502,12 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
 
   cleanup(
     win.on('focusChange', e => {
-      miniFocused.set(Boolean(e.focused));
+      const focused = Boolean(e.focused);
+      miniFocused.set(focused);
+      if (!focused) cancelDesktopQuitShortcut(winId);
     }),
   );
+  cleanup(() => cancelDesktopQuitShortcut(winId));
 
   let attentionScope: string | null = null;
   if (ownerHost) {
@@ -650,7 +659,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
           if (!untracked(miniFocused) || untracked(desktopShortcutCaptureActive)) return;
           if (binding.doublePress) {
             const now = Date.now();
-            const second = now - lastAbortEscapeAt <= 600;
+            const second = now - lastAbortEscapeAt <= DESKTOP_ABORT_ESCAPE_WINDOW_MS;
             lastAbortEscapeAt = second ? 0 : now;
             if (!second) return;
           }
@@ -713,7 +722,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
       );
     }
     if (current.mode === 'assistant') {
-      return <MiniChatAssistantBody winId={winId} bot={bot} catalog={catalog} ownerHost={ownerHost} />;
+      return <MiniChatAssistantBody winId={winId} focused={miniFocused} bot={bot} catalog={catalog} ownerHost={ownerHost} />;
     }
     const target: ChatTarget = {
       kind: 'session',
@@ -727,6 +736,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
           target={target}
           miniChat
           windowId={winId}
+          windowFocused={miniFocused}
           onTitleChange={value => liveTitle.set({ key, title: value })}
           onContextUsageChange={value => usage.set(value ? { key, value } : null)}
         />
@@ -787,6 +797,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
               )}
             >
               <MiniChatSessionSwitcher
+                windowId={winId}
                 title={headerTitle}
                 generating={generating}
                 directory={directory}
@@ -842,6 +853,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
           </View>
         </View>
       </View>
+      <DesktopQuitShortcutHint windowId={winId} />
     </Viewport>
   );
 }
@@ -856,6 +868,7 @@ const headerButtonStyle = () => ({
 });
 
 function MiniChatSessionSwitcher(props: {
+  windowId: string;
   title: () => string;
   generating: () => boolean;
   directory: () => string;
@@ -871,6 +884,7 @@ function MiniChatSessionSwitcher(props: {
 }) {
   const p = () => desktopPalette();
   const open = signal(false);
+  bindDesktopEscapeBlocker(() => props.windowId, open);
   const query = signal('');
   const index = signal(0);
   const rows = new Map<string, ViewRef>();
@@ -1197,6 +1211,7 @@ function MiniChatAssistantIdentity(props: {
 
 function MiniChatAssistantBody(props: {
   winId: string;
+  focused: () => boolean;
   bot: () => Row | null;
   catalog: () => ReturnType<typeof app.notificationCatalog>;
   ownerHost: HostRuntimeInstance | null;
@@ -1256,6 +1271,7 @@ function MiniChatAssistantBody(props: {
                 assistantSurface
                 miniChat
                 windowId={props.winId}
+                windowFocused={props.focused}
                 contactBot={props.bot}
               />
             );

@@ -70,7 +70,9 @@ import {
 import {
   closeDesktopMainWindow,
   focusAnyOpenDesktopWindow,
+  getDesktopWindowRef,
   handleDesktopQuitFreeze,
+  listMiniChatWindowOwners,
   openNewDesktopWindow,
   registerDesktopWindowRef,
   restoreDesktopWindowSessionOnStartup,
@@ -78,6 +80,10 @@ import {
   syncDesktopWindowPlacement,
   syncHostPoolFromNative,
 } from './desktop-window-manager';
+import {
+  cancelDesktopQuitShortcut,
+  installDesktopQuitShortcutMonitor,
+} from './desktop-quit-shortcut';
 import { openDesktopMiniChatWindow } from './desktop-mini-chat';
 import {
   installDesktopNotifications,
@@ -119,6 +125,7 @@ import {
   isDesktopTerminalFocused,
   subscribeDesktopShortcutCommand,
 } from './desktop-shortcuts';
+import { DesktopQuitShortcutHint } from './desktop-quit-shortcut-hint';
 import { consumeDesktopSelectionShortcut } from './desktop-selection';
 import {
   DESKTOP_SHORTCUT_ACTIONS,
@@ -167,6 +174,7 @@ import {
   getFocusedDesktopWindowId,
   hydrateDesktopLayout,
   isDesktopLayoutHydrating,
+  listDesktopWindowIds,
   persistDesktopWindowSession,
   runWithDesktopWindowState,
   schedulePersistDesktopLayout,
@@ -724,6 +732,7 @@ function YuriDesktopShell(props: {
     const win = hostWin;
     registerDesktopWindowRef(props.windowId, win);
     cleanup(() => {
+      cancelDesktopQuitShortcut(props.windowId);
       registerDesktopWindowRef(props.windowId, null);
     });
     cleanup(
@@ -731,6 +740,7 @@ function YuriDesktopShell(props: {
         const focused = Boolean(e.focused);
         getDesktopWindowState(props.windowId)?.windowFocused.set(focused);
         if (focused) setFocusedDesktopWindowId(props.windowId);
+        else cancelDesktopQuitShortcut(props.windowId);
       }),
     );
     cleanup(
@@ -1105,7 +1115,6 @@ function YuriDesktopShell(props: {
   };
 
   // Register Electron-aligned dynamic desktop keyboard shortcuts (reacts to custom overrides & terminal focus)
-  let lastAbortEscapeAt = 0;
   effect(() => {
     if (desktopShortcutCaptureActive()) return;
     const overrides = desktopShortcutOverrides();
@@ -1355,39 +1364,29 @@ function YuriDesktopShell(props: {
     bindAction('previous_session', () => stepVisibleSession(-1));
     bindAction('next_session', () => stepVisibleSession(1));
 
-    // Double-Escape aborts active run (passThrough so single Escape still closes popovers/modals)
-    unbinds.push(
-      safeBindDesktopKeymap(
-        'escape',
-        () => {
-          if (
-            (hostWin && hostWin.state()?.focused === false) ||
-            !app.connection() ||
-            desktopHasOpenModal() ||
-            desktopLeaderKey.pending() ||
-            desktopState.promptNavigatorPanelOpen()
-          ) {
-            lastAbortEscapeAt = 0;
-            return;
-          }
-          if (
-            desktopState.activeMainTab() !== 'chat' &&
-            desktopState.activeMainTab() !== 'assistant'
-          ) {
-            lastAbortEscapeAt = 0;
-            return;
-          }
-          const now = Date.now();
-          if (now - lastAbortEscapeAt <= 600) {
-            lastAbortEscapeAt = 0;
+    // Default double-Escape abort (with 3000ms prompt + input focus guard) is owned by `DesktopChat`.
+    // Custom non-Escape `abort_run` overrides still bind globally to trigger an immediate abort.
+    for (const combo of getEffectiveDesktopShortcutCombos('abort_run', overrides)) {
+      const keystroke = shortcutComboToNshKeystroke(combo);
+      if (!keystroke || keystroke === 'escape') continue;
+      unbinds.push(
+        safeBindDesktopKeymap(
+          keystroke,
+          () => {
+            if (!isThisWindowFocused()) return;
+            if (!app.connection() || desktopHasOpenModal() || desktopLeaderKey.pending()) return;
+            if (
+              desktopState.activeMainTab() !== 'chat' &&
+              desktopState.activeMainTab() !== 'assistant'
+            ) {
+              return;
+            }
             emitDesktopShortcutCommand('abort-active-run', props.windowId);
-          } else {
-            lastAbortEscapeAt = now;
-          }
-        },
-        { when: 'always', passThrough: true, scope: 'window' },
-      ),
-    );
+          },
+          scopedOptions({ when: 'always', overFocused: true }),
+        ),
+      );
+    }
 
     // Leader Key Chord Trigger (defaults to Ctrl+X, respects custom `leader_key` override)
     bindAction(
@@ -2184,6 +2183,9 @@ function YuriDesktopShell(props: {
           viewedChat={() => primaryConversationVisible() && starPromptAvailable() ? desktopState.activeChat() : null}
         />
       </If>
+      <If when={isDesktopAvailable}>
+        <DesktopQuitShortcutHint windowId={props.windowId} />
+      </If>
     </DesktopZoomViewport>
   );
 }
@@ -2290,15 +2292,46 @@ export function YuriDesktopApp() {
       ]);
     });
 
+    let quitInProgress = false;
+    const performDesktopQuit = async () => {
+      if (quitInProgress) return;
+      quitInProgress = true;
+      cancelDesktopQuitShortcut();
+      await handleDesktopQuitFreeze();
+      Application.quit();
+    };
+    const resolveQuitHintWindowId = (): string | null => {
+      const focused = focusedWindow();
+      if (focused?.id && focused.state()?.visible !== false) return focused.id;
+      const lastFocused = getFocusedDesktopWindowId();
+      if (lastFocused && getDesktopWindowRef(lastFocused)?.state()?.visible === true) {
+        return lastFocused;
+      }
+      for (const id of listDesktopWindowIds()) {
+        if (getDesktopWindowRef(id)?.state()?.visible === true) return id;
+      }
+      for (const miniId of listMiniChatWindowOwners().keys()) {
+        if (Window.get(miniId)?.state()?.visible === true) return miniId;
+      }
+      return null;
+    };
+
+    cleanup(
+      installDesktopQuitShortcutMonitor({
+        onQuit: () => void performDesktopQuit(),
+        resolveOwner: resolveQuitHintWindowId,
+      }),
+    );
+
     // Freeze and persist all open windows + their bound connections before OS closes windows sequentially on Quit.
     cleanup(
       Application.on('quitRequest', async () => {
-        await handleDesktopQuitFreeze();
-        Application.quit();
+        await performDesktopQuit();
       }),
     );
     cleanup(
       Application.on('quit', () => {
+        cancelDesktopQuitShortcut();
         void handleDesktopQuitFreeze();
       }),
     );
@@ -2355,13 +2388,17 @@ export function YuriDesktopApp() {
                   const focused = Boolean(e.focused);
                   getDesktopWindowState(id)?.windowFocused.set(focused);
                   if (focused) setFocusedDesktopWindowId(id);
+                  else cancelDesktopQuitShortcut(id);
                 }}
                 onBoundsChange={() => {
                   syncDesktopWindowPlacement(id);
                   void persistDesktopWindowSession();
                 }}
                 onOpenChange={e => {
-                  if (!e.open) closeDesktopMainWindow(id);
+                  if (!e.open) {
+                    cancelDesktopQuitShortcut(id);
+                    closeDesktopMainWindow(id);
+                  }
                 }}
               >
                 <DesktopWindowRoot windowId={id} isPrimaryWindow={false} />

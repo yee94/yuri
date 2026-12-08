@@ -79,8 +79,10 @@ import {
   desktopToggleSidebar,
   desktopToggleWorkStatus,
   desktopWorkStatusFits,
+  useDesktopWindowState,
   type DesktopContextUsage,
 } from './desktop-state';
+import { bindDesktopEscapeBlocker } from './desktop-abort-escape';
 import {
   createDesktopSessionTitleMotion,
   DESKTOP_BTN_TRANSITION,
@@ -722,6 +724,9 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
     cleanup(keymap.bind({ enter: confirm, escape: () => setSt('menuOpen', false) }, { when: 'always', overFocused: true }));
   });
 
+  const openInWin = useDesktopWindowState();
+  bindDesktopEscapeBlocker(() => openInWin.windowId, () => st.menuOpen());
+
   effect(() => {
     if (!st.menuOpen()) return;
     const idx = st.activeIndex();
@@ -949,6 +954,9 @@ function DesktopGitHubControl() {
     }
   };
 
+  const githubWin = useDesktopWindowState();
+  bindDesktopEscapeBlocker(() => githubWin.windowId, () => st.menuOpen());
+
   const avatarFrameStyle = () => ({
     width: 24,
     height: 24,
@@ -1077,6 +1085,9 @@ export function DesktopHeader(props: {
     switcherIndex: 0,
     moreMenuOpen: false,
   });
+
+  const headerWin = useDesktopWindowState();
+  bindDesktopEscapeBlocker(() => headerWin.windowId, () => header.moreMenuOpen());
 
   const leftSpacerWidth = () => (desktopState.sidebarOpen() ? 0 : desktopLeftControlsClearance());
   const activeChat = () => desktopState.activeChat();

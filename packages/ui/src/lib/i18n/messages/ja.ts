@@ -3640,4 +3640,5 @@ export const dict: Record<I18nKey, string> = {
   'contextSidebar.tokens.cacheHit': 'キャッシュヒット',
   'contextSidebar.tokens.tps': 'TPS',
   'contextSidebar.actions.copyJson': 'JSONをコピー',
+  'desktop.quitShortcutHint': 'もう一度 ⌘Q を押して Yuri を終了',
 };

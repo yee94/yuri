@@ -3658,4 +3658,5 @@ export const dict: Record<I18nKey, string> = {
   'contextSidebar.tokens.input': 'Wejście',
   'contextSidebar.tokens.output': 'Wyjście',
   'contextSidebar.tokens.reasoning': 'Rozumowanie',
+  'desktop.quitShortcutHint': 'Naciśnij ponownie ⌘Q, aby zakończyć Yuri',
 } as const;

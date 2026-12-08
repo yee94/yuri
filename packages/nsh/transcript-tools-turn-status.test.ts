@@ -238,4 +238,37 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     });
     h.dispose();
   });
+
+  it('replaces the working orb and status with the armed abort prompt on first Escape', () => {
+    const h = loadTurnModule({ desktop: true, scheme: 'dark' });
+    const current = h.signal(true);
+    const presentation = {
+      displayed: () => ({ label: '正在准备', generic: true, turnStartedAt: Date.now() - 45_000 }),
+      paintedLabel: () => '正在准备',
+      opacity: 1,
+    };
+
+    const nodes = h.collect(
+      h.exports.NativeSessionReplyStatus({
+        presentation,
+        current,
+        abortPrompt: () => true,
+      }),
+    );
+    const prompt = nodes.find(n => n.props.testID === 'session-reply-abort-prompt');
+    const promptLabel = nodes.find(n => n.props.testID === 'session-reply-abort-prompt-label');
+    const icon = nodes.find(n => n.type === 'Icon');
+
+    expect(prompt).toBeDefined();
+    expect(promptLabel?.props).toMatchObject({
+      active: true,
+      text: 'chat.statusRow.abortPrompt',
+      shimmerBaseColor: '#848484',
+      highlightColor: '#DEDEDE',
+    });
+    expect(icon?.props).toMatchObject({ name: 'error-warning', size: 14 });
+    expect(nodes.find(n => n.props.testID === 'session-reply-orb')).toBeUndefined();
+    expect(nodes.find(n => n.props.testID === 'session-reply-status-elapsed')).toBeUndefined();
+    h.dispose();
+  });
 });

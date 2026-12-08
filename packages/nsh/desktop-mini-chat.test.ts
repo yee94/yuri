@@ -144,6 +144,16 @@ function load() {
       desktopShortcutCaptureActive: () => false,
       emitDesktopShortcutCommand: (command: string, windowId?: string) => env.emitted.push([command, windowId]),
     },
+    './desktop-quit-shortcut-hint': {
+      DesktopQuitShortcutHint: 'DesktopQuitShortcutHint',
+    },
+    './desktop-quit-shortcut': {
+      cancelDesktopQuitShortcut: () => {},
+    },
+    './desktop-abort-escape': {
+      DESKTOP_ABORT_ESCAPE_WINDOW_MS: 3000,
+      bindDesktopEscapeBlocker: () => {},
+    },
     './desktop-theme': {
       DESKTOP_GEOMETRY: { headerHeight: 48 },
       desktopPalette: () => ({ dark: true, background: '#000', foreground: '#fff', mutedForeground: '#999' }),

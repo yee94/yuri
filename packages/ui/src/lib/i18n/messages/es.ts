@@ -3642,4 +3642,5 @@ export const dict: Record<I18nKey, string> = {
   "contextSidebar.tokens.cacheHit": "Acierto de caché",
   "contextSidebar.tokens.tps": "TPS",
   "contextSidebar.actions.copyJson": "Copiar JSON",
+  "desktop.quitShortcutHint": "Pulsa ⌘Q de nuevo para salir de Yuri",
 };

@@ -164,10 +164,15 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
   cleanup(() => { generation++; motion.stop(); });
   return { displayed, paintedLabel, opacity: motion.opacity };
 }
-export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeof createNativeReplyStatusPresentation>; current: () => boolean }) {
+export function NativeSessionReplyStatus(props: {
+  presentation: ReturnType<typeof createNativeReplyStatusPresentation>;
+  current: () => boolean;
+  abortPrompt?: () => boolean;
+}) {
   const desktop = isDesktop(), palette = nativeToolPaletteTokens, rowHeight = desktop ? 24 : 20;
   const status = props.presentation.displayed, now = signal(Date.now()), deadline = computed(() => status()?.retry?.next), started = computed(() => status()?.retry ? undefined : status()?.turnStartedAt);
-  createInterval(() => now.set(Date.now()), () => { const r = deadline(), s = started(); return s === undefined && r === undefined || r !== undefined && r <= now() ? false : r === undefined ? 1000 : 500; }, { active: () => props.current(), immediate: true });
+  const abortPromptActive = () => Boolean(props.abortPrompt?.());
+  createInterval(() => now.set(Date.now()), () => { const r = deadline(), s = started(); return abortPromptActive() || (s === undefined && r === undefined) || (r !== undefined && r <= now()) ? false : r === undefined ? 1000 : 500; }, { active: () => props.current(), immediate: true });
   const elapsed = () => started() === undefined ? '' : formatDuration(Math.max(0, now() - started()!)).replace(/m(?=\d)/u, 'm\u2009');
   const retryLabel = computed(() => { const r = status()?.retry; return r ? formatAssistantRetryLabel(r, r.next === undefined ? 0 : Math.max(0, Math.ceil((r.next - now()) / 1000)), currentLocale(), t) : ''; });
   const muted = () => palette()?.mutedForeground ?? token('muted-foreground');
@@ -180,13 +185,46 @@ export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeo
     return { ...base, ...(desktop ? { lineHeight: Math.max(rowHeight, base.fontSize) } : {}), color: muted(), opacity: .7, fontWeight: '300' as const, fontVariant: ['tabular-nums' as const], flexShrink: 0 };
   };
   // With the preceding block's 4pt, the 20pt mobile status and 24pt footer both occupy 38pt; desktop matches Web's 24px (h-6) row with 14px (w-3.5) orb slot.
-  return <View class={desktop ? 'pt-1 pb-3' : 'pt-0.5 pb-3'}><View testID="session-reply-status" class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'} accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'} accessibilityLabel={retryLabel() || status()?.label} accessible>
-    <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: rowHeight }} accessibilityElementsHidden><NativeReplyOrb current={props.current} color={palette()?.mutedForeground} /></View>
-    <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ opacity: props.presentation.opacity }}>
-      <NativeShimmerText class="shrink min-w-0 text-muted-foreground" testID="session-reply-status-label" active={!retryLabel()} text={retryLabel() || props.presentation.paintedLabel()} shimmerBaseColor={palette()?.mutedForeground} highlightColor={palette()?.foreground} style={labelStyle()} current={props.current} />
-      <If when={!!elapsed()}><Text testID="session-reply-status-elapsed" class="text-muted-foreground" style={elapsedStyle()}>{elapsed()}</Text></If>
-    </View>
-  </View></View>;
+  return (
+    <>
+      <If when={abortPromptActive()}>
+        <View class={desktop ? 'pt-1 pb-3' : 'pt-0.5 pb-3'}>
+          <View
+            testID="session-reply-abort-prompt"
+            class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'}
+            accessibilityLiveRegion="polite"
+            accessibilityLabel={t('chat.statusRow.abortPrompt')}
+            accessible
+          >
+            <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: rowHeight }} accessibilityElementsHidden>
+              <Icon name="error-warning" size={14} color={muted()} />
+            </View>
+            <View class="min-w-0 shrink flex-row items-center">
+              <NativeShimmerText
+                class="shrink min-w-0 text-muted-foreground"
+                testID="session-reply-abort-prompt-label"
+                active
+                text={t('chat.statusRow.abortPrompt')}
+                shimmerBaseColor={palette()?.mutedForeground}
+                highlightColor={palette()?.foreground}
+                style={{ ...nativeChatTextStyle(desktop ? 'uiHeader' : 'meta'), ...(desktop ? { lineHeight: Math.max(rowHeight, nativeChatTextStyle(desktop ? 'uiHeader' : 'meta').fontSize) } : {}), color: muted(), numberOfLines: 1 }}
+                current={props.current}
+              />
+            </View>
+          </View>
+        </View>
+      </If>
+      <If when={!abortPromptActive()}>
+        <View class={desktop ? 'pt-1 pb-3' : 'pt-0.5 pb-3'}><View testID="session-reply-status" class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'} accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'} accessibilityLabel={retryLabel() || status()?.label} accessible>
+          <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: rowHeight }} accessibilityElementsHidden><NativeReplyOrb current={props.current} color={palette()?.mutedForeground} /></View>
+          <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ opacity: props.presentation.opacity }}>
+            <NativeShimmerText class="shrink min-w-0 text-muted-foreground" testID="session-reply-status-label" active={!retryLabel()} text={retryLabel() || props.presentation.paintedLabel()} shimmerBaseColor={palette()?.mutedForeground} highlightColor={palette()?.foreground} style={labelStyle()} current={props.current} />
+            <If when={!!elapsed()}><Text testID="session-reply-status-elapsed" class="text-muted-foreground" style={elapsedStyle()}>{elapsed()}</Text></If>
+          </View>
+        </View></View>
+      </If>
+    </>
+  );
 }
 
 export const NativeSessionReplyFooter = (props: { followsChanges?: boolean; children?: JSX.Element }) => <View class={`${props.followsChanges ? 'pt-1.5' : 'pt-0.5'} pb-2 justify-center`} style={{ minHeight: props.followsChanges ? 38 : 34 }}>{props.children}</View>;

@@ -3641,4 +3641,5 @@ export const dict: Record<I18nKey, string> = {
   'contextSidebar.tokens.cacheHit': '快取命中',
   'contextSidebar.tokens.tps': 'TPS',
   'contextSidebar.actions.copyJson': '複製 JSON',
+  'desktop.quitShortcutHint': '再按一次 ⌘Q 結束 Yuri',
 };
