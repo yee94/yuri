@@ -5,7 +5,7 @@ import { insertTokenWithReferenceBoundaries } from '../ui/src/components/chat/in
 import { resolveFileMentionSearchQuery } from '../ui/src/lib/search/fileMentionSearch';
 import type { ComposerAutocompleteListRow, ComposerAutocompleteTrigger } from '../ui/src/lib/composer-autocomplete/types';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
-import { mixedReferenceRows, referenceCandidates, referenceRoute, sameReferenceScope, type ReferenceCandidate, type ReferenceScope } from './composer-references';
+import { mixedReferenceRows, referenceCandidates, referenceRoute, replaceNativeReferenceText, sameReferenceScope, type NativeReference, type ReferenceCandidate, type ReferenceDocument, type ReferenceScope } from './composer-references';
 import { record, text, type Row } from './model';
 import type { TaskCommandContext } from './task-editor-defaults';
 
@@ -29,6 +29,30 @@ export function insertTaskPromptChoice(snapshot: TaskPromptSnapshot, current: Ta
   if (!row.candidate?.scope || current.trigger.kind !== 'mention' || !sameReferenceScope(row.candidate.scope, current.scope) || row.candidate.kind === 'session') return null;
   const c = row.candidate, token = c.kind === 'file' || c.kind === 'directory' ? row.presentation.title.trim() || c.value : c.label;
   return insertTokenWithReferenceBoundaries(current.text, current.trigger.tokenStart, current.trigger.tokenEnd, `@${token}`);
+}
+
+export function insertTaskPromptChoiceDocument(
+  document: ReferenceDocument,
+  snapshot: TaskPromptSnapshot,
+  current: TaskPromptSnapshot,
+  row: TaskPromptRow,
+): { document: ReferenceDocument; caret: number } | null {
+  const inserted = insertTaskPromptChoice(snapshot, current, row);
+  if (!inserted) return null;
+  if (row.command && current.trigger.kind === 'slash-command') {
+    return { document: { text: inserted.text, references: [] }, caret: inserted.caret };
+  }
+  const c = row.candidate;
+  if (!c || c.kind === 'session') return { document: { text: inserted.text, references: [] }, caret: inserted.caret };
+  const token = c.kind === 'file' || c.kind === 'directory' ? row.presentation.title.trim() || c.value : c.label;
+  const display = `@${token}`;
+  const replacement = inserted.text.slice(current.trigger.tokenStart, inserted.caret);
+  const rebased = replaceNativeReferenceText(document, current.trigger.tokenStart, current.trigger.tokenEnd, replacement);
+  const start = rebased.text.indexOf(display, current.trigger.tokenStart);
+  if (start < 0 || start + display.length > rebased.text.length) return { document: rebased, caret: inserted.caret };
+  const nextRef: NativeReference = { kind: c.kind, value: c.value, label: token, display, start, end: start + display.length };
+  const references = [...rebased.references.filter(r => r.end <= nextRef.start || r.start >= nextRef.end), nextRef].sort((a, b) => a.start - b.start);
+  return { document: { text: rebased.text, references }, caret: inserted.caret };
 }
 
 /** Web CommandAutocomplete's native-eligible built-ins; eligibility is explicit, never historical inference. */

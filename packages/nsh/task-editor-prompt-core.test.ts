@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createTaskPromptSearch, insertTaskPromptChoice, taskCommandRows, taskPromptTrigger, type TaskPromptSnapshot, type TaskPromptState } from './task-editor-prompt-core';
+import { createTaskPromptSearch, insertTaskPromptChoice, insertTaskPromptChoiceDocument, taskCommandRows, taskPromptTrigger, type TaskPromptSnapshot, type TaskPromptState } from './task-editor-prompt-core';
 import { insertTokenWithReferenceBoundaries } from '../ui/src/components/chat/insertionBoundaries';
 import { resolveComposerAutocompleteTrigger } from '../ui/src/lib/composer-autocomplete/trigger';
 import { mixedReferenceRows } from './composer-references';
@@ -21,6 +21,14 @@ describe('Task prompt uses shared composer semantics without Chat submission', (
     expect(insertTaskPromptChoice(current, { ...current, text: value + ' changed' }, row)).toBeNull();
     const command = snapshot('/cmd\ntext'); command.cursor = 4; command.trigger = taskPromptTrigger(command.text, 4)!;
     expect(insertTaskPromptChoice(command, command, { command: 'build', presentation: { id: 'x', title: '/build', iconName: 'terminal' } })).toEqual({ text: '/build ', caret: 7 });
+
+    const docInserted = insertTaskPromptChoiceDocument({ text: value, references: [] }, current, current, row);
+    expect(docInserted?.document.text).toBe('Read @src/main.ts then keep suffix');
+    expect(docInserted?.document.references).toEqual([
+      { kind: 'file', value: '/actual/worktree/src/main.ts', label: 'src/main.ts', display: '@src/main.ts', start: 5, end: 17 },
+    ]);
+    const cmdDoc = insertTaskPromptChoiceDocument(docInserted!.document, command, command, { command: 'build', presentation: { id: 'x', title: '/build', iconName: 'terminal' } });
+    expect(cmdDoc).toEqual({ document: { text: '/build ', references: [] }, caret: 7 });
   });
   it('matches Web command eligibility; skills stay in @, and descriptions use the shared fuzzy rank', () => {
     const catalog = [{ name: 'check', description: 'Validate changes', scope: 'project' }, { name: 'skill-command', source: 'skill' }];
