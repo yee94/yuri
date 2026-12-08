@@ -20,6 +20,7 @@ import { list, record, text, type Row } from './model';
 import { nativeMessageReferenceContext, nativeReferenceLabel, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction, type NativeMessageReferenceSession } from './message-references';
 import type { createChat } from './state';
 import { Icon } from './Icon';
+import { NativeAgentAvatar } from './agent-avatar';
 
 type Chat = ReturnType<typeof createChat>;
 type QueueChat = Pick<Chat, 'inbox' | 'pendingInboxAdmission' | 'queueError' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
@@ -79,8 +80,10 @@ function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; 
       <If when={preview().parts.length > 0} else={<Text class={props.desktop ? 'flex-1 min-w-0' : 'flex-1 min-w-0 text-xs text-foreground'} style={textStyle()}>{preview().line || t('chat.queuedMessage.empty')}</Text>}>
         <Each of={preview().parts} key={(_p, i) => i}>{part => {
           const dec = () => { const v = part(); return v.type === 'reference' ? v.decoration : undefined; }, color = () => dec()?.kind === 'skill' ? colors().skill : colors().primary;
+          const agentName = () => dec()?.kind === 'agent' ? (dec()!.agentName || nativeReferenceLabel(dec()!)).replace(/^@/, '').trim() : '';
+          const iconSize = () => props.desktop ? 13 : 12;
           return <If when={!!dec()} else={<Text class={props.desktop ? 'min-w-0 shrink' : 'min-w-0 shrink text-xs text-foreground'} style={textStyle()}>{part().type === 'text' ? (part() as { text: string }).text : ''}</Text>}>
-            <View testID={`queue-reference-${dec()?.kind}`} class="min-w-0 shrink flex-row items-center" style={{ gap: props.desktop ? 3 : 2 }}><If when={!!dec()?.icon}><View class="shrink-0"><Icon name={dec()!.icon!} size={props.desktop ? 13 : 12} color={color()} /></View></If><Text class={props.desktop ? 'min-w-0 shrink' : 'min-w-0 shrink text-xs'} style={{ ...(props.desktop ? desktopPreviewBase : previewStyle), color: color() }}>{nativeReferenceLabel(dec()!)}</Text></View>
+            <View testID={`queue-reference-${dec()?.kind}`} class="min-w-0 shrink flex-row items-center" style={{ gap: props.desktop ? 3 : 2 }}><If when={!!agentName()} else={<If when={!!dec()?.icon}><View class="shrink-0"><Icon name={dec()!.icon!} size={iconSize()} color={color()} /></View></If>}><View class="shrink-0"><NativeAgentAvatar name={agentName()} size={iconSize()} radius={2} fallback={<Icon name="ai-agent" size={iconSize()} color={color()} />} /></View></If><Text class={props.desktop ? 'min-w-0 shrink' : 'min-w-0 shrink text-xs'} style={{ ...(props.desktop ? desktopPreviewBase : previewStyle), color: color() }}>{nativeReferenceLabel(dec()!)}</Text></View>
           </If>;
         }}</Each>
       </If>

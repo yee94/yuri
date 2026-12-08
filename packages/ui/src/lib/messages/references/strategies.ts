@@ -10,6 +10,7 @@ import type {
 } from './types';
 
 export const MESSAGE_REFERENCE_CLASS = 'text-[var(--primary)]';
+const SKILL_REFERENCE_CLASS = 'text-[var(--chat-composer-skill,var(--primary))]';
 
 const IMAGE_FILENAME_PATTERN = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i;
 /** Optional reserved icon em-space between `/` and the name (composer chip source). */
@@ -119,7 +120,7 @@ export const skillReferenceStrategy: MessageReferenceStrategy = {
             kind: 'skill',
             label: span.label,
             icon: 'book-open',
-            className: MESSAGE_REFERENCE_CLASS,
+            className: SKILL_REFERENCE_CLASS,
             href: buildSkillHref(skillName),
             skillName,
         };
@@ -381,17 +382,17 @@ export const mentionReferenceStrategy: MessageReferenceStrategy = {
             return {
                 kind: 'agent',
                 label: span.label,
-                icon: null,
+                icon: 'ai-agent',
                 className: MESSAGE_REFERENCE_CLASS,
                 href: buildAgentHref(span.payload.agentName),
                 agentName: span.payload.agentName,
             };
         }
-        const path = span.payload.kind === 'file' ? span.payload.path : span.label;
+        const path = span.payload.kind === 'file' ? span.payload.path : span.label.replace(/^@/, '');
         return {
             kind: 'file',
             label: span.label,
-            icon: null,
+            icon: path.endsWith('/') ? 'folder' : 'file',
             className: MESSAGE_REFERENCE_CLASS,
             path,
         };

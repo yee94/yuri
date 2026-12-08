@@ -2,6 +2,7 @@ import React from 'react';
 import { cn } from '@/lib/utils';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
+import { AgentAvatar } from '@/components/chat/AgentAvatar';
 import {
     COMPOSER_TRIGGER_ICON_LABEL_GAP,
     COMPOSER_TRIGGER_ICON_SLOT,
@@ -39,6 +40,9 @@ export const MessageReferenceChip: React.FC<MessageReferenceChipProps> = ({
     const triggerIconSpec = messageReferenceTriggerIconSpec(decoration);
     const iconName = (triggerIconSpec?.icon ?? decoration.icon) as IconName | undefined;
     const label = triggerIconSpec?.label ?? decoration.label;
+    const agentName = decoration.kind === 'agent'
+        ? (decoration.agentName || label).replace(/^@/, '').trim()
+        : '';
     // Match composer reserved-slot metrics: transparent trigger + em-space run.
     // Fallback to the slot alone when a decoration only carries an icon name.
     const triggerRun = triggerIconSpec
@@ -55,7 +59,7 @@ export const MessageReferenceChip: React.FC<MessageReferenceChipProps> = ({
             )}
             data-message-reference-kind={decoration.kind}
         >
-            {iconName ? (
+            {iconName || agentName ? (
                 <span
                     // No overflow-hidden: it rewrites the inline-block baseline and
                     // lifts the icon above the label (same contract as ComposerTriggerIconMark).
@@ -67,11 +71,20 @@ export const MessageReferenceChip: React.FC<MessageReferenceChipProps> = ({
                         className="pointer-events-none absolute inset-y-0 inline-flex items-center justify-center"
                         style={{ left: COMPOSER_TRIGGER_ICON_LABEL_GAP, right: COMPOSER_TRIGGER_ICON_LABEL_GAP }}
                     >
-                        <Icon
-                            name={iconName}
-                            className={cn(COMPOSER_TRIGGER_ICON_SIZE_CLASS, 'shrink-0')}
-                            aria-hidden="true"
-                        />
+                        {agentName ? (
+                            <AgentAvatar
+                                name={agentName}
+                                size="em"
+                                shape="rounded"
+                                className={cn(COMPOSER_TRIGGER_ICON_SIZE_CLASS, 'shrink-0')}
+                            />
+                        ) : (
+                            <Icon
+                                name={iconName!}
+                                className={cn(COMPOSER_TRIGGER_ICON_SIZE_CLASS, 'shrink-0')}
+                                aria-hidden="true"
+                            />
+                        )}
                     </span>
                 </span>
             ) : null}

@@ -2,9 +2,6 @@ import { filePathFromUri } from './attachments';
 import { attachmentCitationRanges, restoreAttachmentCitations } from './composer-attachments';
 import type { NativeReference, ReferenceCandidate } from './composer-references';
 import { list, record, text, type Attachment, type Message, type Row } from './model';
-import { nativeMessageEntry } from './transcript-body-model';
-import { filterVisibleParts } from '../ui/src/components/chat/message/partUtils';
-import { normalizeUserDisplayParts } from '../ui/src/components/chat/message/normalizeUserDisplayParts';
 import { COMPOSER_TRIGGER_ICON_SLOT } from '../ui/src/composer/inline-visual';
 import { parseSessionMentionInstruction, stripSessionMentionInstruction } from '../ui/src/composer/session-mention-display';
 import { stripSystemReminders } from '../ui/src/lib/systemReminder';
@@ -136,15 +133,4 @@ export function composerSourceFromMessage(raw: Row, message: Message): Pick<Comp
     cardText: join(texts.filter(p => p.synthetic === true)),
     agents: [...list(raw.agents), ...parts.filter(p => p.type === 'agent' && p.synthetic !== true)],
   };
-}
-
-/** Same user clipboard text as Web: visible parts only; durable `[skill:]` and `@` text stay literal. */
-export function nativeUserCopyText(message: Message): string {
-  const parts = filterVisibleParts(normalizeUserDisplayParts(nativeMessageEntry(message).parts))
-    .flatMap(p => p.type === 'text' ? [p as typeof p & { shellAction?: { command?: string; output?: string } }] : []);
-  const shell = (key: 'command' | 'output') => parts.map(p => p.shellAction?.[key]?.trim() ?? '').filter(Boolean);
-  const outputs = shell('output');
-  if (outputs.length) return outputs.join('\n\n');
-  const commands = shell('command');
-  return commands.length ? commands.join('\n') : parts.map(p => p.text.trim()).filter(Boolean).join('\n').replace(/\n\s*\n+/g, '\n');
 }

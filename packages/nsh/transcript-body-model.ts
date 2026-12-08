@@ -1,7 +1,7 @@
 import { record, text, type Message, type Row } from './model';
 import type { Part } from '../ui/src/lib/opencode/v2-types';
 import { resolveActivityExpansionDisposition, resolveDefaultActivityExpanded, resolveTurnActivityPresentation } from '../ui/src/components/chat/lib/activityExpansion';
-import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
+import { filterVisibleParts, hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 import { collectConsecutiveProcessTools, isProcessSuccessorPart, isProcessGroupActive, summarizeProcessTools, summarizeUsedToolDiffs } from '../ui/src/components/chat/message/parts/processToolGrouping';
 import { isProcessGroupTool, isSkillGroupTool, isToolPartActive, normalizeContextToolName } from '../ui/src/components/chat/message/parts/toolRenderUtils';
 import { collectConsecutiveSkillTools, getSkillNameFromToolPart, summarizeSkillNames } from '../ui/src/components/chat/message/parts/skillToolGrouping';
@@ -299,4 +299,15 @@ export function nativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; sh
   const result = computeNativeBodyPlan(row, options);
   byKey.set(key, result);
   return result;
+}
+
+/** Same user clipboard text as Web: visible parts only; durable `[skill:]` and `@` text stay literal. */
+export function nativeUserCopyText(message: Message): string {
+  const parts = filterVisibleParts(normalizeUserDisplayParts(nativeMessageEntry(message).parts))
+    .flatMap(p => p.type === 'text' ? [p as typeof p & { shellAction?: { command?: string; output?: string } }] : []);
+  const shell = (key: 'command' | 'output') => parts.map(p => p.shellAction?.[key]?.trim() ?? '').filter(Boolean);
+  const outputs = shell('output');
+  if (outputs.length) return outputs.join('\n\n');
+  const commands = shell('command');
+  return commands.length ? commands.join('\n') : parts.map(p => p.text.trim()).filter(Boolean).join('\n').replace(/\n\s*\n+/g, '\n');
 }

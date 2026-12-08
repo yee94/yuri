@@ -9,7 +9,10 @@ test.each([false, true])('reference chips inherit text metrics without a separat
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
-    const parts = buildMessageReferenceParts('[image-1.png] [skill:review] [command:/commands/build.md]');
+    const parts = buildMessageReferenceParts('[image-1.png] [skill:review] [command:/commands/build.md] @general @src/a.ts', {
+        agentNames: new Set(['general']),
+        allowPathHeuristics: true,
+    });
     try {
         await act(async () => root.render(
             <div style={{ fontSize: '18px', lineHeight: '30px' }}>
@@ -20,7 +23,7 @@ test.each([false, true])('reference chips inherit text metrics without a separat
             </div>,
         ));
         const chips = host.querySelectorAll<HTMLElement>('[data-message-reference-kind]');
-        expect(chips).toHaveLength(3);
+        expect(chips).toHaveLength(5);
         for (const chip of chips) {
             const slot = chip.querySelector<HTMLElement>('[aria-hidden="true"]')!;
             expect(slot.classList.contains('leading-none')).toBe(false);
@@ -30,7 +33,15 @@ test.each([false, true])('reference chips inherit text metrics without a separat
                 expect(element.style.fontSize).toBe('');
                 expect(element.style.lineHeight).toBe('');
             }
-            expect(slot.querySelector('svg')?.classList.contains('size-[1em]')).toBe(true);
+            if (chip.dataset.messageReferenceKind === 'agent') {
+                const avatar = slot.querySelector<HTMLElement>('[data-agent-avatar]');
+                expect(avatar).not.toBeNull();
+                expect(avatar?.classList.contains('size-[1em]')).toBe(true);
+                expect(avatar?.style.height).toBe('');
+                expect(avatar?.querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/svg\+xml/);
+            } else {
+                expect(slot.querySelector('svg')?.classList.contains('size-[1em]')).toBe(true);
+            }
         }
     } finally {
         await act(async () => root.unmount());

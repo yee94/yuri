@@ -11,15 +11,22 @@ public final class PlanChecks {
         Map<String, Object> valid = new HashMap<>();
         valid.put("ownerID", "composer-glass");
         valid.put("inputID", "composer");
-        valid.put("textLength", 12);
+        valid.put("textLength", 24);
         List<Map<String, Object>> rows = new ArrayList<>();
         rows.add(chip(0, 9, "file", "file", "#112233"));
         rows.add(chip(10, 12, "skill", "book-open", "#ff8800"));
+        Map<String, Object> agent = chip(13, 21, "agent", "ai-agent", "#112233");
+        agent.put("avatarKey", "agent:general:#d4a373");
+        rows.add(agent);
         valid.put("chips", rows);
         ComposerInlineChipPlan.Config config = ComposerInlineChipPlan.parse(valid);
         check(config != null, "valid config");
-        check(config.chips.size() == 2, "two chips");
+        check(config.chips.size() == 3, "three chips");
         check(config.chips.get(0).start == 0 && config.chips.get(0).end == 9, "first range");
+        check("agent:general:#d4a373".equals(config.chips.get(2).avatarKey), "agent avatarKey");
+        String[] parsedAvatar = ComposerInlineChipPlan.parseAgentAvatarKey("agent:general:#d4a373");
+        check(parsedAvatar != null && "general".equals(parsedAvatar[0]) && "#d4a373".equals(parsedAvatar[1]), "parsed agent avatarKey");
+        check(ComposerInlineChipPlan.parseAgentAvatarKey("bad") == null, "invalid agent avatarKey rejected");
 
         Map<String, Object> inactive = new HashMap<>();
         inactive.put("ownerID", "o");

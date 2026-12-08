@@ -104,7 +104,7 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
       if (id === './model') return { record: (v: unknown) => (v && typeof v === 'object' ? v : {}) };
       if (id === './runtime') return { query: () => '' };
       if (id === './state') return { app: { sessions: () => [] }, captureHostRequest: () => async () => ({}) };
-      if (id === './composer-restoration') return { nativeUserCopyText: (message: { text: string }) => message.text };
+      if (id === './transcript-body-model') return { nativeUserCopyText: (message: { text: string }) => message.text };
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './transcript-tools-turn') return { NativeTurnMetrics: 'NativeTurnMetrics' };
       if (id === './transcript-time') return { NativeUserTimestamp: 'NativeUserTimestamp' };

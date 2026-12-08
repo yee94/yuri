@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSessionMentionInstruction } from '../ui/src/composer/session-mention-instruction';
-import { decorateNativeMessageDocument, nativeMessageReferenceContext, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction } from './message-references';
+import { decorateNativeMessageDocument, nativeMessageReferenceContext, nativeReferenceLabel, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction } from './message-references';
 import { messageFrom, messagesFrom } from './model';
 import { nativeBodyPlan, nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 
@@ -95,6 +95,10 @@ describe('native message references', () => {
     );
     expect(JSON.stringify(agentDoc)).toContain('"kind":"agent"');
     expect(JSON.stringify(agentDoc)).toContain('"agentName":"reviewer"');
+    expect(JSON.stringify(agentDoc)).toContain('"icon":"ai-agent"');
+    expect(nativeReferenceLabel({ kind: 'agent', label: '@reviewer', icon: 'ai-agent', className: '', agentName: 'reviewer' })).toBe('reviewer');
+    expect(nativeReferenceLabel({ kind: 'file', label: '@src/a.ts', icon: 'file', className: '', path: 'src/a.ts' })).toBe('src/a.ts');
+    expect(nativeReferenceLabel({ kind: 'file', label: '@src/', icon: 'folder', className: '', path: 'src/' })).toBe('src/');
 
     const instruction = buildSessionMentionInstruction([{ id: 'ses_q', title: 'Queue Session', directory: '/repo', messages: [] }])!;
     const queuedRaw = `@Queue Session 继续处理\n${instruction}`;

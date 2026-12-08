@@ -6,9 +6,11 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Spanned;
@@ -28,6 +30,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Inline reference chips over the real Input (iOS ComposerInlineChips.swift).
@@ -143,7 +146,10 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             clearSpans(text);
             for (ComposerInlineChipPlan.Chip chip : chips) {
                 int color = Color.parseColor(chip.color);
-                ChipIconSpan icon = new ChipIconSpan(icon(chip.icon, color, editor.getTextSize()), editor.getTextSize());
+                float textSize = editor.getTextSize();
+                Bitmap bitmap = chip.avatarKey != null ? avatar(chip.avatarKey, textSize) : null;
+                if (bitmap == null) bitmap = icon(chip.icon, color, textSize);
+                ChipIconSpan icon = new ChipIconSpan(bitmap, textSize);
                 ForegroundColorSpan label = new ForegroundColorSpan(color);
                 boolean citation = chip.kind.equals("attachment");
                 int labelStart = chip.start + (citation && text.charAt(chip.start + 1) == '\u2003' ? 2 : 1);
@@ -162,7 +168,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             for (int index = 0; index < chips.size(); index++) {
                 ComposerInlineChipPlan.Chip chip = chips.get(index);
                 ChipSpans spans = applied.get(index);
-                if (spans.chip.start != chip.start || spans.chip.end != chip.end || !spans.chip.icon.equals(chip.icon) || !spans.chip.color.equals(chip.color)) return false;
+                if (spans.chip.start != chip.start || spans.chip.end != chip.end || !spans.chip.icon.equals(chip.icon) || !spans.chip.color.equals(chip.color) || !Objects.equals(spans.chip.avatarKey, chip.avatarKey)) return false;
                 if (text.getSpanStart(spans.icon) != chip.start) return false;
                 if (text.getSpanEnd(spans.label) != (spans.suffix == null ? chip.end : chip.end - 1)) return false;
             }
@@ -265,8 +271,52 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
         }
     }
 
+    private static final int MAX_RENDER_CACHE = 128;
     private static final Map<String, Bitmap> BASE = new HashMap<>();
+    private static final Map<String, Bitmap> FACES = new HashMap<>();
     private static final Map<String, Bitmap> TINTED = new HashMap<>();
+
+    private static Bitmap avatar(String avatarKey, float textSize) {
+        String[] parsed = ComposerInlineChipPlan.parseAgentAvatarKey(avatarKey);
+        if (parsed == null) return null;
+        String seed = parsed[0], bgHex = parsed[1];
+        int size = Math.max(1, Math.round(textSize));
+        String key = "avatar|" + avatarKey + "|" + size;
+        Bitmap cached = TINTED.get(key);
+        if (cached != null) return cached;
+        Bitmap face = FACES.get(seed);
+        if (face == null) {
+            String encoded = ComposerInlineChipIcons.AGENT_FACES.get(seed);
+            if (encoded == null) return null;
+            byte[] data = Base64.decode(encoded, Base64.DEFAULT);
+            face = BitmapFactory.decodeByteArray(data, 0, data.length);
+            if (face == null) return null;
+            FACES.put(seed, face);
+        }
+        int bgColor;
+        try {
+            bgColor = Color.parseColor(bgHex);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+        Bitmap composed = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(composed);
+        float radius = size * 0.2f;
+        RectF bounds = new RectF(0, 0, size, size);
+        Path clip = new Path();
+        clip.addRoundRect(bounds, radius, radius, Path.Direction.CW);
+        canvas.save();
+        canvas.clipPath(clip);
+        Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bgPaint.setColor(bgColor);
+        canvas.drawRect(bounds, bgPaint);
+        Paint facePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        canvas.drawBitmap(face, null, new Rect(0, 0, size, size), facePaint);
+        canvas.restore();
+        if (TINTED.size() >= MAX_RENDER_CACHE) TINTED.clear();
+        TINTED.put(key, composed);
+        return composed;
+    }
 
     private static Bitmap icon(String kind, int color, float textSize) {
         int size = Math.max(1, Math.round(textSize));
@@ -287,6 +337,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         paint.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
         canvas.drawBitmap(base, null, new Rect(0, 0, size, size), paint);
+        if (TINTED.size() >= MAX_RENDER_CACHE) TINTED.clear();
         TINTED.put(key, tinted);
         return tinted;
     }

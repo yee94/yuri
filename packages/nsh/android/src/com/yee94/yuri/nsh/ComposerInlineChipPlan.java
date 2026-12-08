@@ -17,13 +17,15 @@ public final class ComposerInlineChipPlan {
         public final String kind;
         public final String icon;
         public final String color;
+        public final String avatarKey;
 
-        Chip(int start, int end, String kind, String icon, String color) {
+        Chip(int start, int end, String kind, String icon, String color, String avatarKey) {
             this.start = start;
             this.end = end;
             this.kind = kind;
             this.icon = icon;
             this.color = color;
+            this.avatarKey = avatarKey;
         }
     }
 
@@ -44,8 +46,16 @@ public final class ComposerInlineChipPlan {
     private static final Set<String> KINDS = Set.of("file", "directory", "agent", "skill", "session", "attachment");
     private static final Set<String> ICONS = Set.of("file", "folder", "ai-agent", "book-open", "chat-thread", "file-image", "attachment-2");
     private static final Pattern HEX = Pattern.compile("^#[0-9a-fA-F]{6}$");
+    private static final Pattern AVATAR_KEY = Pattern.compile("^[a-zA-Z0-9:#._-]{1,80}$");
 
     private ComposerInlineChipPlan() {}
+
+    public static String[] parseAgentAvatarKey(String key) {
+        if (key == null) return null;
+        String[] parts = key.split(":", -1);
+        if (parts.length != 3 || !"agent".equals(parts[0]) || parts[1].isEmpty() || !HEX.matcher(parts[2]).matches()) return null;
+        return new String[] { parts[1], parts[2] };
+    }
 
     public static Config parse(Object value) {
         if (!(value instanceof Map)) return null;
@@ -69,7 +79,9 @@ public final class ComposerInlineChipPlan {
             if (!(icon instanceof String) || !ICONS.contains(icon)) continue;
             if (!(color instanceof String) || !HEX.matcher((String) color).matches()) continue;
             if (!chips.isEmpty() && start < chips.get(chips.size() - 1).end) continue;
-            chips.add(new Chip(start, end, (String) kind, (String) icon, (String) color));
+            Object rawAvatar = chip.get("avatarKey");
+            String avatarKey = (rawAvatar instanceof String && AVATAR_KEY.matcher((String) rawAvatar).matches()) ? (String) rawAvatar : null;
+            chips.add(new Chip(start, end, (String) kind, (String) icon, (String) color, avatarKey));
         }
         return new Config((String) owner, (String) input, length, chips);
     }

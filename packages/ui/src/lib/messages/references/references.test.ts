@@ -280,13 +280,41 @@ describe('toComposerHighlightRanges', () => {
 });
 
 describe('messageReferenceTriggerIconSpec', () => {
-    test('keeps image and session references on the shared icon contract', () => {
+    test('keeps all reference kinds on the shared icon contract', () => {
         expect(messageReferenceTriggerIconSpec({ kind: 'image', label: 'image-1.png', icon: 'file-image', className: 'reference' })).toEqual({
             trigger: '[', icon: 'file-image', label: 'image-1.png', suffix: ']',
         });
         expect(messageReferenceTriggerIconSpec({ kind: 'session', label: 'Yuri', icon: 'chat-thread', className: 'reference' })).toEqual({
             trigger: '@', icon: 'chat-thread', label: 'Yuri',
         });
+        expect(messageReferenceTriggerIconSpec({ kind: 'agent', label: '@general', icon: 'ai-agent', className: 'reference', agentName: 'general' })).toEqual({
+            trigger: '@', icon: 'ai-agent', label: 'general',
+        });
+        expect(messageReferenceTriggerIconSpec({ kind: 'file', label: '@src/a.ts', icon: 'file', className: 'reference', path: 'src/a.ts' })).toEqual({
+            trigger: '@', icon: 'file', label: 'src/a.ts',
+        });
+        expect(messageReferenceTriggerIconSpec({ kind: 'file', label: '@src/', icon: 'folder', className: 'reference', path: 'src/' })).toEqual({
+            trigger: '@', icon: 'folder', label: 'src/',
+        });
+    });
+
+    test('decorates agent, file/directory, and skill spans with unified icons and highlight classes', () => {
+        const parts = buildMessageReferenceParts('ask @general about @src/a.ts @src/ and [skill:review]', {
+            agentNames: new Set(['general']),
+            filePaths: new Set(['src/a.ts', 'src/']),
+            allowPathHeuristics: true,
+        });
+        const refs = (parts ?? []).filter((part) => part.type === 'reference').map((part) => ({
+            kind: part.decoration.kind,
+            icon: part.decoration.icon,
+            className: part.decoration.className,
+        }));
+        expect(refs).toEqual([
+            { kind: 'agent', icon: 'ai-agent', className: 'text-[var(--primary)]' },
+            { kind: 'file', icon: 'file', className: 'text-[var(--primary)]' },
+            { kind: 'file', icon: 'folder', className: 'text-[var(--primary)]' },
+            { kind: 'skill', icon: 'book-open', className: 'text-[var(--chat-composer-skill,var(--primary))]' },
+        ]);
     });
 });
 

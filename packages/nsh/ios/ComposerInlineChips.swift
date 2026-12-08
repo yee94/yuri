@@ -26,6 +26,7 @@ import NativeShell
 @MainActor private final class ComposerInlineChipsOwner: NshComponent {
     private static let marker = NSAttributedString.Key("YuriComposerInlineChip")
     private static var iconCache: [String: UIImage] = [:]
+    private static var faceCache: [String: UIImage] = [:]
     private static var imageCache: [String: UIImage] = [:]
     private static var imageCacheBytes = 0
     private let registration = ComposerInlineChipsRegistration(frame: .zero)
@@ -159,7 +160,8 @@ import NativeShell
         var next: [(start: Int, label: NSRange, plan: ComposerInlineChipPlan.Chip)] = []
         for icon in iconViews { icon.removeFromSuperview() }; iconViews = []
         for chip in chips {
-            guard let color = UIColor(composerHex: chip.color), let icon = icon(chip.icon, color: color, em: em) else { continue }
+            guard let color = UIColor(composerHex: chip.color),
+                  let icon = chip.avatarKey.flatMap({ avatarImage($0, em: em) }) ?? icon(chip.icon, color: color, em: em) else { continue }
             let citation = chip.kind == "attachment"
             let headLength = citation && ns.character(at: chip.start + 1) == 0x2003 ? 2 : 1
             let head = NSRange(location: chip.start, length: headLength)
@@ -264,6 +266,42 @@ import NativeShell
         attributes[Self.marker] = nil
         attributes[.kern] = nil
         editor.typingAttributes = attributes
+    }
+
+    private func avatarImage(_ avatarKey: String, em: CGFloat) -> UIImage? {
+        guard let parsed = ComposerInlineChipPlan.parseAgentAvatarKey(avatarKey),
+              let bgColor = UIColor(composerHex: parsed.background) else { return nil }
+        let key = "avatar|\(avatarKey)|\(Int(em * UIScreen.main.scale))"
+        if let cached = Self.imageCache[key] { return cached }
+        let face: UIImage
+        if let cached = Self.faceCache[parsed.seed] { face = cached }
+        else {
+            guard let encoded = ComposerInlineChipIcons.agentFaces[parsed.seed],
+                  let data = Data(base64Encoded: encoded),
+                  let decoded = UIImage(data: data) else { return nil }
+            face = decoded
+            Self.faceCache[parsed.seed] = decoded
+        }
+        let size = CGSize(width: em * 1.2, height: em)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        format.scale = UIScreen.main.scale
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let rect = CGRect(origin: .zero, size: CGSize(width: em, height: em))
+            let clip = UIBezierPath(roundedRect: rect, cornerRadius: em * 0.2)
+            ctx.cgContext.saveGState()
+            clip.addClip()
+            bgColor.setFill()
+            UIRectFill(rect)
+            face.draw(in: rect)
+            ctx.cgContext.restoreGState()
+        }.withRenderingMode(.alwaysOriginal)
+        let bytes = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        if Self.imageCache.count >= 128 || Self.imageCacheBytes + bytes > 4 * 1024 * 1024 {
+            Self.imageCache.removeAll(); Self.imageCacheBytes = 0
+        }
+        if bytes <= 4 * 1024 * 1024 { Self.imageCache[key] = image; Self.imageCacheBytes += bytes }
+        return image
     }
 
     private func icon(_ kind: String, color: UIColor, em: CGFloat) -> UIImage? {

@@ -57,6 +57,7 @@ test.each(['chat-models-fixture.tsx', 'chat-composer-selection-fixture.tsx'])('p
     ['packages/ui/src/composer/inline-attachment-sync.ts', []],
     ['packages/ui/src/composer/inline-visual.ts', ['../sync/input-draft-types']],
     ['packages/ui/src/composer/session-mention-instruction.ts', []],
+    ['packages/ui/src/composer/session-mention-display.ts', []],
     ['packages/ui/src/lib/draftStarters.ts', []],
     ['packages/ui/src/lib/modelIdentifier.ts', []],
     ['packages/ui/src/lib/modelVariantOrder.ts', []],

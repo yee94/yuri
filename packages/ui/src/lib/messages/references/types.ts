@@ -20,6 +20,9 @@ export type MessageReferenceIcon =
     | 'file-image'
     | 'attachment-2'
     | 'chat-thread'
+    | 'ai-agent'
+    | 'file'
+    | 'folder'
     | null;
 
 export type MessageReferencePayload =

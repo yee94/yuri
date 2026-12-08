@@ -8,6 +8,11 @@
 //!   with `.kern` + clear trigger color, overlays a non-interactive tinted `NSImageView` at the
 //!   glyph position, tints the label range, and hides the trailing `]` on attachment citations.
 
+use std::collections::{HashMap, VecDeque};
+use std::io::Write;
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use serde_json::Value as JsonValue;
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -19,6 +24,16 @@ const MAX_ID_UTF16: usize = 256;
 const MAX_TEXT_LENGTH: usize = 4_000_000;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 const MAX_CHIPS: usize = 64;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MAX_AVATAR_KEY_LEN: usize = 80;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const MAX_AVATAR_SVG_BYTES: usize = 65_536;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const AVATAR_RASTER_PX: u32 = 64;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const AVATAR_CACHE_MAX_ENTRIES: usize = 64;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const AVATAR_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +43,7 @@ pub struct Chip {
     pub kind: String,
     pub icon: String,
     pub color: String,
+    pub avatar_key: Option<String>,
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -65,6 +81,200 @@ fn is_valid_icon(icon: &str) -> bool {
 fn is_valid_hex6(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn is_valid_avatar_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_AVATAR_KEY_LEN
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'#' | b'.' | b'_' | b'-'))
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub struct AvatarCache<T> {
+    entries: HashMap<String, (T, usize)>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+impl<T> AvatarCache<T> {
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            total_bytes: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<&T> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        if let Some(pos) = self.order.iter().position(|existing| existing == key)
+            && let Some(moved) = self.order.remove(pos)
+        {
+            self.order.push_back(moved);
+        }
+        self.entries.get(key).map(|(value, _)| value)
+    }
+
+    pub fn insert(&mut self, key: String, value: T, bytes: usize) -> bool {
+        if self.max_entries == 0 || bytes > self.max_bytes {
+            return false;
+        }
+        if let Some((_, old_bytes)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
+                self.order.remove(pos);
+            }
+        }
+        while self.entries.len() >= self.max_entries
+            || self.total_bytes.saturating_add(bytes) > self.max_bytes
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some((_, evicted_bytes)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, (value, bytes));
+        true
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    let len = u32::try_from(data.len()).unwrap_or(0);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&png_crc32(chunk_type, data).to_be_bytes());
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+    let row_bytes = w.checked_mul(4)?;
+    if rgba.len() != row_bytes.checked_mul(h)? {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(h.checked_mul(row_bytes + 1)?);
+    for row in rgba.chunks_exact(row_bytes) {
+        raw.push(0); // PNG filter type 0 (None)
+        raw.extend_from_slice(row);
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&raw).ok()?;
+    let idat = encoder.finish().ok()?;
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8; // 8-bit per channel
+    ihdr[9] = 6; // RGBA
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+
+    let mut png = Vec::with_capacity(8 + 25 + 12 + idat.len() + 12);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &idat);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    Some(png)
+}
+
+/// Rasterizes an untrusted SVG avatar once into a crisp rounded-square RGBA PNG.
+/// When `rounded` is true, applies an antialiased rounded-square alpha mask (`r = 20%`).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn rasterize_avatar_png(svg: &str, size_px: u32, rounded: bool) -> Option<Vec<u8>> {
+    if svg.is_empty() || svg.len() > MAX_AVATAR_SVG_BYTES || !(1..=256).contains(&size_px) {
+        return None;
+    }
+    let raster = nsh_core::svg::rasterize(svg.as_bytes(), size_px).ok()?;
+    let w = usize::try_from(raster.width).ok()?;
+    let h = usize::try_from(raster.height).ok()?;
+    if w == 0 || h == 0 || raster.pixels.len() != w.checked_mul(h)?.checked_mul(4)? {
+        return None;
+    }
+    let radius = if rounded {
+        (w.min(h) as f32) * 0.2
+    } else {
+        0.0
+    };
+    let half_w = w as f32 * 0.5;
+    let half_h = h as f32 * 0.5;
+    let inner_w = (half_w - radius).max(0.0);
+    let inner_h = (half_h - radius).max(0.0);
+    let mut straight = vec![0u8; raster.pixels.len()];
+    for y in 0..h {
+        let py = (y as f32 + 0.5 - half_h).abs() - inner_h;
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let a_pre = raster.pixels[idx + 3];
+            if a_pre == 0 {
+                continue;
+            }
+            let coverage = if rounded {
+                let px = (x as f32 + 0.5 - half_w).abs() - inner_w;
+                let dist = px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - radius;
+                (0.5 - dist).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let out_a = (f32::from(a_pre) * coverage).round().clamp(0.0, 255.0) as u8;
+            if out_a == 0 {
+                continue;
+            }
+            let a_u32 = u32::from(a_pre);
+            let unpremul = |c: u8| -> u8 {
+                ((u32::from(c) * 255 + a_u32 / 2) / a_u32).min(255) as u8
+            };
+            straight[idx] = unpremul(raster.pixels[idx]);
+            straight[idx + 1] = unpremul(raster.pixels[idx + 1]);
+            straight[idx + 2] = unpremul(raster.pixels[idx + 2]);
+            straight[idx + 3] = out_a;
+        }
+    }
+    encode_rgba_png(raster.width, raster.height, &straight)
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -185,12 +395,18 @@ pub fn parse_plan(value: Option<&JsonValue>) -> Option<PlanConfig> {
         if chips.last().is_some_and(|prev| start < prev.end) {
             continue;
         }
+        let avatar_key = chip
+            .get("avatarKey")
+            .and_then(JsonValue::as_str)
+            .filter(|key| is_valid_avatar_key(key))
+            .map(str::to_owned);
         chips.push(Chip {
             start,
             end,
             kind: kind.to_owned(),
             icon: icon.to_owned(),
             color: color.to_owned(),
+            avatar_key,
         });
     }
     Some(PlanConfig {
@@ -233,7 +449,11 @@ mod macos {
     };
     use serde_json::Value as JsonValue;
 
-    use super::{COMPONENT_NAME, Chip, PlanConfig, parse_hex_rgba, parse_plan};
+    use super::{
+        AVATAR_CACHE_MAX_BYTES, AVATAR_CACHE_MAX_ENTRIES, AVATAR_RASTER_PX, AvatarCache,
+        COMPONENT_NAME, Chip, MAX_CHIPS, PlanConfig, is_valid_avatar_key, parse_hex_rgba,
+        parse_plan, rasterize_avatar_png,
+    };
     use crate::composer_inline_chip_icons::icon_base64;
 
     const MARKER_KEY: &str = "YuriComposerInlineChip";
@@ -243,6 +463,10 @@ mod macos {
 
     thread_local! {
         static ICON_CACHE: RefCell<HashMap<String, Retained<NSImage>>> = RefCell::new(HashMap::new());
+        static AVATAR_CACHE: RefCell<AvatarCache<Retained<NSImage>>> = RefCell::new(AvatarCache::new(
+            AVATAR_CACHE_MAX_ENTRIES,
+            AVATAR_CACHE_MAX_BYTES,
+        ));
         static OWNERS: RefCell<HashMap<u64, Weak<RefCell<OwnerState>>>> = RefCell::new(HashMap::new());
     }
 
@@ -269,6 +493,45 @@ mod macos {
             map.insert(name.to_owned(), image.clone());
             Some(image)
         })
+    }
+
+    fn avatar_image(key: &str) -> Option<Retained<NSImage>> {
+        AVATAR_CACHE.with(|cache| cache.borrow_mut().get(key).cloned())
+    }
+
+    fn ingest_avatars(value: Option<&JsonValue>) -> bool {
+        let Some(map) = value.and_then(JsonValue::as_object) else {
+            return false;
+        };
+        let mut inserted_any = false;
+        for (key, svg_val) in map.iter().take(MAX_CHIPS) {
+            if !is_valid_avatar_key(key) {
+                continue;
+            }
+            let Some(svg) = svg_val.as_str() else {
+                continue;
+            };
+            let already_cached = AVATAR_CACHE.with(|cache| cache.borrow().contains(key));
+            if already_cached {
+                continue;
+            }
+            let Some(png_bytes) = rasterize_avatar_png(svg, AVATAR_RASTER_PX, true) else {
+                continue;
+            };
+            let data = NSData::with_bytes(&png_bytes);
+            let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+                continue;
+            };
+            image.setTemplate(false);
+            let cost = (AVATAR_RASTER_PX as usize)
+                .saturating_mul(AVATAR_RASTER_PX as usize)
+                .saturating_mul(4);
+            let inserted = AVATAR_CACHE.with(|cache| cache.borrow_mut().insert(key.clone(), image, cost));
+            if inserted {
+                inserted_any = true;
+            }
+        }
+        inserted_any
     }
 
     define_class!(
@@ -351,7 +614,7 @@ mod macos {
     );
 
     impl ChipIconView {
-        fn new(mtm: MainThreadMarker, image: &NSImage, color: &NSColor) -> Retained<Self> {
+        fn new_tinted(mtm: MainThreadMarker, image: &NSImage, color: &NSColor) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(());
             // SAFETY: NSImageView inherits NSView's designated initializer.
             let view: Retained<Self> =
@@ -359,6 +622,18 @@ mod macos {
             view.setImage(Some(image));
             view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
             view.setContentTintColor(Some(color));
+            view.setAccessibilityIdentifier(Some(&NSString::from_str(ICON_AX_ID)));
+            view
+        }
+
+        fn new_avatar(mtm: MainThreadMarker, image: &NSImage) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            // SAFETY: NSImageView inherits NSView's designated initializer.
+            let view: Retained<Self> =
+                unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+            view.setImage(Some(image));
+            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            view.setContentTintColor(None);
             view.setAccessibilityIdentifier(Some(&NSString::from_str(ICON_AX_ID)));
             view
         }
@@ -376,6 +651,7 @@ mod macos {
         applied_font: Option<Retained<NSFont>>,
         applied_foreground: Option<Retained<NSColor>>,
         foreground_dirty: bool,
+        avatar_dirty: bool,
         icon_views: Vec<Retained<ChipIconView>>,
         scheduled: bool,
         removed: bool,
@@ -397,6 +673,7 @@ mod macos {
                 applied_font: None,
                 applied_foreground: None,
                 foreground_dirty: false,
+                avatar_dirty: false,
                 icon_views: Vec::new(),
                 scheduled: false,
                 removed: false,
@@ -1042,7 +1319,8 @@ mod macos {
             return;
         };
 
-        if chips.len() == plan.chips.len()
+        if !state.avatar_dirty
+            && chips.len() == plan.chips.len()
             && state.is_applied(&found, &storage, &chips, &font, &base, len)
         {
             state.position_icons(&found);
@@ -1072,8 +1350,14 @@ mod macos {
             let Some(color) = ns_color_from_hex(&chip.color) else {
                 continue;
             };
-            let Some(icon_img) = template_icon(&chip.icon) else {
-                continue;
+            let avatar_img = chip.avatar_key.as_deref().and_then(avatar_image);
+            let icon_view = if let Some(img) = avatar_img {
+                ChipIconView::new_avatar(mtm, &img)
+            } else {
+                let Some(icon_img) = template_icon(&chip.icon) else {
+                    continue;
+                };
+                ChipIconView::new_tinted(mtm, &icon_img, &color)
             };
             let citation = chip.kind == "attachment";
             let head_len = head_length_for(&ns_text, &chip, len);
@@ -1094,7 +1378,6 @@ mod macos {
                 );
             }
 
-            let icon_view = ChipIconView::new(mtm, &icon_img, &color);
             found.addSubview(&icon_view);
             state.icon_views.push(icon_view);
 
@@ -1140,6 +1423,7 @@ mod macos {
         state.applied_font = Some(font);
         state.applied_foreground = Some(base);
         state.foreground_dirty = false;
+        state.avatar_dirty = false;
         state.position_icons(&found);
         state.applying.set(false);
     }
@@ -1211,6 +1495,12 @@ mod macos {
                     if changed {
                         state.foreground_dirty = true;
                     }
+                }
+                "avatars" => {
+                    if !ingest_avatars(value) {
+                        return;
+                    }
+                    state.avatar_dirty = true;
                 }
                 _ => return,
             }
@@ -1288,7 +1578,10 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use serde_json::json;
 
-    use super::{Chip, PlanConfig, parse_hex_rgba, parse_plan};
+    use super::{
+        AvatarCache, Chip, PlanConfig, is_valid_avatar_key, parse_hex_rgba, parse_plan,
+        rasterize_avatar_png,
+    };
     use crate::composer_inline_chip_icons::{ALL_ICON_NAMES, icon_base64};
 
     #[test]
@@ -1296,11 +1589,12 @@ mod tests {
         let valid = json!({
             "ownerID": "desktop-composer-editor",
             "inputID": "desktop-composer-input",
-            "textLength": 28,
+            "textLength": 40,
             "chips": [
                 { "start": 0, "end": 9, "kind": "file", "icon": "file", "color": "#112233" },
                 { "start": 10, "end": 12, "kind": "skill", "icon": "book-open", "color": "#ff8800" },
                 { "start": 13, "end": 26, "kind": "attachment", "icon": "file-image", "color": "#4c9df3" },
+                { "start": 27, "end": 35, "kind": "agent", "icon": "ai-agent", "color": "#4c9df3", "avatarKey": "agent:general:#d4a373" },
             ]
         });
         let config = parse_plan(Some(&valid)).expect("valid config");
@@ -1309,7 +1603,7 @@ mod tests {
             PlanConfig {
                 owner_id: "desktop-composer-editor".into(),
                 input_id: "desktop-composer-input".into(),
-                text_length: 28,
+                text_length: 40,
                 chips: vec![
                     Chip {
                         start: 0,
@@ -1317,6 +1611,7 @@ mod tests {
                         kind: "file".into(),
                         icon: "file".into(),
                         color: "#112233".into(),
+                        avatar_key: None,
                     },
                     Chip {
                         start: 10,
@@ -1324,6 +1619,7 @@ mod tests {
                         kind: "skill".into(),
                         icon: "book-open".into(),
                         color: "#ff8800".into(),
+                        avatar_key: None,
                     },
                     Chip {
                         start: 13,
@@ -1331,6 +1627,15 @@ mod tests {
                         kind: "attachment".into(),
                         icon: "file-image".into(),
                         color: "#4c9df3".into(),
+                        avatar_key: None,
+                    },
+                    Chip {
+                        start: 27,
+                        end: 35,
+                        kind: "agent".into(),
+                        icon: "ai-agent".into(),
+                        color: "#4c9df3".into(),
+                        avatar_key: Some("agent:general:#d4a373".into()),
                     },
                 ],
             }
@@ -1361,13 +1666,44 @@ mod tests {
                 { "start": 0, "end": 3, "kind": "unknown", "icon": "file", "color": "#000000" },
                 { "start": 4, "end": 7, "kind": "file", "icon": "unknown", "color": "#000000" },
                 { "start": 8, "end": 11, "kind": "file", "icon": "file", "color": "red" },
-                { "start": 12, "end": 15, "kind": "agent", "icon": "ai-agent", "color": "#00ff00" },
+                { "start": 12, "end": 15, "kind": "agent", "icon": "ai-agent", "color": "#00ff00", "avatarKey": "bad key with spaces" },
                 { "start": 14, "end": 18, "kind": "file", "icon": "file", "color": "#00ff00" },
             ]
         });
         let filtered = parse_plan(Some(&mixed_invalid)).expect("filtered plan");
         assert_eq!(filtered.chips.len(), 1);
         assert_eq!(filtered.chips[0].kind, "agent");
+        assert_eq!(filtered.chips[0].avatar_key, None);
+    }
+
+    #[test]
+    fn avatar_key_cache_and_svg_rasterizer_enforce_bounds() {
+        assert!(is_valid_avatar_key("agent:general:#d4a373"));
+        assert!(is_valid_avatar_key("agent:h_deadbeef:#112233"));
+        assert!(!is_valid_avatar_key(""));
+        assert!(!is_valid_avatar_key("agent:bad space:#112233"));
+        assert!(!is_valid_avatar_key(&"a".repeat(81)));
+
+        let mut cache = AvatarCache::new(2, 32);
+        assert!(!cache.insert("too-big".into(), 0u8, 64));
+        assert!(cache.insert("k1".into(), 1u8, 16));
+        assert!(cache.insert("k2".into(), 2u8, 16));
+        assert_eq!(cache.get("k1"), Some(&1)); // touch k1 so k2 becomes oldest
+        assert!(cache.insert("k3".into(), 3u8, 16));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.total_bytes(), 32);
+        assert!(cache.contains("k1"));
+        assert!(!cache.contains("k2"));
+        assert!(cache.contains("k3"));
+
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#22aa66"/></svg>"##;
+        let png = rasterize_avatar_png(svg, 64, true).expect("rasterized avatar PNG");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(&png[16..20], &64u32.to_be_bytes());
+        assert_eq!(&png[20..24], &64u32.to_be_bytes());
+        assert!(rasterize_avatar_png("", 64, true).is_none());
+        assert!(rasterize_avatar_png("<svg><rect", 64, true).is_none());
+        assert!(rasterize_avatar_png(&"x".repeat(65_537), 64, true).is_none());
     }
 
     #[test]

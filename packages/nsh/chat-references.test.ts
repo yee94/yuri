@@ -37,7 +37,9 @@ test.each(['file', 'session'] as const)('production Chat sends a confirmed %s re
       'await app.waitFor("text:Message accepted by native transport");',
       'expect(app.value("id:composer")).toBe("");',
       ...(kind === 'session' ? [
-        'await app.waitFor("text:Read @Previous conversation");',
+        // The sent session mention renders as an inline chip inside the user bubble (replacing plain `@Previous conversation`).
+        'await app.waitFor("id:message-reference-session");',
+        'expect(app.layout("id:message-reference-session").width).toBeGreaterThan(80);',
         'expect(app.texts().some(text => text.includes("The user referenced these OpenCode sessions"))).toBe(false);',
       ] : []),
     ].join('\n');

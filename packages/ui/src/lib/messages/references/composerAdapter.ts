@@ -24,9 +24,20 @@ export const messageReferenceTriggerIconSpec = (
             return { trigger: '[', icon: 'file-image', label: decoration.label, suffix: ']' };
         case 'attachment':
             return { trigger: '[', icon: 'attachment-2', label: decoration.label, suffix: ']' };
-        case 'file':
         case 'agent':
-            return undefined;
+            return {
+                trigger: '@',
+                icon: 'ai-agent',
+                label: decoration.label.replace(/^@/, ''),
+            };
+        case 'file': {
+            const label = decoration.label.replace(/^@/, '');
+            return {
+                trigger: '@',
+                icon: decoration.icon ?? (label.endsWith('/') ? 'folder' : 'file'),
+                label,
+            };
+        }
     }
 };
 

@@ -16,6 +16,7 @@ enum ComposerInlineChipPlan {
         let kind: String
         let icon: String
         let color: String
+        let avatarKey: String?
     }
 
     struct Config: Equatable {
@@ -28,6 +29,15 @@ enum ComposerInlineChipPlan {
     static let kinds: Set<String> = ["file", "directory", "agent", "skill", "session", "attachment"]
     static let icons: Set<String> = ["file", "folder", "ai-agent", "book-open", "chat-thread", "file-image", "attachment-2"]
     private static let hex = try! NSRegularExpression(pattern: "^#(?:[0-9a-fA-F]{6})$")
+    private static let avatarKeyPattern = try! NSRegularExpression(pattern: "^[a-zA-Z0-9:#._-]{1,80}$")
+
+    static func parseAgentAvatarKey(_ key: String) -> (seed: String, background: String)? {
+        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "agent", !parts[1].isEmpty else { return nil }
+        let bg = String(parts[2])
+        guard hex.firstMatch(in: bg, range: NSRange(location: 0, length: bg.utf16.count)) != nil else { return nil }
+        return (String(parts[1]), bg)
+    }
 
     static func parse(_ value: Any?) -> Config? {
         guard let data = value as? [String: Any] else { return nil }
@@ -48,7 +58,11 @@ enum ComposerInlineChipPlan {
                   let color = chip["color"] as? String,
                   hex.firstMatch(in: color, range: NSRange(location: 0, length: color.utf16.count)) != nil,
                   chips.last.map({ start >= $0.end }) ?? true else { continue }
-            chips.append(Chip(start: start, end: end, kind: kind, icon: icon, color: color))
+            let rawAvatarKey = chip["avatarKey"] as? String
+            let avatarKey = rawAvatarKey.flatMap { candidate in
+                avatarKeyPattern.firstMatch(in: candidate, range: NSRange(location: 0, length: candidate.utf16.count)) != nil ? candidate : nil
+            }
+            chips.append(Chip(start: start, end: end, kind: kind, icon: icon, color: color, avatarKey: avatarKey))
         }
         return Config(ownerID: ownerID, inputID: inputID, textLength: textLength, chips: chips)
     }

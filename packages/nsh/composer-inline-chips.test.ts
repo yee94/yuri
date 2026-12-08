@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { buildInlineChipConfig, buildInlineChips, composerSkillColor, inlineChipColor, inlineChipIcon, referenceChipColors } from './composer-inline-chips';
+import { buildInlineChipConfig, buildInlineChips, composerSkillColor, EMPTY_INLINE_CHIP_AVATARS, inlineChipColor, inlineChipIcon, reconcileInlineChipAvatars, referenceChipColors } from './composer-inline-chips';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import type { NativeReference } from './composer-references';
 
@@ -173,10 +173,15 @@ test('mounts once but keeps Registration.config live across refs, edits, inactiv
       nativeComponent: (name: string) => { components.push(name); return name; },
       token: () => '#112233',
       colorScheme: () => 'light',
+      platform: { desktop: true, os: 'macos' },
     },
-    './appearance': { nativeAppearance: { current: () => ({ webTheme: { light: theme, dark: theme } }) } },
+    './appearance': {
+      nativeAppearance: { current: () => ({ webTheme: { light: theme, dark: theme } }) },
+      nativeAgentPaletteTokens: () => ({}),
+    },
   };
   imports['./composer-inline-chips'] = await import('./composer-inline-chips');
+  imports['./chat-identity-core'] = await import('./chat-identity-core');
   const exports: { NativeComposerInlineChips?: (props: unknown) => { type: string; props: Record<string, unknown> } } = {};
   const h = (type: string, props: Record<string, unknown>) => ({ type, props });
   vm.runInNewContext(js, { exports, h, require: (name: string) => { if (!(name in imports)) throw new Error(`Unmocked import ${name}`); return imports[name]; } }, { filename: 'native-composer-inline-chips.tsx' });
@@ -243,4 +248,76 @@ test('mounts once but keeps Registration.config live across refs, edits, inactiv
     textLength: 21,
     chips: [{ start: 6, end: 19, kind: 'attachment', icon: 'file-image', color: '#112233' }],
   });
+
+  // Agent references project avatarKey and keep the desktop SVG map ref-stable across unchanged keystrokes.
+  const avatars = () => (tree.props.avatars as () => Readonly<Record<string, string>>)();
+  expect(avatars()).toBe(EMPTY_INLINE_CHIP_AVATARS);
+  references = [{ kind: 'agent', value: 'general', label: 'general', display: '@general', start: 0, end: 8 }];
+  textLength = 8;
+  const agentConfig = config();
+  expect(agentConfig.chips).toHaveLength(1);
+  expect(agentConfig.chips[0]?.avatarKey).toMatch(/^agent:general:#[\da-f]{6}$/);
+  const firstAvatars = avatars();
+  const avatarKey = agentConfig.chips[0]!.avatarKey!;
+  expect(firstAvatars[avatarKey]).toContain('<svg');
+  // Subsequent keystrokes with the same agent reference must return the exact same object reference.
+  textLength = 24;
+  expect(avatars()).toBe(firstAvatars);
+  // Clearing active resets avatars back to the shared empty singleton.
+  active = false;
+  expect(avatars()).toBe(EMPTY_INLINE_CHIP_AVATARS);
+});
+
+test('reconcileInlineChipAvatars keeps object identity and skips SVG resolution on repeated keystrokes', () => {
+  let svgCalls = 0;
+  let cache = { signature: '', avatars: EMPTY_INLINE_CHIP_AVATARS };
+  const agentRef = (name: string, start: number): NativeReference => ({
+    kind: 'agent', value: name, label: name, display: `@${name}`, start, end: start + name.length + 1,
+  });
+  const resolveKey = (name: string) => `agent:${name.toLowerCase()}:#112233`;
+  const resolveSvg = (name: string) => {
+    svgCalls += 1;
+    return `<svg data-agent="${name}"></svg>`;
+  };
+
+  cache = reconcileInlineChipAvatars(cache, [agentRef('general', 0)], resolveKey, resolveSvg);
+  expect(svgCalls).toBe(1);
+  const firstMap = cache.avatars;
+  expect(firstMap['agent:general:#112233']).toBe('<svg data-agent="general"></svg>');
+
+  // Repeated keystrokes shift offsets or add non-agent references, but never re-resolve SVGs.
+  for (let i = 1; i <= 20; i++) {
+    cache = reconcileInlineChipAvatars(cache, [agentRef('general', i), reference('file', 'a.ts', i + 12)], resolveKey, resolveSvg);
+    expect(cache.avatars).toBe(firstMap);
+  }
+  expect(svgCalls).toBe(1);
+
+  // Adding a second agent resolves only the new agent and reuses the cached SVG for the first.
+  cache = reconcileInlineChipAvatars(cache, [agentRef('general', 0), agentRef('reviewer', 10)], resolveKey, resolveSvg);
+  expect(svgCalls).toBe(2);
+  expect(Object.keys(cache.avatars).sort()).toEqual(['agent:general:#112233', 'agent:reviewer:#112233']);
+
+  // Removing all agent references returns the empty singleton without allocating.
+  cache = reconcileInlineChipAvatars(cache, [reference('file', 'a.ts', 0)], resolveKey, resolveSvg);
+  expect(cache.avatars).toBe(EMPTY_INLINE_CHIP_AVATARS);
+  expect(svgCalls).toBe(2);
+});
+
+test('buildInlineChips attaches valid avatarKey for agents and drops malformed keys safely', () => {
+  const refs: NativeReference[] = [
+    { kind: 'agent', value: 'general', label: 'general', display: '@general', start: 0, end: 8 },
+    { kind: 'agent', value: 'bad', label: 'bad', display: '@bad', start: 9, end: 13 },
+    reference('file', 'a.ts', 14),
+  ];
+  const chips = buildInlineChips({
+    references: refs,
+    textLength: 30,
+    colors: { primary: '#4c9df3', skill: '#ff8800' },
+    agentAvatarKey: name => name === 'general' ? 'agent:general:#d4a373' : 'invalid key with space',
+  });
+  expect(chips).toEqual([
+    { start: 0, end: 8, kind: 'agent', icon: 'ai-agent', color: '#4c9df3', avatarKey: 'agent:general:#d4a373' },
+    { start: 9, end: 13, kind: 'agent', icon: 'ai-agent', color: '#4c9df3' },
+    { start: 14, end: 19, kind: 'file', icon: 'file', color: '#4c9df3' },
+  ]);
 });

@@ -7,7 +7,7 @@ import { t } from './i18n';
 import { record, type Attachment, type ChatTarget, type Message } from './model';
 import { query } from './runtime';
 import { app, captureHostRequest } from './state';
-import { nativeUserCopyText } from './composer-restoration';
+import { nativeUserCopyText } from './transcript-body-model';
 import type { PageOperation } from './page-operations';
 import { Icon } from './Icon';
 import { NativeTurnMetrics } from './transcript-tools-turn';

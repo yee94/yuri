@@ -229,6 +229,7 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
           nativeMessageReferenceContext: () => ({}),
         };
         if (id === './Icon') return { Icon: 'Icon' };
+        if (id === './agent-avatar') return { NativeAgentAvatar: 'NativeAgentAvatar' };
         throw new Error(`Unexpected chat-queue import: ${id}`);
       },
     });

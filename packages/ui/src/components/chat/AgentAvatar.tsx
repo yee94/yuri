@@ -18,7 +18,7 @@ type AgentAvatarProps = {
   blinkOnMount?: boolean;
   /** Optional glyph used in place of the generated identicon. */
   emoji?: string;
-  size?: number;
+  size?: number | 'em';
   /**
    * `rounded` keeps the compact agent-badge chip; `circle` is the Assistant
    * contact face (list / header / settings) so emoji and identicon match.
@@ -54,6 +54,8 @@ const DiceBearAvatar: React.FC<AgentAvatarProps> = React.memo(({
     return generatedAvatarDataUri(kind, name, animated, palette);
   }, [palette, emoji, kind, name, animated]);
 
+  const pixelSize = typeof size === 'number' ? size : undefined;
+
   return (
     <span
       className={cn(
@@ -66,12 +68,16 @@ const DiceBearAvatar: React.FC<AgentAvatarProps> = React.memo(({
       // Emoji uses inline display+align so a caller className like `block`
       // cannot strip the flex box and leave the glyph off-center.
       style={{
-        width: `calc(${size}px * var(--dpt-n, 1))`,
-        minWidth: `calc(${size}px * var(--dpt-n, 1))`,
-        maxWidth: `calc(${size}px * var(--dpt-n, 1))`,
-        height: `calc(${size}px * var(--dpt-n, 1))`,
-        minHeight: `calc(${size}px * var(--dpt-n, 1))`,
-        maxHeight: `calc(${size}px * var(--dpt-n, 1))`,
+        ...(pixelSize !== undefined
+          ? {
+              width: `calc(${pixelSize}px * var(--dpt-n, 1))`,
+              minWidth: `calc(${pixelSize}px * var(--dpt-n, 1))`,
+              maxWidth: `calc(${pixelSize}px * var(--dpt-n, 1))`,
+              height: `calc(${pixelSize}px * var(--dpt-n, 1))`,
+              minHeight: `calc(${pixelSize}px * var(--dpt-n, 1))`,
+              maxHeight: `calc(${pixelSize}px * var(--dpt-n, 1))`,
+            }
+          : null),
         color: `var(${color.var})`,
         ...(emoji
           ? {
@@ -93,7 +99,7 @@ const DiceBearAvatar: React.FC<AgentAvatarProps> = React.memo(({
           aria-hidden="true"
           className="flex h-full w-full items-center justify-center leading-none"
           style={{
-            fontSize: `calc(${size * 0.75}px * var(--dpt-n, 1))`,
+            fontSize: pixelSize !== undefined ? `calc(${pixelSize * 0.75}px * var(--dpt-n, 1))` : '0.75em',
             lineHeight: 1,
             // Emoji fonts paint slightly high in the em box on iOS/Android.
             transform: 'translateY(0.06em)',
@@ -108,7 +114,7 @@ const DiceBearAvatar: React.FC<AgentAvatarProps> = React.memo(({
 
 export const AgentAvatar: React.FC<AgentAvatarProps> = React.memo(function AgentAvatar(props) {
   if (props.kind === 'assistant' && !props.emoji) {
-    return <ProceduralAssistantAvatar seed={props.name} size={props.size ?? 16} label={props.label} className={props.className} motion={props.motion ?? (props.animated ? 'working' : undefined)} hoverTarget={props.hoverTarget} followPointer={props.followPointer} animationKey={props.animationKey} blinkOnMount={props.blinkOnMount} />;
+    return <ProceduralAssistantAvatar seed={props.name} size={typeof props.size === 'number' ? props.size : 16} label={props.label} className={props.className} motion={props.motion ?? (props.animated ? 'working' : undefined)} hoverTarget={props.hoverTarget} followPointer={props.followPointer} animationKey={props.animationKey} blinkOnMount={props.blinkOnMount} />;
   }
   return <DiceBearAvatar {...props} />;
 });

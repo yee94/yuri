@@ -5,6 +5,7 @@ import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
 import type { MessageReferenceDecoration, MessageReferenceDetectContext } from '../ui/src/lib/messages/references/types';
 import { Icon } from './Icon';
+import { NativeAgentAvatar } from './agent-avatar';
 import * as appearanceModule from './appearance';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { referenceChipColors } from './composer-inline-chips';
@@ -64,7 +65,24 @@ function sameMergedOptions(previous: Record<string, unknown>, incoming: Record<s
   return true;
 }
 
-export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; inline?: boolean; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void }) {
+function extractStyleMetric(style: unknown, key: 'fontSize' | 'lineHeight'): number | undefined {
+  if (!style) return undefined;
+  if (typeof style === 'function') return extractStyleMetric((style as () => unknown)(), key);
+  if (Array.isArray(style)) {
+    for (let i = style.length - 1; i >= 0; i--) {
+      const found = extractStyleMetric(style[i], key);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (typeof style === 'object') {
+    const value = (style as Record<string, unknown>)[key];
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  return undefined;
+}
+
+export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; rawText?: string; textMetrics?: { fontSize?: number; lineHeight?: number }; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void }) {
   const color = () => {
     const scheme = colorScheme(), appearance = nativeAppearance.current(), wt = appearance?.webTheme?.[scheme];
     let resolved = wt && wt.metadata?.variant === scheme ? wt : undefined;
@@ -106,18 +124,30 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
     (props.decoration.skillName && props.onOpenSkill)
     || (props.decoration.kind === 'file' && props.decoration.path && props.onOpenFile),
   );
-  const iconSize = () => (nativeChatTextStyle('user').fontSize ?? 14) * .875;
+  const labelStyle = () => {
+    const base = nativeChatTextStyle('user');
+    const fontSize = props.textMetrics?.fontSize ?? base.fontSize;
+    const lineHeight = props.textMetrics?.lineHeight ?? (props.textMetrics?.fontSize !== undefined ? undefined : base.lineHeight);
+    return { ...base, ...(fontSize !== undefined ? { fontSize } : {}), ...(lineHeight !== undefined ? { lineHeight } : {}), color: color(), flexShrink: 1 };
+  };
+  const iconSize = () => (props.textMetrics?.fontSize ?? nativeChatTextStyle('user').fontSize ?? 14) * .875;
   const label = () => nativeReferenceLabel(props.decoration);
-  return <Text testID={`message-reference-${props.decoration.kind}`}
-    style={props.inline ? { color: color() } : { ...nativeChatTextStyle('user'), color: color() }}
+  const agentName = () => props.decoration.kind === 'agent' ? (props.decoration.agentName || label()).replace(/^@/, '').trim() : '';
+  const copyValue = () => props.rawText || `${copyPrefix()}${label()}`;
+  return <View testID={`message-reference-${props.decoration.kind}`} class="flex-row items-center"
+    style={{ gap: 3, maxWidth: '100%', verticalAlign: 'baseline' }}
+    copyText={copyValue()}
     role={interactive() ? 'button' : undefined}
     accessibilityLabel={props.decoration.label}
     onPress={interactive() ? () => {
       if (props.decoration.skillName) props.onOpenSkill?.(props.decoration.skillName);
       if (props.decoration.kind === 'file' && props.decoration.path) props.onOpenFile?.(props.decoration.path);
     } : undefined}>
-    <If when={!!iconName()}><Icon name={iconName()!} size={iconSize()} color={color()} copyText={copyPrefix()} style={{ verticalAlign: 'middle', marginRight: 3 }} /></If>{label()}
-  </Text>;
+    <If when={!!agentName()} else={<If when={!!iconName()}><Icon name={iconName()!} size={iconSize()} color={color()} /></If>}>
+      <NativeAgentAvatar name={agentName()} size={iconSize()} radius={2.5} fallback={<Icon name="ai-agent" size={iconSize()} color={color()} />} />
+    </If>
+    <Text style={labelStyle()}>{label()}</Text>
+  </View>;
 }
 
 function extractStyleColor(style: unknown): string | undefined {
@@ -267,6 +297,12 @@ export function NativeMessageText(props: TextViewProps & {
     });
   });
 
+  const referenceTextMetrics = () => {
+    const resolvedStyles = styles();
+    const fontSize = extractStyleMetric(resolvedStyles?.paragraph, 'fontSize') ?? extractStyleMetric(resolvedStyles?.root, 'fontSize') ?? extractStyleMetric(props.style, 'fontSize');
+    const lineHeight = extractStyleMetric(resolvedStyles?.paragraph, 'lineHeight') ?? extractStyleMetric(resolvedStyles?.root, 'lineHeight') ?? extractStyleMetric(props.style, 'lineHeight');
+    return fontSize !== undefined || lineHeight !== undefined ? { fontSize, lineHeight } : undefined;
+  };
   const document = computed(() => referenceDocument() ?? fadedDocument());
   return <TextView {...props} options={options()} styles={styles()} extensions={extensions()}
     ref={props.onQuoteSelection ? view => { selectionView = view; } : props.ref}
@@ -274,7 +310,7 @@ export function NativeMessageText(props: TextViewProps & {
     classes={marked() ? { ...props.classes, highlight: `${props.classes?.highlight ?? ''} bg-voice-active-fill/35` } : props.classes}
     markdown={marked() || document() ? undefined : props.markdown} document={marked() ?? document() ?? props.document}
     renderCustom={node => node.name === speechAnchor ? <SpeechAnchor passage={passage()} follow={props.speechFollow} />
-      : node.name === nativeReferenceNode ? <NativeMessageReference inline decoration={node.data as MessageReferenceDecoration} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} />
+      : node.name === nativeReferenceNode ? <NativeMessageReference decoration={node.data as MessageReferenceDecoration} rawText={node.text} textMetrics={referenceTextMetrics()} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} />
       : node.name === mermaidExtension.name ? <NativeMessageMermaid source={node.text ?? ''} meta={node.attributes?.meta} current={props.current} styles={props.styles} />
       : props.renderCustom?.(node)} />;
 }

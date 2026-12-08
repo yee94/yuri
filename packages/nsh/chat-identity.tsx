@@ -1,4 +1,4 @@
-import { computed, Image, token, View } from 'nsh';
+import { computed, Image, token } from 'nsh';
 import { getModelBrandLogoCandidates, resolveModelBrand } from '../ui/src/lib/modelBrand';
 import gpt from './assets/model-icons/gpt.svg';
 import claude from './assets/model-icons/claude.svg';
@@ -20,7 +20,8 @@ import composer from './assets/model-icons/composer.svg';
 import cursor from './assets/model-icons/cursor.svg';
 import { Icon } from './Icon';
 import { nativeAgentPaletteTokens, nativeToolPaletteTokens } from './appearance';
-import { nativeAgentAvatarDataUri, nativeAgentPalette } from './chat-identity-core';
+import { nativeAgentPalette } from './chat-identity-core';
+export { NativeAgentAvatar } from './agent-avatar';
 
 const logos: Record<string, typeof gpt> = { gpt, openai: gpt, claude, anthropic: claude, gemini, google: gemini, gemma, grok, qwen, kimi, glm, deepseek, minimax, hunyuan, hy, doubao, seed, mimo, longcat, composer, cursor };
 const maxModelLogoCache = 512;
@@ -52,11 +53,4 @@ export function NativeModelLogo(props: { modelID?: string | null; providerID?: s
 
 export function nativeAgentAccent(name?: string) {
   return nativeAgentPalette(name, nativeAgentPaletteTokens()).background;
-}
-
-/** Web DiceBear artwork for known Agents and child-session identities; not the Assistant contact avatar. */
-export function NativeAgentAvatar(props: { name?: string; size?: number }) {
-  const source = computed(() => nativeAgentAvatarDataUri(props.name, nativeAgentPaletteTokens()));
-  // Every seed keeps its own generated face rather than falling back to a different Agent.
-  return <View style={{ width: props.size ?? 16, height: props.size ?? 16 }}><If when={source()}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, objectFit: 'contain', borderRadius: 2 }} /></If></View>;
 }

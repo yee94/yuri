@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('nsh', () => ({ host: { available: () => true, call: vi.fn() } }));
 
-import { composerSourceFromMessage, nativeUserCopyText, restoreNativeComposer } from './composer-restoration';
+import { composerSourceFromMessage, restoreNativeComposer } from './composer-restoration';
+import { nativeUserCopyText } from './transcript-body-model';
 import { compileNativeReferences, editNativeReferences, validateNativeReferences } from './composer-references';
 import { buildInlineChips } from './composer-inline-chips';
 import { promptAttachmentReferenceReminder } from './attachments';
