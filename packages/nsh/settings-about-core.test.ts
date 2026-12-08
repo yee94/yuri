@@ -89,6 +89,7 @@ describe('truthful read-only discovery never implicitly executes an update', () 
     const incomplete = { supported: true, host: 'cli', serverId: 'fixture', currentVersion: '2.3.0', available: false };
     expect(() => parseAboutHostUpdate(incomplete)).toThrow();
     expect(parseAboutHostUpdate({ ...update, available: true, update: { version: '/private/invalid' } }).checkFailed).toBe(true);
+    expect(parseAboutHostUpdate({ ...update, host: 'nsh', supported: false })).toMatchObject({ supported: false, checkFailed: false });
   });
 });
 describe('snapshot privacy and explicit share outcomes', () => {

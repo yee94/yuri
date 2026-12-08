@@ -34,7 +34,7 @@ const parseAboutUpdateOperation = (value: unknown): AboutUpdateOperation => {
 };
 export function parseAboutHostUpdate(value: unknown): AboutHostUpdate {
   const r = object(value);
-  if (typeof r.supported !== 'boolean' || !['cli', 'electron'].includes(String(r.host)) || typeof r.serverId !== 'string' || !r.serverId || r.serverId.length > 512) throw new Error('about_invalid_host_update');
+  if (typeof r.supported !== 'boolean' || !['cli', 'electron', 'nsh'].includes(String(r.host)) || typeof r.serverId !== 'string' || !r.serverId || r.serverId.length > 512) throw new Error('about_invalid_host_update');
   if (!Object.hasOwn(r, 'update') || !Object.hasOwn(r, 'operation') || !Object.hasOwn(r, 'checkError')) throw new Error('about_incomplete_host_update');
   const u = r.update == null ? null : object(r.update), op = r.operation == null ? null : object(r.operation), status = op ? aboutOperationStates.find(e => e === op.status) : null;
   if (op && !status) throw new Error('about_invalid_operation');
