@@ -89,6 +89,20 @@ describe('session index', () => {
     expect(index.snapshot().sync.failedDirectories).toEqual([directory]);
   });
 
+  it('keeps unmarked assistant workspace sessions out, including rows indexed earlier', async () => {
+    const root = tempDir();
+    const workspace = path.join(root, 'asst_a');
+    fs.mkdirSync(workspace);
+    const db = await memoryDb();
+    const upstream = upstreamOf(() => Response.json({ data: [], cursor: {} }));
+    const contact: Json = { id: 'ses_contact', title: 'Contact A', location: { directory: workspace }, time: { created: 1, updated: 2 } };
+    expect(createSessionIndex({ db, upstream }).upsert(contact)).toBe(true);
+
+    const index = createSessionIndex({ db, upstream, assistantWorkspaceRoot: root });
+    expect(index.snapshot().directories).toEqual([]);
+    expect(index.upsert({ ...contact, id: 'ses_contact_2' })).toBe(false);
+  });
+
   it('moves an indexed session on session.moved, clears stale worktree metadata, and fences stale source refreshes', async () => {
     const sourceDir = tempDir();
     const targetDir = tempDir();

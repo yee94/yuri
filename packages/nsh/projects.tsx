@@ -35,6 +35,7 @@ import { NativeWorktreeFields } from './projects-worktree-fields';
 import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
 import { createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import { orderTaskSessions, PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
@@ -129,9 +130,8 @@ export function orderedProjectSessions(rows: ProjectSession[], scope: string, sn
   return [...base.filter(bumped).sort((a, b) => act(b) - act(a)), ...base.filter(r => !bumped(r))];
 }
 const visibleSession = (value: unknown) => {
-  const r = record(value), yuri = record(record(r.metadata).yuri);
-  return !text(r.parentID) && text(r.title) !== 'smartfetch-secondary' && !/^\[(Scheduled|Assistant|yuri-llm)\]/.test(text(r.title))
-    && (record(yuri.assigned).from === 'contact' || ![record(yuri.assistant).assistantID, record(yuri.scheduledTask).taskID, record(yuri.smallModel).purpose, record(yuri.llm).purpose].some(v => !!text(v)));
+  const r = record(value);
+  return isVisibleGlobalSession({ title: text(r.title), parentID: text(r.parentID), metadata: record(r.metadata) });
 };
 export function projectsSessionPage(payload: unknown, directory = ''): Page {
   const v = record(payload); if (!Array.isArray(v.data)) throw new Error('Invalid session page');

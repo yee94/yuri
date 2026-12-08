@@ -25,6 +25,7 @@ import * as sessionOrder from './session-order';
 import * as workspacePaths from '../ui/src/lib/workspacePaths';
 import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import * as archiveProtocol from './settings-protocol';
+import * as retentionPolicy from '../ui/src/lib/session-retention-policy';
 import * as readSWR from './read-swr';
 import * as runtimeScope from './runtime-scope';
 import * as sessionCatalog from './session-catalog';
@@ -77,6 +78,7 @@ beforeEach(() => {
         './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], recordHeight: () => {}, bindRow: () => () => {}, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: () => null },
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,
+        '../ui/src/lib/session-retention-policy': retentionPolicy,
       '../ui/src/lib/time-format-core': timeCore,
       '../ui/src/lib/remote-projects/summaries': remoteSummaries,
       '../ui/src/lib/worktrees/worktreeNames': worktreeNames,
@@ -507,7 +509,7 @@ describe('native projects authority', () => {
   });
   it('formats the same compact path alias and excludes system sessions', () => {
     expect(module.projectPathHint('/home/person/Code/github/yuri')).toBe('Code/github');
-    expect(module.projectsSessionPage({ data: [row('ok'), { ...row('worker'), metadata: { yuri: { scheduledTask: { taskID: 't' } } } }], cursor: {} }).sessions.map(item => item.id)).toEqual(['ok']);
+    expect(module.projectsSessionPage({ data: [row('ok'), { ...row('worker'), metadata: { yuri: { scheduledTask: { taskID: 't' } } } }, { ...row('delegated'), metadata: { yuri: { worker: { parentSessionID: 'ok' } } } }], cursor: {} }).sessions.map(item => item.id)).toEqual(['ok']);
   });
   it('uses Host ranks, preserves unloaded ranks, and promotes only new activity', async () => {
     const controller = module.createProjectsController();

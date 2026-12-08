@@ -1,6 +1,7 @@
 import { record, text, type CompiledSubmission } from './model';
 import { buildSessionMentionInstruction, type SessionMentionContext } from '../ui/src/composer/session-mention-instruction';
 import { buildMentionRows } from '../ui/src/lib/composer-autocomplete/rows';
+import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import type { ComposerAutocompleteListRow } from '../ui/src/lib/composer-autocomplete/types';
 import { rankFileMentionSearch, resolveFileMentionSearchQuery } from '../ui/src/lib/search/fileMentionSearch';
 
@@ -71,6 +72,7 @@ export function referenceCandidates(kind: ReferenceKind, response: unknown, quer
   for (const entry of rows) {
     const row = record(entry);
     if (kind === 'agent' && (row.hidden === true || row.mode === 'primary') || isPathKind(kind) && row.type !== kind) continue;
+    if (kind === 'session' && !isVisibleGlobalSession({ title: text(row.title), metadata: record(row.metadata) }, { includeChildren: true })) continue;
     const value = text(isPathKind(kind) ? row.path : kind === 'agent' ? row.name : row.id), label = kind === 'session' ? text(row.title) || value : kind === 'skill' ? text(row.name) || value : value;
     if (!value || (!`${value} ${label}`.toLowerCase().includes(needle) && !isPathKind(kind) && kind !== 'session')) continue;
     result.push({ kind, value, label, ...(kind === 'session' ? { directory: text(record(row.location).directory) || text(row.directory) || directory } : {}), description: text(row.description) });

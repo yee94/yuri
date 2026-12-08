@@ -995,20 +995,26 @@ export async function startGatewayServer(
 
   const notificationsLayer = NotificationsServiceLive({
     loadSession: async (sessionId) => {
-      try {
-        const res = await builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionId)}`);
-        if (!res.ok) return null;
-        const body = (await res.json()) as { data?: Record<string, unknown> } & Record<string, unknown>;
-        const sess = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
-        return {
-          id: sessionId,
-          parentID: typeof sess.parentID === 'string' ? sess.parentID : null,
-          title: typeof sess.title === 'string' ? sess.title : undefined,
-          directory: typeof sess.directory === 'string' ? sess.directory : undefined,
-        };
-      } catch {
-        return null;
+      const res = await builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionId)}`);
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new Error(`Failed to load session (${res.status})`);
       }
+      const body = (await res.json()) as { data?: Record<string, unknown> } & Record<string, unknown>;
+      const sess = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
+      const location =
+        sess.location && typeof sess.location === 'object' ? (sess.location as Record<string, unknown>) : undefined;
+      return {
+        id: sessionId,
+        parentID: typeof sess.parentID === 'string' ? sess.parentID : null,
+        title: typeof sess.title === 'string' ? sess.title : undefined,
+        directory:
+          typeof sess.directory === 'string'
+            ? sess.directory
+            : typeof location?.directory === 'string'
+              ? location.directory
+              : undefined,
+      };
     },
     loadSessionInbox: async (sessionId, directory) => {
       const qs = directory ? `?directory=${encodeURIComponent(directory)}` : '';
@@ -1081,6 +1087,7 @@ export async function startGatewayServer(
           location: { directory },
           directory,
           title: `Contact ${String(assistantCfg.name ?? assistantCfg.id ?? 'assistant')}`,
+          metadata: { yuri: { assistant: { assistantID: String(assistantCfg.id ?? 'assistant') } } },
           ...(agent ? { agent } : {}),
           ...(providerID && modelID ? { model: { providerID, id: modelID, ...(variant ? { variant } : {}) } } : {}),
         }),

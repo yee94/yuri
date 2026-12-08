@@ -1,4 +1,5 @@
 import type { Row } from './model';
+import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 
 export type SettingsRequest = (path: string, method?: string, body?: unknown) => Promise<unknown>;
 export type SettingsRequestLane = Readonly<{ request: SettingsRequest; current: () => boolean }>;
@@ -35,13 +36,7 @@ export function settingsAuthorizationCode(value: string): string {
 
 export function visibleArchivedSettingsSession(value: Row): boolean {
   if (!(Number(asRecord(value.time).archived) > 0) || value.parentID) return false;
-  const title = typeof value.title === 'string' ? value.title : '';
-  if (title === 'smartfetch-secondary' || /^\[(?:Scheduled|Assistant|yuri-llm)\]/.test(title)) return false;
-  const yuri = asRecord(asRecord(value.metadata).yuri);
-  if (asRecord(yuri.assigned).from === 'contact') return true;
-  return ![['assistant', 'assistantID'], ['scheduledTask', 'taskID'], ['smallModel', 'purpose'], ['llm', 'purpose']].some(
-    ([owner, key]) => typeof asRecord(yuri[owner])[key] === 'string' && String(asRecord(yuri[owner])[key]).length > 0,
-  );
+  return isVisibleGlobalSession({ title: typeof value.title === 'string' ? value.title : '', metadata: asRecord(value.metadata) });
 }
 
 export function createSettingsArchiveRestore(send: SettingsRequest, current: () => boolean) {

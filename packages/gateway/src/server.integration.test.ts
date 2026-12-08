@@ -411,6 +411,14 @@ describe('Yuri Gateway full-stack composition integration', () => {
     }
     expect(contactReplyText).toContain('Async contact reply OK');
 
+    // The throwaway contact turn session is assistant-owned, so no session list may show it.
+    const listRes = await fetch(`${base}/api/session`, { headers: authHeaders });
+    const listBody = (await listRes.json()) as {
+      data: Array<{ title?: string; metadata?: { yuri?: { assistant?: { assistantID?: string } } } }>;
+    };
+    const contactSession = listBody.data.find((s) => s.title === 'Contact Async Bot');
+    expect(contactSession?.metadata?.yuri?.assistant?.assistantID).toBe(assistantId);
+
     // P0-A: Activate queue authority, enqueue assistant message -> succeeds (kind: 'assistant') -> auto-dispatches -> reconciles to completed
     gw.sessions.messageQueue.queue.setAuthority('active', 0);
     const queueItemID = `qi_asst_${Date.now()}`;

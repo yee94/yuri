@@ -102,6 +102,8 @@ export interface SessionIndexOptions {
   /** Folds Host-owned metadata/archive onto upstream or indexed sessions. Throwing keeps the previous snapshot. */
   readonly projectSession?: (session: Json) => Promise<Json> | Json;
   readonly publishTip?: (revision: number) => void;
+  /** Sessions below this Host-owned root belong to assistants, including ones created without metadata. */
+  readonly assistantWorkspaceRoot?: string;
 }
 
 const initializeSchema = (db: SqliteDb) => {
@@ -151,11 +153,15 @@ const initializeSchema = (db: SqliteDb) => {
 
 export const createSessionIndex = ({
   db, upstream, now = Date.now, getSettleAfterDays = () => DEFAULT_SETTLE_AFTER_DAYS,
-  projectSession = (session) => session, publishTip,
+  projectSession = (session) => session, publishTip, assistantWorkspaceRoot,
 }: SessionIndexOptions) => {
   initializeSchema(db);
   const runtimeKey = () => sha256(upstream.apiBaseUrl()?.trim() || 'local-managed-opencode');
   const resolveDirectory = createDirectoryResolver(() => isLocalUpstream(upstream));
+  const isAssistantWorkspace = (directory: string): boolean => {
+    const root = resolveDirectory(assistantWorkspaceRoot);
+    return Boolean(root) && directory.startsWith(`${root}/`);
+  };
   let revision = 0;
   const pending = new Set<string>();
   const completed = new Set<string>();
@@ -253,7 +259,7 @@ export const createSessionIndex = ({
   const toRow = (session: Json, fallbackDirectory?: string): SummaryRow | null => {
     if (typeof session?.id !== 'string' || !session.id || !isVisibleSession(session)) return null;
     const directory = resolveDirectory(session.location?.directory ?? session.directory ?? session.project?.worktree ?? fallbackDirectory);
-    if (!directory) return null;
+    if (!directory || isAssistantWorkspace(directory)) return null;
     const yuri = session.metadata?.yuri;
     const model = normalizeModel(session.model);
     const assistant = yuri?.assigned?.from === 'contact' ? undefined : yuri?.assistant;
@@ -434,7 +440,7 @@ export const createSessionIndex = ({
     };
     const directories = db.prepare(
       'SELECT * FROM runtime_directory WHERE runtime_key = ? ORDER BY last_accessed_at DESC, directory ASC',
-    ).all<Json>(key).map((entry) => ({
+    ).all<Json>(key).filter((entry) => !isAssistantWorkspace(entry.directory as string)).map((entry) => ({
       directory: entry.directory as string,
       cursor: entry.cursor ?? null,
       hasMore: Boolean(entry.has_more),
@@ -791,6 +797,7 @@ export const SessionIndexServiceLive = Layer.effect(
       upstream,
       getSettleAfterDays: readSettleAfterDays(config.settingsPath),
       projectSession: projector.project,
+      assistantWorkspaceRoot: path.join(config.dataDir, 'assistant-workspaces'),
       publishTip: (revision) => {
         Effect.runFork(bus.publish({
           type: 'yuri:session-index-changed',

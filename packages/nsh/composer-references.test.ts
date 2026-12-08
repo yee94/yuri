@@ -67,6 +67,7 @@ test('SDK routes and response envelopes preserve real IDs, hidden agents and bou
   expect(referenceCandidates('skill', { location: {}, data: [{ id: 'real-id', name: 'Display', path: '/skills/real-id' }] }, 'Display', '/a')[0]).toMatchObject({ value: 'real-id', label: 'Display' });
   expect(referenceCandidates('agent', { data: [{ name: 'hidden', hidden: true }, { name: 'visible' }] }, '', '/a')).toHaveLength(1);
   expect(referenceCandidates('session', { data: [{ id: 's', title: 'T', location: { directory: '/owner' } }], cursor: {} }, '', '/a')[0].directory).toBe('/owner');
+  expect(referenceCandidates('session', { data: [{ id: 'run', title: 'Nightly', metadata: { yuri: { scheduledTask: { taskID: 't' } } } }, { id: 'child', title: 'Child', parentID: 's' }] }, '', '/a').map(row => row.value)).toEqual(['child']);
   expect(referenceCandidates('file', { data: Array.from({ length: 300 }, (_, i) => ({ path: `src/${i}`, type: 'file' })) }, '', '/a')).toHaveLength(12);
   expect(() => referenceCandidates('file', { error: 'bad' }, '', '/a')).toThrow('catalog-invalid');
 });
