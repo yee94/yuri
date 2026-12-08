@@ -1,7 +1,116 @@
 import { normalizePath } from '../ui/src/lib/pathNormalization';
-import { record, sessionsFrom, text, type Session } from './model';
+import { record, sessionsFrom, text, type Row, type RuntimeEvent, type Session } from './model';
 
 export type SessionCatalogIssues = Readonly<{ failedDirectories: readonly string[]; pendingDirectories: readonly string[] }>;
+
+const isPlainObject = (value: unknown): value is Row =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function mergeLiveSessionMetadata(previous: Row | undefined, incoming: Row): Row {
+  const prevYuri = record(previous?.yuri);
+  const nextYuri = record(incoming.yuri);
+  const mergedYuri: Row = { ...nextYuri };
+  if (!isPlainObject(nextYuri.sessionStatus) && isPlainObject(prevYuri.sessionStatus)) {
+    mergedYuri.sessionStatus = prevYuri.sessionStatus;
+  }
+  if (!isPlainObject(nextYuri.worktree) && isPlainObject(prevYuri.worktree)) {
+    mergedYuri.worktree = prevYuri.worktree;
+  }
+  const prevActivity = record(prevYuri.titleRefresh).activityUpdatedAt;
+  const nextTitleRefresh = isPlainObject(nextYuri.titleRefresh) ? nextYuri.titleRefresh : undefined;
+  const nextActivity = nextTitleRefresh?.activityUpdatedAt;
+  if (
+    typeof prevActivity === 'number' &&
+    Number.isFinite(prevActivity) &&
+    prevActivity > 0 &&
+    !(typeof nextActivity === 'number' && Number.isFinite(nextActivity) && nextActivity >= prevActivity)
+  ) {
+    mergedYuri.titleRefresh = { ...(nextTitleRefresh ?? {}), activityUpdatedAt: prevActivity };
+  }
+  return Object.keys(mergedYuri).length > 0 ? { ...incoming, yuri: mergedYuri } : { ...incoming };
+}
+
+export function isSessionLiveUpdateEvent(event: RuntimeEvent): boolean {
+  return (
+    event.type === 'yuri:session-metadata' ||
+    event.type === 'session.updated' ||
+    event.type === 'session.renamed'
+  );
+}
+
+/**
+ * Applies live Host session metadata / title events (`yuri:session-metadata`,
+ * `session.updated`, `session.renamed`) directly onto an existing session list
+ * so title generation shimmer (`metadata.yuri.titleRefresh`) and final titles
+ * update immediately without waiting for `/api/yuri/session-index`.
+ * Returns the same array reference when nothing changed.
+ */
+export function applySessionLiveEvent<T extends Session>(
+  sessions: readonly T[],
+  event: RuntimeEvent,
+): readonly T[] {
+  if (!sessions.length) return sessions;
+  if (event.type === 'yuri:session-metadata') {
+    const sessionID = text(event.body.sessionID) || text(event.body.sessionId);
+    const incoming = event.body.metadata;
+    if (!sessionID || !isPlainObject(incoming)) return sessions;
+    let changed = false;
+    const next = sessions.map(session => {
+      if (session.id !== sessionID) return session;
+      const merged = mergeLiveSessionMetadata(session.metadata, incoming);
+      if (JSON.stringify(session.metadata ?? null) === JSON.stringify(merged)) return session;
+      changed = true;
+      return { ...session, metadata: merged };
+    });
+    return changed ? next : sessions;
+  }
+  if (event.type === 'session.renamed') {
+    const sessionID = text(event.body.sessionID) || text(event.body.sessionId);
+    const title = event.body.title;
+    if (!sessionID || typeof title !== 'string') return sessions;
+    let changed = false;
+    const next = sessions.map(session => {
+      if (session.id !== sessionID || session.title === title) return session;
+      changed = true;
+      return { ...session, title };
+    });
+    return changed ? next : sessions;
+  }
+  if (event.type === 'session.updated') {
+    const info = record(event.body.info);
+    const sessionID = text(info.id);
+    if (!sessionID) return sessions;
+    const hasTitle = typeof info.title === 'string';
+    const incomingMetadata = isPlainObject(info.metadata) ? info.metadata : undefined;
+    const rawUpdated = record(info.time).updated;
+    const updated =
+      typeof rawUpdated === 'number' && Number.isFinite(rawUpdated) && rawUpdated > 0 ? rawUpdated : 0;
+    let changed = false;
+    const next = sessions.map(session => {
+      if (session.id !== sessionID) return session;
+      const nextTitle = hasTitle ? (info.title as string) : session.title;
+      const nextUpdated = updated > session.updated ? updated : session.updated;
+      const nextMetadata = incomingMetadata
+        ? mergeLiveSessionMetadata(session.metadata, incomingMetadata)
+        : session.metadata;
+      const metadataChanged =
+        incomingMetadata !== undefined &&
+        JSON.stringify(session.metadata ?? null) !== JSON.stringify(nextMetadata ?? null);
+      if (nextTitle === session.title && nextUpdated === session.updated && !metadataChanged) {
+        return session;
+      }
+      changed = true;
+      return {
+        ...session,
+        title: nextTitle,
+        updated: nextUpdated,
+        ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
+      };
+    });
+    return changed ? next : sessions;
+  }
+  return sessions;
+}
 
 /**
  * Optimistically moves a session to `targetDirectory` in the client catalog and strips

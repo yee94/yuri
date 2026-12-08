@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applySessionMove, sessionCatalogFrom } from './session-catalog';
-import type { Session } from './model';
+import { applySessionLiveEvent, applySessionMove, sessionCatalogFrom } from './session-catalog';
+import type { RuntimeEvent, Session } from './model';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
 import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
 import { dict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW';
@@ -103,5 +103,105 @@ describe('per-directory session-index display adoption', () => {
       expect(dictionary['mobile.sessions.catalogPartial']).toBeTruthy();
       expect(dictionary['mobile.sessions.catalogPartial']).not.toBe(en['mobile.sessions.catalogPartial']);
     }
+  });
+});
+
+describe('applySessionLiveEvent', () => {
+  it('applies yuri:session-metadata for title shimmer while preserving index-synthesized sessionStatus, worktree, and activityUpdatedAt', () => {
+    const base: Session[] = [
+      {
+        id: 's1',
+        title: 'Draft',
+        directory: '/repo',
+        updated: 100,
+        metadata: {
+          yuri: {
+            sessionStatus: { type: 'busy', changedAt: 50 },
+            worktree: { branch: 'feat/nsh-desktop', path: '/repo' },
+            titleRefresh: { activityUpdatedAt: 200 },
+          },
+        },
+      },
+      { id: 's2', title: 'Other', directory: '/repo', updated: 80 },
+    ];
+    const startEvent: RuntimeEvent = {
+      key: 'global',
+      type: 'yuri:session-metadata',
+      directory: '',
+      body: {
+        sessionID: 's1',
+        metadata: {
+          yuri: {
+            titleRefresh: { isGenerating: true, generationExpiresAt: 99_999 },
+          },
+        },
+      },
+    };
+    const generating = applySessionLiveEvent(base, startEvent);
+    expect(generating).not.toBe(base);
+    expect(generating[1]).toBe(base[1]);
+    expect(generating[0]!.metadata).toEqual({
+      yuri: {
+        sessionStatus: { type: 'busy', changedAt: 50 },
+        worktree: { branch: 'feat/nsh-desktop', path: '/repo' },
+        titleRefresh: { isGenerating: true, generationExpiresAt: 99_999, activityUpdatedAt: 200 },
+      },
+    });
+    // Re-applying identical metadata preserves reference identity.
+    expect(applySessionLiveEvent(generating, startEvent)).toBe(generating);
+
+    // Clearing isGenerating via yuri:session-metadata stops shimmer immediately.
+    const doneEvent: RuntimeEvent = {
+      key: 'global',
+      type: 'yuri:session-metadata',
+      directory: '',
+      body: {
+        sessionID: 's1',
+        metadata: {
+          yuri: {
+            titleRefresh: { lastAutoTitle: 'Smart Title' },
+          },
+        },
+      },
+    };
+    const settled = applySessionLiveEvent(generating, doneEvent);
+    expect(settled[0]!.metadata).toEqual({
+      yuri: {
+        sessionStatus: { type: 'busy', changedAt: 50 },
+        worktree: { branch: 'feat/nsh-desktop', path: '/repo' },
+        titleRefresh: { lastAutoTitle: 'Smart Title', activityUpdatedAt: 200 },
+      },
+    });
+  });
+
+  it('applies session.renamed and session.updated titles and metadata without regressing updated timestamps', () => {
+    const base: Session[] = [{ id: 's1', title: 'Old', directory: '/repo', updated: 500 }];
+    const renamed = applySessionLiveEvent(base, {
+      key: 'global',
+      type: 'session.renamed',
+      directory: '/repo',
+      body: { sessionID: 's1', title: 'Renamed' },
+    });
+    expect(renamed[0]!.title).toBe('Renamed');
+    expect(renamed[0]!.updated).toBe(500);
+
+    const updated = applySessionLiveEvent(renamed, {
+      key: 'global',
+      type: 'session.updated',
+      directory: '/repo',
+      body: {
+        info: {
+          id: 's1',
+          title: 'Final',
+          time: { updated: 400 },
+          metadata: { yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: 88_888 } } },
+        },
+      },
+    });
+    expect(updated[0]!.title).toBe('Final');
+    expect(updated[0]!.updated).toBe(500);
+    expect(updated[0]!.metadata).toEqual({
+      yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: 88_888 } },
+    });
   });
 });
