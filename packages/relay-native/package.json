@@ -1,6 +1,6 @@
 {
   "name": "@yuriai/relay-native",
-  "version": "0.4.0-beta.26",
+  "version": "0.4.0-beta.27",
   "description": "High-performance Rust native Relay & Push server (Docker, standalone binaries, npm platform packages, and Cloudflare Workers WASM)",
   "private": false,
   "type": "module",
@@ -31,11 +31,11 @@
     "url": "https://github.com/yee94/yuri/issues"
   },
   "optionalDependencies": {
-    "@yuriai/relay-native-linux-x64": "0.4.0-beta.26",
-    "@yuriai/relay-native-linux-arm64": "0.4.0-beta.26",
-    "@yuriai/relay-native-darwin-arm64": "0.4.0-beta.26",
-    "@yuriai/relay-native-darwin-x64": "0.4.0-beta.26",
-    "@yuriai/relay-native-win32-x64": "0.4.0-beta.26"
+    "@yuriai/relay-native-linux-x64": "0.4.0-beta.27",
+    "@yuriai/relay-native-linux-arm64": "0.4.0-beta.27",
+    "@yuriai/relay-native-darwin-arm64": "0.4.0-beta.27",
+    "@yuriai/relay-native-darwin-x64": "0.4.0-beta.27",
+    "@yuriai/relay-native-win32-x64": "0.4.0-beta.27"
   },
   "scripts": {
     "build:native": "cargo build --release --manifest-path Cargo.toml -p yuri-relay-server",

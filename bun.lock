@@ -119,7 +119,7 @@
     },
     "packages/relay-native": {
       "name": "@yuriai/relay-native",
-      "version": "0.4.0-beta.26",
+      "version": "0.4.0-beta.27",
       "bin": {
         "yuri-relay": "./bin/yuri-relay.js",
         "yuri-push-relay": "./bin/yuri-push-relay.js",
@@ -128,11 +128,11 @@
         "ws": "^8.18.3",
       },
       "optionalDependencies": {
-        "@yuriai/relay-native-darwin-arm64": "0.4.0-beta.26",
-        "@yuriai/relay-native-darwin-x64": "0.4.0-beta.26",
-        "@yuriai/relay-native-linux-arm64": "0.4.0-beta.26",
-        "@yuriai/relay-native-linux-x64": "0.4.0-beta.26",
-        "@yuriai/relay-native-win32-x64": "0.4.0-beta.26",
+        "@yuriai/relay-native-darwin-arm64": "0.4.0-beta.27",
+        "@yuriai/relay-native-darwin-x64": "0.4.0-beta.27",
+        "@yuriai/relay-native-linux-arm64": "0.4.0-beta.27",
+        "@yuriai/relay-native-linux-x64": "0.4.0-beta.27",
+        "@yuriai/relay-native-win32-x64": "0.4.0-beta.27",
       },
     },
     "packages/relay-server": {
