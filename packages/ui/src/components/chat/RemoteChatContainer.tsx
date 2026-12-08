@@ -47,6 +47,7 @@ import { StatusRow } from './StatusRow';
 import { ReadOnlyPromptBanner } from './ReadOnlyPromptBanner';
 import { ChatSessionFoot, ChatSessionFrame, ChatSessionScrollControls, ChatSessionTimelineDialog, ChatTranscript } from './ChatSessionFrame';
 import { useChatSessionShell } from './useChatSessionShell';
+import { advanceSessionTransitionState, createSessionTransitionState } from './sessionSwitchTransition';
 import { parseSlashCommandInvocation } from '@/composer/inline-visual';
 import { skillAttachmentsFromText } from '@/composer/skill-attachments';
 import { useRemoteOperationError } from '@/lib/remote-projects/operation-errors';
@@ -62,7 +63,7 @@ const remoteWorkspaceForLocation = (location: HostLocation, projectID?: string) 
   return { ...project, id: remoteProjectId };
 };
 
-type Props = { location: HostLocation; sessionId: string | null; active?: boolean; readOnly?: boolean; composerPresentation?: 'primary' | 'panel'; contextPanel?: { allowPromptingSubagentSessions: boolean }; onNavigateSession?: (sessionId: string, directory: string) => void };
+type Props = { location: HostLocation; sessionId: string | null; active?: boolean; readOnly?: boolean; composerPresentation?: 'primary' | 'panel'; contextPanel?: { allowPromptingSubagentSessions: boolean }; onNavigateSession?: (sessionId: string, directory: string) => void; initialTransitionToken?: number; enableSessionTransitions?: boolean };
 const EMPTY_INBOX: never[] = [];
 const EMPTY_QUESTIONS: never[] = [];
 const EMPTY_PERMISSIONS: never[] = [];
@@ -104,7 +105,7 @@ function RemoteChatOwner(props: Props & { registry: HostRuntimeRegistry }) {
 }
 
 function RemoteChatLocation(props: Props & { state: ReturnType<typeof createRemoteSessionState>; retainOwner: () => () => void }) {
-  const { sessionId, state } = props;
+  const { sessionId, state, initialTransitionToken = 0, enableSessionTransitions = true } = props;
   const sessionViewKey = state.sessionKey(sessionId ?? REMOTE_NEW_SESSION_DRAFT_ID);
   const [previousView, setPreviousView] = React.useState({ sessionId, key: sessionViewKey });
   let view = previousView;
@@ -114,7 +115,16 @@ function RemoteChatLocation(props: Props & { state: ReturnType<typeof createRemo
     view = { sessionId, key: claimedDraft ? previousView.key : sessionViewKey };
     setPreviousView(view);
   }
-  return <RemoteChatView key={view.key} viewKey={view.key} {...props} />;
+  const [transitionState, setTransitionState] = React.useState(() =>
+    createSessionTransitionState(view.key, enableSessionTransitions ? initialTransitionToken : 0),
+  );
+  const nextTransitionState = enableSessionTransitions
+    ? advanceSessionTransitionState(transitionState, view.key)
+    : transitionState;
+  if (nextTransitionState !== transitionState) {
+    setTransitionState(nextTransitionState);
+  }
+  return <RemoteChatView key={view.key} viewKey={view.key} sessionTransitionToken={enableSessionTransitions ? nextTransitionState.token : 0} {...props} />;
 }
 
 function RemoteTranscriptStatus({ state, sessionId }: { state: ReturnType<typeof createRemoteSessionState>; sessionId: string }) {
@@ -140,7 +150,7 @@ function RemoteTranscriptStatus({ state, sessionId }: { state: ReturnType<typeof
   </div>;
 }
 
-function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadOnly = false, composerPresentation = 'panel', contextPanel, onNavigateSession, state, viewKey, retainOwner }: Props & { state: ReturnType<typeof createRemoteSessionState>; viewKey: string; retainOwner: () => () => void }) {
+function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadOnly = false, composerPresentation = 'panel', contextPanel, onNavigateSession, state, viewKey, sessionTransitionToken = 0, retainOwner }: Props & { state: ReturnType<typeof createRemoteSessionState>; viewKey: string; sessionTransitionToken?: number; retainOwner: () => () => void }) {
   const { t } = useI18n();
   const isMounted = useMountedState();
   const entry = state.entry;
@@ -617,7 +627,7 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
   const forms = !readOnly && active ? snapshot.forms : EMPTY_FORMS;
   const shell = useChatSessionShell({ active, sessionId, viewKey,
     directory: location.directory, messages, messageCount: messages.length, working: busy, hydrating: false, expandedInput: expanded,
-    historyMeta, loadMoreMessages: loadMore, questions, permissions, promptNavigator: !contextPanel, onLoadEarlierError: report });
+    historyMeta, loadMoreMessages: loadMore, questions, permissions, promptNavigator: !contextPanel, onLoadEarlierError: report, transitionToken: sessionTransitionToken });
   const inboxAction = useEvent(async (action: 'steer' | 'queue' | 'cancel', inboxID: string) => {
     assertWritable();
     if (!sessionId) return;
@@ -653,6 +663,7 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
       {session?.revert && sessionId && !readOnly && active ? <Button size="xs" onClick={() => { assertWritable(); void postSessionRevertClear({ scope: entry, sessionID: sessionId }).then(() => state.refreshMetadata(sessionId)).catch(report); }}>{t('chat.revertIndicator.redo')}</Button> : null}
       {panelSubagent && readOnly && session ? <ReadOnlyPromptBanner agentName={session.agent} providerId={readSessionModelProviderId(session)}
         modelId={readSessionModelId(session)} modelName={readSessionModelId(session)} /> : <ChatSessionFoot key="composer-foot" isMobile={isMobile} expanded={expanded} overlay={transcriptVisible}
+        footRef={!transcriptVisible && !expanded && !isMobile ? shell.contentTransitionRef : undefined}
         className={transcriptVisible ? undefined : !expanded && !isMobile ? 'flex min-h-0 flex-1 items-center justify-center px-0 pb-[6vh]' : 'flex min-h-0'}
         scrollControls={sessionId ? <ChatSessionScrollControls shell={shell} active={active && !expanded} messageCount={messages.length} /> : undefined}>
         <ChatInput surface={surface} scrollToBottom={shell.scrollViewportOnSend} />

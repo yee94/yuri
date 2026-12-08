@@ -8,14 +8,15 @@ const DesktopComposerEdgeFade: React.FC = () => (
     />
 );
 
-export function ComposerFoot({ isMobile, expanded, overlay = true, className, children }: {
+export function ComposerFoot({ isMobile, expanded, overlay = true, className, footRef, children }: {
     isMobile: boolean;
     expanded: boolean;
     overlay?: boolean;
     className?: string;
+    footRef?: React.Ref<HTMLDivElement>;
     children: React.ReactNode;
 }) {
-    return <div className={cn('relative z-10',
+    return <div ref={footRef} className={cn('relative z-10',
         isMobile && 'yuri-mobile-composer-foot',
         isMobile && overlay && 'yuri-mobile-composer-foot--overlay',
         expanded ? 'flex-1 min-h-0 bg-background' : 'bg-background',

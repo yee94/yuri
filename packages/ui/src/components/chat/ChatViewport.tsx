@@ -38,6 +38,7 @@ type ChatViewportProps = {
     directory?: string;
     scrollRef: React.RefObject<HTMLDivElement | null>;
     messageListRef: React.RefObject<MessageListHandle | null>;
+    contentTransitionRef?: React.Ref<HTMLDivElement>;
     pendingRevealWork: boolean;
     initialPinRevealComplete?: boolean;
     renderedMessages: SessionMessageRecord[];
@@ -80,6 +81,7 @@ export const ChatViewport = React.memo(({
     directory,
     scrollRef,
     messageListRef,
+    contentTransitionRef,
     pendingRevealWork,
     initialPinRevealComplete = false,
     renderedMessages,
@@ -283,7 +285,7 @@ export const ChatViewport = React.memo(({
             )}
             aria-hidden={isDesktopExpandedInput}
         >
-            <div className="absolute inset-0">
+            <div ref={contentTransitionRef} className="absolute inset-0">
                 <ScrollShadow
                     className={cn(
                         'absolute inset-0 overflow-y-auto overflow-x-hidden z-0 chat-scroll overlay-scrollbar-target',
@@ -401,6 +403,7 @@ export const ChatViewport = React.memo(({
         && prev.directory === next.directory
         && prev.scrollRef === next.scrollRef
         && prev.messageListRef === next.messageListRef
+        && prev.contentTransitionRef === next.contentTransitionRef
         && prev.pendingRevealWork === next.pendingRevealWork
         && prev.initialPinRevealComplete === next.initialPinRevealComplete
         && prev.renderedMessages === next.renderedMessages

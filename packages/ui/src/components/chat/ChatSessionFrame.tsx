@@ -42,11 +42,12 @@ export const ChatSessionFoot: React.FC<{
     expanded: boolean;
     overlay?: boolean;
     className?: string;
+    footRef?: React.Ref<HTMLDivElement>;
     scrollControls?: React.ReactNode;
     afterComposer?: React.ReactNode;
     children: React.ReactNode;
-}> = ({ isMobile, expanded, overlay, className, scrollControls, afterComposer, children }) => (
-    <ComposerFoot isMobile={isMobile} expanded={expanded} overlay={overlay} className={className}>
+}> = ({ isMobile, expanded, overlay, className, footRef, scrollControls, afterComposer, children }) => (
+    <ComposerFoot isMobile={isMobile} expanded={expanded} overlay={overlay} className={className} footRef={footRef}>
         {scrollControls ? <React.Fragment key="scroll-controls">{scrollControls}</React.Fragment> : null}
         <React.Fragment key="composer">{children}</React.Fragment>
         {afterComposer ? <React.Fragment key="after-composer">{afterComposer}</React.Fragment> : null}
@@ -127,6 +128,7 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
                 directory={directory}
                 scrollRef={shell.scrollRef}
                 messageListRef={shell.messageListRef}
+                contentTransitionRef={shell.contentTransitionRef}
                 pendingRevealWork={timeline.pendingRevealWork}
                 initialPinRevealComplete={initialPinRevealComplete}
                 renderedMessages={timeline.renderedMessages}

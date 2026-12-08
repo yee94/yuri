@@ -95,6 +95,7 @@ import { useRemoteProjectRuntime, useRemoteHostSummaries } from '@/queries/remot
 import { canUseElectronDesktopIPC, getElectronPlatform, invokeDesktop, isDesktopLocalOriginActive, isDesktopShell, isVSCodeRuntime, startDesktopWindowDrag } from '@/lib/desktop';
 import { desktopHostsGet, getDesktopHostApiUrl, locationMatchesHost, redactSensitiveUrl } from '@/lib/desktopHosts';
 import { Icon } from "@/components/icon/Icon";
+import { useSessionHeaderTitleTransition } from '@/components/chat/sessionSwitchTransition';
 import { useI18n } from '@/lib/i18n';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeBearerTokenSync } from '@/lib/runtime-auth';
@@ -1140,6 +1141,15 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
     return trimmedTitle && trimmedTitle.length > 0 ? trimmedTitle : 'Untitled Session';
   }, [activeProjectLabel, currentSession?.title, currentSessionId]);
 
+  const headerSessionIdentityKey = isNewSessionDraftOpen
+    ? 'draft'
+    : isRemoteProject && remoteSession?.sessionId
+      ? `remote:${locationKey(remoteSession.location)}:${remoteSession.sessionId}`
+      : currentSessionId
+        ? `local:${currentSessionId}`
+        : null;
+  const sessionTitleTransitionRef = useSessionHeaderTitleTransition(headerSessionIdentityKey);
+
   const actionDirectory = React.useMemo(() => {
     return isRemoteProject ? openDirectory : normalize(openDirectory || activeProject?.path || '');
   }, [isRemoteProject, activeProject?.path, openDirectory]);
@@ -1855,7 +1865,10 @@ const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummar
               // Match ··· icon button hit area (h-8) so title hover padding isn't stingier.
               className="inline-flex h-8 min-w-0 max-w-full items-center rounded-md px-2.5 text-left transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-primary"
             >
-              <span className="truncate typography-ui-label text-[14px] font-normal leading-tight text-foreground">
+              <span
+                ref={sessionTitleTransitionRef}
+                className="truncate typography-ui-label text-[14px] font-normal leading-tight text-foreground"
+              >
                 {isNewSessionDraftOpen ? t('sessions.switcher.draftTitle') : isRemoteProject && remoteRegistry && remoteSession?.sessionId
                   ? <RemoteHeaderSessionTitle key={locationKey(remoteSession.location)} entry={remoteRegistry.resolve(remoteSession.location)} sessionId={remoteSession.sessionId} fallback={currentSessionTitle} />
                   : currentSessionTitle}

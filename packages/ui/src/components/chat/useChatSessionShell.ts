@@ -19,6 +19,7 @@ import { useMobileComposerSwap } from './useMobileComposerSwap';
 import { useChatTimelineController } from './hooks/useChatTimelineController';
 import { useChatTurnNavigation } from './hooks/useChatTurnNavigation';
 import { useDesktopHistoryWarmup } from './hooks/useDesktopHistoryWarmup';
+import { useSessionContentTransition } from './sessionSwitchTransition';
 import type { ChatMessageEntry } from './lib/turns/types';
 import {
     hasBlockingChatOverlay,
@@ -53,6 +54,8 @@ type ChatSessionShellArgs = {
     promptNavigator: boolean;
     /** Surfaces with their own operation-error channel route a failed explicit load here. */
     onLoadEarlierError?: (error: unknown) => void;
+    /** Monotonic token incremented on session switch; 0 suppresses entrance motion. */
+    transitionToken?: number;
     /** Bounded desktop history expansion; omitted by surfaces without a repository to page. */
     warmup?: {
         scope: string;
@@ -86,12 +89,19 @@ export const useChatSessionShell = (args: ChatSessionShellArgs) => {
         permissions,
         promptNavigator,
         onLoadEarlierError,
+        transitionToken = 0,
         warmup,
     } = args;
     const isMobile = useUIStore((state) => state.isMobile);
     const promptNavigatorEnabled = useUIStore((state) => state.promptNavigatorEnabled);
     const isVSCode = isVSCodeRuntime();
     const messageListRef = React.useRef<MessageListHandle | null>(null);
+    const { contentTransitionRef, hydratingTransitionRef } = useSessionContentTransition({
+        active,
+        transitionToken,
+        hydrating,
+        expandedInput,
+    });
 
     const activeTurnChangeRef = React.useRef<(turnId: string | null) => void>(() => {});
     const handleActiveTurnChange = useEvent((turnId: string | null) => {
@@ -377,6 +387,8 @@ export const useChatSessionShell = (args: ChatSessionShellArgs) => {
         follow,
         scrollRef,
         messageListRef,
+        contentTransitionRef,
+        hydratingTransitionRef,
         composerSwapScopeRef,
         timeline,
         navigation,

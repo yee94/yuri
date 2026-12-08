@@ -147,6 +147,10 @@ import {
     type SubagentReadOnlyBannerLatch,
 } from './chatPromptAvailability';
 import { shouldEnsureChatSessionRenderable } from './chatSessionMaterialization';
+import {
+    advanceSessionTransitionState,
+    createSessionTransitionState,
+} from './sessionSwitchTransition';
 
 const EMPTY_MESSAGES: Array<{ info: Message; parts: Part[] }> = [];
 const EMPTY_PENDING_USER_MESSAGES: readonly PendingUserMessagePresentation[] = [];
@@ -240,6 +244,7 @@ type ChatContainerContentProps = Omit<ChatContainerProps, 'host'> & {
     pendingUserMessages?: readonly PendingUserMessagePresentation[];
     onPendingUserMessagesMaterialized?: (messageIDs: readonly string[]) => void;
     committedDraftHandoffMessageId?: string | null;
+    sessionTransitionToken?: number;
 };
 
 const estimateSessionViewBytes = (messageCount: number): number => {
@@ -267,6 +272,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     pendingUserMessages: hostPendingUserMessages = EMPTY_PENDING_USER_MESSAGES,
     onPendingUserMessagesMaterialized,
     committedDraftHandoffMessageId = null,
+    sessionTransitionToken = 0,
 }) => {
     const hostFeatures = hostedFeatures ?? resolveChatContainerHostFeatures(undefined);
     const { t } = useI18n();
@@ -993,6 +999,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
         questions: sessionQuestions,
         permissions: sessionPermissions,
         promptNavigator: hostFeatures.promptNavigator,
+        transitionToken: sessionTransitionToken,
         warmup: {
             scope: JSON.stringify([getRuntimeKey(), effectiveSessionDirectory, currentSessionId]),
             enabled: active && !isMobile && !isDedicatedMobileApp && Boolean(currentSessionId)
@@ -1176,7 +1183,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 		return (
 			<ChatSessionFrame shell={shell} swap={false}>
 				{useCompactDraftLayout && !isDesktopExpandedInput ? (
-					<div className="yuri-draft-center flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
+					<div ref={shell.contentTransitionRef} className="yuri-draft-center flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
 						<h1 className="text-balance text-3xl font-normal tracking-tight text-foreground">
 							{renderDraftTitle(
 								draftProjectLabel
@@ -1196,6 +1203,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 					isMobile={isMobile}
 					expanded={isDesktopExpandedInput}
 					overlay={false}
+					footRef={!useCompactDraftLayout && !isDesktopExpandedInput ? shell.contentTransitionRef : undefined}
 					className={cn('flex min-h-0', !isDesktopExpandedInput && (
 						useCompactDraftLayout ? 'px-0' : 'flex-1 items-center justify-center px-0 pb-[6vh]'
 					))}
@@ -1220,7 +1228,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 					aria-hidden={isDesktopExpandedInput}
 				>
 					{!isDesktopExpandedInput ? (
-						<div className="absolute inset-0 flex items-center justify-center px-6">
+						<div ref={shell.contentTransitionRef} className="absolute inset-0 flex items-center justify-center px-6">
 							<div
 								className="flex max-w-sm flex-col items-center text-center"
 								role="alert"
@@ -1259,6 +1267,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 			<ChatSessionFrame shell={shell}>
 				{returnToParentButton}
 				<div
+					ref={shell.hydratingTransitionRef}
 					className={cn(
 						'relative min-h-0',
                         isDesktopExpandedInput
@@ -1319,7 +1328,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
                     aria-hidden={isDesktopExpandedInput}
                 >
                     {!isDesktopExpandedInput ? (
-                        <div className="absolute inset-0 flex items-center justify-center">
+                        <div ref={shell.contentTransitionRef} className="absolute inset-0 flex items-center justify-center">
                             <ChatEmptyState />
                         </div>
                     ) : null}
@@ -1414,7 +1423,11 @@ const SessionViewLoadingPlaceholder: React.FC = () => (
     </div>
 );
 
-const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: string }> = ({ runtimeKey, ...props }) => {
+const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: string; initialTransitionToken?: number }> = ({
+    runtimeKey,
+    initialTransitionToken = 0,
+    ...props
+}) => {
     const chatSurfaceMode = useChatSurfaceMode();
     const syncDirectory = useSyncDirectory();
     const selectedSession = useSessionUIStore(
@@ -1537,6 +1550,19 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
     const promotedViewKeys = React.useRef(new Map<string, string>());
     const draftViewKey = `draft-view:${draftViewSequence.current}`;
     const promotedSessionKey = immediateHandoffRenderEntry?.key;
+    const activeRenderedViewKey = isMaterializingSessionView
+        ? null
+        : activeSessionViewKey
+            ? (promotedViewKeys.current.get(activeSessionViewKey)
+                ?? (activeSessionViewKey === promotedSessionKey ? draftViewKey : activeSessionViewKey))
+            : draftViewKey;
+    const [viewTransitionState, setViewTransitionState] = React.useState(() =>
+        createSessionTransitionState(activeRenderedViewKey, initialTransitionToken),
+    );
+    const nextViewTransitionState = advanceSessionTransitionState(viewTransitionState, activeRenderedViewKey);
+    if (nextViewTransitionState !== viewTransitionState) {
+        setViewTransitionState(nextViewTransitionState);
+    }
 
     useIsomorphicLayoutEffect(() => {
         const keys = promotedViewKeys.current;
@@ -1646,6 +1672,7 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
                         sessionDirectory={view.directory}
                         sessionViewKey={view.key}
                         transcriptViewKey={promotedViewKeys.current.get(view.key) ?? (view.key === promotedSessionKey ? draftViewKey : view.key)}
+                        sessionTransitionToken={activeSessionViewKey === view.key ? nextViewTransitionState.token : 0}
                         onSessionViewEstimateChange={handleSessionViewEstimateChange}
                         committedDraftHandoffMessageId={activeSessionViewKey === view.key
                             ? committedDraftHandoffMessageId
@@ -1659,6 +1686,7 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
                         sessionId={null}
                         sessionDirectory={selectedSession.directory}
                         transcriptViewKey={draftViewKey}
+                        sessionTransitionToken={nextViewTransitionState.token}
                     />
                 </React.Activity>
             ))}
@@ -1733,16 +1761,30 @@ export const ChatContainer: React.FC<ChatContainerProps> = (props) => {
         getRuntimeKey,
         getRuntimeKey,
     );
+    const remoteLocation = props.explicitSession?.location ?? (!props.explicitSession?.sessionId ? remoteSession?.location : undefined);
+    const surfaceKey = props.host || props.explicitSession
+        ? null
+        : remoteLocation?.hostId
+            ? `remote:${runtimeKey}:${remoteLocation.hubId}:${remoteLocation.hostId}:${remoteLocation.directory}`
+            : `local:${runtimeKey}`;
+    const [surfaceTransitionState, setSurfaceTransitionState] = React.useState(() =>
+        createSessionTransitionState(surfaceKey, 0),
+    );
+    const nextSurfaceTransitionState = advanceSessionTransitionState(surfaceTransitionState, surfaceKey);
+    if (nextSurfaceTransitionState !== surfaceTransitionState) {
+        setSurfaceTransitionState(nextSurfaceTransitionState);
+    }
 
     if (props.host) {
         return <HostedChatContainer key={`${runtimeKey}:${props.host.sessionSurface.surfaceId}`} {...props} host={props.host} runtimeKey={runtimeKey} />;
     }
 
-    const remoteLocation = props.explicitSession?.location ?? (!props.explicitSession?.sessionId ? remoteSession?.location : undefined);
     if (remoteLocation?.hostId) {
         const sessionId = props.explicitSession?.location ? props.explicitSession.sessionId : remoteSession?.sessionId ?? null;
         return <RemoteChatContainer key={`${runtimeKey}:${remoteLocation.hubId}:${remoteLocation.hostId}:${remoteLocation.directory}`}
-            location={remoteLocation} sessionId={sessionId} active={props.explicitSession?.active ?? props.active} readOnly={props.readOnly} composerPresentation="primary" />;
+            location={remoteLocation} sessionId={sessionId} active={props.explicitSession?.active ?? props.active} readOnly={props.readOnly} composerPresentation="primary"
+            initialTransitionToken={props.explicitSession ? 0 : nextSurfaceTransitionState.token}
+            enableSessionTransitions={!props.explicitSession} />;
     }
 
     if (props.explicitSession) {
@@ -1758,5 +1800,5 @@ export const ChatContainer: React.FC<ChatContainerProps> = (props) => {
         );
     }
 
-    return <RuntimeScopedChatContainer key={runtimeKey} {...props} runtimeKey={runtimeKey} />;
+    return <RuntimeScopedChatContainer key={runtimeKey} {...props} runtimeKey={runtimeKey} initialTransitionToken={nextSurfaceTransitionState.token} />;
 };
