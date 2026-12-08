@@ -43,7 +43,7 @@ import {
   desktopRemoveConversationQuote,
 } from './desktop-selection';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
-import { compactVariantLabel, modelRefs, variantLabel, wireModelOf } from './chat-models-helpers';
+import { compactVariantLabel, modelRefs, wireModelOf } from './chat-models-helpers';
 import { ChatModels } from './chat-models';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -132,6 +132,11 @@ import {
   desktopSpringTransition,
   desktopStarterHoverStyle,
 } from './desktop-motion';
+import {
+  desktopShortcutOverrides,
+  getEffectiveDesktopShortcutCombos,
+  shortcutComboToNshKeystroke,
+} from './desktop-shortcut-registry';
 import {
   DesktopKbd,
   DesktopLeaderKeyHint,
@@ -1346,7 +1351,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     if (draft.submitting()) return;
     const m = draft.selection().model;
     if (!m) return;
-    const next = nextThinkingVariant(m.providerID, m.id, m.variant, catalog.models());
+    const models = catalog.models().length > 0
+      ? catalog.models()
+      : (cachedCatalogFor(untracked(hostScope), untracked(directory)) ?? []);
+    const next = nextThinkingVariant(m.providerID, m.id, m.variant, models);
     if (next === null) return;
     setDraft({
       userManuallyPickedModel: true,
@@ -1359,10 +1367,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         },
       },
     });
-    showActionToast(
-      `${t('chat.modelControls.thinking')}: ${variantLabel(next, t('chat.modelControls.default'))}`,
-      'info',
-    );
   }
 
   function cycleFavoriteModel(delta: 1 | -1) {
@@ -2546,6 +2550,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   const composerCommands = signal<{ directory: string; rows: Row[] }>({ directory: '', rows: [] });
   const composer = createDesktopComposerController({
+    keymapScope: miniChat ? 'window' : undefined,
     trackFocus: true,
     keyboardActive: () =>
       alive() &&
@@ -2591,6 +2596,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     send: async sendOpts => submitPrompt(undefined, sendOpts),
     onModEnter: () => { void submitPrompt(); },
     inputRef: () => draftInputRef,
+    onCycleThinkingVariant: () => { cycleThinkingVariant(); },
+    thinkingVariantCombos: () =>
+      getEffectiveDesktopShortcutCombos('cycle_thinking_variant', desktopShortcutOverrides())
+        .map(shortcutComboToNshKeystroke)
+        .filter((k): k is string => Boolean(k)),
     actions: {
       new: () => { focusDraftInputNow(); },
       model: () => openPicker('model'),

@@ -1047,4 +1047,63 @@ describe('Desktop Composer Native Keymap Navigation & Focus Preservation', () =>
       /testID="desktop-composer-card"[\s\S]*?position:\s*'relative'/,
     );
   });
+
+  it('cycles thinking variant on Cmd+T and Ctrl+T while the chat composer input is focused', () => {
+    const onCycleThinkingVariant = vi.fn();
+    const draftSig = mockRuntime.nsh.signal('');
+    const revSig = mockRuntime.nsh.signal(0);
+    const scopeSig = mockRuntime.nsh.signal<ReferenceScope>(makeScope());
+    const ctrl = createDesktopComposerController({
+      trackFocus: true,
+      scope: scopeSig,
+      draft: draftSig,
+      draftRevision: revSig,
+      references: () => [],
+      referenceDocument: () => ({ text: draftSig(), references: [], scope: scopeSig() }),
+      commands: () => [],
+      commandContext: () => ({ hasSession: true, hasMessages: true, hasNewDraft: false }),
+      loadCommands: async () => {},
+      request: async () => ({ data: [] }),
+      setDraftText: next => {
+        draftSig.set(next);
+        revSig.update(n => n + 1);
+      },
+      setReferenceDocument: next => {
+        draftSig.set(next.text);
+        revSig.update(n => n + 1);
+        return true;
+      },
+      insertReference: () => false,
+      send: async () => true,
+      onCycleThinkingVariant,
+      translate: key => key,
+    });
+
+    // Unfocused: mod+t / ctrl+t are not bound by the composer
+    expect(mockRuntime.pressKeymap('mod+t')).toBe(false);
+    expect(onCycleThinkingVariant).not.toHaveBeenCalled();
+
+    // Focused: both mod+t and ctrl+t bind with overFocused: true
+    ctrl.handleFocus();
+    const modT = mockRuntime.getBoundKeys().find(b => b.key === 'mod+t');
+    const ctrlT = mockRuntime.getBoundKeys().find(b => b.key === 'ctrl+t');
+    expect(modT?.options).toMatchObject({ when: 'always', overFocused: true });
+    expect(ctrlT?.options).toMatchObject({ when: 'always', overFocused: true });
+
+    expect(mockRuntime.pressKeymap('mod+t')).toBe(true);
+    expect(onCycleThinkingVariant).toHaveBeenCalledTimes(1);
+
+    // Immediate duplicate keyPress within 50ms is deduped
+    expect(ctrl.handleKeyPress({ key: 't', modifiers: { platform: true } })).toBe(true);
+    expect(onCycleThinkingVariant).toHaveBeenCalledTimes(1);
+
+    // IME composing suppresses cycling
+    ctrl.handleCompositionChange({ composing: true });
+    expect(mockRuntime.pressKeymap('mod+t')).toBe(false);
+    ctrl.handleCompositionChange({ composing: false });
+
+    // Blur releases the composer-scoped binding
+    ctrl.handleBlur();
+    expect(mockRuntime.getBoundKeys().some(b => b.key === 'mod+t')).toBe(false);
+  });
 });

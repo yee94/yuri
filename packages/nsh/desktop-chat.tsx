@@ -96,7 +96,7 @@ import {
   NativeGoalRow,
 } from './chat-goal';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
-import { compactVariantLabel, modelRefs, pickerPreferences, preferenceUpdate, variantLabel, wireModelOf, type ModelRef } from './chat-models-helpers';
+import { compactVariantLabel, modelRefs, pickerPreferences, preferenceUpdate, wireModelOf, type ModelRef } from './chat-models-helpers';
 import { NativeChatQueue, NativeQueueEditRecovery } from './chat-queue';
 import {
   cacheDesktopCatalog,
@@ -134,6 +134,11 @@ import {
   desktopComposerShellAccentStyle,
 } from './desktop-composer-popups';
 import { createDesktopScrollController, desktopScrollSnapshots } from './desktop-scroll-controller';
+import {
+  desktopShortcutOverrides,
+  getEffectiveDesktopShortcutCombos,
+  shortcutComboToNshKeystroke,
+} from './desktop-shortcut-registry';
 import {
   consumeDesktopWindowFirstSend,
   desktopLeaderKey,
@@ -2163,10 +2168,6 @@ export function DesktopChat(props: DesktopChatProps) {
       applySavedSessionSelection({
         model: { providerID: providerId, id: modelId, ...(next ? { variant: next } : {}) },
       });
-      showActionToast(
-        `${t('chat.modelControls.thinking')}: ${variantLabel(next, t('chat.modelControls.default'))}`,
-        'info',
-      );
     },
     mutationFn: ({ providerId, modelId, next }, { request }) =>
       request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', {
@@ -2460,6 +2461,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   const composer = createDesktopComposerController({
     enabled: () => !assistantSurface() && !readOnlyPrompt(),
+    keymapScope: props.miniChat === true || effectiveWindowId !== 'main' ? 'window' : undefined,
     trackFocus: true,
     keyboardActive: () =>
       current() &&
@@ -2537,6 +2539,11 @@ export function DesktopChat(props: DesktopChatProps) {
     onModEnter: () => { void handleSubmit({ steerAfterAdmit: true }); },
     inputRef: () => composerInputRef,
     onCycleAgent: dir => { void cycleAgent(dir); },
+    onCycleThinkingVariant: session ? () => { void cycleThinkingVariant(); } : undefined,
+    thinkingVariantCombos: () =>
+      getEffectiveDesktopShortcutCombos('cycle_thinking_variant', desktopShortcutOverrides())
+        .map(shortcutComboToNshKeystroke)
+        .filter((k): k is string => Boolean(k)),
     actions: {
       new: () => desktopOpenNewSession(),
       compact: () => triggerCompactSession(),

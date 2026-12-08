@@ -125,6 +125,10 @@ export type DesktopComposerControllerOptions = {
   onBeforeSend?: () => void;
   /** Called on Tab / Shift+Tab when no autocomplete popup is open. */
   onCycleAgent?: (direction: 1 | -1) => void | Promise<void>;
+  /** Called on Cmd+T / Ctrl+T (or custom thinking shortcut) while the composer input owns focus. */
+  onCycleThinkingVariant?: () => void | Promise<void>;
+  /** Effective NSH keystrokes for `cycle_thinking_variant` (defaults to `['mod+t']`). */
+  thinkingVariantCombos?: () => readonly string[];
   /** Local slash command handlers (`/new`, `/clear`, `/undo`, `/redo`, `/fork`, `/compact`, `/model`, `/timeline`, `/btw`). */
   actions?: DesktopComposerCommandActions;
   /** Toast notification callback for user feedback (errors, shell guards, unavailable commands). */
@@ -945,8 +949,29 @@ export function createDesktopComposerController(options: DesktopComposerControll
     composing.set(false);
   }
 
-  function handleKeyPress(event: { key: string }): boolean {
+  let lastThinkingCycleAt = 0;
+  function triggerThinkingVariantCycle(): boolean {
+    if (!options.onCycleThinkingVariant || composing()) return false;
+    const now = Date.now();
+    if (now - lastThinkingCycleAt < 50) return true;
+    lastThinkingCycleAt = now;
+    void options.onCycleThinkingVariant();
+    return true;
+  }
+
+  function handleKeyPress(event: { key: string; modifiers?: { platform?: boolean; control?: boolean; alt?: boolean; shift?: boolean } }): boolean {
     if (composing()) return false;
+    const mods = event.modifiers;
+    if (
+      mods &&
+      (mods.platform || mods.control) &&
+      !mods.alt &&
+      !mods.shift &&
+      event.key?.toLowerCase() === 't' &&
+      triggerThinkingVariantCycle()
+    ) {
+      return true;
+    }
     if (inputMode() === 'shell' && event.key === 'Escape') {
       exitShellMode();
       return true;
@@ -1195,9 +1220,42 @@ export function createDesktopComposerController(options: DesktopComposerControll
     );
   });
 
+  effect(() => {
+    if (typeof keymap?.bind !== 'function') return;
+    if (!keyboardEligible() || !options.onCycleThinkingVariant) return;
+    const configured = options.thinkingVariantCombos?.();
+    const combos = [...new Set([...(configured && configured.length > 0 ? configured : ['mod+t']), 'ctrl+t'])];
+    const bindings: Record<string, () => void> = {};
+    for (const combo of combos) {
+      if (combo) bindings[combo] = () => { untracked(() => { triggerThinkingVariantCycle(); }); };
+    }
+    if (Object.keys(bindings).length === 0) return;
+    try {
+      cleanup(keymap.bind(bindings, keymapBindOptions()));
+    } catch {
+      for (const [combo, handler] of Object.entries(bindings)) {
+        try {
+          cleanup(keymap.bind(combo, handler, keymapBindOptions()));
+        } catch {
+          // Skip platform-unsupported combos individually.
+        }
+      }
+    }
+  });
+
   function handleKeyDown(e: DesktopComposerKeyEvent): boolean {
     if (composing()) return false;
     const mods = e.modifiers ?? {};
+
+    if (
+      (mods.platform || mods.control) &&
+      !mods.alt &&
+      !mods.shift &&
+      e.key.toLowerCase() === 't' &&
+      triggerThinkingVariantCycle()
+    ) {
+      return true;
+    }
 
     if (e.key === 'Enter' && (mods.platform || mods.control)) {
       if (options.onModEnter) void options.onModEnter();

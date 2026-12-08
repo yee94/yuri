@@ -266,10 +266,13 @@ describe('shared ModelPicker & ChatModels controlled mode', () => {
     expect(desktopChatSource).toContain("fontSize: 14, fontWeight: '400'");
     expect(desktopNewSessionSource).toContain('testID="desktop-new-session-model-variant"');
     expect(desktopNewSessionSource).toContain("fontSize: 14, fontWeight: '400'");
-    // Desktop model picker renders floating model detail overlay (provider, capabilities, cost, copyable id)
+    // Desktop model picker renders floating model detail overlay and side thinking submenu (no secondary page on desktop)
     const chatModelsSource = readFileSync(path.join(directory, 'chat-models.tsx'), 'utf8');
     expect(chatModelsSource).toContain('testID="model-detail-tooltip"');
     expect(chatModelsSource).toContain('testID="model-detail-card"');
     expect(chatModelsSource).toContain('testID="model-detail-copy-id"');
+    expect(chatModelsSource).toContain('testID="model-variant-submenu"');
+    expect(chatModelsSource).toContain('testID="model-variant-submenu-card"');
+    expect(chatModelsSource).toContain('desktopVariantMenu.set(');
   });
 });
