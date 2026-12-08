@@ -1,5 +1,7 @@
 import { Context } from 'effect';
 import type { ExecutionTarget } from '../../core/types.ts';
+import type { CustomizationSkill } from './builtin-skills.ts';
+import type { CreateChatCompletionFn } from './harness-types.ts';
 import type { ContactTool } from './progressive-tools.ts';
 
 /**
@@ -16,6 +18,7 @@ export interface ContactReplyInput {
   readonly signal: AbortSignal;
 }
 
+/** Explicit test/override contact executor; production runs the built-in Contact Harness via `createChatCompletion`. */
 export interface AssistantExecutorPort {
   readonly reply: (input: ContactReplyInput) => Promise<{ readonly bubbles: ReadonlyArray<string> }>;
 }
@@ -49,13 +52,81 @@ export interface AssistantRemotePort {
   ) => Promise<{ sessionId: string; directory?: string }>;
 }
 
+export interface AssistantScheduledTasksPort {
+  readonly create?: (
+    projectId: string,
+    task: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly list?: (projectId?: string) => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
+  readonly update?: (
+    projectId: string,
+    taskId: string,
+    patch: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+}
+
 export interface AssistantsPortsData {
+  /** Optional explicit executor override (used by unit/integration mocks). Production uses `createChatCompletion` + Contact Harness. */
   readonly executor?: AssistantExecutorPort;
+  /** Stateless Clean LLM Gateway completion function used by the Contact Harness and rolling summary scheduler. */
+  readonly createChatCompletion?: CreateChatCompletionFn;
+  /** Connected model catalog loader (supports optional remote `target` & `directory`). */
+  readonly loadModels?: (input?: {
+    readonly target?: unknown;
+    readonly directory?: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<{
+    readonly models: ReadonlyArray<Record<string, unknown>>;
+    readonly connected?: ReadonlyArray<string>;
+    readonly providers?: ReadonlyArray<Record<string, unknown>>;
+    readonly catalogAvailable?: boolean;
+  }>;
   readonly sessions?: AssistantSessionsPort;
   readonly remote?: AssistantRemotePort;
+  /** Official OpenCode v2 client factory for worker assignment (`assign_session`) and OpenCode contact tools. */
+  readonly openCodeClient?: () => unknown;
+  /** Registered projects catalog for prompt turn context and `list_projects`. */
+  readonly listProjects?: (params?: Record<string, unknown>) => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
+  /** Register an existing local workspace as a Yuri project (`register_project`). */
+  readonly registerProject?: (
+    input: { readonly path: string; readonly label?: string },
+    signal?: AbortSignal,
+  ) => Promise<{ readonly project: { readonly id: string; readonly path: string; readonly label?: string }; readonly created: boolean }>;
+  /** Remote host gateway bridge for `list_remote_hosts` / `register_remote_project`. */
+  readonly remoteHostGateway?: Record<string, unknown>;
+  /** Remote execution lease acquirer for target-scoped OpenCode tools and worker assignment. */
+  readonly acquireExecution?: (target: unknown, options?: { readonly signal?: AbortSignal }) => Promise<unknown>;
+  /** Host-owned session archive operation (`archive_session`). */
+  readonly archiveSessionHost?: (input: {
+    readonly sessionID: string;
+    readonly directory?: string;
+    readonly archivedAt: number;
+  }) => Promise<unknown>;
+  /** Idempotent Host metadata cleanup after deleting an OpenCode session (`delete_session`). */
+  readonly forgetSessionHost?: (sessionID: string) => Promise<void>;
+  /** Optional session index snapshot provider for fast `list_sessions` lookup. */
+  readonly sessionIndexSnapshot?: () => {
+    readonly directories: ReadonlyArray<{
+      readonly directory: string;
+      readonly sessions: ReadonlyArray<Record<string, unknown>>;
+    }>;
+  };
+  /** Optional Host server instance ID returned by `GET /api/yuri/assistants/capability`. */
+  readonly serverId?: () => string | null | Promise<string | null>;
+  /** Optional turn trace sink (also auto-enabled when `YURI_ASSISTANT_TRACE=1`). */
+  readonly onContactTurnTrace?: (trace: Record<string, unknown>) => void;
+  readonly scheduledTasks?: AssistantScheduledTasksPort;
   readonly tools?: (assistantId: string) => ReadonlyArray<ContactTool>;
   readonly allowedRoots?: () => ReadonlyArray<string>;
   readonly defaultModel?: () => Promise<{ providerID: string; modelID: string } | null>;
+  readonly customizationSkill?: string | CustomizationSkill | null;
+  readonly onContactTurnComplete?: (payload: {
+    readonly assistantID: string;
+    readonly name: string;
+    readonly turnID: string;
+    readonly status: 'complete' | 'error';
+    readonly body: string;
+  }) => void | Promise<void>;
 }
 
 export const AssistantsPorts = Context.Reference<AssistantsPortsData>('@yuriai/gateway/AssistantsPorts', {

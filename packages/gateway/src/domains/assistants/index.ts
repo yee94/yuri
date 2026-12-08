@@ -15,7 +15,13 @@ import {
   OUTBOUND_MAX_IMAGES,
   type AssistantChannelsServiceShape,
 } from './channels.ts';
-import { AssistantsService, AssistantsServiceLive, ATTACHMENT_MAX_BYTES, type AssistantsServiceShape } from './service.ts';
+import {
+  AssistantsService,
+  AssistantsServiceLive,
+  ATTACHMENT_MAX_BYTES,
+  isSafeInlineImageMime,
+  type AssistantsServiceShape,
+} from './service.ts';
 import { httpError, invalid, isPlainObject, json, readBytes, readObject, requireText, route } from './support.ts';
 import { PersonalWeixinService, PersonalWeixinServiceLive, type PersonalWeixinServiceShape } from './weixin.ts';
 
@@ -156,9 +162,17 @@ function registerAssistantRoutes(
   router.get(
     `${one}/contact/messages`,
     route((ctx) =>
-      json(assistants.contactMessages(id(ctx), { cursor: ctx.query.get('cursor'), limit: ctx.query.get('limit') })),
+      json(
+        assistants.contactMessages(id(ctx), {
+          before: ctx.query.get('before'),
+          cursor: ctx.query.get('cursor'),
+          limit: ctx.query.get('limit'),
+          messageID: ctx.query.get('messageID'),
+        }),
+      ),
     ),
   );
+  router.post(`${one}/contact/clear-memory`, route((ctx) => json(assistants.clearContactMemory(id(ctx)))));
   router.post(`${one}/contact/reset`, route((ctx) => json(assistants.resetContact(id(ctx)))));
   router.post(`${one}/contact/read`, route(async (ctx) => json(assistants.markContactRead(id(ctx), await body(ctx)))));
   router.post(
@@ -167,39 +181,70 @@ function registerAssistantRoutes(
   );
   router.post(
     `${one}/contact/dm`,
-    route(async (ctx) => json(await assistants.deliverPeerMessage(id(ctx), await body(ctx)), 202)),
+    route(async (ctx) => json(await assistants.deliverPeerMessage(id(ctx), await body(ctx)), 201)),
   );
-  router.post(`${one}/share`, route(async (ctx) => json(await assistants.share(id(ctx), await body(ctx)))));
+  router.post(`${one}/share`, route(async (ctx) => json(await assistants.share(id(ctx), await body(ctx)), 202)));
 
   const upload = (param: string) =>
     route(async (ctx) => {
-      const filename = ctx.headers.get('x-attachment-filename');
+      const filename = ctx.headers.get('x-attachment-filename') ?? ctx.query.get('filename');
       let decoded = filename;
       try {
         decoded = filename === null ? null : decodeURIComponent(filename);
       } catch {
         // Keep the literal header value when it is not URI encoded.
       }
-      return json(
-        await assistants.putAttachment(id(ctx), ctx.params[param]!, {
-          bytes: await readBytes(ctx.request, ATTACHMENT_MAX_BYTES),
-          mime: ctx.headers.get('content-type') || 'application/octet-stream',
-          filename: decoded,
-          sha256: ctx.headers.get('x-content-sha256'),
-          generation: ctx.query.get('generation'),
-        }),
-      );
+      const shaHeader = ctx.headers.get('x-content-sha256');
+      const lenHeader = ctx.headers.get('content-length');
+      const declaredSize = lenHeader && /^\d+$/.test(lenHeader.trim()) ? Number(lenHeader.trim()) : null;
+      const useStream = Boolean(ctx.request.body && shaHeader && declaredSize !== null && declaredSize > 0);
+      const mime = ctx.headers.get('content-type') || 'application/octet-stream';
+      const generation = ctx.headers.get('x-contact-generation') ?? ctx.query.get('generation');
+      const result = await assistants.putAttachment(id(ctx), ctx.params[param]!, {
+        ...(useStream
+          ? { stream: ctx.request.body as unknown as AsyncIterable<Uint8Array>, size: declaredSize }
+          : { bytes: await readBytes(ctx.request, ATTACHMENT_MAX_BYTES) }),
+        mime,
+        filename: decoded,
+        sha256: shaHeader,
+        generation,
+        signal: ctx.request.signal,
+      });
+      return json(result, 201);
     });
   router.put(`${one}/contact/attachments/uploads/:uploadID`, upload('uploadID'));
+  router.get(
+    `${one}/contact/attachments/uploads/:uploadID`,
+    route((ctx) => json(assistants.getAttachmentReceipt(id(ctx), ctx.params.uploadID!))),
+  );
+  router.delete(
+    `${one}/contact/attachments/uploads/:uploadID`,
+    route(async (ctx) => {
+      const input = await body(ctx).catch(() => ({}));
+      const generation =
+        (input as Record<string, unknown>).generation ??
+        ctx.headers.get('x-contact-generation') ??
+        ctx.query.get('generation');
+      const descriptor =
+        isPlainObject((input as Record<string, unknown>).descriptor)
+          ? ((input as Record<string, unknown>).descriptor as Record<string, unknown>)
+          : null;
+      return json(assistants.retireAttachment(id(ctx), ctx.params.uploadID!, { generation: generation as any, descriptor }));
+    }),
+  );
   router.put(`${one}/contact/attachments/:attachmentID`, upload('attachmentID'));
   router.get(
     `${one}/contact/attachments/:attachmentID`,
     route(async (ctx) => {
       const file = await assistants.getAttachment(id(ctx), ctx.params.attachmentID!);
+      const disposition = isSafeInlineImageMime(file.mime) ? 'inline' : 'attachment';
+      const safeName = file.filename ?? 'attachment';
       return new Response(new Uint8Array(file.bytes), {
         headers: {
           'Content-Type': file.mime,
-          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename ?? 'attachment')}`,
+          'Content-Length': String(file.size),
+          ETag: file.etag,
+          'Content-Disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(safeName)}`,
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'private, no-store',
         },

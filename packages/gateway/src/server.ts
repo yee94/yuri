@@ -4,7 +4,8 @@ import http from 'node:http';
 import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { Effect, Exit, Fiber, Layer, Scope, Stream } from 'effect';
+import { OpenCode } from '@opencode/client';
+import { Effect, Exit, Layer, Scope } from 'effect';
 import {
   buildGatewayConfig,
   GatewayConfig,
@@ -32,6 +33,13 @@ import {
   type AssistantExecutorPort,
   type AssistantsAndAutomationServices,
 } from './domains/assistants/index.ts';
+import {
+  ASSIGN_CODES,
+  AssignError,
+  executionTargetKey,
+  parseExecutionTarget,
+  remoteDirectoryContained,
+} from './domains/assistants/assign.ts';
 import { httpError } from './domains/auth/http.ts';
 import { isNetworkExposedBindHost } from './domains/auth/security.ts';
 import {
@@ -42,6 +50,13 @@ import {
   registerAuthRoutes,
   type AuthSecurity,
 } from './domains/auth/service.ts';
+import {
+  LlmGateway,
+  makeLlmGatewayFromDelegate,
+  makeLlmGatewayLive,
+  type GatewayLlmDelegate,
+  type LlmGatewayServiceShape,
+} from './domains/llm/index.ts';
 import {
   NotificationsService,
   NotificationsServiceLive,
@@ -63,6 +78,8 @@ import {
 import {
   registerSessionRoutes,
   sessionDomainServices,
+  SessionIndexService,
+  SessionMetadataService,
   SessionsDomainLive,
   SessionUpstreamLive,
   type SessionDomainServices,
@@ -98,8 +115,10 @@ export interface StartGatewayServerOptions extends Partial<GatewayConfigData> {
   readonly trustProxy?: boolean;
   /** Optional static dist directory for non-apiOnly SPA serving. */
   readonly staticDistDir?: string;
-  /** Optional contact assistant executor override (otherwise bridges via built-in OpenCode turns). */
+  /** Optional contact assistant executor override (tests only; production runs the Contact Harness via Clean LLM Gateway). */
   readonly assistantExecutor?: AssistantExecutorPort;
+  /** Optional Clean LLM Gateway delegate override (tests only; production bridges via OpenCode LlmBridge RPC). */
+  readonly llmDelegate?: GatewayLlmDelegate;
   /** Host-injected desktop adapters (parity with StartWebUiServerOptions). */
   readonly remoteConnectionsAdapter?: {
     readonly list: () => Promise<unknown>;
@@ -130,6 +149,7 @@ export interface GatewayServerController {
   readonly relay: RelayHost;
   readonly sessions: SessionDomainServices;
   readonly assistants: AssistantsAndAutomationServices;
+  readonly llm: LlmGatewayServiceShape;
   readonly getPort: () => number | null;
   readonly getOpenCodePort: () => number | null;
   readonly isReady: () => boolean;
@@ -921,7 +941,7 @@ export async function startGatewayServer(
   // Hoisted mutable refs to avoid any TDZ or startup ordering hazards
   let activeListener: ActiveListener | null = null;
   let runtimeSupervisorRef: RuntimeSupervisorService | null = null;
-  let eventBusRef: CanonicalEventBusService | null = null;
+  let assistantsServicesRef: AssistantsAndAutomationServices | null = null;
   let pluginHostRef: YuriPluginHostService | null = null;
   let workspaceRegRef: WorkspaceConfigOpsRegistration | null = null;
   let nativeEngineRef: NativeEngineService | null = null;
@@ -1054,6 +1074,15 @@ export async function startGatewayServer(
     Layer.provide(Layer.mergeAll(coreLayer, sessionUpstreamLayer)),
   );
 
+  const llmLayer = options.llmDelegate
+    ? makeLlmGatewayFromDelegate(options.llmDelegate)
+    : makeLlmGatewayLive({
+        upstream: {
+          apiBaseUrl: () => null,
+          fetch: builtinFetch,
+        },
+      });
+
   const extractTextFromParts = (parts: ReadonlyArray<Record<string, unknown>>): string =>
     parts
       .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -1061,188 +1090,316 @@ export async function startGatewayServer(
       .join('\n')
       .trim();
 
-  const defaultContactExecutor: AssistantExecutorPort = {
-    reply: async (input) => {
-      if (options.assistantExecutor) {
-        return options.assistantExecutor.reply(input);
-      }
-      if (input.signal.aborted) {
-        throw Object.assign(new Error('Contact turn aborted'), { name: 'AbortError' });
-      }
-      const promptText = extractTextFromParts(input.parts);
-      const assistantCfg = input.assistant as Record<string, unknown>;
-      const directory =
-        typeof assistantCfg.effectiveWorkspacePath === 'string' && assistantCfg.effectiveWorkspacePath.trim()
-          ? assistantCfg.effectiveWorkspacePath.trim()
-          : config.opencodeWorkspaceDir;
-      const providerID = typeof assistantCfg.providerID === 'string' ? assistantCfg.providerID : undefined;
-      const modelID = typeof assistantCfg.modelID === 'string' ? assistantCfg.modelID : undefined;
-      const agent = typeof assistantCfg.agent === 'string' ? assistantCfg.agent : undefined;
-      const variant = typeof assistantCfg.variant === 'string' ? assistantCfg.variant : undefined;
+  const openCodeClient = () => OpenCode.make({ baseUrl: 'http://opencode.internal', fetch: builtinFetch });
 
-      const createRes = await builtinFetch('http://opencode.internal/api/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          location: { directory },
-          directory,
-          title: `Contact ${String(assistantCfg.name ?? assistantCfg.id ?? 'assistant')}`,
-          metadata: { yuri: { assistant: { assistantID: String(assistantCfg.id ?? 'assistant') } } },
-          ...(agent ? { agent } : {}),
-          ...(providerID && modelID ? { model: { providerID, id: modelID, ...(variant ? { variant } : {}) } } : {}),
-        }),
-      });
-      const created = (await createRes.json().catch(() => ({}))) as { id?: string; data?: { id?: string } };
-      const sessionId = created.data?.id ?? created.id;
-      if (!createRes.ok || !sessionId) {
-        throw new Error(`Failed to initialize contact turn session (${createRes.status})`);
+  const normalizeDirectoryKey = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+
+  const acquireRemoteExecution = async (
+    rawTarget: unknown,
+    execOpts: { readonly signal?: AbortSignal } = {},
+  ) => {
+    const target = parseExecutionTarget(rawTarget);
+    const remoteHosts = workspaceRegRef?.remoteHosts;
+    if (!target || !remoteHosts?.acquireTask) {
+      throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote execution is unavailable.');
+    }
+    if (target.hubId !== remoteHosts.hubId) {
+      throw new AssignError(ASSIGN_CODES.WORKSPACE_FORBIDDEN, 'Remote target belongs to another Hub.');
+    }
+    execOpts.signal?.throwIfAborted();
+    const lease = await remoteHosts.acquireTask(target.hostId, {
+      instanceId: target.instanceId,
+      signal: execOpts.signal,
+    });
+    try {
+      execOpts.signal?.throwIfAborted();
+      if (executionTargetKey(lease.target) !== executionTargetKey(target)) {
+        throw new AssignError(ASSIGN_CODES.WORKSPACE_FORBIDDEN, 'Remote machine identity changed.');
       }
-
-      // Subscribe BEFORE POST /prompt so fast or synchronous turns never race past terminal events.
-      type TurnResult = { outcome: 'completed' | 'failed' | 'interrupted'; errorMessage?: string };
-      let terminalResult: TurnResult | null = null;
-      let resolveTurn!: (outcome: TurnResult['outcome'], errorMessage?: string) => void;
-      const turnDone = new Promise<TurnResult>((resolve) => {
-        resolveTurn = (outcome, errorMessage) => {
-          if (terminalResult) return;
-          terminalResult = { outcome, errorMessage };
-          resolve(terminalResult);
-        };
-      });
-
-      let subFiber: Fiber.Fiber<void, never> | null = null;
-      if (eventBusRef) {
-        subFiber = Effect.runFork(
-          eventBusRef.subscribe().pipe(
-            Stream.runForEach((event) =>
-              Effect.sync(() => {
-                const eventSessionId =
-                  event.sessionId ??
-                  (typeof event.properties?.sessionID === 'string' ? event.properties.sessionID : undefined);
-                if (eventSessionId !== sessionId) return;
-                if (event.type === 'turn.completed' || event.type === 'session.execution.succeeded') {
-                  resolveTurn('completed');
-                } else if (event.type === 'turn.failed' || event.type === 'session.execution.failed') {
-                  const err = event.properties?.error as { message?: string } | undefined;
-                  resolveTurn('failed', err?.message ?? 'Contact turn failed');
-                } else if (
-                  event.type === 'turn.interrupted' ||
-                  (event.type === 'session.execution.interrupted' && event.properties?.reason !== 'shutdown')
-                ) {
-                  resolveTurn('interrupted', 'Contact turn interrupted');
-                }
-              }),
-            ),
-          ),
-        );
-      }
-
-      const onAbort = () => {
-        void builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/abort`, {
-          method: 'POST',
-        }).catch(() => {});
-        resolveTurn('interrupted', 'Contact turn aborted');
+      const remoteFetch: typeof globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        const url = new URL(req.url);
+        const apiPath = `${url.pathname.startsWith('/api/') ? url.pathname : `/api${url.pathname.startsWith('/') ? '' : '/'}${url.pathname}`}${url.search}`;
+        return lease.request(apiPath, {
+          method: req.method,
+          headers: req.headers,
+          signal: init?.signal ?? req.signal,
+          ...(req.method === 'GET' || req.method === 'HEAD' ? {} : { body: await req.arrayBuffer() }),
+        });
+      }) as typeof globalThis.fetch;
+      const api = OpenCode.make({ baseUrl: 'http://remote.internal', fetch: remoteFetch });
+      const projects = async () => {
+        const response = await lease.json<unknown>('/api/projects');
+        const rows = Array.isArray(response)
+          ? response
+          : (response as { projects?: unknown } | null)?.projects;
+        if (!Array.isArray(rows) || rows.some((row) => typeof row?.path !== 'string' || typeof row?.id !== 'string')) {
+          throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote project catalog is unavailable.');
+        }
+        return rows.map((row: { id: string; path: string; label?: string }) => ({
+          id: row.id,
+          path: row.path,
+          ...(row.label ? { label: row.label } : {}),
+          target: lease.target,
+        }));
       };
-      input.signal.addEventListener('abort', onAbort, { once: true });
-
-      const timeout = setTimeout(() => {
-        void builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/abort`, {
-          method: 'POST',
-        }).catch(() => {});
-        resolveTurn('failed', 'Contact turn timed out');
-      }, 120_000);
-      timeout.unref?.();
-
-      try {
-        if (input.signal.aborted) {
-          onAbort();
-          throw Object.assign(new Error('Contact turn aborted'), { name: 'AbortError' });
+      const worktrees = async (directory: string) => {
+        const rows = await lease.json<unknown>(`/api/git/worktrees?directory=${encodeURIComponent(directory)}`);
+        if (!Array.isArray(rows)) {
+          throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote worktree catalog is unavailable.');
         }
-        const promptRes = await builtinFetch(
-          `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/prompt`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              directory,
-              text: promptText || ' ',
-              parts: input.parts,
-              ...(agent ? { agent } : {}),
-              ...(providerID ? { providerID } : {}),
-              ...(modelID ? { modelID } : {}),
-              ...(variant ? { variant } : {}),
-            }),
-          },
-        );
-        if (!promptRes.ok) {
-          throw new Error(`Contact prompt execution failed (${promptRes.status})`);
-        }
-
-        // Wait for async turn completion unless the runtime completed synchronously and session is already idle.
-        if (!terminalResult && subFiber) {
-          const activeRes = await builtinFetch('http://opencode.internal/api/session/active').catch(() => null);
-          let isActive = true;
-          if (activeRes?.ok) {
-            const payload = (await activeRes.json().catch(() => null)) as {
-              data?: Record<string, unknown> | string[];
-            } | null;
-            const active = payload?.data;
-            if (Array.isArray(active)) isActive = active.includes(sessionId);
-            else if (active && typeof active === 'object') isActive = Object.prototype.hasOwnProperty.call(active, sessionId);
-          }
-          if (isActive && !terminalResult) {
-            await turnDone;
-          }
-        }
-        const resolvedTurn = terminalResult as TurnResult | null;
-        if (resolvedTurn?.outcome === 'interrupted') {
-          throw Object.assign(new Error(resolvedTurn.errorMessage ?? 'Contact turn interrupted'), { name: 'AbortError' });
-        }
-        if (resolvedTurn?.outcome === 'failed') {
-          throw new Error(resolvedTurn.errorMessage ?? 'Built-in contact turn failed');
-        }
-      } finally {
-        clearTimeout(timeout);
-        input.signal.removeEventListener('abort', onAbort);
-        if (subFiber) {
-          await Effect.runPromise(Fiber.interrupt(subFiber)).catch(() => {});
-        }
-      }
-
-      if (input.signal.aborted) {
-        throw Object.assign(new Error('Contact turn aborted'), { name: 'AbortError' });
-      }
-      const msgRes = await builtinFetch(
-        `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/message`,
-      );
-      const msgPayload = (await msgRes.json().catch(() => ({}))) as {
-        data?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+        const source = rows
+          .filter((tree) => typeof tree?.path === 'string' && remoteDirectoryContained(directory, tree.path))
+          .sort((a, b) => b.path.length - a.path.length)[0];
+        const suffix = source ? normalizeDirectoryKey(directory).slice(normalizeDirectoryKey(source.path).length) : '';
+        return rows
+          .filter((tree) => typeof tree?.path === 'string')
+          .map((tree) => ({ ...tree, path: `${normalizeDirectoryKey(tree.path)}${suffix}` }));
       };
-      const assistantMsgs = (msgPayload.data ?? []).filter((m) => m.type === 'assistant');
-      const bubbles = assistantMsgs
-        .flatMap((m) => (m.content ?? []).map((c) => (typeof c.text === 'string' ? c.text : '')))
-        .filter((t) => t.trim().length > 0);
-      if (bubbles.length === 0) {
-        throw new Error('Built-in runtime did not produce an assistant reply (no model executor configured)');
-      }
-      return { bubbles };
+      const resolveDirectory = async ({
+        projectPath,
+        directory,
+        branch,
+        worktrees: trees = [],
+      }: {
+        projectPath?: string;
+        directory?: string;
+        branch?: string;
+        worktrees?: Array<{ path?: string; branch?: string }>;
+      }) => {
+        const registered = await projects();
+        let selected = directory || projectPath || (registered.length === 1 ? registered[0]!.path : null);
+        if (!selected) throw new AssignError(ASSIGN_CODES.PROJECT_REQUIRED, 'Choose an exact remote project path from list_projects.');
+        if (branch) {
+          const tree = trees.find((item) => item.branch === branch || item.branch === `refs/heads/${branch}`);
+          if (!tree?.path) throw new AssignError(ASSIGN_CODES.WORKTREE_NOT_FOUND, 'No matching remote worktree exists.');
+          selected = tree.path;
+        }
+        if (registered.some((project) => remoteDirectoryContained(selected!, project.path))) return selected;
+        for (const project of registered) {
+          const linked = await worktrees(project.path);
+          if (linked.some((tree) => remoteDirectoryContained(selected!, tree.path))) return selected;
+        }
+        throw new AssignError(ASSIGN_CODES.WORKSPACE_FORBIDDEN, 'The remote directory is not a registered project or worktree.');
+      };
+      return { ...lease, api, projects, worktrees, resolveDirectory };
+    } catch (error) {
+      lease.release();
+      throw error;
+    }
+  };
+
+  const remoteHostGatewayProxy = {
+    get supported() {
+      return Boolean(workspaceRegRef?.remoteHosts.supported);
+    },
+    get store() {
+      return { hubId: workspaceRegRef?.remoteHosts.hubId ?? '' };
+    },
+    list: async () => {
+      if (!workspaceRegRef?.remoteHosts) return { supported: false, hubId: '', hosts: [], projects: [] };
+      return workspaceRegRef.remoteHosts.list();
+    },
+    acquireTask: async (hostId: string, opts?: { instanceId?: string; signal?: AbortSignal }) => {
+      if (!workspaceRegRef?.remoteHosts) throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote execution is unavailable.');
+      return workspaceRegRef.remoteHosts.acquireTask(hostId, opts);
+    },
+    registerProject: async (
+      hostId: string,
+      input: { path: string; label?: string },
+      opts?: { instanceId?: string; signal?: AbortSignal },
+    ) => {
+      if (!workspaceRegRef?.remoteHosts) throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote execution is unavailable.');
+      return workspaceRegRef.remoteHosts.registerProject(hostId, input, opts);
     },
   };
 
-  const assistantsPortsLayer = Layer.succeed(AssistantsPorts, {
-    executor: defaultContactExecutor,
-    allowedRoots: () => [config.opencodeWorkspaceDir],
-    defaultModel: async () => {
-      try {
-        const res = await builtinFetch('http://opencode.internal/api/model');
-        if (!res.ok) return null;
-        const payload = (await res.json()) as { data?: Array<{ providerID?: string; id?: string }> };
-        const first = payload.data?.[0];
-        return first?.providerID && first?.id ? { providerID: first.providerID, modelID: first.id } : null;
-      } catch {
-        return null;
-      }
-    },
+  const assistantsPortsLayer = Layer.effect(
+    AssistantsPorts,
+    Effect.gen(function* () {
+      const llm = yield* LlmGateway;
+      const sessionMeta = yield* SessionMetadataService;
+      const sessionIndex = yield* SessionIndexService;
+
+      return {
+        ...(options.assistantExecutor ? { executor: options.assistantExecutor } : {}),
+        createChatCompletion: (input) => llm.createChatCompletionFn(input),
+        loadModels: async (input) => {
+          if (input?.target) {
+            const remote = await acquireRemoteExecution(input.target, { signal: input.signal });
+            try {
+              const qs = input.directory ? `?directory=${encodeURIComponent(input.directory)}` : '';
+              const payload = await remote.json<Record<string, unknown>>(`/api/yuri/llm/models${qs}`, {
+                ...(input.signal ? { signal: input.signal } : {}),
+              });
+              return {
+                models: Array.isArray(payload.models) ? (payload.models as Array<Record<string, unknown>>) : [],
+                connected: Array.isArray(payload.connected) ? (payload.connected as string[]) : [],
+                providers: Array.isArray(payload.providers) ? (payload.providers as Array<Record<string, unknown>>) : [],
+                catalogAvailable: true,
+              };
+            } finally {
+              remote.release();
+            }
+          }
+          const catalog = await llm.delegate.catalog(input?.signal);
+          return {
+            models: catalog.models as Array<Record<string, unknown>>,
+            connected: catalog.connected,
+            providers: catalog.providers as Array<Record<string, unknown>>,
+            catalogAvailable: true,
+          };
+        },
+        openCodeClient,
+        remoteHostGateway: remoteHostGatewayProxy,
+        acquireExecution: acquireRemoteExecution,
+        archiveSessionHost: async ({ sessionID, archivedAt }) => {
+          const result = await sessionMeta.metadata.set(
+            sessionID,
+            { yuri: { archive: { archivedAt: Math.trunc(archivedAt) } } },
+            { allowArchive: true },
+          );
+          if (archivedAt > 0) sessionIndex.remove(sessionID);
+          sessionIndex.publishChange();
+          return result;
+        },
+        forgetSessionHost: async (sessionID) => {
+          await sessionMeta.metadata.forget(sessionID);
+          sessionIndex.remove(sessionID);
+          sessionIndex.publishChange();
+        },
+        sessionIndexSnapshot: () =>
+          sessionIndex.snapshot() as {
+            directories: ReadonlyArray<{ directory: string; sessions: ReadonlyArray<Record<string, unknown>> }>;
+          },
+        serverId: () => workspaceRegRef?.remoteHosts.hubId ?? null,
+        listProjects: async () => {
+          const saved = await workspaceRegRef?.settings.read().catch(() => ({}));
+          const rawLocal = (saved as { projects?: unknown } | undefined)?.projects;
+          const local = Array.isArray(rawLocal)
+            ? (rawLocal.filter((p) => p && typeof p === 'object') as Array<Record<string, unknown>>)
+            : [];
+          const remoteHosts = workspaceRegRef?.remoteHosts;
+          if (!remoteHosts) return local;
+          const remoteProjects = remoteHosts.projects().flatMap((project) => {
+            if (!project.instanceId) return [];
+            const label = (project as Record<string, unknown>).label;
+            return [
+              {
+                id: project.remoteProjectId || project.id,
+                path: project.path,
+                ...(typeof label === 'string' ? { label } : {}),
+                target: { hubId: remoteHosts.hubId, hostId: project.hostId, instanceId: project.instanceId },
+              },
+            ];
+          });
+          return [...local, ...remoteProjects];
+        },
+        registerProject: async (input) => {
+          if (!workspaceRegRef) {
+            throw Object.assign(new Error('Workspace settings unavailable'), { code: 'project_unavailable' });
+          }
+          const saved = (await workspaceRegRef.settings.read()) as { projects?: Array<Record<string, unknown>> };
+          const current = Array.isArray(saved.projects) ? [...saved.projects] : [];
+          const existing = current.find((p) => p && typeof p === 'object' && p.path === input.path);
+          if (existing) {
+            return {
+              project: {
+                id: String(existing.id ?? ''),
+                path: String(existing.path ?? input.path),
+                ...(typeof existing.label === 'string' ? { label: existing.label } : {}),
+              },
+              created: false,
+            };
+          }
+          const project = {
+            id: `prj_${crypto.randomBytes(6).toString('hex')}`,
+            path: input.path,
+            ...(input.label ? { label: input.label } : {}),
+          };
+          await workspaceRegRef.settings.persist({ projects: [...current, project] });
+          return { project, created: true };
+        },
+        scheduledTasks: {
+          create: async (projectId, task) => {
+            if (!assistantsServicesRef) throw Object.assign(new Error('Scheduled tasks unavailable'), { code: 'unavailable' });
+            return assistantsServicesRef.scheduledTasks.upsert(projectId, task) as unknown as Record<string, unknown>;
+          },
+          list: async (projectId) => {
+            if (!assistantsServicesRef) return [];
+            const res = assistantsServicesRef.scheduledTasks.list(projectId);
+            const rawList = Array.isArray(res) ? res : (res as { tasks?: Array<Record<string, unknown>> })?.tasks ?? [];
+            return rawList.map((entry) => {
+              const rec = entry as Record<string, unknown>;
+              return rec && typeof rec.task === 'object' && rec.task !== null
+                ? (rec.task as Record<string, unknown>)
+                : rec;
+            });
+          },
+          update: async (projectId, taskId, patch) => {
+            if (!assistantsServicesRef) throw Object.assign(new Error('Scheduled tasks unavailable'), { code: 'unavailable' });
+            return assistantsServicesRef.scheduledTasks.patch(taskId, patch, projectId) as unknown as Record<string, unknown>;
+          },
+        },
+        onContactTurnComplete: (payload) => {
+          config.onDesktopNotification?.({
+            type: 'assistant',
+            kind: 'assistant',
+            assistantID: payload.assistantID,
+            name: payload.name,
+            turnID: payload.turnID,
+            status: payload.status,
+            body: payload.body,
+            publication: 'published',
+          });
+        },
+        allowedRoots: () => {
+          const roots = new Set<string>([config.opencodeWorkspaceDir]);
+          try {
+            if (fs.existsSync(config.settingsPath)) {
+              const parsed = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8')) as { projects?: unknown };
+              if (Array.isArray(parsed?.projects)) {
+                for (const item of parsed.projects) {
+                  if (!item || typeof item !== 'object') continue;
+                  const rec = item as Record<string, unknown>;
+                  if (rec.hostId) continue;
+                  if (typeof rec.path === 'string' && rec.path.trim()) roots.add(rec.path.trim());
+                  if (Array.isArray(rec.paths)) {
+                    for (const sub of rec.paths) {
+                      if (typeof sub === 'string' && sub.trim()) roots.add(sub.trim());
+                    }
+                  }
+                }
+              }
+            }
+          } catch {
+            // Keep default workspace root if settings.json is unreadable.
+          }
+          return [...roots];
+        },
+        defaultModel: async () => {
+          try {
+            const catalog = await llm.delegate.catalog();
+            const connected = new Set(Array.isArray(catalog.connected) ? catalog.connected : []);
+            const models = (catalog.models ?? []) as Array<{ providerID?: string; modelID?: string }>;
+            const first = models.find(
+              (m) =>
+                typeof m?.providerID === 'string' &&
+                m.providerID &&
+                typeof m?.modelID === 'string' &&
+                m.modelID &&
+                (connected.size === 0 || connected.has(m.providerID)),
+            );
+            return first?.providerID && first?.modelID
+              ? { providerID: first.providerID, modelID: first.modelID }
+              : null;
+          } catch {
+            return null;
+          }
+        },
     tools: () =>
       (pluginHostRef?.tools() ?? []).map((tool) => ({
         name: tool.name,
@@ -1359,7 +1516,9 @@ export async function startGatewayServer(
         }
       },
     },
-  });
+      };
+    }),
+  ).pipe(Layer.provide(Layer.mergeAll(llmLayer, sessionsLayer)));
 
   const automationPortsLayer = Layer.succeed(AutomationPorts, {
     upstream: async (upstreamPath, reqOpts = {}) => {
@@ -1453,6 +1612,7 @@ export async function startGatewayServer(
   const appLayer = Layer.mergeAll(
     coreLayer,
     sessionUpstreamLayer,
+    llmLayer,
     supervisorLayer,
     pluginHostLayer,
     authLayer,
@@ -1482,6 +1642,7 @@ export async function startGatewayServer(
       const relay = yield* RelayHostService;
       const sessions = yield* sessionDomainServices;
       const assistants = yield* assistantsAndAutomationServices;
+      const llm = yield* LlmGateway;
       const workspace = yield* WorkspaceConfigOps;
       return {
         config: resolvedConfig,
@@ -1495,13 +1656,14 @@ export async function startGatewayServer(
         relay,
         sessions,
         assistants,
+        llm,
         workspace,
       };
     }).pipe(Effect.provide(builtContext)),
   );
 
   runtimeSupervisorRef = services.supervisor;
-  eventBusRef = services.eventBus;
+  assistantsServicesRef = services.assistants;
   pluginHostRef = services.pluginHost;
   nativeEngineRef = services.nativeEngine;
   {
@@ -1798,6 +1960,7 @@ export async function startGatewayServer(
     relay: services.relay,
     sessions: services.sessions,
     assistants: services.assistants,
+    llm: services.llm,
     getPort: () => activeListener?.port ?? null,
     getOpenCodePort: () => services.supervisor.getDefaultEndpoint()?.port ?? null,
     isReady: () => !stopped,

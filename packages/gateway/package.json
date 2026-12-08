@@ -14,7 +14,8 @@
     "./plugins/*": "./src/plugins/*.ts"
   },
   "scripts": {
-    "dev": "bun run src/cli.ts",
+    "dev": "bun run build:llm-bridge && bun run src/cli.ts",
+    "build:llm-bridge": "bun scripts/build-llm-bridge.mjs",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "test:bun": "bun test",

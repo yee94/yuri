@@ -36,7 +36,9 @@
 | `realtime/` | SSE/WS event bridges, `Last-Event-ID` replay + `ready` barrier, outbound reasoning/diff projection (`projection.ts`), and upstream WS bridge (`upstream-ws.ts`) |
 | `relay/` | Host-side E2EE Private Relay client (`host-client.ts`, `tunnel-host.ts`, `e2ee.ts`, `batch.ts`, `identity.ts`), backed by Rust `gateway-native` |
 | `remote-hosts/` | Hub gateway `/api/hosts/*`, `instanceId` pinning, scope generation fencing, fail-closed no-local-fallback routing |
-| `assistants/` | Contact assistant runtime (`service.ts`), progressive tools, remote `execution-target`, WeCom / Lark / DingTalk adapters (`channels.ts`, `channel-adapters.ts`), and personal WeChat (`weixin.ts`) |
+| `llm/` | Clean LLM Gateway (`service.ts`, `completions.ts`, `catalog.ts`, `bridge-client.ts`, `bridge-plugin.ts`): stateless OpenAI-compatible inference via OpenCode plugin RPC bridge (`bridge-plugin.bundle.js`) without creating OpenCode sessions, Effect v4 `LlmGateway` service & `LlmError` typed error channel |
+| `assistants/` | Effect v4 Contact Harness (`service.ts`, `contact-runner.ts`, `harness.ts`, `agent-loop.ts`, `contact-protocol.ts`, `coding-tools.ts`), three-tier memory & debounced rolling summary (`contact-store.ts`, `memory.ts`, `summary.ts`), content-addressed attachment store (`contact-attachments.ts`), 26+ contact/Yuri/OpenCode tools (`contact-tools.ts`, `yuri-tools.ts`, `opencode-tools.ts`, `assign.ts`, `cards.ts`), project & remote watch tracking (`project-session-watch.ts`, `remote-watch-reconciler.ts`, `execution-target.ts`), WeCom / Lark / DingTalk adapters (`channels.ts`, `channel-adapters.ts`), and personal WeChat (`weixin.ts`) |
+| `gui-customization/` | Shipped `yuri-customization` progressive skill (`skill/SKILL.md` + `references/*`), bundled into `packages/web/dist-gateway/skill/` |
 | `automation/` | Effect `Schedule` cron tasks (`scheduled-tasks.ts`, disabled in dev mode unless `YURI_SCHEDULER_ENABLED=1`) and auto-accept/auto-delegate policies (`auto-policies.ts`) |
 | `notifications/` | Web Push, APNs/Live Activity token store, Android native stream, unread store, session status/delivery projection (`/api/sessions/:id/delivery`), and family completion gate |
 | `workspace/` | Rust-accelerated FS list/find/fingerprint (`fs-service.ts`), read-only & mutating Git (`git-service.ts`), projects, preview proxy, and remote terminal delegation (`terminal-service.ts`) |
@@ -54,6 +56,7 @@ Unread snapshots require the global revision to be at least as high as every ses
 
 ## Validation & Debugging
 
+- Build LLM bridge bundle: `bun run --cwd packages/gateway build:llm-bridge` (also run automatically before `dev` and `packages/web build:gateway`)
 - Type-check: `bun run --cwd packages/gateway type-check`
 - Tests: `bun run --cwd packages/gateway test` or `bunx vitest run --project @yuriai/gateway <file>` (Note: root `bun run lint` and `bun run dead-code` currently do not scan `packages/gateway`; validate directly with `type-check` and Vitest.)
 - Rebuild web/desktop bundle: `bun run --cwd packages/web build:gateway` (add `YURI_STAGE_LOCAL_NATIVE=1` to stage local release binaries from `packages/gateway-native/target/release/`)

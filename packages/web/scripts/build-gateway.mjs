@@ -55,6 +55,20 @@ if (fs.existsSync(`${webEntryOut}.map`)) {
   fs.writeFileSync(indexOut, content, 'utf8');
 }
 
+// The external OpenCode inference plugin: writes it beside the gateway source (dev)
+// and into dist-gateway/ (published), where `bridge-client.ts` resolves it.
+const bridgeBuild = Bun.spawnSync(
+  [process.execPath, path.join(gatewayDir, 'scripts/build-llm-bridge.mjs'), outDir],
+  { cwd: gatewayDir, stdout: 'inherit', stderr: 'inherit' },
+);
+if (!bridgeBuild.success) process.exit(1);
+
+// Copy built-in yuri-customization skill assets so packaged dist-gateway/ resolves SKILL.md cleanly.
+const skillSrcDir = path.join(gatewayDir, 'src/domains/gui-customization/skill');
+if (fs.existsSync(skillSrcDir)) {
+  fs.cpSync(skillSrcDir, path.join(outDir, 'skill'), { recursive: true });
+}
+
 // Optionally stage local Rust native binary into packages/web/native/<platform>-<arch>/ for local/portable bundles
 if (process.env.YURI_STAGE_LOCAL_NATIVE === '1') {
   const nativeTargetDir = path.resolve(webDir, '../gateway-native/target/release');

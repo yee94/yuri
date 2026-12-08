@@ -351,20 +351,43 @@ describe('Yuri Gateway full-stack composition integration', () => {
     tempDirs.push(dataDir, workspaceDir);
     fs.writeFileSync(path.join(workspaceDir, 'index.html'), '<h1>ok</h1>', 'utf8');
 
+    const completionInputs: Array<{ messages: ReadonlyArray<{ role: string; content: unknown }> }> = [];
     const gw = await startGatewayServer({
       port: 0,
       host: '127.0.0.1',
       dataDir,
       opencodeWorkspaceDir: workspaceDir,
       runtime: 'desktop',
+      opencodeMode: 'builtin',
       uiPassword: null,
       messageQueueDispatchIntervalMs: 50,
-      runtimeOptions: {
-        turnExecutor: async ({ emitText }) => {
-          // Real async delay verifies defaultContactExecutor waits for turn.completed
-          await new Promise((r) => setTimeout(r, 60));
-          await emitText('Async contact reply OK');
+      llmDelegate: {
+        catalog: async () => ({
+          connected: ['builtin'],
+          providers: [{ id: 'builtin', name: 'Built-in' }],
+          models: [{ providerID: 'builtin', modelID: 'default', id: 'default' }],
+        }),
+        complete: async (body) => ({
+          id: 'cmpl_test',
+          object: 'chat.completion',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: `Echo:${String((body.messages as any)?.at?.(-1)?.content ?? '')}` } }],
+        }),
+        createChatCompletion: async (input) => {
+          completionInputs.push({ messages: input.messages });
+          await new Promise((r) => setTimeout(r, 40));
+          const seenPrior = input.messages.some(
+            (m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('Hello async executor'),
+          );
+          const reply = completionInputs.length === 1
+            ? 'Async contact reply OK'
+            : seenPrior
+              ? 'Remembered your earlier message!'
+              : 'No memory found';
+          return {
+            choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: reply } }],
+          };
         },
+        stop: async () => {},
       },
     });
     controllers.push(gw);
@@ -374,7 +397,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
     const token = await gw.ensureDesktopLocalClientToken();
     const authHeaders = { Authorization: `Bearer ${token}` };
 
-    // P0-B: Send assistant contact message WITHOUT custom assistantExecutor; verify async turn completes and persists reply
+    // P0-B: Send assistant contact message via Clean LLM Gateway + Contact Harness (NO OpenCode session created)
     const createAsstRes = await fetch(`${base}/api/yuri/assistants`, {
       method: 'POST',
       headers: { ...authHeaders, 'content-type': 'application/json' },
@@ -411,13 +434,39 @@ describe('Yuri Gateway full-stack composition integration', () => {
     }
     expect(contactReplyText).toContain('Async contact reply OK');
 
-    // The throwaway contact turn session is assistant-owned, so no session list may show it.
+    // Second turn must carry prior contact history in LLM context (stateless Clean LLM, zero OpenCode session)
+    const secondRes = await fetch(`${base}/api/yuri/assistants/${assistantId}/messages`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'What did I say earlier?' }),
+    });
+    expect(secondRes.status).toBe(202);
+    await gw.assistants.assistants.whenSettled(assistantId);
+    const afterSecondRes = await fetch(`${base}/api/yuri/assistants/${assistantId}/contact/messages`, {
+      headers: authHeaders,
+    });
+    const afterSecondBody = (await afterSecondRes.json()) as {
+      messages: Array<{ role: string; parts: Array<{ type?: string; text?: string }> }>;
+    };
+    expect(
+      afterSecondBody.messages.some(
+        (m) => m.role === 'assistant' && m.parts.some((p) => p.text?.includes('Remembered your earlier message!')),
+      ),
+    ).toBe(true);
+
+    // Contact turns must NEVER create throwaway OpenCode sessions.
     const listRes = await fetch(`${base}/api/session`, { headers: authHeaders });
     const listBody = (await listRes.json()) as {
       data: Array<{ title?: string; metadata?: { yuri?: { assistant?: { assistantID?: string } } } }>;
     };
-    const contactSession = listBody.data.find((s) => s.title === 'Contact Async Bot');
-    expect(contactSession?.metadata?.yuri?.assistant?.assistantID).toBe(assistantId);
+    expect(listBody.data.find((s) => s.title === 'Contact Async Bot')).toBeUndefined();
+
+    // Clean LLM Gateway HTTP routes are wired into ops/service
+    const llmModelsRes = await fetch(`${base}/api/yuri/llm/models`, { headers: authHeaders });
+    expect(llmModelsRes.status).toBe(200);
+    const llmModelsBody = (await llmModelsRes.json()) as { ok?: boolean; connected?: string[] };
+    expect(llmModelsBody.ok).toBe(true);
+    expect(llmModelsBody.connected).toEqual(['builtin']);
 
     // P0-A: Activate queue authority, enqueue assistant message -> succeeds (kind: 'assistant') -> auto-dispatches -> reconciles to completed
     gw.sessions.messageQueue.queue.setAuthority('active', 0);

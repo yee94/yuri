@@ -35,6 +35,7 @@ export interface RemoteHostsDeps {
 export interface TaskLease {
   readonly hostId: string;
   readonly instanceId: string;
+  readonly target: { readonly hubId: string; readonly hostId: string; readonly instanceId: string };
   readonly request: (path: string, init?: RequestInit) => Promise<Response>;
   readonly json: <T = unknown>(path: string, init?: RequestInit) => Promise<T>;
   readonly release: () => void;
@@ -114,12 +115,18 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     }
   };
 
-  const emitHostEvent = (hostId: string, generation: string, directory: string, payload: Record<string, unknown>) => {
+  const emitHostEvent = (
+    hostId: string,
+    instanceId: string,
+    generation: string,
+    directory: string,
+    payload: Record<string, unknown>,
+  ) => {
     deps.publishEvent?.({
       type: 'yuri:host-event',
       targetHostId: hostId,
       directory: 'global',
-      properties: { hubId, hostId, generation, directory, payload },
+      properties: { hubId, hostId, instanceId, generation, directory, payload },
       persist: false,
     });
   };
@@ -272,6 +279,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     return Object.freeze({
       hostId,
       instanceId: connection.instanceId,
+      target: Object.freeze({ hubId, hostId, instanceId: connection.instanceId }),
       request,
       json: async <T>(requestPath: string, init?: RequestInit) => {
         const response = await request(requestPath, init);
@@ -622,7 +630,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
               const frameDirectory = typeof parsed.directory === 'string' && parsed.directory !== 'global'
                 ? parsed.directory
                 : directory;
-              emitHostEvent(hostId, connection.generation, frameDirectory, inner);
+              emitHostEvent(hostId, connection.instanceId, connection.generation, frameDirectory, inner);
             }
           }
         } catch (err) {
@@ -677,7 +685,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       channel.leases.add(id);
       queueMicrotask(() => {
         if (!subscriptions.has(id) || channel.abort.signal.aborted) return;
-        emitHostEvent(hostId, connection.generation, directory, {
+        emitHostEvent(hostId, connection.instanceId, connection.generation, directory, {
           type: 'yuri:content-ready',
           properties: {
             id,
@@ -717,5 +725,47 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     subscriptions.clear();
   };
 
-  return { hubId, register, acquireTask, bindInstance, instanceFor: pinned, projects, saveProject, close };
+  const list = async () => ({
+    supported: Boolean(adapter),
+    hubId,
+    hosts: await listHosts(),
+    projects: projects(),
+  });
+
+  const registerProject = async (
+    hostId: string,
+    input: { readonly path: string; readonly label?: string },
+    options: { readonly instanceId?: string; readonly signal?: AbortSignal } = {},
+  ) => {
+    const lease = await acquireTask(hostId, options);
+    try {
+      const existing = projects(hostId).find((entry) => !entry.paths && entry.path === input.path);
+      const result = await lease.json<{ project?: unknown }>('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!isRecord(result.project)) throw unavailable('remote_request_failed', 502);
+      const saved = saveProject(lease.hostId, result.project);
+      return { project: saved, created: !existing };
+    } finally {
+      lease.release();
+    }
+  };
+
+  return {
+    hubId,
+    supported: Boolean(adapter),
+    store: { hubId },
+    list,
+    registerProject,
+    register,
+    acquireTask,
+    bindInstance,
+    instanceFor: pinned,
+    projects,
+    saveProject,
+    close,
+  };
 }

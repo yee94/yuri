@@ -125,15 +125,17 @@ export function computeNextRunAt(schedule: TaskSchedule, after: number): number 
 
 export function normalizeSchedule(value: unknown, existing?: TaskSchedule): TaskSchedule {
   if (!isPlainObject(value)) throw invalid('schedule is required', 'schedule');
-  const kind = value.kind;
+  const kind = value.kind ?? existing?.kind;
+  const merged: Record<string, unknown> =
+    existing && kind === existing.kind ? { ...existing, ...value } : { ...value };
   const timezone =
-    optionalText(value.timezone, 'schedule.timezone', 128) ??
+    optionalText(merged.timezone, 'schedule.timezone', 128) ??
     existing?.timezone ??
     Intl.DateTimeFormat().resolvedOptions().timeZone ??
     'UTC';
   if (!isTimezone(timezone)) throw invalid('schedule.timezone must be a valid IANA timezone', 'schedule');
   const times = () => {
-    const raw: unknown[] = Array.isArray(value.times) ? value.times : value.time !== undefined ? [value.time] : [];
+    const raw: unknown[] = Array.isArray(merged.times) ? merged.times : merged.time !== undefined ? [merged.time] : [];
     if (!raw.length || raw.length > 48 || !raw.every((time) => typeof time === 'string' && TIME.test(time))) {
       throw invalid('schedule.times must include HH:mm values', 'schedule');
     }
@@ -141,15 +143,15 @@ export function normalizeSchedule(value: unknown, existing?: TaskSchedule): Task
   };
   if (kind === 'daily') return { kind, times: times(), timezone };
   if (kind === 'weekly') {
-    const weekdays = Array.isArray(value.weekdays) ? [...new Set(value.weekdays)] : [];
+    const weekdays = Array.isArray(merged.weekdays) ? [...new Set(merged.weekdays)] : [];
     if (!weekdays.length || !weekdays.every((d) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6)) {
       throw invalid('schedule.weekdays must include values from 0 to 6', 'schedule');
     }
     return { kind, times: times(), weekdays: (weekdays as number[]).sort(), timezone };
   }
   if (kind === 'once') {
-    const date = requireText(value.date, 'schedule.date', 10);
-    const time = requireText(value.time, 'schedule.time', 5);
+    const date = requireText(merged.date, 'schedule.date', 10);
+    const time = requireText(merged.time, 'schedule.time', 5);
     const parsed = new Date(`${date}T00:00:00Z`);
     if (!DATE.test(date) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
       throw invalid('schedule.date must be YYYY-MM-DD', 'schedule');
@@ -158,7 +160,7 @@ export function normalizeSchedule(value: unknown, existing?: TaskSchedule): Task
     return { kind, date, time, timezone };
   }
   if (kind === 'cron') {
-    const cron = requireText(value.cron, 'schedule.cron', 128);
+    const cron = requireText(merged.cron, 'schedule.cron', 128);
     try {
       nextCron(cron, timezone, Date.now());
     } catch {

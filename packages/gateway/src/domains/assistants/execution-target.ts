@@ -49,7 +49,8 @@ export function resolveExecutionTarget(input: Record<string, unknown>): Executio
   return parseExecutionTarget(input.target);
 }
 
+/** Persisted identity; matches the object JSON form used by `assign.ts` and legacy `remote:{...}:` keys. */
 export const executionTargetKey = (target: ExecutionTarget) =>
-  JSON.stringify([target.hubId, target.hostId, target.instanceId]);
+  JSON.stringify({ hubId: target.hubId, hostId: target.hostId, instanceId: target.instanceId });
 
 export const rejectTarget = reject;
