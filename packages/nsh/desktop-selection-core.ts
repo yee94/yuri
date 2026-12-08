@@ -6,10 +6,14 @@ import {
   signal,
   untracked,
   type Bounds,
+  type Point,
   type Signal,
   type ViewRef,
 } from 'nsh';
 import type {
+  DiffAnnotation,
+  DiffLineRange,
+  DiffViewRef,
   EditorBounds,
   EditorPosition,
   EditorSelection,
@@ -33,6 +37,8 @@ export const DESKTOP_ADD_TO_SIDE_CHAT_SHORTCUT = 'mod+shift+s';
 export const DESKTOP_SELECTION_CLEAR_DELAY_MS = 80;
 /** Grace window after releasing the selection menu so a press-clear race never drops onPress. */
 export const DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS = 140;
+/** Short grace window so an outside press that actually starts a new DiffView gutter line selection does not clear it. */
+export const DESKTOP_DIFF_SELECTION_OUTSIDE_GRACE_MS = 32;
 
 export type DesktopSelectionActionHandlers = {
   addToChat: () => void | Promise<void>;
@@ -131,22 +137,75 @@ export function normalizeEditorSelectionRange(
   return { start, end, startLine, endLine: Math.max(startLine, endLine) };
 }
 
+export type MeasuredViewRect = {
+  bounds: Bounds;
+  pagePosition: Point;
+};
+
+/** Returns whether a root-view point lies inside a measured view rect. */
+export function isPointInsideMeasuredRect(
+  point: Point | null | undefined,
+  rect: MeasuredViewRect | null | undefined,
+): boolean {
+  if (!point || !rect) return false;
+  const { x, y } = point;
+  const rx = rect.pagePosition.x;
+  const ry = rect.pagePosition.y;
+  const rw = rect.bounds.size.width;
+  const rh = rect.bounds.size.height;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry) ||
+    !Number.isFinite(rw) ||
+    !Number.isFinite(rh)
+  ) {
+    return false;
+  }
+  return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+}
+
+/** Returns whether an anchor's root-view Y coordinate is inside a measured viewport's vertical span. */
+export function isAnchorYInsideViewport(
+  anchorY: number,
+  viewport: MeasuredViewRect | null | undefined,
+  tolerance = 2,
+): boolean {
+  if (!viewport || !Number.isFinite(anchorY)) return true;
+  const top = viewport.pagePosition.y;
+  const height = viewport.bounds.size.height;
+  if (!Number.isFinite(top) || !Number.isFinite(height) || height <= 0) return true;
+  return anchorY >= top - tolerance && anchorY <= top + height + tolerance;
+}
+
 /** Picks the best root-view anchor bounds for an editor selection (first visible row, matching WebView). */
 export function anchorBoundsFromEditorRange(bounds: readonly EditorBounds[]): Bounds | null {
+  let fallback: Bounds | null = null;
   for (const item of bounds) {
     const page = item?.pageBounds;
     if (!page) continue;
     if (
-      Number.isFinite(page.origin.x) &&
-      Number.isFinite(page.origin.y) &&
-      Number.isFinite(page.size.width) &&
-      Number.isFinite(page.size.height) &&
-      (page.size.width > 0 || page.size.height > 0)
+      !Number.isFinite(page.origin.x) ||
+      !Number.isFinite(page.origin.y) ||
+      !Number.isFinite(page.size.width) ||
+      !Number.isFinite(page.size.height) ||
+      (page.size.width <= 0 && page.size.height <= 0)
+    ) {
+      continue;
+    }
+    if (!fallback) fallback = page;
+    const local = item.bounds;
+    if (
+      !local ||
+      !Number.isFinite(local.origin.y) ||
+      !Number.isFinite(local.size.height) ||
+      local.origin.y + local.size.height > 0
     ) {
       return page;
     }
   }
-  return null;
+  return fallback;
 }
 
 function fileBasename(filePath: string): string {
@@ -502,13 +561,32 @@ export function createDesktopTextSelectionController(deps: {
       canAddToSideChat: deps.canAddToSideChat,
       addToChat: () => runAction(false),
       addToSideChat: () => runAction(true),
-      dismiss: () => dismiss(false),
+      dismiss: () => dismiss(true),
     });
+  }
+
+  function handlePressOutside(event?: { pagePosition?: Point }) {
+    const current = untracked(entry);
+    if (!current) return;
+    const point = event?.pagePosition;
+    const measure = current.source.node.measure;
+    if (!point || typeof measure !== 'function') {
+      dismiss(true);
+      return;
+    }
+    void Promise.resolve(measure.call(current.source.node))
+      .then(rect => {
+        if (untracked(entry) !== current) return;
+        dismiss(!isPointInsideMeasuredRect(point, rect));
+      })
+      .catch(() => {
+        if (untracked(entry) === current) dismiss(true);
+      });
   }
 
   effect(() => {
     if (!deps.allowed()) {
-      untracked(() => dismiss(false));
+      untracked(() => dismiss(true));
     }
   });
 
@@ -531,6 +609,190 @@ export function createDesktopTextSelectionController(deps: {
     onQuoteSelection,
     holdMenuPress,
     releaseMenuPress,
+    handlePressOutside,
+    addToChat: () => runAction(false),
+    addToSideChat: () => runAction(true),
+    dismiss: () => dismiss(false),
+    clearSelection: () => dismiss(true),
+  });
+}
+
+export type DesktopDiffSelectionEntry = {
+  range: DiffLineRange;
+  text: string;
+  anchorId: string;
+};
+
+/**
+ * Reusable state machine for `DiffView` line selection on desktop: anchors the floating
+ * action menu to a zero-height `DiffAnnotation` beneath the last selected line (including
+ * soft-wrapped continuations), hides it cleanly when scrolled outside the diff viewport,
+ * and clears native line highlights on Escape, outside blur, or selection replacement.
+ */
+export function createDesktopDiffSelectionController(deps: {
+  getRef: () => DiffViewRef | undefined;
+  allowed: () => boolean;
+  canAddToChat?: () => boolean;
+  canAddToSideChat: () => boolean;
+  formatQuote: (entry: { range: DiffLineRange; text: string }) => string;
+  onAddToChat: (quote: string) => void | Promise<void>;
+  onAddToSideChat: (quote: string) => void | Promise<void>;
+}) {
+  const owner = {};
+  const entry = signal<DesktopDiffSelectionEntry | null>(null);
+  const anchorNode = signal<ViewRef | null>(null);
+  const anchorInView = signal(true);
+  let selectionSeq = 0;
+  let visibilitySeq = 0;
+  let anchorEpoch = 0;
+  let outsideDismissTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancelOutsideDismiss = () => {
+    clearTimeout(outsideDismissTimer);
+    outsideDismissTimer = undefined;
+  };
+
+  const dismiss = (clearNative = false) => {
+    cancelOutsideDismiss();
+    selectionSeq++;
+    visibilitySeq++;
+    entry.set(null);
+    anchorNode.set(null);
+    anchorInView.set(true);
+    unregisterDesktopSelection(owner);
+    const view = deps.getRef();
+    if (clearNative && view) {
+      try {
+        view.setSelectedLines(null);
+      } catch {
+        // Ignore clear errors on unmounted diff views.
+      }
+    }
+  };
+
+  const runAction = (toBtw: boolean) => {
+    const sel = untracked(entry);
+    if (!sel || !deps.allowed()) return;
+    if (toBtw ? !deps.canAddToSideChat() : deps.canAddToChat && !deps.canAddToChat()) return;
+    const quote = deps.formatQuote({ range: sel.range, text: sel.text });
+    dismiss(true);
+    if (!quote) return;
+    if (toBtw) void deps.onAddToSideChat(quote);
+    else void deps.onAddToChat(quote);
+  };
+
+  const onLineSelectionChange = (range: DiffLineRange | null) => {
+    cancelOutsideDismiss();
+    const view = deps.getRef();
+    if (!range || !view || !untracked(deps.allowed)) {
+      dismiss(false);
+      return;
+    }
+    const seq = ++selectionSeq;
+    void view
+      .selectedText()
+      .then(selectedText => {
+        if (seq !== selectionSeq || deps.getRef() !== view || !untracked(deps.allowed)) return;
+        if (!selectedText.trim()) {
+          dismiss(false);
+          return;
+        }
+        const prev = untracked(entry);
+        const sameAnchorLine =
+          prev !== null && prev.range.side === range.side && prev.range.end === range.end;
+        const anchorId = sameAnchorLine
+          ? prev.anchorId
+          : `desktop-selection-anchor-${(anchorEpoch = (anchorEpoch + 1) & 1)}`;
+        if (!sameAnchorLine) {
+          anchorNode.set(null);
+        }
+        anchorInView.set(true);
+        entry.set({ range, text: selectedText, anchorId });
+        registerDesktopSelection(owner, {
+          canAddToChat: deps.canAddToChat,
+          canAddToSideChat: deps.canAddToSideChat,
+          addToChat: () => runAction(false),
+          addToSideChat: () => runAction(true),
+          dismiss: () => dismiss(true),
+        });
+      })
+      .catch(() => {
+        if (seq === selectionSeq) dismiss(false);
+      });
+  };
+
+  const attachAnchorNode = (annotationId: string, node: ViewRef | null) => {
+    if (node && untracked(entry)?.anchorId === annotationId) {
+      anchorNode.set(node);
+    }
+  };
+
+  const detachAnchorNode = (node: ViewRef | null) => {
+    if (node && untracked(anchorNode) === node) {
+      anchorNode.set(null);
+    }
+  };
+
+  const syncAnchorVisibility = () => {
+    const view = deps.getRef();
+    const anchor = untracked(anchorNode);
+    if (!view || !anchor || !untracked(entry)) return;
+    if (typeof anchor.measure !== 'function' || typeof view.node?.measure !== 'function') return;
+    const seq = ++visibilitySeq;
+    void Promise.all([
+      Promise.resolve(anchor.measure()).catch(() => null),
+      Promise.resolve(view.node.measure()).catch(() => null),
+    ]).then(([anchorRect, diffRect]) => {
+      if (seq !== visibilitySeq || deps.getRef() !== view || untracked(anchorNode) !== anchor) {
+        return;
+      }
+      if (!anchorRect || !diffRect) return;
+      anchorInView.set(isAnchorYInsideViewport(anchorRect.pagePosition.y, diffRect));
+    });
+  };
+
+  const handlePressOutside = () => {
+    if (!untracked(entry)) return;
+    const seqAtPress = selectionSeq;
+    cancelOutsideDismiss();
+    outsideDismissTimer = setTimeout(() => {
+      outsideDismissTimer = undefined;
+      if (selectionSeq === seqAtPress && untracked(entry) !== null) {
+        dismiss(true);
+      }
+    }, DESKTOP_DIFF_SELECTION_OUTSIDE_GRACE_MS);
+  };
+
+  effect(() => {
+    if (!deps.allowed()) {
+      untracked(() => dismiss(true));
+    }
+  });
+
+  cleanup(() => {
+    cancelOutsideDismiss();
+    unregisterDesktopSelection(owner);
+  });
+
+  const annotations = computed<DiffAnnotation[]>(() => {
+    const sel = entry();
+    if (!sel || !deps.allowed()) return [];
+    return [{ id: sel.anchorId, side: sel.range.side, line: sel.range.end }];
+  });
+
+  const open = computed(() => deps.allowed() && entry() !== null && anchorInView());
+
+  return Object.freeze({
+    entry,
+    annotations,
+    open,
+    anchor: anchorNode,
+    anchorInView,
+    onLineSelectionChange,
+    attachAnchorNode,
+    detachAnchorNode,
+    syncAnchorVisibility,
+    handlePressOutside,
     addToChat: () => runAction(false),
     addToSideChat: () => runAction(true),
     dismiss: () => dismiss(false),

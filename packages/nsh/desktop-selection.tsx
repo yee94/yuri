@@ -10,6 +10,7 @@ import {
   untracked,
   View,
   type Bounds,
+  type Point,
   type ViewRef,
 } from 'nsh';
 import { Button } from 'nsh/base';
@@ -197,6 +198,8 @@ export type DesktopSelectionActionMenuProps = DesktopSelectionActionPillProps & 
   align?: 'start' | 'center' | 'end';
   offset?: number;
   onDismiss: () => void;
+  onCancel?: () => void;
+  onPressOutside?: (event: { pagePosition: Point }) => void;
 };
 
 /** Anchored floating selection bar rendered in an `Overlay` above the current text or code selection. */
@@ -214,8 +217,8 @@ export function DesktopSelectionActionMenu(props: DesktopSelectionActionMenuProp
         align={props.align ?? 'center'}
         offset={props.offset ?? 10}
         margin={8}
-        onCancel={props.onDismiss}
-        onPressOutside={props.onDismiss}
+        onCancel={props.onCancel ?? props.onDismiss}
+        onPressOutside={props.onPressOutside ?? props.onDismiss}
       >
         <DesktopSelectionActionPill
           canAddToChat={props.canAddToChat}

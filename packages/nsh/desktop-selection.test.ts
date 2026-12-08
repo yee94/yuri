@@ -182,7 +182,9 @@ import {
 import {
   anchorBoundsFromEditorRange,
   consumeDesktopSelectionShortcut,
+  createDesktopDiffSelectionController,
   createDesktopTextSelectionController,
+  DESKTOP_DIFF_SELECTION_OUTSIDE_GRACE_MS,
   DESKTOP_SELECTION_CLEAR_DELAY_MS,
   DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS,
   desktopAddConversationQuote,
@@ -193,6 +195,8 @@ import {
   desktopResetSelectionState,
   formatCodeSelectionQuote,
   formatDesktopSelectionShortcut,
+  isAnchorYInsideViewport,
+  isPointInsideMeasuredRect,
   normalizeEditorSelectionRange,
   registerDesktopSelection,
   unregisterDesktopSelection,
@@ -267,17 +271,38 @@ describe('desktop selection & btw alignment', () => {
     });
   });
 
-  it('picks the first non-empty editor range pageBounds for menu anchoring', () => {
+  it('picks the first visible non-empty editor range pageBounds for menu anchoring', () => {
+    const offscreenLocal = { origin: { x: 10, y: -40 }, size: { width: 90, height: 20 } };
+    const offscreenPage = { origin: { x: 120, y: 20 }, size: { width: 90, height: 20 } };
     const first = { origin: { x: 120, y: 80 }, size: { width: 90, height: 20 } };
     const second = { origin: { x: 120, y: 100 }, size: { width: 140, height: 20 } };
     expect(
       anchorBoundsFromEditorRange([
         { bounds: first, pageBounds: { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } } },
+        { bounds: offscreenLocal, pageBounds: offscreenPage },
         { bounds: first, pageBounds: first },
         { bounds: second, pageBounds: second },
       ]),
     ).toEqual(first);
+    // Falls back to the first valid pageBounds if all rows report above the viewport
+    expect(anchorBoundsFromEditorRange([{ bounds: offscreenLocal, pageBounds: offscreenPage }])).toEqual(offscreenPage);
     expect(anchorBoundsFromEditorRange([])).toBeNull();
+  });
+
+  it('evaluates measured view rect containment and viewport anchor visibility', () => {
+    const rect = {
+      pagePosition: { x: 100, y: 200 },
+      bounds: { origin: { x: 0, y: 0 }, size: { width: 400, height: 300 } },
+    };
+    expect(isPointInsideMeasuredRect({ x: 150, y: 250 }, rect)).toBe(true);
+    expect(isPointInsideMeasuredRect({ x: 99, y: 250 }, rect)).toBe(false);
+    expect(isPointInsideMeasuredRect({ x: 150, y: 501 }, rect)).toBe(false);
+    expect(isPointInsideMeasuredRect({ x: 150, y: 250 }, null)).toBe(false);
+
+    expect(isAnchorYInsideViewport(200, rect)).toBe(true);
+    expect(isAnchorYInsideViewport(500, rect)).toBe(true);
+    expect(isAnchorYInsideViewport(195, rect)).toBe(false);
+    expect(isAnchorYInsideViewport(505, rect)).toBe(false);
   });
 
   it('formats code selection quotes with file/line header and safe markdown fence', () => {
@@ -421,6 +446,138 @@ describe('desktop selection & btw alignment', () => {
     controller.releaseMenuPress();
     vi.advanceTimersByTime(DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS + 10);
     expect(controller.open()).toBe(false);
+
+    // Clicking outside the TextView clears native highlight; clicking inside hides menu without clearing native drag
+    const measureB = vi.fn(async () => ({
+      pagePosition: { x: 10, y: 100 },
+      bounds: { origin: { x: 0, y: 0 }, size: { width: 300, height: 80 } },
+    }));
+    (tvB.node as any).measure = measureB;
+    controller.onQuoteSelection(tvB as any, 'Inside press', { text: 'Inside press', pageBounds: bounds });
+    await Promise.resolve();
+    const clearCountBeforeInside = clearB.mock.calls.length;
+    controller.handlePressOutside({ pagePosition: { x: 50, y: 140 } });
+    await Promise.resolve();
+    expect(controller.open()).toBe(false);
+    expect(clearB).toHaveBeenCalledTimes(clearCountBeforeInside);
+
+    controller.onQuoteSelection(tvB as any, 'Outside press', { text: 'Outside press', pageBounds: bounds });
+    await Promise.resolve();
+    controller.handlePressOutside({ pagePosition: { x: 400, y: 140 } });
+    await Promise.resolve();
+    expect(controller.open()).toBe(false);
+    expect(clearB).toHaveBeenCalledTimes(clearCountBeforeInside + 1);
+  });
+
+  it('anchors DiffView line selection to its end line, follows scroll visibility, and clears native selection on blur', async () => {
+    const addToChat = vi.fn();
+    const addToSideChat = vi.fn();
+    const setSelectedLines = vi.fn();
+    const diffRect = {
+      pagePosition: { x: 500, y: 100 },
+      bounds: { origin: { x: 0, y: 0 }, size: { width: 500, height: 400 } },
+    };
+    let anchorY = 260;
+    const makeAnchorNode = () =>
+      ({
+        measure: vi.fn(async () => ({
+          pagePosition: { x: 500, y: anchorY },
+          bounds: { origin: { x: 0, y: 0 }, size: { width: 500, height: 0 } },
+        })),
+      }) as any;
+
+    const diffView = {
+      node: {
+        measure: vi.fn(async () => diffRect),
+      },
+      selectedText: vi.fn(async () => 'if (ready) {\n  run();\n}'),
+      setSelectedLines,
+    };
+
+    const controller = createDesktopDiffSelectionController({
+      getRef: () => diffView as any,
+      allowed: () => true,
+      canAddToChat: () => true,
+      canAddToSideChat: () => true,
+      formatQuote: ({ range, text }) =>
+        formatCodeSelectionQuote({
+          path: 'packages/nsh/desktop-sidebar-remote.tsx',
+          startLine: range.start + 1,
+          endLine: range.end + 1,
+          language: 'tsx',
+          code: text,
+        }),
+      onAddToChat: addToChat,
+      onAddToSideChat: addToSideChat,
+    });
+
+    // Selecting lines 937-938 (0-based 936..937) emits a zero-height annotation at end line 937
+    controller.onLineSelectionChange({ side: 'new', start: 936, end: 937 });
+    await Promise.resolve();
+
+    const firstAnnotations = controller.annotations();
+    expect(firstAnnotations).toHaveLength(1);
+    expect(firstAnnotations[0]!.side).toBe('new');
+    expect(firstAnnotations[0]!.line).toBe(937);
+    const firstAnchorId = firstAnnotations[0]!.id;
+
+    const anchorA = makeAnchorNode();
+    controller.attachAnchorNode(firstAnchorId, anchorA);
+    expect(controller.anchor()).toBe(anchorA);
+    expect(controller.open()).toBe(true);
+
+    // Extending upward to line 935 keeps the same end line (937) and preserves the anchor node without flicker
+    controller.onLineSelectionChange({ side: 'new', start: 935, end: 937 });
+    await Promise.resolve();
+    expect(controller.annotations()[0]!.id).toBe(firstAnchorId);
+    expect(controller.anchor()).toBe(anchorA);
+
+    // Scrolling the anchor above the DiffView viewport hides the overlay; scrolling back shows it again
+    anchorY = 60;
+    controller.syncAnchorVisibility();
+    await vi.waitFor(() => {
+      expect(controller.anchorInView()).toBe(false);
+    });
+    expect(controller.open()).toBe(false);
+
+    anchorY = 240;
+    controller.syncAnchorVisibility();
+    await vi.waitFor(() => {
+      expect(controller.anchorInView()).toBe(true);
+    });
+    expect(controller.open()).toBe(true);
+
+    // Clicking another line in the gutter fires onPressOutside then onLineSelectionChange in the same turn:
+    // the pending outside-blur timer must be cancelled and must NOT clear the new selection
+    controller.handlePressOutside();
+    controller.onLineSelectionChange({ side: 'new', start: 939, end: 940 });
+    await Promise.resolve();
+    vi.advanceTimersByTime(DESKTOP_DIFF_SELECTION_OUTSIDE_GRACE_MS + 10);
+    expect(setSelectedLines).not.toHaveBeenCalled();
+    const secondAnnotations = controller.annotations();
+    expect(secondAnnotations[0]!.line).toBe(940);
+    expect(secondAnnotations[0]!.id).not.toBe(firstAnchorId);
+
+    const anchorB = makeAnchorNode();
+    controller.attachAnchorNode(secondAnnotations[0]!.id, anchorB);
+    expect(controller.anchor()).toBe(anchorB);
+    expect(controller.open()).toBe(true);
+
+    // Clicking outside DiffView (or on code text) blurs and clears native DiffView selection
+    controller.handlePressOutside();
+    vi.advanceTimersByTime(DESKTOP_DIFF_SELECTION_OUTSIDE_GRACE_MS + 10);
+    expect(setSelectedLines).toHaveBeenCalledWith(null);
+    expect(controller.open()).toBe(false);
+    expect(controller.annotations()).toEqual([]);
+
+    // Re-select and dispatch via shortcut -> clears native selection and forwards formatted quote
+    controller.onLineSelectionChange({ side: 'new', start: 936, end: 937 });
+    await Promise.resolve();
+    expect(consumeDesktopSelectionShortcut('btw', 'main')).toBe(true);
+    expect(setSelectedLines).toHaveBeenCalledTimes(2);
+    expect(addToSideChat).toHaveBeenCalledWith(
+      '`desktop-sidebar-remote.tsx:937-938`\n```tsx\nif (ready) {\n  run();\n}\n```',
+    );
   });
 
   it('opens desktop BTW tab with quotes and retires it when tab closes or host resets', () => {
