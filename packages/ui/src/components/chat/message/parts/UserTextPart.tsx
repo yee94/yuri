@@ -16,7 +16,6 @@ import { getDirectoryForFilePath, isFilePathWithinDirectory, normalizeFilePath }
 import { useI18n } from '@/lib/i18n';
 import { COMPOSER_TRIGGER_ICON_SLOT } from '@/composer/inline-visual';
 import { parseSessionMentionInstruction } from '@/composer/delivery';
-import { isSyntheticPart } from '@/lib/messages/synthetic';
 import { getAllSyncSessionMap } from '@/sync/sync-refs';
 import { parseSkillHref } from '@/lib/messages/inlineMessageLinks';import {
     buildCitationHintsFromParts,
@@ -90,12 +89,13 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId, agentMenti
     );
     const sessionMentions = React.useMemo(() => {
         const byId = new Map<string, { sessionId: string; sessionLabel: string }>();
-        // Authoritative: synthetic session-mention instructions kept on sourceParts.
+        // Authoritative: session-mention instructions kept on sourceParts
+        // (both standalone synthetic parts and OpenCode 2 joined text parts).
         for (const messagePart of messageParts ?? []) {
-            if (messagePart.type !== 'text' || !isSyntheticPart(messagePart)) continue;
-            const syntheticText = (messagePart as PartWithText).text;
-            if (typeof syntheticText !== 'string') continue;
-            for (const context of parseSessionMentionInstruction(syntheticText)) {
+            if (messagePart.type !== 'text') continue;
+            const partText = (messagePart as PartWithText).text;
+            if (typeof partText !== 'string') continue;
+            for (const context of parseSessionMentionInstruction(partText)) {
                 byId.set(context.id, { sessionId: context.id, sessionLabel: context.title || context.id });
             }
         }

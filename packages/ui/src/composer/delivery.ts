@@ -4,9 +4,9 @@ import { isSyntheticPart } from '@/lib/messages/synthetic';
 import type { ComposerReferenceSemantic } from './extensions';
 import type { ComposerSendPlan } from './send-plan';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
-import { buildSessionMentionInstruction, SESSION_MENTION_INSTRUCTION_PREFIX, type SessionMentionContext } from './session-mention-instruction';
+import { buildSessionMentionInstruction, type SessionMentionContext } from './session-mention-instruction';
 export { buildSessionMentionInstruction, type SessionMentionContext } from './session-mention-instruction';
-export { stripSessionMentionInstruction } from './session-mention-display';
+export { parseSessionMentionInstruction, stripSessionMentionInstruction } from './session-mention-display';
 
 export type AuthoredDeliveryResult = {
     text: string;
@@ -46,30 +46,6 @@ export const dedupeDeliveryAttachments = (attachments: readonly AttachedFile[]):
         seen.add(key);
         return true;
     });
-};
-
-export const parseSessionMentionInstruction = (text: string): SessionMentionContext[] => {
-    if (!text.startsWith(SESSION_MENTION_INSTRUCTION_PREFIX)) return [];
-    try {
-        const value: unknown = JSON.parse(text.slice(SESSION_MENTION_INSTRUCTION_PREFIX.length));
-        if (!Array.isArray(value)) return [];
-        return value.flatMap((item) => {
-            if (!item || typeof item !== 'object') return [];
-            const candidate = item as { id?: unknown; title?: unknown; directory?: unknown; messages?: unknown };
-            if (typeof candidate.id !== 'string' || typeof candidate.title !== 'string') return [];
-            const directory = typeof candidate.directory === 'string' ? candidate.directory : undefined;
-            const messages = Array.isArray(candidate.messages) ? candidate.messages.flatMap((message) => {
-                if (!message || typeof message !== 'object') return [];
-                const entry = message as { role?: unknown; text?: unknown };
-                return typeof entry.role === 'string' && typeof entry.text === 'string'
-                    ? [{ role: entry.role, text: entry.text }]
-                    : [];
-            }) : [];
-            return [{ id: candidate.id, title: candidate.title, ...(directory !== undefined ? { directory } : {}), messages }];
-        });
-    } catch {
-        return [];
-    }
 };
 
 export const buildSkillMentionInstruction = (skillNames: readonly string[]): string | null => {

@@ -47,6 +47,7 @@ test('delivery recovers session reference metadata from instructions', () => {
     const contexts = [{ id: 's1', title: 'Yuri status', directory: '/p', messages: [{ role: 'user', text: 'hello' }] }];
     const instruction = buildSessionMentionInstruction(contexts);
     expect(parseSessionMentionInstruction(instruction ?? '')).toEqual(contexts);
+    expect(parseSessionMentionInstruction(`@Yuri status 看看这个\n${instruction ?? ''}`)).toEqual(contexts);
     expect(parseSessionMentionInstruction('ordinary text')).toEqual([]);
     const prefix = instruction?.slice(0, (instruction.indexOf('\n') ?? -1) + 1) ?? '';
     expect(parseSessionMentionInstruction(`${prefix}{}`)).toEqual([]);

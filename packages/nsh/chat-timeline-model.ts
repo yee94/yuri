@@ -1,6 +1,7 @@
 import type { Message } from './model';
 import { nativeMessageEntry } from './transcript-body-model';
 import { getFullText } from '../ui/src/components/chat/lib/messagePreview';
+import { normalizeUserDisplayParts } from '../ui/src/components/chat/message/normalizeUserDisplayParts';
 
 /** Same user-role filter, full text-part matching and authoritative order as Web. */
 export function nativeTimelineEntries(messages: readonly Message[], search: string) {
@@ -8,7 +9,7 @@ export function nativeTimelineEntries(messages: readonly Message[], search: stri
   return messages.flatMap(message => {
     const entry = nativeMessageEntry(message);
     if (entry.info.role !== 'user') return [];
-    const text = getFullText(entry.parts);
+    const text = getFullText(normalizeUserDisplayParts(entry.parts));
     return query && !text.toLowerCase().includes(query) ? [] : [{ id: message.id, message, text, created: message.time?.created }];
   });
 }

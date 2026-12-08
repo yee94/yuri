@@ -2,9 +2,9 @@ import type { Part } from '../ui/src/lib/opencode/v2-types';
 import { getFullText } from '../ui/src/components/chat/lib/messagePreview';
 import { findShellCommandForMessage, isUserShellMarkerMessage } from '../ui/src/components/chat/lib/shellBridge';
 import { normalizeUserDisplayParts } from '../ui/src/components/chat/message/normalizeUserDisplayParts';
-import { buildCitationIconsFromParts } from '../ui/src/lib/messages/references/citations';
 import { detectMessageReferences } from '../ui/src/lib/messages/references/detect';
 import { isFullySyntheticMessage } from '../ui/src/lib/messages/synthetic';
+import { nativeMessageReferenceContext, type NativeMessageReferenceSession } from './message-references';
 import type { Message } from './model';
 import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
 
@@ -31,6 +31,7 @@ export type DesktopPromptEntry = Readonly<{
   turnId: string;
   rowKey: string;
   parts: Part[];
+  sourceParts: Part[];
   rawText: string;
   plainPreview: string;
   replyPreview?: string;
@@ -48,8 +49,14 @@ export const EMPTY_PROMPT_NAVIGATOR_MODEL: DesktopPromptNavigatorModel = Object.
   entryByTurnId: new Map<string, DesktopPromptEntry>(),
 });
 
-function buildPlainPreview(parts: Part[], rawText: string): string {
-  const references = detectMessageReferences(rawText, { citationIcons: buildCitationIconsFromParts(parts) });
+function buildPlainPreview(sourceParts: Part[], rawText: string, sessions?: readonly NativeMessageReferenceSession[]): string {
+  const context = nativeMessageReferenceContext(sourceParts, rawText, sessions ? { sessions } : undefined);
+  const references = detectMessageReferences(rawText, {
+    citationIcons: context.citationIcons,
+    sessionMentions: context.sessionMentions,
+    sessionTitles: context.sessionTitles,
+    agentNames: context.agentNames,
+  });
   const segments: string[] = [];
   let cursor = 0;
   for (const reference of references) {
@@ -74,6 +81,7 @@ function buildPlainPreview(parts: Part[], rawText: string): string {
 export function buildDesktopPromptNavigatorModel(
   messages: readonly Message[],
   rows: readonly NativeBodyRow[],
+  sessions?: readonly NativeMessageReferenceSession[],
 ): DesktopPromptNavigatorModel {
   if (messages.length === 0 || rows.length === 0) {
     return EMPTY_PROMPT_NAVIGATOR_MODEL;
@@ -81,6 +89,7 @@ export function buildDesktopPromptNavigatorModel(
 
   const adapted = messages.map(nativeMessageEntry);
   const partsByTurnId = new Map<string, Part[]>();
+  const sourcePartsByTurnId = new Map<string, Part[]>();
   const orderedTurnIds: string[] = [];
 
   for (let index = 0; index < adapted.length; index += 1) {
@@ -93,6 +102,7 @@ export function buildDesktopPromptNavigatorModel(
       const command = findShellCommandForMessage(adapted, index) ?? '';
       const parts = [{ type: 'text', text: command ? `$ ${command}` : '/shell' } as Part];
       partsByTurnId.set(turnId, parts);
+      sourcePartsByTurnId.set(turnId, parts);
       orderedTurnIds.push(turnId);
       continue;
     }
@@ -107,6 +117,7 @@ export function buildDesktopPromptNavigatorModel(
     }
 
     partsByTurnId.set(turnId, displayParts);
+    sourcePartsByTurnId.set(turnId, entry.sourceParts ?? entry.parts);
     orderedTurnIds.push(turnId);
   }
 
@@ -178,14 +189,16 @@ export function buildDesktopPromptNavigatorModel(
     const rowKey = firstRowKeyByTurnId.get(turnId);
     const parts = partsByTurnId.get(turnId);
     if (!rowKey || !parts) continue;
+    const sourceParts = sourcePartsByTurnId.get(turnId) ?? parts;
     const rawText = getFullText(parts);
     const replyPreview = replies.get(turnId);
     const promptEntry: DesktopPromptEntry = {
       turnId,
       rowKey,
       parts,
+      sourceParts,
       rawText,
-      plainPreview: buildPlainPreview(parts, rawText),
+      plainPreview: buildPlainPreview(sourceParts, rawText, sessions),
       ...(replyPreview ? { replyPreview } : {}),
     };
     entries.push(promptEntry);

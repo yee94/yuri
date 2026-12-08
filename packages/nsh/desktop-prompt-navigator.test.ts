@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { buildSessionMentionInstruction } from '../ui/src/composer/session-mention-instruction';
+import { nativeMessageReferenceContext } from './message-references';
 import type { Message } from './model';
 import { nativeBodyRows } from './transcript-body-model';
 import {
@@ -166,6 +168,7 @@ describe('desktop-prompt-navigator-core', () => {
       turnId: `t-${i}`,
       rowKey: `r-${i}`,
       parts: [],
+      sourceParts: [],
       rawText: `p-${i}`,
       plainPreview: `p-${i}`,
     }));
@@ -205,12 +208,28 @@ describe('desktop-prompt-navigator-core', () => {
 
   it('picks active turn id from visible turns or falls back to latest entry', () => {
     const entries = [
-      { turnId: 't1', rowKey: 'r1', parts: [], rawText: '1', plainPreview: '1' },
-      { turnId: 't2', rowKey: 'r2', parts: [], rawText: '2', plainPreview: '2' },
-      { turnId: 't3', rowKey: 'r3', parts: [], rawText: '3', plainPreview: '3' },
+      { turnId: 't1', rowKey: 'r1', parts: [], sourceParts: [], rawText: '1', plainPreview: '1' },
+      { turnId: 't2', rowKey: 'r2', parts: [], sourceParts: [], rawText: '2', plainPreview: '2' },
+      { turnId: 't3', rowKey: 'r3', parts: [], sourceParts: [], rawText: '3', plainPreview: '3' },
     ];
     expect(resolveActivePromptTurnId(entries, new Set(['t1', 't2']), false)).toBe('t1');
     expect(resolveActivePromptTurnId(entries, new Set(['t1', 't2']), true)).toBe('t2');
     expect(resolveActivePromptTurnId(entries, new Set(), true)).toBe('t3');
+  });
+
+  it('preserves session-mention sourceParts for preview chips and strips @Session from plainPreview', () => {
+    const instruction = buildSessionMentionInstruction([{ id: 'ses_scroll', title: 'Session 自动滚动', directory: '/repo', messages: [] }])!;
+    const messages: Message[] = [
+      userMessage('turn-session', `@Session 自动滚动 看看这个还是\n${instruction}`),
+      assistantMessage('reply-session', 'turn-session', '好的'),
+    ];
+    const rows = nativeBodyRows(messages);
+    const model = buildDesktopPromptNavigatorModel(messages, rows);
+    const entry = model.entries[0]!;
+    expect(entry.rawText).toBe('@Session 自动滚动 看看这个还是');
+    expect(entry.plainPreview).toBe('看看这个还是');
+    expect(nativeMessageReferenceContext(entry.sourceParts, entry.rawText).sessionMentions).toEqual([
+      { sessionId: 'ses_scroll', sessionLabel: 'Session 自动滚动' },
+    ]);
   });
 });

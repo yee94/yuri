@@ -42,7 +42,7 @@ import {
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createTimeout } from './kit';
-import { nativeMessageReferenceContext } from './message-references';
+import { nativeMessageReferenceContext, type NativeMessageReferenceSession } from './message-references';
 import { NativeMessageText } from './message-text';
 
 const PREVIEW_CARD_FALLBACK_HEIGHT = 84;
@@ -64,6 +64,7 @@ export type DesktopPromptNavigatorRailProps = {
   topInset: () => number;
   bottomInset: () => number;
   active: () => boolean;
+  sessions?: () => readonly NativeMessageReferenceSession[];
 };
 
 type VisibleTickSlot = {
@@ -589,7 +590,9 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
                 const singleLinePrompt = () => entry().rawText.replace(/\s+/g, ' ').trim();
                 const refContext = () => {
                   const text = singleLinePrompt();
-                  return text ? nativeMessageReferenceContext(entry().parts, text) : undefined;
+                  if (!text) return undefined;
+                  const sessions = text.includes('@') ? props.sessions?.() : undefined;
+                  return nativeMessageReferenceContext(entry().sourceParts, text, sessions ? { sessions } : undefined);
                 };
 
                 return (
