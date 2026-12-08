@@ -1,4 +1,8 @@
 import type { UsageAnalyticsCurrency } from '@/types/usageAnalytics';
+import {
+  resolveUsageSeriesCssColor,
+  type UsageSeriesColorInput,
+} from '@/lib/usage/seriesColors';
 
 const USD_TO_CNY_RATE = 7.25;
 
@@ -39,10 +43,7 @@ export function formatDeltaPercent(delta: number | null | undefined): string | n
   return `${rounded > 0 ? '+' : ''}${rounded}%`;
 }
 
-/** Design-draft series palette; light/dark values live in usage-insights.css (--s0…--s5). */
-const SERIES_COLOR_COUNT = 6;
-
-export function getSeriesColor(index: number, key?: string): string {
-  if (key === '__other__') return `var(--s${SERIES_COLOR_COUNT - 1})`;
-  return `var(--s${index % (SERIES_COLOR_COUNT - 1)})`;
+/** Semantic series color backed by representative brand CSS vars + deterministic fallback. */
+export function getSeriesColor(input: UsageSeriesColorInput): string {
+  return resolveUsageSeriesCssColor(input);
 }

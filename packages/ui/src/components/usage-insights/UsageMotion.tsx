@@ -2,6 +2,7 @@ import React from 'react';
 import { useReducedMotion } from 'motion/react';
 import type {
   UsageAnalyticsBucket,
+  UsageAnalyticsGroupBy,
   UsageAnalyticsSeriesItem,
 } from '@/types/usageAnalytics';
 import { getSeriesColor } from './UsageFormatters';
@@ -95,6 +96,8 @@ export function UsageSegment<T extends string>({
 export interface UsageBarPlotProps {
   buckets: UsageAnalyticsBucket[];
   series: UsageAnalyticsSeriesItem[];
+  groupBy?: UsageAnalyticsGroupBy;
+  modelProviders?: ReadonlyMap<string, string>;
   metric: 'cost' | 'sessions';
   formatValue: (value: number) => string;
   describeBucket: (bucket: UsageAnalyticsBucket) => string;
@@ -121,6 +124,8 @@ function readBucketValue(bucket: UsageAnalyticsBucket, metric: 'cost' | 'session
 export function UsageBarPlot({
   buckets,
   series,
+  groupBy,
+  modelProviders,
   metric,
   formatValue,
   describeBucket,
@@ -148,11 +153,16 @@ export function UsageBarPlot({
     return series.map((s, idx) => ({
       key: s.key,
       label: s.label,
-      color: getSeriesColor(idx, s.key),
+      color: getSeriesColor({
+        key: s.key,
+        label: s.label,
+        providerId: groupBy === 'model' ? modelProviders?.get(s.key) : undefined,
+        dimension: groupBy,
+      }),
       total: totals[idx] ?? 0,
       share: grand > 0 ? Math.round(((totals[idx] ?? 0) / grand) * 100) : 0,
     }));
-  }, [isGrouped, series, buckets, metric]);
+  }, [isGrouped, series, buckets, metric, groupBy, modelProviders]);
 
   const valueOf = (bucket: UsageAnalyticsBucket): number => (
     solo ? readSeriesValue(bucket, solo, metric) : readBucketValue(bucket, metric)

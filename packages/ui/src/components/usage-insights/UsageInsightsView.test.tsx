@@ -586,4 +586,135 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
       user: 'alice@example.com',
     });
   });
+
+  it('assigns fixed representative brand colors and keeps chart series and bottom leaderboards consistent', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const now = Date.UTC(2026, 4, 10, 12, 0, 0);
+    const payload = makeAnalyticsPayload({
+      buckets: [
+        {
+          ts: now,
+          label: '5/10',
+          totalCostUsd: 12,
+          totalTokens: 1_200_000,
+          inputTokens: 400_000,
+          outputTokens: 100_000,
+          reasoningTokens: 0,
+          cacheReadTokens: 700_000,
+          cacheWriteTokens: 0,
+          sessions: 6,
+          turns: 30,
+          breakdown: {
+            codex: { costUsd: 6, tokens: 600_000, sessions: 3, turns: 15 },
+            gemini: { costUsd: 4, tokens: 400_000, sessions: 2, turns: 10 },
+            claude: { costUsd: 2, tokens: 200_000, sessions: 1, turns: 5 },
+          },
+        },
+      ],
+      series: [
+        { key: 'codex', label: 'Codex' },
+        { key: 'gemini', label: 'Gemini' },
+        { key: 'claude', label: 'Claude' },
+      ],
+      models: [
+        {
+          id: 'gemini-2.5-pro',
+          label: 'gemini-2.5-pro',
+          providerId: 'gemini',
+          providerLabel: 'Gemini',
+          costUsd: 4,
+          totalTokens: 400_000,
+          inputTokens: 100_000,
+          outputTokens: 50_000,
+          reasoningTokens: 0,
+          cacheReadTokens: 250_000,
+          cacheWriteTokens: 0,
+          sessions: 2,
+          turns: 10,
+          share: 0.33,
+        },
+        {
+          id: 'gpt-5.4-codex',
+          label: 'gpt-5.4-codex',
+          providerId: 'codex',
+          providerLabel: 'Codex',
+          costUsd: 6,
+          totalTokens: 600_000,
+          inputTokens: 200_000,
+          outputTokens: 50_000,
+          reasoningTokens: 0,
+          cacheReadTokens: 350_000,
+          cacheWriteTokens: 0,
+          sessions: 3,
+          turns: 15,
+          share: 0.5,
+        },
+        {
+          id: 'claude-opus-4.6',
+          label: 'claude-opus-4.6',
+          providerId: 'claude',
+          providerLabel: 'Claude',
+          costUsd: 2,
+          totalTokens: 200_000,
+          inputTokens: 100_000,
+          outputTokens: 0,
+          reasoningTokens: 0,
+          cacheReadTokens: 100_000,
+          cacheWriteTokens: 0,
+          sessions: 1,
+          turns: 5,
+          share: 0.17,
+        },
+      ],
+    });
+
+    mockRuntimeFetch.mockImplementation(async (url: string) => {
+      if (String(url).startsWith('/api/usage/analytics')) {
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <UsageInsightsView />
+          </QueryClientProvider>
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const legendColorByLabel = new Map<string, string>();
+    for (const item of Array.from(container!.querySelectorAll('.us-lg-item'))) {
+      const label = item.querySelector('span')?.textContent?.trim();
+      const dot = item.querySelector('i') as HTMLElement | null;
+      const bg = dot?.style.background || dot?.getAttribute('style') || '';
+      if (label && bg) legendColorByLabel.set(label, bg);
+    }
+
+    expect(legendColorByLabel.get('Codex')).toContain('--us-brand-codex');
+    expect(legendColorByLabel.get('Gemini')).toContain('--us-brand-gemini');
+    expect(legendColorByLabel.get('Claude')).toContain('--us-brand-claude');
+
+    const modelBarColorByLabel = new Map<string, string>();
+    for (const row of Array.from(container!.querySelectorAll('.us-rank-row'))) {
+      const label = row.querySelector('.us-rank-name strong')?.textContent?.trim();
+      const bar = row.querySelector('.us-share-track u') as HTMLElement | null;
+      const bg = bar?.style.background || bar?.getAttribute('style') || '';
+      if (label && bg) modelBarColorByLabel.set(label, bg);
+    }
+
+    // Even when models appear in a different order than providers above, each model uses its brand color
+    expect(modelBarColorByLabel.get('gemini-2.5-pro')).toContain('--us-brand-gemini');
+    expect(modelBarColorByLabel.get('gpt-5.4-codex')).toContain('--us-brand-codex');
+    expect(modelBarColorByLabel.get('claude-opus-4.6')).toContain('--us-brand-claude');
+  });
 });

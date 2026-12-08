@@ -11,6 +11,7 @@ import type {
   UsageAnalyticsRange,
   UsageAnalyticsResponse,
 } from '@/types/usageAnalytics';
+import { buildModelProviderIndex } from '@/lib/usage/seriesColors';
 import {
   formatCompactNumber,
   formatCurrencyAmount,
@@ -292,7 +293,15 @@ export function UsageOverviewPanel({
     `${formatInt(bucket.sessions)} ${t('usageInsights.units.sessions')} · ${formatInt(bucket.turns)} ${t('usageInsights.units.turns')}`
   );
 
+  const modelProviders = React.useMemo(
+    () => buildModelProviderIndex(data?.models),
+    [data?.models],
+  );
+  const seriesGroupBy = data?.meta.groupBy ?? groupBy;
+
   const plotSharedProps = {
+    groupBy: seriesGroupBy,
+    modelProviders,
     currentSuffix: ` · ${t('usageInsights.range.current')}`,
     emptyLabel: t('usageInsights.empty.noRangeData'),
     soloKey,
@@ -560,7 +569,12 @@ export function UsageOverviewPanel({
                           <u
                             style={{
                               width: `${Math.max(3, Math.round(row.share * 100))}%`,
-                              background: getSeriesColor(idx),
+                              background: getSeriesColor({
+                                key: row.id,
+                                label: row.label,
+                                providerId: row.providerId,
+                                dimension: 'model',
+                              }),
                               animationDelay: `${220 + idx * 45}ms`,
                             }}
                           />
@@ -616,7 +630,11 @@ export function UsageOverviewPanel({
                           <u
                             style={{
                               width: `${Math.max(3, Math.round(row.share * 100))}%`,
-                              background: getSeriesColor(idx + 2),
+                              background: getSeriesColor({
+                                key: row.dir || '__unknown__',
+                                label: row.label,
+                                dimension: 'project',
+                              }),
                               animationDelay: `${260 + idx * 45}ms`,
                             }}
                           />
