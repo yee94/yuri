@@ -2,10 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanupSupersededContactErrors, ensureAssistantSchema } from '../domains/assistants/schema.ts';
 import type { GatewayConfigData } from './config.ts';
 import { openSqliteDb, type SqliteDb } from './sqlite.ts';
 
-export const LEGACY_MIGRATION_VERSION = 3;
+export const LEGACY_MIGRATION_VERSION = 4;
+/** Highest version reachable without the production-only assistant migration added in v4. */
+const PRE_ASSISTANT_MIGRATION_VERSION = 3;
 const MARKER_FILENAME = '.yuri-legacy-migration-v1.json';
 const GATEWAY_LOCAL_RUNTIME_KEY = crypto.createHash('sha256').update('local-managed-opencode').digest('hex');
 const CONTENT_SEARCH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -45,6 +48,8 @@ export interface LegacyMigrationSummary {
   readonly contentSearchSessionsMigrated: number;
   readonly contentSearchMessagesMigrated: number;
   readonly auxFilesCopied: string[];
+  readonly assistantDbMerged?: boolean;
+  readonly assistantAttachmentsCopied?: boolean;
 }
 
 interface RawSessionV2Row {
@@ -160,6 +165,44 @@ function copyFileIfMissing(srcFile: string, dstFile: string, mode?: number): boo
   }
 }
 
+/**
+ * File-level additive copy: existing destination files are never replaced, symlinks are not
+ * followed, and each file appears atomically so an interrupted copy is retried next time.
+ */
+function copyMissingFiles(srcDir: string, dstDir: string): { copied: number; failed: boolean } {
+  const result = { copied: 0, failed: false };
+  const walk = (from: string, to: string) => {
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      const source = path.join(from, entry.name);
+      const target = path.join(to, entry.name);
+      try {
+        if (entry.isDirectory()) {
+          walk(source, target);
+        } else if (entry.isFile() && !fs.existsSync(target)) {
+          fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+          const tmp = `${target}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+          try {
+            fs.copyFileSync(source, tmp);
+            fs.chmodSync(tmp, 0o600);
+            fs.renameSync(tmp, target);
+            result.copied += 1;
+          } finally {
+            fs.rmSync(tmp, { force: true });
+          }
+        }
+      } catch {
+        result.failed = true;
+      }
+    }
+  };
+  try {
+    if (fs.existsSync(srcDir)) walk(srcDir, dstDir);
+  } catch {
+    result.failed = true;
+  }
+  return result;
+}
+
 function migrateSpeechConfig(srcSpeechDir: string, dstSpeechDir: string): boolean {
   if (!fs.existsSync(srcSpeechDir)) return false;
   // Never overwrite voice settings that the user has already saved in the target profile.
@@ -198,14 +241,23 @@ function tableColumns(db: SqliteDb, tableName: string): string[] {
     .map((col) => col.name);
 }
 
-function copyCommonRows(srcDb: SqliteDb, dstDb: SqliteDb, tableName: string): number {
+function copyCommonRows(
+  srcDb: SqliteDb,
+  dstDb: SqliteDb,
+  tableName: string,
+  options: {
+    orderBy?: string;
+    /** Return null to skip a source row. */
+    mapRow?: (row: Record<string, unknown>) => Record<string, unknown> | null;
+  } = {},
+): number {
   if (!tableExists(srcDb, tableName) || !tableExists(dstDb, tableName)) return 0;
   const srcCols = new Set(tableColumns(srcDb, tableName));
   const dstCols = tableColumns(dstDb, tableName);
   const shared = dstCols.filter((col) => srcCols.has(col));
   if (shared.length === 0) return 0;
 
-  const selectSql = `SELECT ${shared.join(', ')} FROM ${tableName}`;
+  const selectSql = `SELECT ${shared.join(', ')} FROM ${tableName}${options.orderBy ? ` ORDER BY ${options.orderBy}` : ''}`;
   const insertSql = `INSERT OR IGNORE INTO ${tableName} (${shared.join(', ')}) VALUES (${shared.map(() => '?').join(', ')})`;
   const rows = srcDb.prepare(selectSql).all<Record<string, unknown>>();
   if (rows.length === 0) return 0;
@@ -213,7 +265,9 @@ function copyCommonRows(srcDb: SqliteDb, dstDb: SqliteDb, tableName: string): nu
   const insert = dstDb.prepare(insertSql);
   let inserted = 0;
   dstDb.transaction(() => {
-    for (const row of rows) {
+    for (const sourceRow of rows) {
+      const row = options.mapRow ? options.mapRow(sourceRow) : sourceRow;
+      if (!row) continue;
       const res = insert.run(...shared.map((col) => row[col] ?? null));
       inserted += res.changes;
     }
@@ -289,10 +343,47 @@ function migrateSettings(
   return { migrated: true, projects: cleanProjects };
 }
 
+const ASSISTANT_TABLES = [
+  'assistant_meta',
+  'assistant_v2',
+  'assistant_topic',
+  'assistant_turn',
+  'assistant_session_history',
+  'assistant_contact_message',
+  'assistant_contact_part',
+  'assistant_contact_watch',
+  'assistant_contact_context_boundary',
+  'assistant_contact_summary',
+  'assistant_contact_generation',
+  'assistant_contact_read_state',
+  'assistant_contact_attachment',
+  'assistant_project_watch',
+  'assistant_project_watch_delivery',
+  'assistant_scheduled_task',
+  'assistant_scheduled_result',
+  'assistant_share_operation',
+  'assistant_memory',
+] as const;
+
+/** Tables a gateway-side chat reset empties; legacy rows must not come back afterwards. */
+const ASSISTANT_TRANSCRIPT_TABLES = new Set<string>([
+  'assistant_contact_message',
+  'assistant_contact_watch',
+  'assistant_contact_context_boundary',
+  'assistant_contact_summary',
+  'assistant_contact_read_state',
+  'assistant_contact_attachment',
+]);
+
+/**
+ * Merges every legacy assistant table into the gateway DB in one transaction. Existing gateway rows
+ * always win, and assistants deleted or reset in the gateway do not get their legacy data back.
+ * Returns the number of assistants added, or null when the merge failed and must be retried.
+ */
 async function migrateAssistants(
   srcAssistantsDbPath: string,
   dstAssistantsDbPath: string,
-): Promise<number> {
+): Promise<number | null> {
   if (!fs.existsSync(srcAssistantsDbPath)) return 0;
 
   let srcDb: SqliteDb | null = null;
@@ -302,47 +393,117 @@ async function migrateAssistants(
     if (!tableExists(srcDb, 'assistant_v2')) return 0;
 
     dstDb = await openSqliteDb(dstAssistantsDbPath, { foreignKeys: false });
-    if (tableExists(dstDb, 'assistant_v2')) {
-      const existingCount =
-        dstDb.prepare('SELECT COUNT(*) AS count FROM assistant_v2 WHERE tombstone_at IS NULL').get<{ count: number }>()
-          ?.count ?? 0;
-      if (existingCount > 0) return 0;
-    }
+    ensureAssistantSchema(dstDb, Date.now());
+    const source = srcDb;
+    const target = dstDb;
 
-    // Replicate schema from source for tables missing in destination (gateway schema is identical).
-    const tablesToCopy = [
-      'assistant_meta',
-      'assistant_v2',
-      'assistant_topic',
-      'assistant_turn',
-      'assistant_session_history',
-      'assistant_contact_message',
-      'assistant_contact_part',
-      'assistant_contact_watch',
-      'assistant_scheduled_task',
-    ];
-    for (const table of tablesToCopy) {
-      if (!tableExists(srcDb, table)) continue;
-      if (!tableExists(dstDb, table)) {
-        const ddl = srcDb
-          .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
-          .get<{ sql: string | null }>(table)?.sql;
-        if (ddl) dstDb.exec(ddl);
+    const added = target.transaction(() => {
+      const ids = (sql: string) => new Set(target.prepare(sql).all<{ id: string }>().map((row) => row.id));
+      const hadAssistants = Boolean(target.prepare('SELECT 1 FROM assistant_v2 LIMIT 1').get());
+      const deleted = ids('SELECT assistant_id AS id FROM assistant_v2 WHERE tombstone_at IS NOT NULL');
+      // v1-v3 never copied generations, so any existing one comes from a reset made in the gateway.
+      const reset = ids('SELECT assistant_id AS id FROM assistant_contact_generation WHERE generation > 0');
+      const messagesWithParts = ids('SELECT DISTINCT message_id AS id FROM assistant_contact_part');
+      const messageExists = target.prepare('SELECT 1 FROM assistant_contact_message WHERE message_id = ?');
+      const watchExists = target.prepare('SELECT 1 FROM assistant_project_watch WHERE id = ?');
+      const deliveryIdTaken = target.prepare('SELECT 1 FROM assistant_project_watch_delivery WHERE id = ?');
+      let pinned = Boolean(
+        target.prepare('SELECT 1 FROM assistant_v2 WHERE pinned_at IS NOT NULL AND tombstone_at IS NULL').get(),
+      );
+      const assistantExists = target.prepare('SELECT 1 FROM assistant_v2 WHERE assistant_id = ?');
+
+      let assistantsCopied = 0;
+      let rowsCopied = 0;
+      for (const table of ASSISTANT_TABLES) {
+        const copied = copyCommonRows(source, target, table, {
+          orderBy:
+            table === 'assistant_v2' && tableColumns(source, table).includes('pinned_at')
+              ? 'pinned_at DESC'
+              : table === 'assistant_project_watch_delivery'
+                ? 'id'
+                : undefined,
+          mapRow: (row) => {
+            const assistantID = String(row.assistant_id ?? '');
+            if (table === 'assistant_v2') {
+              // Only one live pin is allowed; an unpinned copy beats a silently ignored assistant.
+              if (row.pinned_at == null || row.tombstone_at || assistantExists.get(assistantID)) return row;
+              if (pinned) return { ...row, pinned_at: null };
+              pinned = true;
+              return row;
+            }
+            if (deleted.has(assistantID)) return null;
+            if (ASSISTANT_TRANSCRIPT_TABLES.has(table) && reset.has(assistantID)) return null;
+            if (table === 'assistant_contact_part') {
+              const messageID = String(row.message_id);
+              return !messagesWithParts.has(messageID) && messageExists.get(messageID) ? row : null;
+            }
+            if (table === 'assistant_project_watch_delivery') {
+              if (!watchExists.get(row.watch_id)) return null;
+              return deliveryIdTaken.get(row.id) ? { ...row, id: null } : row;
+            }
+            return row;
+          },
+        });
+        rowsCopied += copied;
+        if (table === 'assistant_v2') assistantsCopied = copied;
       }
-    }
 
-    let assistantsCopied = 0;
-    for (const table of tablesToCopy) {
-      const copied = copyCommonRows(srcDb, dstDb, table);
-      if (table === 'assistant_v2') assistantsCopied = copied;
-    }
-    return assistantsCopied;
-  } catch {
-    return 0;
+      if (rowsCopied > 0) {
+        // Keep the snapshot revision monotonic so clients holding the old one refetch.
+        const legacyRevision = tableExists(source, 'assistant_meta')
+          ? Number(
+              source.prepare("SELECT value FROM assistant_meta WHERE key = 'revision'").get<{ value: string }>()?.value,
+            ) || 0
+          : 0;
+        target
+          .prepare(
+            `UPDATE assistant_meta SET value = MAX(CAST(value AS INTEGER), CAST(? AS INTEGER)) + CAST(? AS INTEGER)
+             WHERE key = 'revision'`,
+          )
+          .run(legacyRevision, hadAssistants ? 1 : 0);
+      }
+      // Remove errors superseded by merged rows atomically in the same transaction.
+      cleanupSupersededContactErrors(target);
+      return assistantsCopied;
+    });
+    return added;
+  } catch (error) {
+    console.warn('[legacy-migration] assistants merge failed:', error instanceof Error ? error.message : error);
+    return null;
   } finally {
     srcDb?.close();
     dstDb?.close();
   }
+}
+
+/**
+ * Assistant rows plus the attachment bytes they reference. Production only.
+ * A merged DB is never merged again: its copied generations would read as gateway resets, and rows
+ * deleted in the gateway since then would come back.
+ */
+async function migrateAssistantData(yuriConfigDir: string, config: GatewayConfigData, dbAlreadyMerged = false) {
+  const assistants = dbAlreadyMerged
+    ? 0
+    : await migrateAssistants(path.join(yuriConfigDir, 'assistants.sqlite'), config.assistantsDbPath);
+  const attachments = copyMissingFiles(
+    path.join(yuriConfigDir, 'prompt-attachments'),
+    path.join(config.dataDir, 'prompt-attachments'),
+  );
+  return {
+    assistantsMigrated: assistants ?? 0,
+    attachmentsCopied: attachments.copied,
+    assistantDbMerged: assistants !== null,
+    assistantAttachmentsCopied: !attachments.failed,
+  };
+}
+
+/** Dev mode never reaches v4, so a later production start still migrates assistant data. */
+function markerVersion(
+  config: GatewayConfigData,
+  assistantData: Awaited<ReturnType<typeof migrateAssistantData>> | undefined,
+): number {
+  const complete = assistantData?.assistantDbMerged && assistantData.assistantAttachmentsCopied;
+  return !config.devMode && complete ? LEGACY_MIGRATION_VERSION : PRE_ASSISTANT_MIGRATION_VERSION;
 }
 
 async function migrateScheduledTasks(
@@ -1025,14 +1186,20 @@ export async function runLegacyMigration(
   }
 
   const markerPath = path.join(config.dataDir, MARKER_FILENAME);
-  let priorMarker: { version?: number; summary?: Partial<LegacyMigrationSummary> } | undefined;
+  let priorMarker:
+    | { version?: number; devMode?: boolean; summary?: Partial<LegacyMigrationSummary> }
+    | undefined;
   let priorVersion = 0;
   if (fs.existsSync(markerPath)) {
-    priorMarker = safeJsonParse<{ version?: number; summary?: Partial<LegacyMigrationSummary> }>(
-      fs.readFileSync(markerPath, 'utf8'),
-    );
+    priorMarker = safeJsonParse<NonNullable<typeof priorMarker>>(fs.readFileSync(markerPath, 'utf8'));
     priorVersion = typeof priorMarker?.version === 'number' ? priorMarker.version : 1;
-    if (priorVersion >= LEGACY_MIGRATION_VERSION) {
+    // Earlier builds stamped dev runs as v4 although they skipped the assistant migration.
+    if (!config.devMode && priorMarker?.devMode === true && !priorMarker.summary?.assistantDbMerged) {
+      priorVersion = Math.min(priorVersion, PRE_ASSISTANT_MIGRATION_VERSION);
+    }
+    const devUpToDate =
+      config.devMode && priorMarker?.devMode === true && priorVersion >= PRE_ASSISTANT_MIGRATION_VERSION;
+    if (priorVersion >= LEGACY_MIGRATION_VERSION || devUpToDate) {
       return empty('already-migrated');
     }
   }
@@ -1070,6 +1237,7 @@ export async function runLegacyMigration(
   // Upgrade path for installations that completed v1/v2 migration before newer assets existed:
   // v1 -> v2: backfill missing 30-day sessions and migrate Electron content-search.sqlite via INSERT OR IGNORE.
   // v2 -> v3: backfill legacy speech/ (TTS + ASR settings and Volcengine config) without overwriting existing files.
+  // v3 -> v4 (production only): merge all assistant tables and prompt-attachments/ without overwriting gateway data.
   if (priorMarker) {
     let sessionsMigrated = 0;
     let contentSearchResult = {
@@ -1117,11 +1285,20 @@ export async function runLegacyMigration(
       if (!auxFilesCopied.includes('speech/')) auxFilesCopied.push('speech/');
     }
 
+    const assistantData = !config.devMode
+      ? await migrateAssistantData(sources.yuriConfigDir, config, prev.assistantDbMerged === true)
+      : undefined;
+    if (assistantData?.attachmentsCopied && !auxFilesCopied.includes('prompt-attachments/')) {
+      auxFilesCopied.push('prompt-attachments/');
+    }
+
     const summary: LegacyMigrationSummary = {
       ran: true,
       settingsMigrated: Boolean(prev.settingsMigrated),
       projectsMigrated: typeof prev.projectsMigrated === 'number' ? prev.projectsMigrated : 0,
-      assistantsMigrated: typeof prev.assistantsMigrated === 'number' ? prev.assistantsMigrated : 0,
+      assistantsMigrated:
+        (typeof prev.assistantsMigrated === 'number' ? prev.assistantsMigrated : 0) +
+        (assistantData?.assistantsMigrated ?? 0),
       scheduledTasksMigrated: typeof prev.scheduledTasksMigrated === 'number' ? prev.scheduledTasksMigrated : 0,
       sessionIndexMigrated: Boolean(prev.sessionIndexMigrated),
       sessionsMigrated: (typeof prev.sessionsMigrated === 'number' ? prev.sessionsMigrated : 0) + sessionsMigrated,
@@ -1129,12 +1306,16 @@ export async function runLegacyMigration(
       contentSearchSessionsMigrated: contentSearchResult.sessions,
       contentSearchMessagesMigrated: contentSearchResult.messages,
       auxFilesCopied,
+      assistantDbMerged: assistantData?.assistantDbMerged ?? prev.assistantDbMerged ?? false,
+      assistantAttachmentsCopied:
+        assistantData?.assistantAttachmentsCopied ?? prev.assistantAttachmentsCopied ?? false,
     };
 
     writeJsonAtomicSync(
       markerPath,
       {
-        version: LEGACY_MIGRATION_VERSION,
+        // An unfinished assistant migration stays at v3 so the next production startup retries it.
+        version: markerVersion(config, assistantData),
         migratedAt: Date.now(),
         devMode: config.devMode,
         sources,
@@ -1199,10 +1380,10 @@ export async function runLegacyMigration(
     auxFilesCopied.push('session-unread.sqlite');
   }
 
-  // 4. Assistants DB (production only; dev mode keeps an isolated assistants.sqlite)
-  const assistantsMigrated = !config.devMode
-    ? await migrateAssistants(path.join(sources.yuriConfigDir, 'assistants.sqlite'), config.assistantsDbPath)
-    : 0;
+  // 4. Assistants DB + contact attachments (production only; dev mode keeps an isolated assistants.sqlite)
+  const assistantData = !config.devMode ? await migrateAssistantData(sources.yuriConfigDir, config) : undefined;
+  const assistantsMigrated = assistantData?.assistantsMigrated ?? 0;
+  if (assistantData?.attachmentsCopied) auxFilesCopied.push('prompt-attachments/');
 
   // 5. Scheduled tasks (production only; dev mode keeps an isolated scheduled-tasks.sqlite)
   const scheduledTasksMigrated = !config.devMode
@@ -1261,12 +1442,14 @@ export async function runLegacyMigration(
     contentSearchSessionsMigrated: contentSearchResult.sessions,
     contentSearchMessagesMigrated: contentSearchResult.messages,
     auxFilesCopied,
+    assistantDbMerged: assistantData?.assistantDbMerged ?? false,
+    assistantAttachmentsCopied: assistantData?.assistantAttachmentsCopied ?? false,
   };
 
   writeJsonAtomicSync(
     markerPath,
     {
-      version: LEGACY_MIGRATION_VERSION,
+      version: markerVersion(config, assistantData),
       migratedAt: Date.now(),
       devMode: config.devMode,
       sources,
