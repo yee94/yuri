@@ -227,6 +227,7 @@ import {
   HostRuntimeProvider,
   installDesktopHostRuntimeResolver,
   observeHostRuntime,
+  registerDesktopHostRuntimeFallback,
   runWithHostRuntime,
   useHostRuntime,
 } from './desktop-host-pool';
@@ -844,5 +845,206 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
 
     releaseLocal1();
     releaseSsh();
+  });
+
+  it('forwards lazy children getter and reactive host accessor through HostRuntimeProvider, and resolves fallback outside synchronous context', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseLocal = localRt.acquire();
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks();
+
+    // Verify HostRuntimeProvider does not eagerly read props.children before pushing context.
+    let currentRuntime: typeof localRt | null = null;
+    const providerProps = {
+      value: () => currentRuntime,
+      get children() {
+        return (() => ({
+          initialId: useHostRuntime()?.connectionId ?? null,
+          readNow: () => ({
+            id: useHostRuntime()?.connectionId ?? null,
+            sessions: app.sessions().map(s => s.id),
+          }),
+        })) as any;
+      },
+    };
+    const rendered = HostRuntimeProvider(providerProps) as unknown as {
+      initialId: string | null;
+      readNow: () => { id: string | null; sessions: string[] };
+    };
+    expect(rendered.initialId).toBeNull();
+
+    // Switching the reactive accessor transitions HostRuntimeContext consumers without remounting.
+    currentRuntime = sshRt;
+    const insideAfterSwitch = HostRuntimeProvider({
+      value: () => currentRuntime,
+      children: (() => ({
+        id: useHostRuntime()?.connectionId ?? null,
+        sessions: app.sessions().map(s => s.id),
+      })) as any,
+    }) as unknown as { id: string | null; sessions: string[] };
+    expect(insideAfterSwitch).toEqual({ id: 'ssh:prod', sessions: ['ses-prod-1'] });
+
+    // Outside synchronous HostRuntimeProvider, registered fallback resolves the active desktop host,
+    // while explicit runWithHostRuntime still takes precedence.
+    expect(useHostRuntime()).toBeNull();
+    const unregister = registerDesktopHostRuntimeFallback(() => localRt);
+    try {
+      expect(useHostRuntime()?.connectionId).toBe('local');
+      expect(epoch()).toBe(localRt.epoch());
+      expect(runWithHostRuntime(sshRt, () => useHostRuntime()?.connectionId)).toBe('ssh:prod');
+    } finally {
+      unregister();
+    }
+    expect(useHostRuntime()).toBeNull();
+
+    releaseLocal();
+    releaseSsh();
+  });
+
+  it('applies live yuri:session-metadata and session.renamed immediately and preserves them across in-flight session-index refreshes', async () => {
+    const baseMock = createMultiHostMock();
+    let releaseIndexFetch: (() => void) | null = null;
+    let blockNextIndex = false;
+
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/yuri/session-index' && blockNextIndex) {
+        blockNextIndex = false;
+        await new Promise<void>(resolve => {
+          releaseIndexFetch = resolve;
+        });
+      }
+      return baseMock.handler(name, body);
+    });
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const releaseLocal = localRt.acquire();
+    await flushMicrotasks(24);
+
+    expect(localRt.sessions().find(s => s.id === 'ses-local-1')?.title).toBe('Local Session');
+
+    // Start a session-index refresh, then emit live yuri:session-metadata while the HTTP read is still in flight.
+    blockNextIndex = true;
+    const inflight = localRt.refresh();
+    await flushMicrotasks(24);
+
+    const deadline = Date.now() + 60_000;
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({
+        type: 'yuri:session-metadata',
+        properties: {
+          sessionID: 'ses-local-1',
+          metadata: { yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: deadline } } },
+        },
+      }),
+    });
+
+    expect(localRt.sessions().find(s => s.id === 'ses-local-1')?.metadata).toMatchObject({
+      yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: deadline } },
+    });
+
+    // When the stale in-flight session-index response completes, live metadata must remain intact.
+    releaseIndexFetch?.();
+    await inflight;
+    expect(localRt.sessions().find(s => s.id === 'ses-local-1')?.metadata).toMatchObject({
+      yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: deadline } },
+    });
+
+    // Completion events update the title and clear isGenerating immediately.
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({
+        type: 'session.renamed',
+        properties: { sessionID: 'ses-local-1', title: 'AI 摘要完成' },
+      }),
+    });
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({
+        type: 'yuri:session-metadata',
+        properties: { sessionID: 'ses-local-1', metadata: { yuri: { titleRefresh: {} } } },
+      }),
+    });
+
+    const settled = localRt.sessions().find(s => s.id === 'ses-local-1');
+    expect(settled?.title).toBe('AI 摘要完成');
+    expect((settled?.metadata?.yuri as { titleRefresh?: { isGenerating?: unknown } } | undefined)?.titleRefresh?.isGenerating).toBeUndefined();
+
+    releaseLocal();
+  });
+
+  it('hydrates persisted model/agent catalog into nativeCatalogCache when activating a desktop host', async () => {
+    const { nativeCatalogCache } = await import('./catalog-cache');
+    const { catalogHydrationRevision, stableCatalogScope } = await import('./catalog-persistence');
+    nativeCatalogCache.clear();
+
+    const hydratedConn = { ...localConn, id: 'cold-local', authorizationID: 'auth-cold-hydrate' };
+    const scope = stableCatalogScope(hydratedConn)!;
+    const partitionKey = JSON.stringify([hydratedConn.id, hydratedConn.authorizationID]);
+    const storageKey = `nsh:catalog-cache:v1:${encodeURIComponent(partitionKey)}`;
+    hoisted.rt.Storage._map.set(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        savedAt: Date.now(),
+        scopes: {
+          [scope]: {
+            preferences: {
+              recentModels: [{ providerID: 'codex', modelID: 'gpt-6.2-sol', variant: 'high' }],
+            },
+            directories: {
+              '/local/app': {
+                updatedAt: Date.now(),
+                providers: {
+                  providers: [{ id: 'codex', name: 'Codex', models: { 'gpt-6.2-sol': { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' } } }],
+                  partial: false,
+                  complete: true,
+                },
+                agents: [{ id: 'build', name: 'build', displayName: 'Build', mode: 'primary' }],
+              },
+            },
+            sessions: {},
+          },
+        },
+      }),
+    );
+
+    const revBefore = catalogHydrationRevision();
+    const baseMock = createMultiHostMock();
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'connection.activate' && body.id === hydratedConn.id) {
+        return {
+          connection: hydratedConn,
+          runtimeScope: { hostID: hydratedConn.id, lease: 'lease-cold-1' },
+        };
+      }
+      return baseMock.handler(name, body);
+    });
+
+    const coldRt = desktopHostPool.getOrCreate(hydratedConn.id);
+    const releaseCold = coldRt.acquire();
+    await flushMicrotasks(16);
+
+    expect(catalogHydrationRevision()).toBeGreaterThan(revBefore);
+    expect(nativeCatalogCache.peek(JSON.stringify([scope, null, 'preferences']))).toEqual({
+      recentModels: [{ providerID: 'codex', modelID: 'gpt-6.2-sol', variant: 'high' }],
+    });
+    expect(nativeCatalogCache.peek(JSON.stringify([scope, '/local/app', 'providers']))).toMatchObject({
+      complete: true,
+      partial: false,
+      providers: [{ id: 'codex', name: 'Codex' }],
+    });
+    expect(nativeCatalogCache.peek(JSON.stringify([scope, '/local/app', 'agents']))).toEqual([
+      { id: 'build', name: 'build', displayName: 'Build', mode: 'primary' },
+    ]);
+
+    releaseCold();
   });
 });

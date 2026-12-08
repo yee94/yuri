@@ -113,12 +113,205 @@ function resolveGatewayEntry() {
   );
 }
 
+function readJsonSafe(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isSelfLoopbackUrl(rawUrl, selfPort) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim() || !selfPort) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+      return false;
+    }
+    const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+    return port === selfPort;
+  } catch {
+    return false;
+  }
+}
+
+function createHostRpcChannel() {
+  let seq = 0;
+  const pending = new Map();
+  const hostChangeListeners = new Set();
+
+  const handleMessage = (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'hostsChanged') {
+      for (const listener of hostChangeListeners) {
+        try {
+          listener();
+        } catch {
+          // Ignore listener errors.
+        }
+      }
+      return;
+    }
+    if (msg.type === 'rpcResponse' && typeof msg.id === 'string') {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.ok === true) {
+        entry.resolve(msg);
+      } else {
+        const code = typeof msg.code === 'string' && msg.code ? msg.code : 'host_unavailable';
+        const status = typeof msg.status === 'number' && Number.isFinite(msg.status) ? msg.status : 503;
+        entry.reject(Object.assign(new Error(code), { code, status }));
+      }
+    }
+  };
+
+  const call = (method, payload, timeoutMs = 30_000) =>
+    new Promise((resolve, reject) => {
+      const id = `rpc-${++seq}-${Date.now()}`;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
+      }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      emitEvent({ type: 'rpc', id, method, ...payload });
+    });
+
+  const subscribeHostsChanged = (listener) => {
+    if (typeof listener !== 'function') return () => {};
+    hostChangeListeners.add(listener);
+    return () => {
+      hostChangeListeners.delete(listener);
+    };
+  };
+
+  const cancelAll = () => {
+    for (const [id, entry] of pending) {
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
+    }
+  };
+
+  return { handleMessage, call, subscribeHostsChanged, cancelAll };
+}
+
+function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
+  const sshHostsPath = path.join(appDataDir, 'ssh-hosts.json');
+  const connectionsPath = path.join(appDataDir, 'connections.json');
+
+  const readSshHosts = () => {
+    const data = readJsonSafe(sshHostsPath);
+    return Array.isArray(data?.hosts) ? data.hosts.filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim()) : [];
+  };
+
+  const readDirectConnections = () => {
+    const data = readJsonSafe(connectionsPath);
+    const list = Array.isArray(data?.connections) ? data.connections : [];
+    const selfPort = getSelfPort();
+    return list.filter((conn) => {
+      if (!conn || typeof conn !== 'object') return false;
+      const id = typeof conn.id === 'string' ? conn.id.trim() : '';
+      if (!id || id === 'local') return false;
+      if (typeof conn.sshHostId === 'string' && conn.sshHostId.trim()) return false;
+      if (conn.relay && typeof conn.relay === 'object') return false;
+      const url = typeof conn.url === 'string' ? conn.url.trim() : '';
+      if (!/^https?:\/\//i.test(url)) return false;
+      if (isSelfLoopbackUrl(url, selfPort)) return false;
+      return true;
+    });
+  };
+
+  return {
+    subscribe: rpc.subscribeHostsChanged,
+    async listHosts() {
+      const hosts = [];
+      const seen = new Set();
+      for (const ssh of readSshHosts()) {
+        const id = ssh.id.trim();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        hosts.push({
+          id,
+          name: (typeof ssh.label === 'string' && ssh.label.trim()) || (typeof ssh.host === 'string' && ssh.host.trim()) || id,
+          source: 'ssh',
+          host: typeof ssh.host === 'string' ? ssh.host : '',
+          ...(typeof ssh.user === 'string' && ssh.user ? { user: ssh.user } : {}),
+          ...(typeof ssh.port === 'number' ? { port: ssh.port } : {}),
+          ...(typeof ssh.remotePort === 'number' ? { remotePort: ssh.remotePort } : {}),
+          ...(typeof ssh.identityFile === 'string' && ssh.identityFile ? { identityFile: ssh.identityFile } : {}),
+          ...(typeof ssh.proxyJump === 'string' && ssh.proxyJump ? { proxyJump: ssh.proxyJump } : {}),
+        });
+      }
+      for (const conn of readDirectConnections()) {
+        const id = conn.id.trim();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        hosts.push({
+          id,
+          name: (typeof conn.label === 'string' && conn.label.trim()) || conn.url.trim(),
+          source: 'direct',
+          baseUrl: conn.url.trim(),
+          ...(typeof conn.token === 'string' && conn.token.trim() ? { token: conn.token.trim() } : {}),
+        });
+      }
+      return hosts;
+    },
+    async prepareHost(hostId) {
+      const id = typeof hostId === 'string' ? hostId.trim() : '';
+      if (!id) throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 404 });
+      const sshHost = readSshHosts().find((entry) => entry.id.trim() === id);
+      if (sshHost) {
+        const result = await rpc.call('prepareSshHost', { hostId: id }, 30_000);
+        const baseUrl = typeof result?.baseUrl === 'string' ? result.baseUrl.trim() : '';
+        if (!baseUrl) {
+          throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 });
+        }
+        const token = typeof result?.token === 'string' ? result.token.trim() : '';
+        return { baseUrl, ...(token ? { token } : {}) };
+      }
+      const direct = readDirectConnections().find((entry) => entry.id.trim() === id);
+      if (direct) {
+        const token = typeof direct.token === 'string' ? direct.token.trim() : '';
+        return { baseUrl: direct.url.trim(), ...(token ? { token } : {}) };
+      }
+      throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 404 });
+    },
+  };
+}
+
 // The host owns these pipes. Once it is gone, an unhandled EPIPE would reach the
 // server's uncaughtException logger, which writes again and spins forever.
 process.stdout.on('error', () => {});
 process.stderr.on('error', () => {});
 
 async function main() {
+  const rpc = createHostRpcChannel();
+  let boundPort = 0;
+
+  let stdinBuffer = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    stdinBuffer += chunk;
+    let newlineIndex = stdinBuffer.indexOf('\n');
+    while (newlineIndex >= 0) {
+      const line = stdinBuffer.slice(0, newlineIndex).trim();
+      stdinBuffer = stdinBuffer.slice(newlineIndex + 1);
+      if (line) {
+        try {
+          rpc.handleMessage(JSON.parse(line));
+        } catch {
+          // Ignore malformed control frames.
+        }
+      }
+      newlineIndex = stdinBuffer.indexOf('\n');
+    }
+  });
+
   const appDataDir = resolveAppDataDir();
   const gatewayDataDir = resolveGatewayDataDir(appDataDir);
   fs.mkdirSync(appDataDir, { recursive: true });
@@ -164,6 +357,12 @@ async function main() {
     throw new Error(`Gateway entrypoint ${gatewayEntry} does not export startWebUiServer/startGatewayServer`);
   }
 
+  const remoteHostsAdapter = createNshDesktopRemoteHostsAdapter({
+    appDataDir,
+    getSelfPort: () => boundPort || chosenPort,
+    rpc,
+  });
+
   const handle = await startServer({
     port: chosenPort,
     host: LOOPBACK_HOST,
@@ -171,6 +370,7 @@ async function main() {
     attachSignals: false,
     exitOnShutdown: false,
     apiOnly: true,
+    remoteHostsAdapter,
     onDesktopNotification: (payload) => {
       emitEvent({ type: 'notification', payload });
     },
@@ -185,6 +385,7 @@ async function main() {
   });
 
   const port = handle.getPort();
+  boundPort = port;
   const url = `http://${LOOPBACK_HOST}:${port}`;
   const clientToken = typeof handle.ensureDesktopLocalClientToken === 'function'
     ? await handle.ensureDesktopLocalClientToken(existingToken)
@@ -243,6 +444,7 @@ async function main() {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    rpc.cancelAll();
     try {
       await handle.stop({ exitProcess: false, forceCloseConnections: true });
     } catch (err) {

@@ -1,17 +1,31 @@
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::future::Future;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::Notify;
 
 use crate::os::app_data_dir;
 
 const EVENT_PREFIX: &str = "__YURI_LOCAL_SERVER__ ";
 const MAX_LOG_LINES: usize = 80;
+
+#[derive(Debug, Clone)]
+pub struct PreparedHostTarget {
+    pub base_url: String,
+    pub token: String,
+}
+
+pub type PrepareSshHostFuture =
+    Pin<Box<dyn Future<Output = Result<PreparedHostTarget, (String, u16)>> + Send>>;
+pub type PrepareSshHostHandler =
+    Arc<dyn Fn(String) -> PrepareSshHostFuture + Send + Sync + 'static>;
 
 #[derive(Debug, Clone)]
 pub struct LocalServerReady {
@@ -113,6 +127,24 @@ impl Inner {
 pub struct LocalServerManager {
     inner: Arc<Mutex<Inner>>,
     notify: Arc<Notify>,
+    rpc_handler: Arc<Mutex<Option<(TokioHandle, PrepareSshHostHandler)>>>,
+}
+
+fn write_stdin_json(inner: &Mutex<Inner>, expected_gen: Option<u64>, payload: &Value) {
+    let Ok(mut line) = serde_json::to_string(payload) else {
+        return;
+    };
+    line.push('\n');
+    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(gen_id) = expected_gen
+        && guard.generation != gen_id
+    {
+        return;
+    }
+    if let Some(stdin) = guard.child_stdin.as_mut() {
+        let _ = stdin.write_all(line.as_bytes());
+        let _ = stdin.flush();
+    }
 }
 
 impl LocalServerManager {
@@ -120,7 +152,21 @@ impl LocalServerManager {
         Arc::new(Self {
             inner: Arc::new(Mutex::new(Inner::new())),
             notify: Arc::new(Notify::new()),
+            rpc_handler: Arc::new(Mutex::new(None)),
         })
+    }
+
+    pub fn set_prepare_ssh_host_handler(
+        &self,
+        rt: TokioHandle,
+        handler: PrepareSshHostHandler,
+    ) {
+        let mut guard = self.rpc_handler.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((rt, handler));
+    }
+
+    pub fn notify_hosts_changed(&self) {
+        write_stdin_json(&self.inner, None, &json!({ "type": "hostsChanged" }));
     }
 
     pub fn is_disabled() -> bool {
@@ -246,6 +292,7 @@ impl LocalServerManager {
         if let Some(out) = stdout {
             let inner = Arc::clone(&self.inner);
             let notify = Arc::clone(&self.notify);
+            let rpc_handler = Arc::clone(&self.rpc_handler);
             std::thread::Builder::new()
                 .name("yuri-local-server-stdout".into())
                 .spawn(move || {
@@ -315,6 +362,64 @@ impl LocalServerManager {
                                             g.phase = LocalServerPhase::Error;
                                             g.error = Some(msg);
                                             notify.notify_waiters();
+                                        }
+                                    }
+                                    Some("rpc") => {
+                                        let req_id = val
+                                            .get("id")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_owned();
+                                        let method = val
+                                            .get("method")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_owned();
+                                        let host_id = val
+                                            .get("hostId")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_owned();
+                                        if !req_id.is_empty() && method == "prepareSshHost" {
+                                            let registered = rpc_handler
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .clone();
+                                            if let Some((rt_handle, handler)) = registered {
+                                                let inner_reply = Arc::clone(&inner);
+                                                rt_handle.spawn(async move {
+                                                    let resp = match handler(host_id).await {
+                                                        Ok(target) => json!({
+                                                            "type": "rpcResponse",
+                                                            "id": req_id,
+                                                            "ok": true,
+                                                            "baseUrl": target.base_url,
+                                                            "token": target.token,
+                                                        }),
+                                                        Err((code, status)) => json!({
+                                                            "type": "rpcResponse",
+                                                            "id": req_id,
+                                                            "ok": false,
+                                                            "code": code,
+                                                            "status": status,
+                                                        }),
+                                                    };
+                                                    write_stdin_json(&inner_reply, Some(gen_id), &resp);
+                                                });
+                                            } else {
+                                                write_stdin_json(
+                                                    &inner,
+                                                    Some(gen_id),
+                                                    &json!({
+                                                        "type": "rpcResponse",
+                                                        "id": req_id,
+                                                        "ok": false,
+                                                        "code": "host_unavailable",
+                                                        "status": 503,
+                                                    }),
+                                                );
+                                            }
                                         }
                                     }
                                     _ => {}
@@ -449,7 +554,7 @@ impl Drop for LocalServerManager {
     }
 }
 
-fn resolve_login_path() -> &'static str {
+pub(crate) fn resolve_login_path() -> &'static str {
     static PATH_CACHE: OnceLock<String> = OnceLock::new();
     PATH_CACHE
         .get_or_init(|| {

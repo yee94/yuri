@@ -109,13 +109,6 @@ fn main() -> ExitCode {
     host.set_params(params);
 
     let local_server = local_server::LocalServerManager::new();
-    {
-        let mgr = std::sync::Arc::clone(&local_server);
-        rt.spawn(async move {
-            mgr.start_in_background();
-        });
-    }
-
     let ssh_manager = ssh::SshManager::new(host.clone());
     bridge::register(
         &host,
@@ -123,6 +116,12 @@ fn main() -> ExitCode {
         std::sync::Arc::clone(&local_server),
         std::sync::Arc::clone(&ssh_manager),
     );
+    {
+        let mgr = std::sync::Arc::clone(&local_server);
+        rt.spawn(async move {
+            mgr.start_in_background();
+        });
+    }
     modifiers::install(&host);
     text_field_alignment::install();
 

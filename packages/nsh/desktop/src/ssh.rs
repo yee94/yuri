@@ -269,9 +269,18 @@ fn expand_tilde(path: &str) -> String {
     path.to_owned()
 }
 
+#[cfg(test)]
 pub fn build_ssh_args(cfg: &SshHostConfig, local_port: u16) -> Result<Vec<String>, String> {
-    validate_ssh_host_config(cfg)?;
     let remote_port = cfg.remote_port.unwrap_or(DEFAULT_REMOTE_PORT);
+    build_ssh_args_with_remote_port(cfg, local_port, remote_port)
+}
+
+pub fn build_ssh_args_with_remote_port(
+    cfg: &SshHostConfig,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<Vec<String>, String> {
+    validate_ssh_host_config(cfg)?;
     let mut args = vec![
         "-N".to_owned(),
         "-T".to_owned(),
@@ -311,6 +320,29 @@ pub fn build_ssh_args(cfg: &SshHostConfig, local_port: u16) -> Result<Vec<String
     };
     args.push(target);
     Ok(args)
+}
+
+/// Probes the remote host's `~/.config/yuri/run/yuri-*.pid` files to detect the live
+/// managed Yuri server port when no explicit `remote_port` was configured.
+/// Only reads PID files (never JSON state files containing passwords).
+fn detect_live_remote_yuri_port(cfg: &SshHostConfig) -> Option<u16> {
+    const PROBE_CMD: &str = r#"for f in $(ls -t "$HOME/.config/yuri/run"/yuri-*.pid 2>/dev/null); do p=$(cat "$f" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p'; exit 0; fi; done"#;
+    let args = build_ssh_exec_args(cfg, PROBE_CMD).ok()?;
+    let output = Command::new("ssh")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.parse::<u16>().ok().filter(|&p| p > 0))
 }
 
 pub fn build_ssh_exec_args(cfg: &SshHostConfig, remote_cmd: &str) -> Result<Vec<String>, String> {
@@ -1018,16 +1050,225 @@ fn probe_remote_cli_over_ssh(cfg: &SshHostConfig) -> Result<String, String> {
     Ok(sanitize_log_line(&stdout))
 }
 
+fn legacy_settings_paths(app_data: &std::path::Path) -> Vec<PathBuf> {
+    let mut paths = vec![
+        app_data.join("yuri").join("settings.json"),
+        app_data.join("settings.json"),
+    ];
+    if let Some(home) = home_dir() {
+        let legacy = home.join(".config").join("yuri").join("settings.json");
+        if !paths.contains(&legacy) {
+            paths.push(legacy);
+        }
+    }
+    paths
+}
+
+pub fn parse_legacy_electron_ssh_instances(raw: &Value) -> Vec<SshHostConfig> {
+    let Some(items) = raw.get("desktopSshInstances").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let now = now_millis();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in items {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        if id.is_empty() || !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let parsed = obj.get("sshParsed").and_then(Value::as_object);
+        let destination = parsed
+            .and_then(|p| p.get("destination"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        if destination.is_empty() {
+            continue;
+        }
+        let (user, host) = match destination.rsplit_once('@') {
+            Some((u, h)) if !u.trim().is_empty() && !h.trim().is_empty() => {
+                (Some(u.trim().to_owned()), h.trim().to_owned())
+            }
+            _ => (None, destination.to_owned()),
+        };
+
+        let mut port: Option<u16> = None;
+        let mut identity_file: Option<String> = None;
+        let mut proxy_jump: Option<String> = None;
+        if let Some(args) = parsed
+            .and_then(|p| p.get("args"))
+            .and_then(Value::as_array)
+        {
+            let tokens: Vec<&str> = args
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut idx = 0usize;
+            while idx < tokens.len() {
+                let tok = tokens[idx];
+                if tok == "-p" && idx + 1 < tokens.len() {
+                    if let Ok(p) = tokens[idx + 1].parse::<u16>()
+                        && p > 0
+                    {
+                        port = Some(p);
+                    }
+                    idx += 2;
+                } else if let Some(rest) = tok.strip_prefix("-p")
+                    && !rest.is_empty()
+                {
+                    if let Ok(p) = rest.parse::<u16>()
+                        && p > 0
+                    {
+                        port = Some(p);
+                    }
+                    idx += 1;
+                } else if tok == "-i" && idx + 1 < tokens.len() {
+                    identity_file = Some(tokens[idx + 1].to_owned());
+                    idx += 2;
+                } else if let Some(rest) = tok.strip_prefix("-i")
+                    && !rest.is_empty()
+                {
+                    identity_file = Some(rest.to_owned());
+                    idx += 1;
+                } else if tok == "-J" && idx + 1 < tokens.len() {
+                    proxy_jump = Some(tokens[idx + 1].to_owned());
+                    idx += 2;
+                } else if let Some(rest) = tok.strip_prefix("-J")
+                    && !rest.is_empty()
+                {
+                    proxy_jump = Some(rest.to_owned());
+                    idx += 1;
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+
+        let remote_port = obj
+            .get("preferredRemotePort")
+            .or_else(|| obj.get("remotePort"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u16::try_from(v).ok())
+            .filter(|&v| v > 0);
+        let auto_upgrade = obj.get("autoUpgrade").and_then(Value::as_bool);
+        let label = obj
+            .get("nickname")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(destination)
+            .to_owned();
+
+        let cfg = SshHostConfig {
+            id: id.to_owned(),
+            label,
+            host,
+            user,
+            port,
+            identity_file,
+            proxy_jump,
+            remote_port,
+            ssh_config_alias: None,
+            auto_upgrade,
+            created_at: now,
+            updated_at: now,
+        };
+        if validate_ssh_host_config(&cfg).is_ok() {
+            out.push(cfg);
+        }
+    }
+    out
+}
+
+pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option<String> {
+    let target = id.trim();
+    if target.is_empty() {
+        return None;
+    }
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(hosts) = val.get("desktopHosts").and_then(Value::as_array) else {
+            continue;
+        };
+        for host in hosts {
+            if host.get("id").and_then(Value::as_str).map(str::trim) != Some(target) {
+                continue;
+            }
+            if let Some(tok) = host
+                .get("clientToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(tok.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub fn lookup_legacy_ssh_token(id: &str) -> Option<String> {
+    lookup_legacy_ssh_token_from_paths(id, &legacy_settings_paths(&app_data_dir()))
+}
+
 impl SshManager {
     pub fn new(host_channel: HostChannel) -> Arc<Self> {
-        Self::new_with_path(Some(host_channel), app_data_dir().join("ssh-hosts.json"))
+        let data_dir = app_data_dir();
+        Self::new_with_legacy_import(
+            Some(host_channel),
+            data_dir.join("ssh-hosts.json"),
+            &legacy_settings_paths(&data_dir),
+        )
     }
 
+    #[cfg(test)]
     pub fn new_with_path(host_channel: Option<HostChannel>, path: PathBuf) -> Arc<Self> {
-        let loaded = std::fs::read_to_string(&path)
+        Self::new_with_legacy_import(host_channel, path, &[])
+    }
+
+    pub fn new_with_legacy_import(
+        host_channel: Option<HostChannel>,
+        path: PathBuf,
+        legacy_paths: &[PathBuf],
+    ) -> Arc<Self> {
+        let mut loaded = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<SshHostsFile>(&raw).ok())
             .unwrap_or_default();
+        if !path.exists() && loaded.hosts.is_empty() && !legacy_paths.is_empty() {
+            for candidate in legacy_paths {
+                let Ok(raw) = std::fs::read_to_string(candidate) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                let migrated = parse_legacy_electron_ssh_instances(&val);
+                if !migrated.is_empty() {
+                    loaded.hosts = migrated;
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&loaded) {
+                        let _ = write_atomic_private(&path, &bytes);
+                    }
+                    break;
+                }
+            }
+        }
         let mut statuses = HashMap::new();
         for h in &loaded.hosts {
             statuses.insert(h.id.clone(), SshHostStatus::disconnected(&h.id));
@@ -1143,6 +1384,27 @@ impl SshManager {
     pub fn get_host(&self, id: &str) -> Option<SshHostConfig> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.hosts.iter().find(|h| h.id == id).cloned()
+    }
+
+    /// Returns the loopback URL of an already-running, connected SSH tunnel for `id`,
+    /// avoiding tearing down an active tunnel shared with open windows.
+    pub fn active_connected_url(&self, id: &str) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard.statuses.get(id)?;
+        if st.phase != SshConnectionPhase::Connected {
+            return None;
+        }
+        let tunnel = guard.tunnels.get(id)?;
+        let alive = tunnel
+            .child
+            .lock()
+            .ok()
+            .and_then(|mut c| c.try_wait().ok())
+            .is_some_and(|exit| exit.is_none());
+        if !alive {
+            return None;
+        }
+        st.local_url.clone().or_else(|| Some(tunnel.local_url.clone()))
     }
 
     pub fn save_from_value(
@@ -1358,20 +1620,33 @@ impl SshManager {
             st.local_url = None;
         });
 
+        let effective_remote_port = if let Some(configured) = cfg.remote_port {
+            configured
+        } else {
+            let probe_cfg = cfg.clone();
+            tokio::task::spawn_blocking(move || detect_live_remote_yuri_port(&probe_cfg))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(DEFAULT_REMOTE_PORT)
+        };
+
         let local_port = allocate_loopback_port().inspect_err(|e| {
             self.set_error_status(id, e);
         })?;
         let local_url = format!("http://127.0.0.1:{local_port}");
-        let args = build_ssh_args(&cfg, local_port).inspect_err(|e| {
-            self.set_error_status(id, e);
-        })?;
+        let args =
+            build_ssh_args_with_remote_port(&cfg, local_port, effective_remote_port).inspect_err(
+                |e| {
+                    self.set_error_status(id, e);
+                },
+            )?;
 
         self.append_log(
             id,
             &format!(
-                "Starting SSH tunnel to {} (127.0.0.1:{local_port} -> 127.0.0.1:{})",
-                cfg.host,
-                cfg.remote_port.unwrap_or(DEFAULT_REMOTE_PORT)
+                "Starting SSH tunnel to {} (127.0.0.1:{local_port} -> 127.0.0.1:{effective_remote_port})",
+                cfg.host
             ),
         );
 
@@ -2496,5 +2771,73 @@ Host devbox
         assert!(parsed.supported);
         assert_eq!(parsed.method, "portable");
         assert_eq!(parsed.plan_id.as_deref(), Some("p-99"));
+    }
+
+    #[test]
+    fn migrates_legacy_electron_ssh_instances_once_and_reads_legacy_token() {
+        let dir = std::env::temp_dir().join(format!("yuri-ssh-legacy-migrate-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let legacy_settings = dir.join("settings.json");
+        let ssh_hosts_path = dir.join("ssh-hosts.json");
+        std::fs::write(
+            &legacy_settings,
+            serde_json::to_vec_pretty(&json!({
+                "desktopSshInstances": [
+                    {
+                        "id": "ssh-legacy-1",
+                        "nickname": "Dev Box",
+                        "sshParsed": {
+                            "destination": "alice@dev.example.com",
+                            "args": ["-p", "36000", "-i", "~/.ssh/id_ed25519", "-J", "bastion.example.com"]
+                        },
+                        "preferredRemotePort": 4567,
+                        "autoUpgrade": false
+                    }
+                ],
+                "desktopHosts": [
+                    {
+                        "id": "ssh-legacy-1",
+                        "label": "Dev Box",
+                        "clientToken": "legacy-tok-fixture"
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .expect("write legacy settings");
+
+        let mgr = SshManager::new_with_legacy_import(
+            None,
+            ssh_hosts_path.clone(),
+            std::slice::from_ref(&legacy_settings),
+        );
+        let (hosts, _) = mgr.list();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].id, "ssh-legacy-1");
+        assert_eq!(hosts[0].label, "Dev Box");
+        assert_eq!(hosts[0].user.as_deref(), Some("alice"));
+        assert_eq!(hosts[0].host, "dev.example.com");
+        assert_eq!(hosts[0].port, Some(36000));
+        assert_eq!(hosts[0].identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
+        assert_eq!(hosts[0].proxy_jump.as_deref(), Some("bastion.example.com"));
+        assert_eq!(hosts[0].remote_port, Some(4567));
+        assert_eq!(hosts[0].auto_upgrade, Some(false));
+        assert!(ssh_hosts_path.exists());
+        assert_eq!(
+            lookup_legacy_ssh_token_from_paths("ssh-legacy-1", std::slice::from_ref(&legacy_settings))
+                .as_deref(),
+            Some("legacy-tok-fixture")
+        );
+
+        // Removing the host persists an empty ssh-hosts.json; reloading must NOT resurrect it.
+        mgr.remove_host("ssh-legacy-1").expect("remove host");
+        let mgr2 = SshManager::new_with_legacy_import(
+            None,
+            ssh_hosts_path,
+            std::slice::from_ref(&legacy_settings),
+        );
+        assert!(mgr2.list().0.is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

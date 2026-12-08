@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use url::Url;
 
-use crate::local_server::LocalServerManager;
+use crate::local_server::{LocalServerManager, PreparedHostTarget};
 use crate::os::{
     app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
     pick_local_directory, pick_local_files, platform_name, random_uuid, reveal_in_file_manager,
@@ -24,7 +24,7 @@ use crate::resources::{
     file_uri_from_host_path, materialize_lease, remote_headers_and_prefix, remove_lease_files,
     resource_leases_root, sha256_hex, validate_resource_path,
 };
-use crate::ssh::{SshManager, discover_ssh_config};
+use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_token};
 use crate::store::{
     ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection, StagedAttachment,
     StagedAttachmentStore, staged_attachments_dir,
@@ -843,6 +843,88 @@ pub fn register(
     ssh_manager: Arc<SshManager>,
 ) {
     let state = Arc::new(Mutex::new(BridgeState::new()));
+
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        local_server.set_prepare_ssh_host_handler(
+            rt.clone(),
+            Arc::new(move |id: String| {
+                let ssh = Arc::clone(&ssh);
+                let st = Arc::clone(&st);
+                let rt_clone = rt_clone.clone();
+                Box::pin(async move {
+                    let conn_id = format!("ssh:{id}");
+                    let existing_token = {
+                        let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .store
+                            .get(&conn_id)
+                            .map(|c| c.token.clone())
+                            .filter(|t| !t.is_empty())
+                    }
+                    .or_else(|| lookup_legacy_ssh_token(&id));
+
+                    if let Some(active_url) = ssh.active_connected_url(&id) {
+                        return Ok(PreparedHostTarget {
+                            base_url: active_url,
+                            token: existing_token.unwrap_or_default(),
+                        });
+                    }
+
+                    let (cfg, local_url, token, remote_version) = ssh
+                        .establish_tunnel(&id, None, existing_token.as_deref())
+                        .await
+                        .map_err(|err| match err.as_str() {
+                            "auth_required" | "unlock_failed" => {
+                                ("remote_authorization_required".to_owned(), 401u16)
+                            }
+                            "ssh_host_not_found" => ("host_unavailable".to_owned(), 404u16),
+                            _ => ("remote_ssh_unavailable".to_owned(), 503u16),
+                        })?;
+
+                    let store_res = {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        match guard.store.upsert_ssh(
+                            &cfg.id,
+                            cfg.label.clone(),
+                            local_url.clone(),
+                            token.clone(),
+                            false,
+                        ) {
+                            Ok((conn, _scope, credentials_changed)) => {
+                                let old = if credentials_changed {
+                                    guard.stop_streams_for_host(&conn.id)
+                                } else {
+                                    Vec::new()
+                                };
+                                Ok((conn, old))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    };
+
+                    match store_res {
+                        Ok((conn, old_tunnels)) => {
+                            if !old_tunnels.is_empty() {
+                                close_tunnels(&rt_clone, old_tunnels);
+                            }
+                            let _ = ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
+                            Ok(PreparedHostTarget {
+                                base_url: local_url,
+                                token,
+                            })
+                        }
+                        Err(_) => {
+                            let _ = ssh.disconnect(&id);
+                            Err(("host_unavailable".to_owned(), 503u16))
+                        }
+                    }
+                })
+            }),
+        );
+    }
 
     // ---- Authorization cache cleanup (matches authorization-cache-cleanup.ts strict string tickets) ----
     {
@@ -3871,8 +3953,10 @@ pub fn register(
     }
     {
         let ssh = Arc::clone(&ssh_manager);
+        let srv = Arc::clone(&local_server);
         handle_async(host, "desktop.ssh.save", rt.clone(), move |call| {
             let ssh = Arc::clone(&ssh);
+            let srv = Arc::clone(&srv);
             async move {
                 let data = call.data().clone();
                 let payload = data
@@ -3885,10 +3969,13 @@ pub fn register(
                     .map_err(|e| format!("ssh_save_join: {e}"))
                     .and_then(|r| r);
                 match res {
-                    Ok((saved, hosts)) => call.resolve(json!({
-                        "host": saved,
-                        "hosts": hosts,
-                    })),
+                    Ok((saved, hosts)) => {
+                        srv.notify_hosts_changed();
+                        call.resolve(json!({
+                            "host": saved,
+                            "hosts": hosts,
+                        }));
+                    }
                     Err(e) => call.reject(e),
                 }
             }
@@ -3898,6 +3985,7 @@ pub fn register(
         let ssh = Arc::clone(&ssh_manager);
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
+        let srv = Arc::clone(&local_server);
         handle_async(host, "desktop.ssh.remove", rt.clone(), move |call| {
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
@@ -3931,6 +4019,7 @@ pub fn register(
                         if !old_tunnels.is_empty() {
                             close_tunnels(&rt_clone, old_tunnels);
                         }
+                        srv.notify_hosts_changed();
                         call.resolve(json!({
                             "hosts": hosts,
                             "snapshot": snap,
@@ -3945,10 +4034,12 @@ pub fn register(
         let ssh = Arc::clone(&ssh_manager);
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
+        let srv = Arc::clone(&local_server);
         handle_async(host, "desktop.ssh.connect", rt.clone(), move |call| {
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
+            let srv = Arc::clone(&srv);
             async move {
                 let args = call.data().clone();
                 let id = args
@@ -3979,7 +4070,8 @@ pub fn register(
                         .get(&conn_id)
                         .map(|c| c.token.clone())
                         .filter(|t| !t.is_empty())
-                };
+                }
+                .or_else(|| lookup_legacy_ssh_token(&id));
 
                 let (cfg, local_url, token, remote_version) = match ssh
                     .establish_tunnel(&id, password.as_deref(), existing_token.as_deref())
@@ -4021,6 +4113,7 @@ pub fn register(
                         let status =
                             ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
                         ssh.spawn_auto_check_if_enabled(id.clone(), token, rt_clone.clone());
+                        srv.notify_hosts_changed();
                         call.resolve(json!({
                             "status": status,
                             "connection": conn.public_value(),
@@ -4040,10 +4133,12 @@ pub fn register(
         let ssh = Arc::clone(&ssh_manager);
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
+        let srv = Arc::clone(&local_server);
         handle_async(host, "desktop.ssh.disconnect", rt.clone(), move |call| {
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
+            let srv = Arc::clone(&srv);
             async move {
                 let id = call
                     .data()
@@ -4071,6 +4166,7 @@ pub fn register(
                         if !old_tunnels.is_empty() {
                             close_tunnels(&rt_clone, old_tunnels);
                         }
+                        srv.notify_hosts_changed();
                         call.resolve(json!({
                             "status": status,
                             "snapshot": snap,
@@ -4155,6 +4251,7 @@ pub fn register(
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
+            let srv = Arc::clone(&srv);
             async move {
                 let args = call.data().clone();
                 let id = args

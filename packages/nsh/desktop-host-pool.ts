@@ -1,6 +1,7 @@
 import * as nshModule from 'nsh';
 import { batch, host, signal, untracked, type Accessor, type Context, type JSX, type Signal } from 'nsh';
 import { indexSessionCheckouts, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import { hydratePersistedCatalog } from './catalog-persistence';
 import {
   list,
   projectOrderFrom,
@@ -21,7 +22,7 @@ import {
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { applySessionMove, sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -205,8 +206,27 @@ function createOptionalNshContext<T>(defaultValue: T): Context<T> | null {
   }
 }
 
-const HostRuntimeContext = createOptionalNshContext<HostRuntimeInstance | null>(null);
+type HostRuntimeContextValue =
+  | HostRuntimeInstance
+  | null
+  | (() => HostRuntimeInstance | null);
+
+const HostRuntimeContext = createOptionalNshContext<HostRuntimeContextValue>(null);
 const hostRuntimeStack: Array<HostRuntimeInstance | null> = [];
+let fallbackHostRuntimeResolver: (() => HostRuntimeInstance | null) | null = null;
+let resolvingFallbackHostRuntime = false;
+
+export function registerDesktopHostRuntimeFallback(
+  resolver: (() => HostRuntimeInstance | null) | null,
+): () => void {
+  const prev = fallbackHostRuntimeResolver;
+  fallbackHostRuntimeResolver = resolver;
+  return () => {
+    if (fallbackHostRuntimeResolver === resolver) {
+      fallbackHostRuntimeResolver = prev;
+    }
+  };
+}
 
 export function runWithHostRuntime<T>(runtime: HostRuntimeInstance | null, fn: () => T): T {
   hostRuntimeStack.push(runtime);
@@ -223,20 +243,32 @@ export function useHostRuntime(): HostRuntimeInstance | null {
   }
   if (HostRuntimeContext) {
     try {
-      return HostRuntimeContext() ?? null;
+      const value = HostRuntimeContext();
+      const resolved = typeof value === 'function' ? (value() ?? null) : (value ?? null);
+      if (resolved) return resolved;
+    } catch {
+      // Ignore context lookup outside a component tree.
+    }
+  }
+  if (fallbackHostRuntimeResolver && !resolvingFallbackHostRuntime) {
+    resolvingFallbackHostRuntime = true;
+    try {
+      return fallbackHostRuntimeResolver() ?? null;
     } catch {
       return null;
+    } finally {
+      resolvingFallbackHostRuntime = false;
     }
   }
   return null;
 }
 
 export function HostRuntimeProvider(props: {
-  value: HostRuntimeInstance | null;
+  value: HostRuntimeContextValue;
   children?: JSX.Element;
 }): JSX.Element {
   if (HostRuntimeContext) {
-    return HostRuntimeContext.Provider({ value: props.value, children: props.children });
+    return HostRuntimeContext.Provider(props);
   }
   return (props.children ?? null) as JSX.Element;
 }
@@ -432,6 +464,7 @@ function createDesktopHostPool() {
     let globalDisconnected = false;
     let catalogRefreshGeneration = 0;
     let refreshFlight: Promise<void> | undefined;
+    let liveEventsDuringSessionsFetch: RuntimeEvent[] | null = null;
     let activeWork: ReturnType<typeof createSessionWork> | undefined;
     const attention = createProjectsAttention();
     let activeAttention: ReturnType<typeof createProjectsAttentionSource> | undefined;
@@ -469,6 +502,7 @@ function createDesktopHostPool() {
 
     const retireCatalog = () => {
       catalogRefreshGeneration++;
+      liveEventsDuringSessionsFetch = null;
       for (const d of DOMAINS) catalogDomainRevisions[d]++;
       notificationCatalogAuthority.set({
         scope: null,
@@ -608,9 +642,23 @@ function createDesktopHostPool() {
           }
         },
         sessions: async () => {
-          const raw = await request('/api/yuri/session-index');
+          const pendingLiveEvents: RuntimeEvent[] = [];
+          liveEventsDuringSessionsFetch = pendingLiveEvents;
+          let raw: unknown;
+          try {
+            raw = await request('/api/yuri/session-index');
+          } finally {
+            if (liveEventsDuringSessionsFetch === pendingLiveEvents) {
+              liveEventsDuringSessionsFetch = null;
+            }
+          }
           if (!catalogCurrent()) return;
           const value = sessionCatalogFrom(raw, untracked(sessionsSig));
+          let mergedSessions: readonly Session[] = value.sessions;
+          for (const liveEvent of pendingLiveEvents) {
+            mergedSessions = applySessionLiveEvent(mergedSessions, liveEvent);
+          }
+          const finalSessions = mergedSessions === value.sessions ? value.sessions : [...mergedSessions];
           const indexRecord = record(raw);
           batch(() => {
             sessionIndexCheckoutsSig.set(
@@ -625,10 +673,10 @@ function createDesktopHostPool() {
             if (typeof indexRecord.supportsTaskSettle === 'boolean') {
               sessionIndexSupportsTaskSettleSig.set(indexRecord.supportsTaskSettle);
             }
-            sessionsSig.set(value.sessions);
+            sessionsSig.set(finalSessions);
           });
-          activeWork?.setCatalog(value.sessions);
-          catalogSources.sessions = value.sessions;
+          activeWork?.setCatalog(finalSessions);
+          catalogSources.sessions = finalSessions;
           sessionIssues = value.issues;
           return value.complete;
         },
@@ -912,6 +960,7 @@ function createDesktopHostPool() {
         readySig.set(true);
       });
 
+      void hydratePersistedCatalog(resolvedConn);
       startTransportForScope(resolvedScope, token);
     }
 
@@ -969,6 +1018,10 @@ function createDesktopHostPool() {
         }
       });
 
+      if (identityChanged) {
+        void hydratePersistedCatalog(nextConn);
+      }
+
       if (refCount > 0 && (identityChanged || scopeChanged)) {
         if (effectiveLease) {
           readySig.set(true);
@@ -1006,11 +1059,23 @@ function createDesktopHostPool() {
           const next = applySessionMove(prev, moved.sessionID, moved.directory, { projectID: moved.projectID });
           if (next !== prev) sessionsSig.set([...next]);
         };
+        const applyLiveSessionUpdate = (liveEvent: RuntimeEvent) => {
+          if (!isSessionLiveUpdateEvent(liveEvent)) return;
+          liveEventsDuringSessionsFetch?.push(liveEvent);
+          const prev = untracked(sessionsSig);
+          const next = applySessionLiveEvent(prev, liveEvent);
+          if (next !== prev) {
+            const updated = [...next];
+            sessionsSig.set(updated);
+            catalogSources.sessions = updated;
+          }
+        };
         if (event.type === 'yuri:session-work') {
           activeWork?.enableLiveEvents();
           const lifecycleEvent = sessionWorkLifecycleEvent(event);
           activeWork?.event(lifecycleEvent);
           applyOptimisticMove(lifecycleEvent);
+          applyLiveSessionUpdate(lifecycleEvent);
           scheduleCatalogRefresh(catalogDomainsForEvent(event));
         } else if (event.type === 'yuri:event-stream-ready') {
           if (event.body.sessionWork === true) activeWork?.enableLiveEvents();
@@ -1037,6 +1102,7 @@ function createDesktopHostPool() {
         } else {
           activeWork?.event(event);
           applyOptimisticMove(event);
+          applyLiveSessionUpdate(event);
           scheduleCatalogRefresh(catalogDomainsForEvent(event));
         }
       }
@@ -1194,6 +1260,9 @@ function createDesktopHostPool() {
         if (entry.isActive()) ids.push(id);
       }
       return ids;
+    },
+    selectedConnectionId(): string | null {
+      return latestSelected;
     },
     disposeHost(connectionId: string): void {
       const existing = entries.get(connectionId);
