@@ -284,7 +284,7 @@ test.each([
 });
 
 test('workspace changes view avoids duplicate refresh icons, commit resize bar, zero diff counts, and heavy dividers', async () => {
-  const buildWorkspace = async (status: Record<string, unknown>, remotes: Array<{ name: string }>) => {
+  const buildWorkspace = async (status: Record<string, unknown>, remotes: Array<{ name: string }>, workspaceProps: Record<string, unknown> = {}) => {
     const cleanups: Array<() => void> = [];
     const signal = <T>(initial: T) => {
       let value = initial;
@@ -383,7 +383,7 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
     });
     const tree = exports.NativeWorkspaceChanges!({
       owner: { reader, state: reader.state, draft: createChangesDraft() },
-      active: true, bottomInset: 0,
+      active: true, bottomInset: 0, ...workspaceProps,
     });
     await settle();
     return {
@@ -441,4 +441,43 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
     expect(texts).toContain('−4');
     expect(texts).not.toContain('+0');
   } finally { ahead.dispose(); }
+
+  const compactMulti = await buildWorkspace({
+    isClean: false, current: 'feat/nsh-desktop', ahead: 0, behind: 0,
+    files: [
+      { path: 'packages/gateway/a.ts', index: 'M', working_dir: ' ' },
+      { path: 'packages/gateway/b.ts', index: ' ', working_dir: 'M' },
+    ],
+    diffStats: {
+      'packages/gateway/a.ts': { insertions: 10, deletions: 2 },
+      'packages/gateway/b.ts': { insertions: 5, deletions: 1 },
+    },
+  }, [{ name: 'origin' }], { compact: true });
+  try {
+    // Single-layer header: no separate branch header bar and no collapse-directories clutter.
+    expect(compactMulti.nodes.some(node => node.type === 'Icon' && node.props.name === 'git-branch')).toBe(false);
+    expect(compactMulti.nodes.some(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('changes-collapse-directories-'))).toBe(false);
+    // Refresh and view-mode appear once (on the first group header only), not duplicated on the second group.
+    expect(compactMulti.nodes.filter(node => node.props.testID === 'changes-refresh')).toHaveLength(1);
+    expect(compactMulti.nodes.filter(node => node.props.testID === 'changes-view-mode')).toHaveLength(1);
+    expect(compactMulti.nodes.filter(node => node.props.testID === 'changes-revert-all')).toHaveLength(1);
+    // Both group headers, directory rows, and file rows share aligned pr-2 + gap-0 trailing rail geometry.
+    const stagedHeader = compactMulti.nodes.find(node => node.props.testID === 'changes-group-staged');
+    const workingHeader = compactMulti.nodes.find(node => node.props.testID === 'changes-group-working');
+    expect(stagedHeader).toBeDefined();
+    expect(workingHeader).toBeDefined();
+    const rowViews = compactMulti.nodes.filter(node => node.type === 'View' && typeof node.props.class === 'string' && String(node.props.class).includes('h-7') && String(node.props.class).includes('pr-2') && String(node.props.class).includes('gap-0'));
+    expect(rowViews.length).toBeGreaterThanOrEqual(4);
+  } finally { compactMulti.dispose(); }
+
+  const compactClean = await buildWorkspace({
+    isClean: true, current: 'feat/nsh-desktop', ahead: 0, behind: 0,
+    files: [],
+    diffStats: {},
+  }, [{ name: 'origin' }], { compact: true });
+  try {
+    expect(compactClean.nodes.some(node => node.props.testID === 'changes-compact-clean-header')).toBe(true);
+    expect(compactClean.nodes.filter(node => node.props.testID === 'changes-refresh')).toHaveLength(1);
+    expect(compactClean.nodes.some(node => node.type === 'Icon' && node.props.name === 'git-branch')).toBe(false);
+  } finally { compactClean.dispose(); }
 });

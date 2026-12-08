@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, Image, keymap, List, openUrl, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type ScrollRef, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, effect, Image, keymap, openUrl, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
 import {
   Button,
   DiffView,
@@ -8,13 +8,13 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
   type DiffHunk,
-  type DiffLineRange,
   type DiffViewRef,
   type EditorPosition,
   type EditorRef,
 } from 'nsh/base';
 import { isImageFile } from '../ui/src/lib/toolHelpers';
 import { DesktopContextUsagePane } from './desktop-context-usage';
+import { DesktopFilesTreePane } from './desktop-files-tree';
 import { nativeAgentPaletteTokens, nativeAppearance, nativeChatTextStyle } from './appearance';
 import { nativeDiffLayout } from './chat-changes-layout';
 import {
@@ -33,7 +33,6 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import {
   createActive,
-  createKeySet,
   createMutation,
   createQuery,
   createScopeLane,
@@ -51,6 +50,8 @@ import { bindResourceRead } from './resources-request';
 import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction } from './speech';
 import { native, query, sessionPath } from './runtime';
 import { app, run } from './state';
+import { createLazyComponent } from './lazy-component';
+import type { DesktopChatProps } from './desktop-chat';
 import {
   desktopBumpGitStatus,
   desktopCloseContextTab,
@@ -58,10 +59,10 @@ import {
   desktopOpenContextTab,
   desktopOpenFileDiff,
   desktopOpenRightSidebar,
-  desktopOpenSession,
   desktopOpenSettings,
   desktopShowToast,
   desktopState,
+  desktopUpdateContextTabTitle,
   desktopUpdateDiffTabScope,
   schedulePersistDesktopLayout,
   useDesktopWindowState,
@@ -105,14 +106,15 @@ import {
 } from './desktop-btw';
 import {
   anchorBoundsFromEditorRange,
+  createDesktopDiffSelectionController,
   createDesktopTextSelectionController,
   DESKTOP_SELECTION_CLEAR_DELAY_MS,
   DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS,
   DesktopSelectionActionMenu,
-  DesktopSelectionActionPill,
   desktopAddConversationQuote,
   dismissDesktopSelection,
   formatCodeSelectionQuote,
+  isPointInsideMeasuredRect,
   normalizeEditorSelectionRange,
   registerDesktopSelection,
   unregisterDesktopSelection,
@@ -194,31 +196,9 @@ function guessLanguage(filePath: string): string | undefined {
   }
 }
 
-type FsEntry = { name: string; path: string; isDirectory: boolean };
-type FlattenedFsRow = { entry: FsEntry; depth: number; expanded: boolean };
-
 function desktopConnKey(): string {
   const conn = app.connection();
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : 'none';
-}
-
-function compareFsName(a: string, b: string): number {
-  const la = a.toLowerCase();
-  const lb = b.toLowerCase();
-  if (la === lb) return a < b ? -1 : a > b ? 1 : 0;
-  return la < lb ? -1 : 1;
-}
-
-function parseFsEntries(raw: unknown): FsEntry[] {
-  const res = record(raw);
-  return list(res.entries ?? res.files ?? res.data)
-    .map(item => ({
-      name: text(item.name) || basename(text(item.path)),
-      path: text(item.path),
-      isDirectory: item.isDirectory === true || item.type === 'directory',
-    }))
-    .filter(item => !!item.path)
-    .sort((a, b) => (a.isDirectory !== b.isDirectory ? (a.isDirectory ? -1 : 1) : compareFsName(a.name, b.name)));
 }
 
 function extractFileContent(raw: unknown): string {
@@ -308,260 +288,34 @@ function DiffStatBadges(props: { insertions: number; deletions: number }) {
   );
 }
 
-function DesktopFilesTreePane(props: { directory: string }) {
-  const p = () => desktopPalette();
-  const lane = createScopeLane({ requireLifecycleActive: false });
-  const [tree, setTree] = createStore<{ expandedChildren: Map<string, FsEntry[]>; filter: string }>({
-    expandedChildren: new Map(),
-    filter: '',
-  });
-  const expandedDirs = createKeySet<string>();
-  const loadingDirs = createKeySet<string>();
-  const activeTabs = createKeySet<string>(
-    untracked(desktopState.activeContextTabId) ? [untracked(desktopState.activeContextTabId)!] : [],
-  );
-
-  effect(() => {
-    const nextId = desktopState.activeContextTabId();
-    untracked(() => {
-      activeTabs.clear();
-      if (nextId) activeTabs.add(nextId);
-    });
-  });
-
-  const rootQuery = createQuery<FsEntry[]>({
-    lane,
-    key: () => (props.directory ? ['desktop-fs-list', props.directory] : null),
-    initialData: [],
-    keepPreviousData: false,
-    staleTime: 10_000,
-    queryFn: async ({ request }) =>
-      parseFsEntries(await request(`/api/fs/list?path=${encodeURIComponent(props.directory)}`)),
-  });
-
-  effect(() => {
-    props.directory;
-    untracked(() => {
-      expandedDirs.clear();
-      setTree('expandedChildren', new Map());
-    });
-  });
-
-  const refreshRoot = () => {
-    expandedDirs.clear();
-    setTree('expandedChildren', new Map());
-    queryClient.invalidateQueries([lane.identityKey, 'desktop-fs-list']);
-    void rootQuery.refetch(true);
-  };
-
-  async function toggleFolder(entry: FsEntry) {
-    if (expandedDirs.peekHas(entry.path)) {
-      expandedDirs.delete(entry.path);
-      return;
-    }
-    if (loadingDirs.peekHas(entry.path)) return;
-    const curLane = untracked(lane.lane);
-    if (!curLane?.current()) return;
-    const startDir = props.directory;
-    loadingDirs.add(entry.path);
-    try {
-      const children = await queryClient.fetch<FsEntry[]>(
-        [lane.identityKey, 'desktop-fs-list', entry.path],
-        async () => parseFsEntries(await curLane.request(`/api/fs/list?path=${encodeURIComponent(entry.path)}`)),
-        { staleTime: 10_000 },
-      );
-      if (!curLane.current() || props.directory !== startDir) return;
-      const next = new Map(untracked(tree.expandedChildren));
-      next.set(entry.path, children);
-      batch(() => {
-        setTree('expandedChildren', next);
-        expandedDirs.add(entry.path);
-      });
-    } catch {
-      // Ignore unreadable directories.
-    } finally {
-      loadingDirs.delete(entry.path);
-    }
-  }
-
-  const flattened = computed<FlattenedFsRow[]>(() => {
-    const q = tree.filter().trim().toLowerCase();
-    const expandedSet = new Set(expandedDirs.values());
-    const childrenMap = tree.expandedChildren();
-    const collect = (items: FsEntry[], depth: number): FlattenedFsRow[] => {
-      const out: FlattenedFsRow[] = [];
-      for (const entry of items) {
-        const isExpanded = entry.isDirectory && expandedSet.has(entry.path);
-        const children = isExpanded ? childrenMap.get(entry.path) : undefined;
-        const childRows = children ? collect(children, depth + 1) : [];
-        const nameMatches = !q || entry.name.toLowerCase().includes(q);
-        if (nameMatches || childRows.length > 0) {
-          out.push({ entry, depth, expanded: isExpanded });
-          for (const child of childRows) out.push(child);
-        }
-      }
-      return out;
-    };
-    return collect(rootQuery.data() ?? [], 0);
-  });
-
-  return (
-    <View testID="desktop-files-tree" style={{ flex: 1, flexDirection: 'column' }}>
-      <View
-        style={{
-          paddingHorizontal: 10,
-          paddingVertical: 8,
-          borderBottomWidth: 1,
-          borderBottomColor: p().divider,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 6,
-        }}
-      >
-        <View
-          style={{
-            flex: 1,
-            height: 28,
-            paddingHorizontal: 8,
-            borderRadius: 6,
-            borderWidth: 1,
-            borderColor: p().divider,
-            backgroundColor: p().background,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-          }}
-        >
-          <Icon name="search" size={13} color={p().mutedForeground} />
-          <Input
-            value={tree.filter()}
-            onChange={e => setTree('filter', e.value)}
-            placeholder={t('filesView.tree.search.placeholder')}
-            style={{
-              flex: 1,
-              height: 26,
-              color: p().foreground,
-              fontSize: 12,
-            }}
-          />
-        </View>
-        <WorkbenchIconButton
-          size={28}
-          accessibilityLabel={t('filesView.tree.actions.refreshTitle')}
-          activeBackground={p().selection}
-          onPress={refreshRoot}
-        >
-          <DesktopSpinner name="refresh" size={14} color={p().mutedForeground} spinning={rootQuery.isFetching()} />
-        </WorkbenchIconButton>
-      </View>
-
-      <If when={rootQuery.isFetching() && (rootQuery.data()?.length ?? 0) === 0}>
-        <Text style={{ fontSize: 12, color: p().mutedForeground, padding: 12 }}>{t('common.loading')}</Text>
-      </If>
-      <If when={!!rootQuery.error()}>
-        <View style={{ padding: 14, alignItems: 'center', gap: 8 }}>
-          <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
-            {t('native.feedback.operation')}
-          </Text>
-          <Button
-            style={{
-              height: 26,
-              paddingHorizontal: 10,
-              borderRadius: 6,
-              backgroundColor: p().buttonSolid,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={refreshRoot}
-          >
-            <Text style={{ fontSize: 12, color: p().foreground }}>{t('chat.questionDelegate.retry')}</Text>
-          </Button>
-        </View>
-      </If>
-      <List
-        testID="desktop-files-list"
-        each={flattened()}
-        keyExtractor={item => item.entry.path}
-        estimatedItemSize={26}
-        style={{ flex: 1 }}
-        contentStyle={{ paddingHorizontal: 6, paddingVertical: 4 }}
-      >
-        {itemAccessor => {
-          const item = () => itemAccessor();
-          const activeFile = () => {
-            const entry = item().entry;
-            return !entry.isDirectory && activeTabs.has(`file:${entry.path}`);
-          };
-          return (
-            <Button
-              style={{
-                height: 26,
-                flexShrink: 0,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                paddingLeft: 8 + item().depth * 14,
-                paddingRight: 8,
-                borderRadius: 6,
-                backgroundColor: activeFile() ? p().selection : 'transparent',
-              }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              onPress={() => {
-                const entry = item().entry;
-                if (entry.isDirectory) {
-                  void toggleFolder(entry);
-                } else {
-                  desktopOpenContextTab({
-                    id: `file:${entry.path}`,
-                    kind: 'file',
-                    title: entry.name,
-                    directory: props.directory,
-                    path: entry.path,
-                  });
-                }
-              }}
-            >
-              <If when={item().entry.isDirectory}>
-                <Icon
-                  name={item().expanded ? 'arrow-down-s' : 'arrow-right-s'}
-                  size={13}
-                  color={p().mutedForeground}
-                />
-                <Icon name="folder" size={14} color={p().mutedForeground} />
-              </If>
-              <If when={!item().entry.isDirectory}>
-                <View style={{ width: 13 }} />
-                <NativeFileTypeIcon path={item().entry.path} size={14} />
-              </If>
-              <Text style={{ fontSize: 12, color: p().foreground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                {item().entry.name}
-              </Text>
-            </Button>
-          );
-        }}
-      </List>
-    </View>
-  );
-}
-
-function DesktopGitDirectoryChanges(props: { directory: string }) {
+export function DesktopGitDirectoryChanges(props: { directory: string }) {
   const alive = createActive(undefined, false);
   const owner = createChangesOwner({ kind: 'workspace', directory: props.directory }, alive);
 
   return (
     <View style={{ flex: 1 }}>
-      <NativeWorkspaceChanges
-        owner={owner}
-        active
-        bottomInset={12}
-        refreshRevision={() => desktopState.gitStatusRevision()}
-        onSelectFile={(filePath, staged) => {
-          desktopOpenFileDiff(props.directory, filePath, staged);
+      {/* The panel captures its reader, so a replaced reader needs a fresh panel. */}
+      <Each of={[owner.reader]} key={reader => reader}>
+        {current => {
+          const reader = untracked(current);
+          // A cached status from the composer is display-only; writes here need this reader's own read.
+          untracked(() => {
+            if (reader.current() && !reader.state().loading && !reader.state().snapshot) void reader.refresh();
+          });
+          return (
+            <NativeWorkspaceChanges
+              owner={owner}
+              active
+              compact
+              bottomInset={12}
+              refreshRevision={() => desktopState.gitStatusRevision()}
+              onSelectFile={(filePath, staged) => {
+                desktopOpenFileDiff(props.directory, filePath, staged);
+              }}
+            />
+          );
         }}
-      />
+      </Each>
     </View>
   );
 }
@@ -948,9 +702,45 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         canAddToSideChat: canSendCodeToBtw,
         addToChat: () => dispatchEditorSelection(false),
         addToSideChat: () => dispatchEditorSelection(true),
-        dismiss: () => dismissEditorSelection(false),
+        dismiss: () => dismissEditorSelection(true),
       });
     });
+  };
+
+  const handleEditorBlur = () => {
+    if (!untracked(editorSelection)) return;
+    if (editorMenuPressed) {
+      editorClearedWhilePressed = true;
+      return;
+    }
+    dismissEditorSelection(true);
+  };
+
+  const handleEditorPressOutside = (event: { pagePosition: Point }) => {
+    const currentRef = editorRef;
+    const seqAtPress = editorSelectionSeq;
+    if (!currentRef || typeof currentRef.node?.measure !== 'function') {
+      dismissEditorSelection(true);
+      return;
+    }
+    void Promise.resolve(currentRef.node.measure())
+      .then(rect => {
+        if (editorSelectionSeq !== seqAtPress || editorRef !== currentRef) return;
+        if (isPointInsideMeasuredRect(event.pagePosition, rect)) {
+          // Clicking inside the editor starts a new caret/drag; hide stale pill without blurring.
+          dismissEditorSelection(false);
+          return;
+        }
+        dismissEditorSelection(true);
+        try {
+          currentRef.blur();
+        } catch {
+          // Ignore blur errors on unmounted editors.
+        }
+      })
+      .catch(() => {
+        if (editorSelectionSeq === seqAtPress) dismissEditorSelection(true);
+      });
   };
 
   const markdownSelection = createDesktopTextSelectionController({
@@ -1333,6 +1123,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                 value={st.content()}
                 onChange={e => setSt('content', e.value)}
                 onSelectionChange={e => handleEditorSelectionChange(e.selections)}
+                onBlur={handleEditorBlur}
                 onScroll={() => {
                   if (untracked(editorSelection)) dismissEditorSelection(false);
                 }}
@@ -1377,7 +1168,9 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         onAddToSideChat={() => dispatchEditorSelection(true)}
         onHoldPress={holdEditorMenuPress}
         onReleasePress={releaseEditorMenuPress}
-        onDismiss={() => dismissEditorSelection(false)}
+        onCancel={() => dismissEditorSelection(true)}
+        onPressOutside={handleEditorPressOutside}
+        onDismiss={() => dismissEditorSelection(true)}
       />
 
       <DesktopSelectionActionMenu
@@ -1389,6 +1182,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         onAddToSideChat={markdownSelection.addToSideChat}
         onHoldPress={markdownSelection.holdMenuPress}
         onReleasePress={markdownSelection.releaseMenuPress}
+        onCancel={markdownSelection.clearSelection}
+        onPressOutside={markdownSelection.handlePressOutside}
         onDismiss={markdownSelection.dismiss}
       />
     </View>
@@ -1728,9 +1523,6 @@ function DesktopNativeDiffCanvas(props: {
   const codeFontSize = () => desktopDiffFontSize();
   const codeLineHeight = () => Math.max(16, Math.round((20 * codeFontSize()) / 13));
 
-  const diffSelectionOwner = {};
-  let diffSelectionSeq = 0;
-  const diffSelection = signal<{ range: DiffLineRange; text: string } | null>(null);
   const canSendDiffToChat = () => {
     const active = desktopState.activeChat();
     return !active || active.kind === 'session';
@@ -1746,77 +1538,28 @@ function DesktopNativeDiffCanvas(props: {
     !desktopState.addProjectDialogOpen() &&
     !desktopState.addConnectionDialogOpen();
 
-  const dismissDiffSelection = (clearNative = false) => {
-    diffSelectionSeq++;
-    diffSelection.set(null);
-    unregisterDesktopSelection(diffSelectionOwner);
-    if (clearNative && ref) {
-      try {
-        ref.setSelectedLines(null);
-      } catch {
-        // Ignore clear errors on unmounted diff views.
-      }
-    }
-  };
-
-  const dispatchDiffSelection = (toBtw: boolean) => {
-    const sel = untracked(diffSelection);
-    if (!sel || !diffSelectionAllowed()) return;
-    if (toBtw ? !canSendDiffToBtw() : !canSendDiffToChat()) return;
-    const quote = formatCodeSelectionQuote({
-      path: props.diff.path,
-      startLine: sel.range.start + 1,
-      endLine: sel.range.end + 1,
-      language: guessLanguage(props.diff.path),
-      code: sel.text,
-    });
-    dismissDiffSelection(true);
-    if (!quote) return;
-    if (toBtw) {
+  const diffSelection = createDesktopDiffSelectionController({
+    getRef: () => ref,
+    allowed: diffSelectionAllowed,
+    canAddToChat: canSendDiffToChat,
+    canAddToSideChat: canSendDiffToBtw,
+    formatQuote: sel =>
+      formatCodeSelectionQuote({
+        path: props.diff.path,
+        startLine: sel.range.start + 1,
+        endLine: sel.range.end + 1,
+        language: guessLanguage(props.diff.path),
+        code: sel.text,
+      }),
+    onAddToChat: quote => {
+      desktopAddConversationQuote(quote);
+    },
+    onAddToSideChat: quote => {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
         desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote });
       }
-    } else {
-      desktopAddConversationQuote(quote);
-    }
-  };
-
-  const handleDiffLineSelectionChange = (range: DiffLineRange | null) => {
-    const view = ref;
-    if (!range || !view || !untracked(diffSelectionAllowed)) {
-      dismissDiffSelection(false);
-      return;
-    }
-    const seq = ++diffSelectionSeq;
-    void view
-      .selectedText()
-      .then(selectedText => {
-        if (seq !== diffSelectionSeq || ref !== view || !untracked(diffSelectionAllowed)) return;
-        if (!selectedText.trim()) {
-          dismissDiffSelection(false);
-          return;
-        }
-        diffSelection.set({ range, text: selectedText });
-        registerDesktopSelection(diffSelectionOwner, {
-          canAddToChat: canSendDiffToChat,
-          canAddToSideChat: canSendDiffToBtw,
-          addToChat: () => dispatchDiffSelection(false),
-          addToSideChat: () => dispatchDiffSelection(true),
-          dismiss: () => dismissDiffSelection(false),
-        });
-      })
-      .catch(() => {
-        if (seq === diffSelectionSeq) dismissDiffSelection(false);
-      });
-  };
-
-  effect(() => {
-    if (!diffSelectionAllowed()) untracked(() => dismissDiffSelection(false));
-  });
-
-  cleanup(() => {
-    unregisterDesktopSelection(diffSelectionOwner);
+    },
   });
 
   return (
@@ -1909,39 +1652,57 @@ function DesktopNativeDiffCanvas(props: {
             indicatorDeleted: 'text-destructive',
             separator: 'bg-secondary text-muted-foreground',
           }}
+          styles={{
+            annotation: { pointerEvents: 'none' },
+          }}
+          annotations={diffSelection.annotations()}
+          renderAnnotation={annotation => {
+            let anchorEl: ViewRef | null = null;
+            cleanup(() => {
+              diffSelection.detachAnchorNode(anchorEl);
+            });
+            return (
+              <View
+                accessible={false}
+                ref={el => {
+                  anchorEl = el;
+                  diffSelection.attachAnchorNode(annotation.id, el);
+                }}
+                style={{
+                  width: '100%',
+                  height: 0,
+                  pointerEvents: 'none',
+                }}
+              />
+            );
+          }}
           style={{ flex: 1 }}
           onStatsChange={() => {
             void readHunks();
           }}
-          onLineSelectionChange={e => handleDiffLineSelectionChange(e.range)}
+          onLineSelectionChange={e => diffSelection.onLineSelectionChange(e.range)}
           onScroll={() => {
             if (!laidOut) {
               laidOut = true;
               maybeJump();
             }
+            diffSelection.syncAnchorVisibility();
           }}
         />
-        <If when={diffSelectionAllowed() && diffSelection() !== null}>
-          <View
-            testID="desktop-diff-selection-actions"
-            style={{
-              position: 'absolute',
-              top: 10,
-              left: 0,
-              right: 0,
-              alignItems: 'center',
-              pointerEvents: 'box-none',
-              zIndex: 25,
-            }}
-          >
-            <DesktopSelectionActionPill
-              canAddToChat={canSendDiffToChat}
-              canAddToSideChat={canSendDiffToBtw}
-              onAddToChat={() => dispatchDiffSelection(false)}
-              onAddToSideChat={() => dispatchDiffSelection(true)}
-            />
-          </View>
-        </If>
+        <DesktopSelectionActionMenu
+          open={diffSelection.open}
+          anchor={diffSelection.anchor}
+          placement="bottom"
+          align="center"
+          offset={6}
+          canAddToChat={canSendDiffToChat}
+          canAddToSideChat={canSendDiffToBtw}
+          onAddToChat={diffSelection.addToChat}
+          onAddToSideChat={diffSelection.addToSideChat}
+          onCancel={diffSelection.clearSelection}
+          onPressOutside={diffSelection.handlePressOutside}
+          onDismiss={diffSelection.clearSelection}
+        />
       </If>
     </View>
   );
@@ -2205,16 +1966,17 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
     },
     keepPreviousData: false,
     staleTime: 10_000,
-    queryFn: async ({ request, current }) => {
+    queryFn: async ({ request }) => {
       const item = untracked(activeFileItem);
       if (!item) throw new Error('diff_item_missing');
+      // Same-key refetches share this read, so only a retired lane makes it stale.
       return fetchDiffBody(
         item,
         untracked(activeScope),
         props.tab.directory,
         untracked(effectiveTurnSource),
         request,
-        current,
+        () => lane.current(),
       );
     },
   });
@@ -2835,90 +2597,22 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
   );
 }
 
-function DesktopFallbackContextTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'btw' | 'chat' }> }) {
-  const p = () => desktopPalette();
-  const isBtw = () => props.tab.kind === 'btw';
+const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
+  import('./desktop-chat').then(m => m.DesktopChat),
+);
+
+function DesktopChatTabContent(props: {
+  tab: Extract<DesktopContextTab, { kind: 'chat' }>;
+  active: () => boolean;
+}) {
   return (
-    <View
-      testID={`desktop-context-fallback-${props.tab.kind}`}
-      style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}
-    >
-      <View
-        style={{
-          width: '100%',
-          maxWidth: 340,
-          padding: 18,
-          borderRadius: 12,
-          borderWidth: 1,
-          borderColor: p().border,
-          backgroundColor: p().card,
-          alignItems: 'center',
-          gap: 10,
-        }}
-      >
-        <View
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 10,
-            backgroundColor: p().muted,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Icon name={isBtw() ? 'chat-thread' : 'chat-3'} size={18} color={p().mutedForeground} />
-        </View>
-        <Text style={{ fontSize: 14, fontWeight: '600', color: p().foreground, textAlign: 'center' }}>
-          {props.tab.title || (isBtw() ? t('chat.btw.title') : t('contextPanel.mode.chat'))}
-        </Text>
-        <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center', lineHeight: 17 }}>
-          {isBtw() ? t('chat.btw.description') : t('contextPanel.mode.chat')}
-        </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
-          <If when={props.tab.kind === 'chat'}>
-            <Button
-              style={{
-                height: 28,
-                paddingHorizontal: 12,
-                borderRadius: 6,
-                backgroundColor: p().buttonSolid,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => {
-                if (props.tab.kind === 'chat') {
-                  desktopOpenSession(props.tab.target);
-                }
-              }}
-            >
-              <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                {t('sessions.scheduledTasks.history.openSession')}
-              </Text>
-            </Button>
-          </If>
-          <Button
-            style={{
-              height: 28,
-              paddingHorizontal: 12,
-              borderRadius: 6,
-              backgroundColor: p().muted,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: p().hover }}
-            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-            onPress={() => desktopCloseContextTab(props.tab.id)}
-          >
-            <Text style={{ fontSize: 12, color: p().foreground }}>
-              {t('contextPanel.actions.closePanel')}
-            </Text>
-          </Button>
-        </View>
-      </View>
+    <View testID={`desktop-context-chat-${props.tab.target.id}`} style={{ flex: 1, minWidth: 0 }}>
+      <LazyDesktopChat
+        target={props.tab.target}
+        active={() => desktopState.contextPanelOpen() && props.active()}
+        contextPanel
+        onTitleChange={title => desktopUpdateContextTabTitle(props.tab.id, title)}
+      />
     </View>
   );
 }
@@ -3351,8 +3045,9 @@ export function DesktopWorkbench() {
                           />
                         </If>
                         <If when={tab().kind === 'chat'}>
-                          <DesktopFallbackContextTabContent
-                            tab={tab() as Extract<DesktopContextTab, { kind: 'btw' | 'chat' }>}
+                          <DesktopChatTabContent
+                            tab={tab() as Extract<DesktopContextTab, { kind: 'chat' }>}
+                            active={selected}
                           />
                         </If>
                       </View>

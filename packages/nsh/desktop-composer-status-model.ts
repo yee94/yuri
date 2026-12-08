@@ -1,0 +1,83 @@
+import { cleanup, computed, effect, Storage, untracked } from 'nsh';
+import { extractGitChangedFiles, summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
+import { buildWorkspaceRepoLabels, prefixWorkspaceFilePath } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
+import { changesWriteJournal } from './chat-changes-actions';
+import { createWorkspaceChangesOwners } from './chat-changes-owner';
+import type { RemoteRuntimeTarget } from './runtime';
+import { app } from './state';
+
+type Options = {
+  directory: string;
+  workspaceDirectories: readonly string[];
+  remote?: RemoteRuntimeTarget;
+  current: () => boolean;
+  /** File rows are only built while the popover is open. */
+  expanded: () => boolean;
+  busy: () => boolean;
+  /** Bumped by desktop write actions that bypass the Changes write journal. */
+  writeRevision: () => number;
+};
+
+/** Pending workspace changes above the desktop composer. Git status stays owned by the Changes owners. */
+export function createDesktopComposerChanges(options: Options) {
+  const workspace = createWorkspaceChangesOwners(
+    { kind: 'workspace', directory: options.directory, workspaceDirectories: options.workspaceDirectories, ...(options.remote ? { remote: options.remote } : {}) },
+    options.current,
+  );
+  const { directories, owners } = workspace;
+  const labels = directories.length > 1 ? buildWorkspaceRepoLabels(directories) : null;
+  const refresh = () => { for (const owner of owners.values()) void owner.reader.refresh(); };
+
+  // A settled turn or a desktop write may change the tree without any runtime Git event.
+  let busy = untracked(options.busy), revision = untracked(options.writeRevision);
+  effect(() => {
+    const next = options.busy(), settled = busy && !next;
+    busy = next;
+    if (settled) untracked(refresh);
+  });
+  effect(() => {
+    const next = options.writeRevision();
+    if (next === revision) return;
+    revision = next;
+    untracked(refresh);
+  });
+
+  const hostID = untracked(() => app.runtimeScope()?.hostID ?? ''), remote = options.remote;
+  const journalHost = remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID;
+  for (const [directory, owner] of owners) {
+    const journal = changesWriteJournal(journalHost, directory, Storage);
+    let pending = journal.pending;
+    const listener = () => {
+      const settled = pending && !journal.pending;
+      pending = journal.pending;
+      if (settled) untracked(() => { void owner.reader.refresh(); });
+    };
+    (journal.listeners ??= new Set()).add(listener);
+    cleanup(() => { journal.listeners?.delete(listener); });
+  }
+
+  const summaries = [...owners.values()].map(owner => computed(() => {
+    const status = owner.snapshot();
+    return status && !status.isClean ? summarizeGitChangedFiles(status.files, status.diffStats) : null;
+  }));
+  const summary = computed(() => summaries.reduce((total, read) => {
+    const next = read();
+    return next ? { count: total.count + next.count, insertions: total.insertions + next.insertions, deletions: total.deletions + next.deletions } : total;
+  }, { count: 0, insertions: 0, deletions: 0 }));
+  const files = computed(() => !options.expanded() ? [] : [...owners].flatMap(([directory, owner]) => {
+    const status = owner.snapshot();
+    return !status || status.isClean ? [] : extractGitChangedFiles(status.files, status.diffStats, directory).map(file => ({
+      key: JSON.stringify([directory, file.relativePath]),
+      directory,
+      path: file.relativePath,
+      displayPath: labels ? prefixWorkspaceFilePath(file.relativePath, directory, labels) : file.relativePath,
+      staged: file.hasStagedChanges && !file.hasWorkingChanges,
+      insertions: file.insertions,
+      deletions: file.deletions,
+    }));
+  }));
+  const failed = computed(() => [...owners].filter(([, owner]) => !!owner.state().error).map(([directory]) => directory));
+  const retry = () => { for (const directory of failed()) void owners.get(directory)!.reader.refresh(); };
+
+  return { workspace, directories, labels, summary, files, failed, refresh, retry };
+}

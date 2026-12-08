@@ -1298,7 +1298,7 @@ function diffBasename(filePath: string): string {
 export function desktopBumpGitStatus() {
   setDesktopState('gitStatusRevision', prev => prev + 1);
   invalidateDesktopQueries(key =>
-    key.some(part => part === 'git' || part === 'git-status' || part === 'desktop-git' || part === 'changes'),
+    key.some(part => part === 'git' || part === 'git-status' || part === 'desktop-git' || part === 'desktop-work-status' || part === 'changes'),
   );
 }
 
