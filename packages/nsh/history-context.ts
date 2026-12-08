@@ -1,6 +1,36 @@
 import type { Message } from './model';
 
 export const isAuthoredUser = (row: Message) => row.role === 'user' && row.projectionInfo?.nativeType === 'user' && !row.content?.some(p => p.type === 'subtask' || p.type === 'compaction') && (!row.content?.length || !row.content.every(p => p.synthetic === true));
+
+/**
+ * Align the desktop transcript's local tail window to an authored user boundary.
+ * Never split the latest turn in half: if no authored user falls within the
+ * bounded lookback or trailing slice, keep scanning backward so the latest turn
+ * retains its opening user message (required for turn duration, TPS, and diffs).
+ */
+export function resolveDesktopWindowedStartIndex(all: readonly Message[], limit: number, session: boolean): number {
+  if (all.length <= limit) return 0;
+  let start = all.length - limit;
+  if (session) {
+    const earliestSearch = Math.max(0, start - 32);
+    let aligned = -1;
+    for (let i = start; i >= earliestSearch; i--) {
+      if (isAuthoredUser(all[i]!)) { aligned = i; break; }
+    }
+    if (aligned < 0) {
+      for (let i = start + 1; i < all.length; i++) {
+        if (isAuthoredUser(all[i]!)) { aligned = i; break; }
+      }
+    }
+    if (aligned < 0) {
+      for (let i = earliestSearch - 1; i >= 0; i--) {
+        if (isAuthoredUser(all[i]!)) { aligned = i; break; }
+      }
+    }
+    if (aligned >= 0) start = aligned;
+  }
+  return start;
+}
 function textHeight(text: string, remainingHeight: number) {
   const columnsPerLine = 40, lineHeight = 22, requiredLines = Math.max(1, Math.ceil(remainingHeight / lineHeight));
   let lines = 0, columns = 0;

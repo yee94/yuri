@@ -1,5 +1,18 @@
-import { formatMessageTimestampForLocale, formatTimeForLocale, type DisplayTimePreference } from '../ui/src/lib/time-format-core';
+import { formatAbsoluteMessageTimestamp, formatMessageTimestampForLocale, formatTimeForLocale, type DisplayTimePreference } from '../ui/src/lib/time-format-core';
 import { createContactDateFormatter, sameContactLocalDay } from '../ui/src/components/assistants/contactMessageTime';
+
+export { formatAbsoluteMessageTimestamp };
+
+/** Matches Electron MessageBody footer timestamp: completedAt preferred, createdAt fallback, local `YYYY-MM-DD HH:mm`. */
+export function formatAssistantFooterTimestamp(time?: { completed?: number; created?: number }): string | undefined {
+  const ts = typeof time?.completed === 'number' && time.completed > 0
+    ? time.completed
+    : typeof time?.created === 'number' && time.created > 0
+      ? time.created
+      : undefined;
+  if (ts === undefined) return undefined;
+  return formatAbsoluteMessageTimestamp(ts) || undefined;
+}
 
 /**
  * NSH 0.4 padded numeric 24h hours and uppercase en-GB periods; NSH 0.7.2's

@@ -2,7 +2,7 @@ import type { RuntimeScope } from './runtime-scope';
 import { appendComposerQuote, EMPTY_COMPOSER_QUOTES, messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 
 export type BtwScope = Readonly<{ runtime: RuntimeScope; sessionID: string; directory: string }>;
-export type BtwTurn = Readonly<{ id: number; question: string; quotes: readonly string[]; answer: string; status: 'pending' | 'complete' | 'failed' | 'cancelled'; error: string | null; durationMs?: number }>;
+export type BtwTurn = Readonly<{ id: number; question: string; quotes: readonly string[]; answer: string; status: 'pending' | 'complete' | 'failed' | 'cancelled'; error: string | null; durationMs?: number; completedAt?: number }>;
 export type BtwState = Readonly<{ open: boolean; draft: string; quotes: readonly string[]; turns: readonly BtwTurn[]; revision: number; presentationGeneration: number }>;
 export type BtwAction = Readonly<{ owner: object; revision: number }>;
 export type BtwCloseTicket = Readonly<{ owner: object; generation: number }>;
@@ -46,7 +46,8 @@ export function createBtwOwner(scope: BtwScope, generate: BtwGenerate, current: 
     try {
       const answer = await generate(promptFor(history, turn)); if (!owns()) return;
       if (typeof answer !== 'string' || !answer.trim()) throw new Error('empty_generate_response');
-      publish({ turns: state.turns.map(v => v.id === turn.id ? { ...v, answer: answer.trim(), status: 'complete', error: null, durationMs: Date.now() - startedAt } : v) });
+      const completedAt = Date.now();
+      publish({ turns: state.turns.map(v => v.id === turn.id ? { ...v, answer: answer.trim(), status: 'complete', error: null, durationMs: completedAt - startedAt, completedAt } : v) });
     } catch (e) { if (owns()) publish({ turns: state.turns.map(v => v.id === turn.id ? { ...v, status: 'failed', error: e instanceof Error ? e.message : 'generate_failed' } : v) }); }
     finally { if (request === ticket) request = null; }
   }
@@ -70,7 +71,7 @@ export function createBtwOwner(scope: BtwScope, generate: BtwGenerate, current: 
     submit: (a?: BtwAction) => ask(state.draft, a, false, true),
     retry: (a?: BtwAction) => {
       const last = state.turns.at(-1); if (!accepts(a) || request || !last) return false;
-      const turn: BtwTurn = { ...last, answer: '', error: null, status: 'pending', durationMs: undefined };
+      const turn: BtwTurn = { ...last, answer: '', error: null, status: 'pending', durationMs: undefined, completedAt: undefined };
       publish({ turns: [...state.turns.slice(0, -1), turn] }); void run(turn, state.turns.slice(0, -1)); return true;
     },
     cancel, close, retire: () => { close(); disposed = true; },

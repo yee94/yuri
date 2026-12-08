@@ -1,6 +1,15 @@
 export type DisplayTimePreference = 'auto' | '12h' | '24h';
 type TimeOptions = { precision?: 'minute' | 'second'; hour?: 'numeric' | '2-digit'; fallback?: string };
 
+const pad2 = (value: number): string => String(value).padStart(2, '0');
+
+/** Assistant footer clock: local `YYYY-MM-DD HH:mm`, independent of the 12h/24h preference. */
+export function formatAbsoluteMessageTimestamp(timestamp: number): string {
+  if (!Number.isFinite(timestamp) || Number.isNaN(new Date(timestamp).getTime())) return '';
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
 /** Same short relative labels as MobileSessionsSheet. */
 export function formatRelativeShort(timestamp: number, locale?: string, now = Date.now()): string {
   if (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp > 8_640_000_000_000_000 || !Number.isFinite(now)) return '';

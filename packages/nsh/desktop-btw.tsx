@@ -29,6 +29,7 @@ import { NativeConversationMessageText, NativeMessageText } from './message-text
 import type { ChatTarget } from './model';
 import { app } from './state';
 import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { formatAbsoluteMessageTimestamp } from './transcript-time-core';
 import { NativeTurnMetrics } from './transcript-tools-turn';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -55,6 +56,7 @@ function DesktopBtwTurnRow(props: {
 }) {
   const p = () => desktopPalette();
   const copied = signal(false);
+  const replyHovered = signal(false);
   const turn = () => props.turn;
 
   effect(() => {
@@ -113,75 +115,88 @@ function DesktopBtwTurnRow(props: {
         <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('chat.btw.cancelled')}</Text>
       </If>
 
-      <If when={!!turn().answer}>
-        <NativeMessageText
-          markdown={turn().answer}
-          selectable
-          links={props.onOpenLink ? 'report' : 'open'}
-          onLinkPress={e => props.onOpenLink?.(e.url)}
-          style={nativeChatTextStyle('markdown')}
-          styles={nativeTranscriptMarkdownStyles('assistant')}
-          codeBlockActions={[{ id: 'copy' }]}
-        />
-      </If>
-
-      <If when={turn().status !== 'pending' && (!!turn().answer || !!props.onRetry)}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <If when={!!turn().answer}>
-            <Button
-              testID={`desktop-btw-copy-${turn().id}`}
-              disabled={!props.active}
-              accessibilityLabel={
-                copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')
-              }
-              style={{
-                width: 24,
-                height: 24,
-                borderRadius: 6,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => {
-                void copyAnswer();
-              }}
-            >
-              <Icon name={copied() ? 'check' : 'file-copy'} size={14} color={p().mutedForeground} />
-            </Button>
-          </If>
-
-          <If when={!!props.onRetry}>
-            <Button
-              testID={`desktop-btw-retry-${turn().id}`}
-              disabled={!props.active}
-              accessibilityLabel={t('contextPanel.preview.actions.retry')}
-              style={{
-                width: 24,
-                height: 24,
-                borderRadius: 6,
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().hover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => props.onRetry?.()}
-            >
-              <Icon name="refresh" size={14} color={p().mutedForeground} />
-            </Button>
-          </If>
-
-          <NativeTurnMetrics
-            duration={
-              turn().durationMs === undefined
-                ? undefined
-                : formatTurnDuration(turn().durationMs!) ?? undefined
-            }
+      <View
+        style={{ gap: 8 }}
+        onMouseEnter={() => replyHovered.set(true)}
+        onMouseLeave={() => replyHovered.set(false)}
+      >
+        <If when={!!turn().answer}>
+          <NativeMessageText
+            markdown={turn().answer}
+            selectable
+            links={props.onOpenLink ? 'report' : 'open'}
+            onLinkPress={e => props.onOpenLink?.(e.url)}
+            style={nativeChatTextStyle('markdown')}
+            styles={nativeTranscriptMarkdownStyles('assistant')}
+            codeBlockActions={[{ id: 'copy' }]}
           />
-        </View>
-      </If>
+        </If>
+
+        <If when={turn().status !== 'pending' && (!!turn().answer || !!props.onRetry)}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <If when={!!turn().answer}>
+              <Button
+                testID={`desktop-btw-copy-${turn().id}`}
+                disabled={!props.active}
+                accessibilityLabel={
+                  copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')
+                }
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 6,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().hover }}
+                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                onPress={() => {
+                  void copyAnswer();
+                }}
+              >
+                <Icon name={copied() ? 'check' : 'file-copy'} size={14} color={p().mutedForeground} />
+              </Button>
+            </If>
+
+            <If when={!!props.onRetry}>
+              <Button
+                testID={`desktop-btw-retry-${turn().id}`}
+                disabled={!props.active}
+                accessibilityLabel={t('contextPanel.preview.actions.retry')}
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 6,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().hover }}
+                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                onPress={() => props.onRetry?.()}
+              >
+                <Icon name="refresh" size={14} color={p().mutedForeground} />
+              </Button>
+            </If>
+
+            <NativeTurnMetrics
+              messageID={`btw-${turn().id}`}
+              duration={
+                turn().durationMs === undefined
+                  ? undefined
+                  : formatTurnDuration(turn().durationMs!) ?? undefined
+              }
+              timestamp={
+                turn().answer && typeof turn().completedAt === 'number' && turn().completedAt! > 0
+                  ? formatAbsoluteMessageTimestamp(turn().completedAt!) || undefined
+                  : undefined
+              }
+              timestampVisible={replyHovered()}
+            />
+          </View>
+        </If>
+      </View>
     </View>
   );
 }

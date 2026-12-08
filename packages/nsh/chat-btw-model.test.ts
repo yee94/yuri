@@ -119,4 +119,18 @@ describe('Native BTW lifecycle', () => {
     expect(owner.snapshot().turns).toBe(history);
     expect(generate).toHaveBeenCalledTimes(1);
   });
+  it('records completedAt on completion and clears it on retry', async () => {
+    const second = deferred();
+    const request = vi.fn().mockResolvedValueOnce({ data: { text: 'first' } }).mockImplementationOnce(() => second.promise);
+    const owner = createBtwOwner(scope, createBtwGenerate(scope, request), () => true);
+    owner.ask('question'); await settle();
+    const done = owner.snapshot().turns[0]!;
+    expect(typeof done.completedAt).toBe('number');
+    expect(done.completedAt).toBeGreaterThan(0);
+    expect(owner.retry()).toBe(true);
+    expect(owner.snapshot().turns[0]?.completedAt).toBeUndefined();
+    expect(owner.snapshot().turns[0]?.durationMs).toBeUndefined();
+    second.resolve({ data: { text: 'retried' } }); await settle();
+    expect(owner.snapshot().turns[0]?.completedAt).toBeGreaterThan(0);
+  });
 });
