@@ -504,6 +504,25 @@ describe('createDesktopPanelMotion', () => {
     active.set(false);
     active.set(true);
     expect(record.play).toHaveBeenCalledTimes(1);
+
+    // Explicit animate:false (e.g. new-session first-send handoff) skips initial mount animation
+    // even when transitionToken is already > 0, while still consuming that token for later switches.
+    const handoffRevealed = rt.signal(false);
+    const handoffActive = rt.signal(true);
+    const handoffToken = rt.signal(3);
+    createEntrance({ animate: false, revealed: handoffRevealed, active: handoffActive, transitionToken: handoffToken });
+    const handoffRecord = motions.at(-1)!;
+    expect(handoffRecord.initial).toEqual({ opacity: 0, translateY: 0 });
+    handoffRevealed.set(true);
+    expect(handoffRecord.play).not.toHaveBeenCalled();
+    expect(handoffRecord.opacity.value).toBe(1);
+    expect(handoffRecord.translateY.value).toBe(0);
+
+    // Subsequent switch away and back with a newer token still replays normally.
+    handoffActive.set(false);
+    handoffToken.set(4);
+    handoffActive.set(true);
+    expect(handoffRecord.play).toHaveBeenCalledTimes(1);
   });
 
   it('does not replay DesktopFadeSlide entrance when upstream signals update while open stays true', async () => {

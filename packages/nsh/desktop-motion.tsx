@@ -63,8 +63,7 @@ export function createDesktopSessionEntranceMotion(options: {
 }) {
   const offsetY = options.offsetY ?? DESKTOP_SESSION_SWITCH_OFFSET_Y;
   const durationMs = options.durationMs ?? DESKTOP_SESSION_SWITCH_DURATION_MS;
-  const initialToken = options.transitionToken ? untracked(options.transitionToken) : 0;
-  const shouldAnimateInitial = (options.animate || initialToken > 0) && !untracked(reduceMotion);
+  const shouldAnimateInitial = options.animate && !untracked(reduceMotion);
   const initiallyRevealed = options.revealed ? untracked(options.revealed) : true;
   const motion = createMotion({
     initial: {
@@ -98,7 +97,7 @@ export function createDesktopSessionEntranceMotion(options: {
       if (!initialPlayed) {
         initialPlayed = true;
         lastConsumedToken = token;
-        if ((!options.animate && token <= 0) || reduceMotion()) {
+        if (!options.animate || reduceMotion()) {
           motion.opacity.set(1);
           motion.translateY.set(0);
           return;
