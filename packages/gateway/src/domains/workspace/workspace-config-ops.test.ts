@@ -509,6 +509,150 @@ describe('config', () => {
     });
     expect(seenPaths).not.toContain('/api/provider');
   });
+
+  it('returns per-provider ProviderSources map with origin, files, and safe auth projection', async () => {
+    const { createConfigService } = await import('../config/service.ts');
+    const sourceRouter = new GatewayRouter();
+    const isolatedConfigDir = path.join(root, 'provider-sources-config');
+    fs.mkdirSync(isolatedConfigDir, { recursive: true });
+    const userConfigPath = path.join(isolatedConfigDir, 'opencode.json');
+    fs.writeFileSync(userConfigPath, JSON.stringify({ providers: { deepseek: { name: 'DeepSeek' } } }));
+    const configService = createConfigService({
+      config: {
+        dataDir,
+        settingsPath: path.join(dataDir, 'settings.json'),
+        runtime: 'test',
+        opencodeWorkspaceDir: runtimeDir,
+      } as never,
+      settings: services.settings,
+      homeDir: home,
+      opencodeConfigDir: isolatedConfigDir,
+      runtimeRequest: async (reqPath) => {
+        if (reqPath.startsWith('/api/provider')) {
+          return Response.json({
+            data: [
+              { id: 'magpie-auto', name: 'Magpie Auto', integrationID: 'magpie-auto' },
+              { id: 'deepseek', name: 'DeepSeek', integrationID: 'deepseek' },
+              { id: 'openai', name: 'OpenAI', integrationID: 'openai' },
+            ],
+          });
+        }
+        if (reqPath.startsWith('/api/integration')) {
+          return Response.json({
+            data: [
+              { id: 'magpie-auto', connections: [] },
+              { id: 'deepseek', connections: [{ type: 'credential', id: 'cred-1', method: 'key' }] },
+              { id: 'openai', connections: [{ type: 'credential', id: 'cred-2', method: 'oauth' }] },
+            ],
+          });
+        }
+        return Response.json({ data: [] });
+      },
+    });
+    configService.register(sourceRouter);
+
+    const res = await Effect.runPromise(
+      sourceRouter.handle(new Request(`http://gateway.test/api/config/providers/sources?directory=${encodeURIComponent(project)}`)),
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body['magpie-auto']).toEqual({
+      auth: { exists: false },
+      user: { exists: false, path: null },
+      project: { exists: false, path: null },
+      custom: { exists: false, path: null },
+      files: [],
+      origin: 'runtime',
+    });
+    expect(body.deepseek).toEqual({
+      auth: { exists: true, type: 'api' },
+      user: { exists: true, path: userConfigPath },
+      project: { exists: false, path: null },
+      custom: { exists: false, path: null },
+      files: [{ scope: 'user', path: userConfigPath }],
+      origin: 'config',
+    });
+    expect(body.openai).toEqual({
+      auth: { exists: true, type: 'oauth' },
+      user: { exists: false, path: null },
+      project: { exists: false, path: null },
+      custom: { exists: false, path: null },
+      files: [],
+      origin: 'runtime',
+    });
+  });
+
+  it('returns name-keyed metadata maps for agents/commands, catalog arrays for commands, skill sources.md content, and ttsModels in dictation status', async () => {
+    const agentsMeta = await call('POST', '/api/config/agents/metadata', { names: ['build', 'plugin:custom/agent', 'build'] });
+    expect(agentsMeta.status).toBe(200);
+    expect(Array.isArray(agentsMeta.data.agents)).toBe(false);
+    expect(agentsMeta.data.agents.build).toMatchObject({ name: 'build', isBuiltIn: true });
+    expect(agentsMeta.data.agents['plugin:custom/agent']).toMatchObject({ name: 'plugin:custom/agent', isBuiltIn: true });
+
+    const commandsMeta = await call('POST', '/api/config/commands/metadata', { names: ['init'] });
+    expect(commandsMeta.status).toBe(200);
+    expect(Array.isArray(commandsMeta.data.commands)).toBe(false);
+    expect(commandsMeta.data.commands.init).toMatchObject({ name: 'init', isBuiltIn: true });
+
+    const { createConfigService } = await import('../config/service.ts');
+    const catalogRouter = new GatewayRouter();
+    createConfigService({
+      config: {
+        dataDir,
+        settingsPath: path.join(dataDir, 'settings.json'),
+        runtime: 'test',
+        opencodeWorkspaceDir: runtimeDir,
+      } as never,
+      settings: services.settings,
+      homeDir: home,
+      opencodeConfigDir: path.join(home, '.config', 'opencode'),
+      runtimeRequest: async (reqPath) => {
+        if (reqPath.startsWith('/api/command')) {
+          return Response.json({
+            data: [
+              { name: 'init', description: 'guided setup' },
+              { name: 'skip-skill', source: 'skill' },
+            ],
+          });
+        }
+        return Response.json({ data: [] });
+      },
+    }).register(catalogRouter);
+    const catalogRes = await Effect.runPromise(
+      catalogRouter.handle(
+        new Request('http://gateway.test/api/config/commands/metadata', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ catalog: true }),
+        }),
+      ),
+    );
+    expect(catalogRes.status).toBe(200);
+    const catalogBody = await catalogRes.json() as { commands: Array<{ name: string; isBuiltIn: boolean }> };
+    expect(catalogBody.commands).toEqual([
+      expect.objectContaining({ name: 'init', description: 'guided setup', isBuiltIn: true }),
+    ]);
+
+    const skillDir = path.join(home, '.config', 'opencode', 'skills', 'demo-skill');
+    fs.mkdirSync(skillDir, { recursive: true });
+    try {
+      fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo-skill\ndescription: Demo desc\n---\nFollow these steps.\n');
+      const skillRes = await call('GET', '/api/config/skills/demo-skill');
+      expect(skillRes.status).toBe(200);
+      expect(skillRes.data.sources.md).toMatchObject({
+        exists: true,
+        name: 'demo-skill',
+        description: 'Demo desc',
+        instructions: 'Follow these steps.\n',
+      });
+    } finally {
+      fs.rmSync(skillDir, { recursive: true, force: true });
+    }
+
+    const dictationRes = await call('GET', '/api/dictation/status?provider=local');
+    expect(dictationRes.status).toBe(200);
+    expect(dictationRes.data).toMatchObject({ provider: 'local', available: false, models: [], ttsModels: [] });
+  });
 });
 
 describe('remote hosts', () => {

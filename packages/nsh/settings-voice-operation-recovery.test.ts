@@ -99,8 +99,11 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     return { type, props: observed, children };
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    nsh: { signal: source, computed: (work: () => unknown) => work, platform: { os: 'ios', desktop: false }, colorScheme: () => 'light', token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/updater': { runningPackage: () => null, shellInfo: () => null },
+    './desktop-theme': { DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}), desktopColorWithAlpha: (c: string) => c, desktopGlassDividerColor: () => '#0000001a', desktopGlassSegmentThumbStyle: () => ({}), desktopGlassSegmentTrackStyle: () => ({}), desktopIconButtonHoverStyle: () => ({}), desktopIconButtonStyle: () => ({}), desktopPalette: () => ({ dark: false, foreground: '#000', muted: '#666', error: '#f00', success: '#0f0', primary: '#00f', accent: '#eee', background: '#fff' }) },
+    './model-picker': { ModelPicker: 'ModelPicker' },
+    '../ui/src/lib/modelIdentifier': { parseModelIdentifier: (value: string) => { const i = value.indexOf('/'); return i > 0 ? { providerId: value.slice(0, i), modelId: value.slice(i + 1) } : null; } },
     './settings-projects-workspace': { ProjectWorkspaceFields: 'ProjectWorkspaceFields' },
     './settings-projects-workspace-core': Object.fromEntries(['listWorkspaceDirectory', 'patchProjectWorkspace', 'readProjectWorkspace', 'sameWorkspacePaths'].map(name => [name, () => { throw new Error('Project setup must not edit workspace paths: ' + name); }]).concat([['projectWorkspacePaths', () => null]])),
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Progress', 'Radio', 'RadioGroup', 'TextView', 'Sheet', 'NavPage'].map(key => [key, key])),
@@ -108,10 +111,10 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './native-select': { NativeSelect: 'Select' },
     './native-switch': { NativeSwitch: 'Switch' },
-    './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },
+    './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}), nativeAppearance: { current: () => null } },
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './native-sheet': { NativeSheet: 'Sheet' },
-    './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
+    './i18n': { t: (key: string) => key, effectiveLocale: () => 'en' }, './model': model, './settings-protocol': protocol,
     './runtime-scope': scopeCore, './settings-basics-core': basicCore,
     './settings-voice-confirm': confirmation, './settings-voice-recognition': recognition,
     './settings-collections-core': collectionCore, './project-settings': projectSettings,
@@ -149,6 +152,18 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
     './outer-header-core': { outerHeaderHeight: () => 62, outerHeaderContentTop: () => 86 },
     './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
+    './provider-logo': { NativeProviderLogo: 'NativeProviderLogo' },
+    './chat-identity': { NativeModelLogo: 'NativeModelLogo' },
+    '../ui/src/lib/opencode/blockedProviders': { isBlockedProviderId: () => false },
+    './settings-entries': { SETTINGS_ENTRIES: [] },
+    './desktop-theme': {
+      DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}),
+      desktopColorWithAlpha: (c: string) => c, desktopGlassActiveFill: () => 'transparent',
+      desktopGlassDividerColor: () => 'transparent', desktopGlassHoverFill: () => 'transparent',
+      desktopGlassInsetFill: () => 'transparent', desktopGlassSegmentThumbStyle: () => ({}),
+      desktopGlassSegmentTrackStyle: () => ({}), desktopIconButtonHoverStyle: () => ({}),
+      desktopIconButtonStyle: () => ({}), desktopPalette: () => ({ dark: false, foreground: '#000', mutedForeground: '#666', border: '#ccc', error: '#f00', success: '#0a0' }),
+    },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {

@@ -1,13 +1,15 @@
-import { Image, openUrl, Text, token, View, type ViewRef } from 'nsh';
+import { Image, openUrl, platform, Text, token, View, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { bindRawRequest } from './runtime';
 import { Icon } from './Icon';
-import { SettingsActionButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, useSettingsLaneController } from './settings-controls';
+import { SettingsActionButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, settingsPalette, settingsType, useSettingsLaneController } from './settings-controls';
 import { app } from './state';
 import { SettingsTarget } from './settings-target';
 import { createSettingsGitHub, type GitHubDependencies, type GitHubState } from './settings-github-core';
 import { gitSettingsResponse, type GitHubUser, type GitSettingsRequest } from './settings-github-protocol';
+
+const isDesktop = () => platform?.desktop === true;
 
 export const settingsGitHubSearchTarget = 'git.github-account';
 export const settingsGitHubSearchItem = { page: 'git', id: settingsGitHubSearchTarget, title: 'settings.github.page.oauth.title', keywords: 'GitHub OAuth device account CLI 账户 授权' } as const;
@@ -59,60 +61,91 @@ export function SettingsGitHub(props: { active: boolean; target?: string; onReve
   return <>
     <SettingsErrorToast testID="github-error" title={state().issue ? issueText() : null} />
     <SettingsTarget id={settingsGitHubSearchTarget} target={props.target} onReveal={props.onReveal}>
-      <SettingsGroup label={t('settings.github.page.oauth.title')}>
-        <If when={readback()}><SettingsRow layout="stacked"><SettingsActionButton testID="github-refresh" disabled={!active() || state().refreshing || state().busy} label={t('chat.questionDelegate.retry')} onPress={() => { void controller.refresh(); }} /></SettingsRow></If>
+      <SettingsGroup
+        label={t('settings.github.page.oauth.title')}
+        actions={<If when={status()?.connected}><SettingsActionButton testID="github-connect" compact icon="add" disabled={disabled()} label={t('settings.github.page.actions.addAccount')} onPress={connect} /></If>}
+      >
+        <If when={readback()}>
+          <SettingsRow description={issueText()}>
+            <SettingsActionButton testID="github-refresh" compact icon="refresh" disabled={!active() || state().refreshing || state().busy} label={t('chat.questionDelegate.retry')} onPress={() => { void controller.refresh(); }} />
+          </SettingsRow>
+        </If>
         <If when={!!state().cancellation}><SettingsRow separated={readback()} testID="github-cancellation" description={t(CANCEL_KEYS[state().cancellation!])} /></If>
         <If when={!!status()}>
           <If when={status()?.connected} else={<SettingsRow layout="stacked" separated={hasFeedback()}>
-            <Text testID="github-current" class="text-sm text-foreground">{t('settings.github.page.status.notConnected')}</Text>
-            <SettingsActionButton testID="github-connect" disabled={disabled()} label={t('settings.github.page.actions.connect')} onPress={connect} />
+            <View class="flex-row items-center justify-between gap-3">
+              <Text testID="github-current" class="flex-1 min-w-0" style={{ ...settingsType('label'), color: settingsPalette().label }}>{t('settings.github.page.status.notConnected')}</Text>
+              <SettingsActionButton testID="github-connect" compact disabled={disabled()} label={t('settings.github.page.actions.connect')} onPress={connect} />
+            </View>
           </SettingsRow>}>
             <SettingsRow layout="stacked" separated={hasFeedback()}>
               <View class="flex-row items-center gap-3">
                 <GitHubAvatar user={status()?.user} />
                 <View class="flex-1 min-w-0">
-                  <Text testID="github-current" class="text-sm text-foreground">{status()?.user?.name?.trim() || status()?.user?.login || t('settings.github.page.label.unknownUser')}</Text>
-                  <Text class="text-xs text-muted-foreground">{[status()?.user?.login, status()?.user?.email, t(cli()?.active ? 'settings.github.page.accountSource.cli' : 'settings.github.page.accountSource.oauth')].filter(Boolean).join(' · ')}</Text>
-                  <If when={!!status()?.scope}><Text class="text-xs text-muted-foreground">{t('settings.github.page.label.scopes', { value: status()?.scope || '' })}</Text></If>
-                  <If when={cli()?.active}><Text class="text-xs text-muted-foreground">{t('settings.github.page.ghCli.activeDescription')}</Text></If>
+                  <Text testID="github-current" style={{ ...settingsType('label'), color: settingsPalette().label, numberOfLines: 1 }}>{status()?.user?.name?.trim() || status()?.user?.login || t('settings.github.page.label.unknownUser')}</Text>
+                  <Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel, numberOfLines: 1 }}>{[status()?.user?.login, status()?.user?.email, t(cli()?.active ? 'settings.github.page.accountSource.cli' : 'settings.github.page.accountSource.oauth')].filter(Boolean).join(' · ')}</Text>
+                  <If when={!!status()?.scope}><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{t('settings.github.page.label.scopes', { value: status()?.scope || '' })}</Text></If>
+                  <If when={cli()?.active}><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{t('settings.github.page.ghCli.activeDescription')}</Text></If>
+                </View>
+                <View class="flex-row items-center gap-2 shrink-0">
+                  <If when={cli()?.active && cli()?.available}><SettingsActionButton testID="github-cli-toggle" compact disabled={disabled()} label={t('settings.github.page.ghCli.actions.disable')} onPress={toggleCli} /></If>
+                  <If when={currentAccount()?.source === 'oauth'}><SettingsActionButton testID="github-remove" compact destructive disabled={disabled()} label={t('settings.github.page.actions.disconnect')} onPress={() => { const a = currentAccount(); if (a) controller.requestRemoval(a); }} /></If>
                 </View>
               </View>
-              <If when={cli()?.active && cli()?.available}><SettingsActionButton testID="github-cli-toggle" disabled={disabled()} label={t('settings.github.page.ghCli.actions.disable')} onPress={toggleCli} /></If>
-              <If when={currentAccount()?.source === 'oauth'}><SettingsActionButton testID="github-remove" destructive disabled={disabled()} label={t('settings.github.page.actions.disconnect')} onPress={() => { const a = currentAccount(); if (a) controller.requestRemoval(a); }} /></If>
             </SettingsRow>
           </If>
           <If when={!!others().length}><SettingsRow layout="stacked" separated label={t('settings.github.page.label.otherAccounts')}>
-            <Each of={others()} key={a => JSON.stringify([a.source, a.id])}>{a => <View class="min-w-0 flex-row items-center gap-2">
+            <Each of={others()} key={a => JSON.stringify([a.source, a.id])}>{a => <View class="min-w-0 flex-row items-center gap-2.5">
               <GitHubAvatar user={a().user} small />
               <View class="flex-1 min-w-0">
-                <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>{a().user.name?.trim() || a().user.login}</Text>
-                <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{a().user.login} · {t(a().source === 'gh-cli' ? 'settings.github.page.accountSource.cli' : 'settings.github.page.accountSource.oauth')}</Text>
+                <Text style={{ ...settingsType('label'), color: settingsPalette().label, numberOfLines: 1 }}>{a().user.name?.trim() || a().user.login}</Text>
+                <Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel, numberOfLines: 1 }}>{a().user.login} · {t(a().source === 'gh-cli' ? 'settings.github.page.accountSource.cli' : 'settings.github.page.accountSource.oauth')}</Text>
               </View>
               <SettingsActionButton testID={`github-activate-${a().source}-${a().id}`} compact disabled={disabled()} label={t('settings.github.page.actions.switchTo')} onPress={() => { void controller.activate(a()); }} />
-              <If when={a().source === 'oauth'}><Button testID={`github-remove-${a().source}-${a().id}`} class="size-9 items-center justify-center" accessibilityLabel={t('settings.common.actions.delete')} disabled={disabled()} onPress={() => controller.requestRemoval(a())}><Icon name="delete-bin" color={token('destructive')} /></Button></If>
+              <If when={a().source === 'oauth'}>
+                <Button
+                  testID={`github-remove-${a().source}-${a().id}`}
+                  class={isDesktop() ? 'size-7 rounded-lg hover:bg-accent items-center justify-center disabled:opacity-40' : 'size-9 items-center justify-center disabled:opacity-40'}
+                  accessibilityLabel={t('settings.common.actions.delete')}
+                  disabled={disabled()}
+                  onPress={() => controller.requestRemoval(a())}
+                >
+                  <Icon name="delete-bin" size={isDesktop() ? 14 : 16} color={token('destructive')} />
+                </Button>
+              </If>
             </View>}</Each>
           </SettingsRow></If>
-          <If when={status()?.connected}><SettingsRow layout="stacked" separated><SettingsActionButton testID="github-connect" disabled={disabled()} label={t('settings.github.page.actions.addAccount')} onPress={connect} /></SettingsRow></If>
-          <SettingsRow description={t('settings.github.native.removeHint')} layout="stacked" separated />
         </If>
-        <If when={!!state().pending && state().reconciled}><SettingsRow layout="stacked" separated><SettingsActionButton testID="github-accept-state" disabled={!active() || state().busy || state().refreshing || state().exchanging} label={t('settings.github.native.accept')} onPress={() => controller.acknowledgeUnknown()} /></SettingsRow></If>
+        <If when={!!state().pending && state().reconciled}>
+          <SettingsRow separated>
+            <SettingsActionButton testID="github-accept-state" compact disabled={!active() || state().busy || state().refreshing || state().exchanging} label={t('settings.github.native.accept')} onPress={() => controller.acknowledgeUnknown()} />
+          </SettingsRow>
+        </If>
       </SettingsGroup>
     </SettingsTarget>
     <If when={!!state().flow}><SettingsField testID="github-flow" label={t('settings.github.page.flow.title')} description={t('settings.github.page.flow.description')} layout="stacked">
-      <If when={!state().flow?.cancellable}><Text class="text-xs text-muted-foreground">{t('settings.github.native.unsupported')}</Text></If>
-      <Text testID="github-user-code" class="font-mono text-xl text-foreground">{state().flow?.userCode}</Text>
-      <SettingsActionButton testID="github-open" disabled={!active()} label={t('settings.github.page.actions.openGithub')} onPress={() => { void controller.open(); }} />
-      <Text class="text-xs text-muted-foreground">{t('settings.github.page.flow.waiting')}</Text>
-      <SettingsActionButton testID="github-cancel" disabled={!active()} label={t('settings.common.actions.cancel')} onPress={() => { void controller.cancel(); }} />
+      <If when={!state().flow?.cancellable}><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{t('settings.github.native.unsupported')}</Text></If>
+      <View class="flex-row items-center justify-between gap-3">
+        <View class="px-3 py-1.5 rounded-lg" style={{ backgroundColor: settingsPalette().inset }}>
+          <Text testID="github-user-code" class="font-mono text-base font-semibold" style={{ color: settingsPalette().label, letterSpacing: 2 }}>{state().flow?.userCode}</Text>
+        </View>
+        <SettingsActionButton testID="github-open" compact disabled={!active()} label={t('settings.github.page.actions.openGithub')} onPress={() => { void controller.open(); }} />
+      </View>
+      <View class="flex-row items-center justify-between gap-3">
+        <Text class="flex-1 min-w-0" style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{t('settings.github.page.flow.waiting')}</Text>
+        <SettingsActionButton testID="github-cancel" compact disabled={!active()} label={t('settings.common.actions.cancel')} onPress={() => { void controller.cancel(); }} />
+      </View>
     </SettingsField></If>
     <If when={!!state().removal}><SettingsField testID="github-delete-confirmation" layout="stacked" label={`${t('settings.github.page.actions.disconnect')} · ${state().removal?.user.login ?? ''} · ${t('settings.github.page.accountSource.oauth')}`} description={t('settings.github.native.removeHint')}>
-      <SettingsActionButton testID="github-delete-confirm" destructive disabled={!active() || state().busy} label={t('settings.common.actions.delete')} onPress={() => { void controller.confirmRemoval(); }} />
-      <SettingsActionButton testID="github-delete-cancel" disabled={state().busy} label={t('settings.common.actions.cancel')} onPress={() => controller.cancelRemoval()} />
+      <View class="flex-row items-center justify-end gap-2">
+        <SettingsActionButton testID="github-delete-cancel" compact disabled={state().busy} label={t('settings.common.actions.cancel')} onPress={() => controller.cancelRemoval()} />
+        <SettingsActionButton testID="github-delete-confirm" compact destructive disabled={!active() || state().busy} label={t('settings.common.actions.delete')} onPress={() => { void controller.confirmRemoval(); }} />
+      </View>
     </SettingsField></If>
     <If when={cli()?.available && (!cli()?.active || !status()?.connected)}>
       <SettingsGroup label={t('settings.github.page.ghCli.title')}>
-        <SettingsRow layout="stacked" description={t(cli()?.disabled ? 'settings.github.page.ghCli.disabledDescription' : 'settings.github.page.ghCli.fallbackDescription')}>
-          <SettingsActionButton testID="github-cli-toggle" disabled={disabled()} label={t(cli()?.disabled ? 'settings.github.page.ghCli.actions.enable' : 'settings.github.page.ghCli.actions.disable')} onPress={toggleCli} />
+        <SettingsRow description={t(cli()?.disabled ? 'settings.github.page.ghCli.disabledDescription' : 'settings.github.page.ghCli.fallbackDescription')}>
+          <SettingsActionButton testID="github-cli-toggle" compact disabled={disabled()} label={t(cli()?.disabled ? 'settings.github.page.ghCli.actions.enable' : 'settings.github.page.ghCli.actions.disable')} onPress={toggleCli} />
         </SettingsRow>
       </SettingsGroup>
     </If>

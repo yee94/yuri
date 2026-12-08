@@ -110,6 +110,8 @@ async function productionFixture(initialActive = true) {
     './desktop-illustrations': {
       buildDesktopDictationRingArtworkUri: () => 'data:image/svg+xml,',
     },
+    './model-picker': { ModelPicker: 'ModelPicker' },
+    '../ui/src/lib/modelIdentifier': { parseModelIdentifier: (value: string) => { const i = value.indexOf('/'); return i > 0 ? { providerId: value.slice(0, i), modelId: value.slice(i + 1) } : null; } },
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Dialog', 'NavPage', 'NavStack', 'TextView'].map(name => [name, name])),
     './navigation-page': { NavPage: 'NavPage' },
     './native-sheet': { NativeSheet: 'Sheet' },

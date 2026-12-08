@@ -15,7 +15,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
 type Node = { type: string | ((props: Record<string, any>) => Node); props: Record<string, any>; children: any[] };
 // Inert native boundary; evaluate production JSX attributes lazily as NSH does.
-function fixture(kind: 'git' | 'providers') {
+function fixture(kind: 'git' | 'providers', options?: { desktop?: boolean }) {
   let observer: (() => void) | null = null;
   const pending = new Set<() => void>();
   function signal<T>(initial: T) {
@@ -54,11 +54,11 @@ function fixture(kind: 'git' | 'providers') {
   const modules: Record<string, unknown> = {
     './appearance': { nativeDensity: () => nativeLayoutDensity(), nativeAppearance: { current: () => null } },
     '../ui/src/lib/theme/themes': { getDefaultTheme },
-    nsh: { signal, effect, untracked, cleanup() {}, Keyboard: { dismiss() {} }, colorScheme: () => 'light', token: () => 'synthetic-color', lifecycle: () => foreground() ? 'active' : 'inactive', Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    nsh: { signal, effect, untracked, cleanup() {}, Keyboard: { dismiss() {} }, colorScheme: () => 'light', token: () => 'synthetic-color', lifecycle: () => foreground() ? 'active' : 'inactive', platform: { os: options?.desktop ? 'macos' : 'ios', desktop: options?.desktop === true }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button', Input: 'Input', Switch: 'Switch', AlertDialog: { show: async () => ({ action: 'delete' }) } },
     './confirm-dialog': { showNativeConfirm: async () => ({ action: 'delete' }) },
     './native-select': { NativeSelect: 'Select' }, './native-switch': { NativeSwitch: 'Switch' }, './native-sheet': { NativeSheet: 'Sheet' },
-    './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
+    './i18n': { t: (key: string) => key, effectiveLocale: () => 'en' }, './model': model, './settings-protocol': protocol,
     './state': { captureHostOperation, captureHostRequest: () => request, epoch: generation, app: { connection, runtimeScope: () => null } },
     './Icon': { Icon: 'Icon' },
     './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' },
@@ -68,6 +68,17 @@ function fixture(kind: 'git' | 'providers') {
     '../web/shared/custom-provider-protocol': custom, './settings-provider-removal': removal,
     './settings-integration': { SettingsIntegration: 'Integration' }, './settings-quota-credentials': { SettingsQuotaCredentials: 'Quota' },
     './settings-quota-credentials-core': { quotaCredentialProviderFor: () => null },
+    './provider-logo': { NativeProviderLogo: 'NativeProviderLogo' },
+    './chat-identity': { NativeModelLogo: 'NativeModelLogo' },
+    '../ui/src/lib/opencode/blockedProviders': { isBlockedProviderId: () => false },
+    './desktop-theme': {
+      DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}),
+      desktopColorWithAlpha: (c: string) => c, desktopGlassActiveFill: () => 'transparent',
+      desktopGlassDividerColor: () => 'transparent', desktopGlassHoverFill: () => 'transparent',
+      desktopGlassInsetFill: () => 'transparent', desktopGlassSegmentThumbStyle: () => ({}),
+      desktopGlassSegmentTrackStyle: () => ({}), desktopIconButtonHoverStyle: () => ({}),
+      desktopIconButtonStyle: () => ({}), desktopPalette: () => ({ dark: false, foreground: '#000', mutedForeground: '#666', border: '#ccc', error: '#f00', success: '#0a0' }),
+    },
   };
   function evaluate(filename: string): any {
     const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename,
@@ -406,4 +417,71 @@ it.each(['visibility', 'model'] as const)('synthetic %s 409 with no committed va
     expect(f.find(page, 'settings-model-name').props.disabled).toBe(true);
     expect(f.find(page, 'settings-model-name').props.value).toBe('Unconfirmed');
   } else expect(f.find(page, 'settings-provider-toggle-coder').children[0].children).toContain('−');
+});
+
+it('Desktop Providers view aligns with Electron: logo list, connection details card, collapsible auth, inline model toolbar and choices screen', async () => {
+  const f = fixture('providers', { desktop: true });
+  f.setProviders([
+    {
+      id: 'magpie-auto', name: 'Magpie Auto', integrationID: 'magpie-auto',
+      models: {
+        'glm-5.4': { name: 'GLM-5.4', capabilities: { toolcall: true, reasoning: true, input: { image: true } }, limit: { context: 400000, output: 128000 } },
+        'hidden-m': { name: 'Hidden Model', capabilities: { toolcall: false }, limit: { context: 64000 } },
+      },
+    },
+  ]);
+  f.setPreferences({ hiddenModels: [{ providerID: 'magpie-auto', modelID: 'hidden-m' }] });
+  f.setResponse(async (resource) => {
+    if (resource.startsWith('/api/provider')) return { data: [{ id: 'magpie-auto', integrationID: 'magpie-auto' }] };
+    if (resource.startsWith('/api/integration')) return {
+      data: [
+        { id: 'magpie-auto', name: 'Magpie Auto', connections: [], methods: [] },
+        { id: 'anthropic', name: 'Anthropic', connections: [], methods: [{ type: 'key', label: 'API Key' }] },
+        { id: 'openai', name: 'OpenAI', connections: [], methods: [{ type: 'oauth', label: 'OAuth' }] },
+      ],
+    };
+    if (resource.startsWith('/api/config/providers/sources')) return {
+      'magpie-auto': { origin: 'runtime', files: [], auth: { exists: false }, user: { exists: false }, project: { exists: false }, custom: { exists: false } },
+    };
+    return undefined;
+  });
+
+  // 1. Desktop sidebar list
+  const list = f.open(); await flush();
+  expect(f.find(list, 'settings-provider-add')).toBeTruthy();
+  expect(f.find(list, 'settings-provider-search')).toBeTruthy();
+  expect(f.find(list, 'settings-provider-custom-entry')).toBeTruthy();
+  expect(f.find(list, 'settings-provider-item-magpie-auto')).toBeTruthy();
+  expect(f.nodes(list).some(node => node.type === 'NativeProviderLogo' && node.props.providerID === 'magpie-auto')).toBe(true);
+
+  // 2. Desktop provider detail: header logo + delete, connection details, collapsed auth until reconnect, inline model toolbar & single-line model rows
+  const callsBeforeDetail = f.calls.length;
+  const detail = f.open({ entity: 'magpie-auto' }); await flush();
+  const detailCalls = f.calls.slice(callsBeforeDetail).map(c => c.path);
+  expect(detailCalls.filter(p => p.startsWith('/api/config/providers/sources'))).toHaveLength(1);
+  expect(detailCalls.filter(p => p.startsWith('/api/integration'))).toHaveLength(1);
+  expect(f.find(detail, 'settings-provider-delete').props.disabled).toBe(true);
+  expect(f.find(detail, 'settings-provider-filter')).toBeTruthy();
+  expect(f.find(detail, 'settings-provider-add-all')).toBeTruthy();
+  expect(f.find(detail, 'settings-provider-remove-all')).toBeTruthy();
+  expect(f.nodes(detail).some(node => node.type === 'Integration')).toBe(false);
+  f.press(detail, 'settings-provider-reconnect');
+  expect(f.nodes(detail).some(node => node.type === 'Integration')).toBe(true);
+  expect(f.nodes(detail).some(node => node.type === 'NativeModelLogo' && node.props.modelID === 'glm-5.4')).toBe(true);
+  const detailNodes = f.nodes(detail);
+  expect(detailNodes.some(node => node.props.accessibilityLabel === 'settings.providers.page.models.capability.toolCalling')).toBe(true);
+  expect(detailNodes.some(node => node.props.accessibilityLabel === 'settings.providers.page.models.capability.reasoning')).toBe(true);
+  expect(detailNodes.some(node => node.props.accessibilityLabel === 'settings.providers.page.models.capability.imageInput')).toBe(true);
+  const detailTexts = detailNodes.flatMap(node => node.children).filter(v => typeof v === 'string').join('\n');
+  expect(detailTexts).toContain('GLM-5.4');
+  expect(detailTexts).toContain('400K');
+  expect(detailTexts).toContain('128K');
+
+  // 3. Desktop connect provider choices screen (__add__)
+  const choices = f.open({ entity: '__add__' }); await flush();
+  expect(f.find(choices, 'settings-provider-choice-custom')).toBeTruthy();
+  expect(f.find(choices, 'settings-provider-choice-anthropic')).toBeTruthy();
+  expect(f.find(choices, 'settings-provider-choice-openai')).toBeTruthy();
+  f.press(choices, 'settings-provider-choice-anthropic');
+  expect(f.nodes(choices).some(node => node.type === 'Integration' && node.props.integrationID === 'anthropic')).toBe(true);
 });

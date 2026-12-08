@@ -380,7 +380,7 @@ export function createVoiceService(deps: VoiceDeps) {
       const saved = settings.read();
       const available =
         provider === 'volcengine' ? Boolean(saved.apiKey) : provider === 'openai-compatible' ? Boolean(saved.sttServerUrl) : false;
-      return json({ provider, available, models: [], ...(provider === 'local' ? { reasonCode: 'local_unsupported' } : {}) });
+      return json({ provider, available, models: [], ttsModels: [], ...(provider === 'local' ? { reasonCode: 'local_unsupported' } : {}) });
     }));
     router.get('/api/dictation/models', route(() => json({ models: [] })));
     router.post('/api/dictation/models/:modelId/download', route(localUnavailable));

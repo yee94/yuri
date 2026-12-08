@@ -1,6 +1,15 @@
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, settingsRows, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 
-export type ProviderRemovalSnapshot = { present: boolean; integrationID: string; credentials: string[]; environment: boolean; files: string[] };
+export type ProviderRemovalSnapshot = {
+  present: boolean;
+  integrationID: string;
+  credentials: string[];
+  environment: boolean;
+  files: string[];
+  source?: Record<string, unknown>;
+  connections?: Array<Record<string, unknown>>;
+  consoleConnections?: Array<Record<string, unknown>>;
+};
 export type ProviderRemovalFailure = 'metadata' | 'environment' | 'unavailable' | 'failed' | 'stale';
 export class ProviderRemovalError extends Error {
   constructor(readonly reason: ProviderRemovalFailure) { super(reason); }
@@ -35,7 +44,18 @@ export async function readProviderRemovalSnapshot(send: SettingsRequest, provide
     if (!['user', 'project', 'custom'].includes(String(file.scope))) throw new ProviderRemovalError('metadata');
     return identifier(file.path);
   }) : [];
-  return { present: !!provider, integrationID, credentials, environment: connections.some(item => item.type === 'env'), files };
+  const consoleEntry = providerID === 'opencode-go' ? integrations.find(item => item.id === 'opencode') : undefined;
+  const consoleConnections = consoleEntry && Array.isArray(consoleEntry.connections) ? settingsRows(consoleEntry.connections) : undefined;
+  return {
+    present: !!provider,
+    integrationID,
+    credentials,
+    environment: connections.some(item => item.type === 'env'),
+    files,
+    ...(source ? { source } : {}),
+    connections,
+    ...(consoleConnections ? { consoleConnections } : {}),
+  };
 }
 
 /** One page/Host-scoped destructive intent. ACKed writes are not replayed after failed reads. */

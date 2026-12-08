@@ -72,6 +72,14 @@ function productionPages() {
     './settings-retention-controller': retention,
     './settings-retention-scheduler': { createRetentionScheduler: () => { throw new Error('Unexpected scheduler'); } },
     '../ui/src/lib/session-retention-policy': { RETENTION_DEFAULT_DAYS: 30, RETENTION_MIN_DAYS: 1, RETENTION_MAX_DAYS: 365 },
+    './desktop-theme': {
+      DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}),
+      desktopColorWithAlpha: (c: string) => c, desktopGlassActiveFill: () => 'transparent',
+      desktopGlassDividerColor: () => 'transparent', desktopGlassHoverFill: () => 'transparent',
+      desktopGlassInsetFill: () => 'transparent', desktopGlassSegmentThumbStyle: () => ({}),
+      desktopGlassSegmentTrackStyle: () => ({}), desktopIconButtonHoverStyle: () => ({}),
+      desktopIconButtonStyle: () => ({}), desktopPalette: () => ({ dark: false, foreground: '#000', mutedForeground: '#666', border: '#ccc', error: '#f00', success: '#0a0' }),
+    },
   };
   for (const [name, exports] of Object.entries({
     providers: ['SettingsProviders'], 'skill-files': ['SettingsSkillFiles'], permissions: ['SettingsPermissions', 'SettingsSavedPermissions'],

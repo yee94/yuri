@@ -405,7 +405,10 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     return raw.split('\n').flatMap((line) => {
       if (!URL.canParse(line.trim())) return [];
       const url = new URL(line.trim());
-      return [{ host: `${url.host}${url.pathname.replace(/\/$/, '')}`, username: decodeURIComponent(url.username) }];
+      const host = `${url.host}${url.pathname.replace(/\/$/, '')}`.trim();
+      const username = decodeURIComponent(url.username).trim();
+      if (!host || !username) return [];
+      return [{ host, username }];
     });
   };
 

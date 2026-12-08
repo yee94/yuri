@@ -9,9 +9,14 @@ export type Scope = 'user' | 'project';
 
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 
+export const isEntityName = (value: unknown): value is string => {
+  const name = text(value);
+  return NAME.test(name) && !['__proto__', 'constructor', 'prototype'].includes(name);
+};
+
 export const entityName = (value: unknown): string => {
   const name = text(value);
-  if (!NAME.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) {
+  if (!isEntityName(name)) {
     throw fail(400, 'validation_error', 'Invalid name');
   }
   return name;
@@ -299,8 +304,21 @@ export async function getSkill(name: string, roots: ConfigRoots, home: string) {
   const directory = path.dirname(skill.path);
   return {
     ...skill,
-    sources: { md: { exists: true, path: skill.path, dir: directory, fields: Object.keys(document.fields), scope: skill.scope,
-      supportingFiles: (await walk(directory)).filter((file) => file !== 'SKILL.md').map((file) => ({ path: file, name: path.basename(file) })) } },
+    sources: {
+      md: {
+        exists: true,
+        path: skill.path,
+        dir: directory,
+        fields: Object.keys(document.fields),
+        scope: skill.scope,
+        name: text(document.fields.name) || skill.name,
+        description: text(document.fields.description) || skill.description,
+        instructions: document.content,
+        supportingFiles: (await walk(directory))
+          .filter((file) => file !== 'SKILL.md')
+          .map((file) => ({ path: file, name: path.basename(file) })),
+      },
+    },
     config: { ...document.fields, instructions: document.content },
   };
 }

@@ -136,7 +136,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
               height: headerHeight(),
               paddingLeft: 18,
               paddingRight: navCtx?.trailingAction ? 10 : 18,
-              borderBottomWidth: showDesktopBack() || showDesktopTitle() || isRealDesktop ? 0.5 : 0,
+              borderBottomWidth: showDesktopBack() || showDesktopTitle() || Boolean(props.headerLeft || props.headerRight) ? 0.5 : 0,
               borderBottomColor: desktopGlassDividerColor(),
               gap: 12,
             }}

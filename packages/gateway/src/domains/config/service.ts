@@ -391,12 +391,70 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.post('/api/config/providers/custom/models', route(async (ctx) => json({ models: await discoverCustomModels(await body(ctx), fetchImpl) })));
     router.get('/api/config/providers/sources', route(async (ctx) => {
       const paths = await configPaths(ctx);
-      const result: Record<string, string[]> = {};
-      for (const [scope, file] of Object.entries(paths)) {
-        const providers = file ? (await entities.readJsonc(file)).providers : undefined;
-        for (const id of Object.keys(isRecord(providers) ? providers : {})) (result[id] ??= []).push(scope);
+      const directory = await projectDirectory(ctx);
+      const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : '';
+      const readScopeProviders = async (file: string | null): Promise<Set<string>> => {
+        if (!file) return new Set();
+        const doc = await entities.readJsonc(file);
+        const ids = new Set<string>();
+        for (const key of ['providers', 'provider'] as const) {
+          const block = doc[key];
+          if (isRecord(block)) for (const id of Object.keys(block)) ids.add(id);
+        }
+        return ids;
+      };
+      const [userIds, projectIds, customIds, providerReply, integrationReply] = await Promise.all([
+        readScopeProviders(paths.user),
+        readScopeProviders(paths.project),
+        readScopeProviders(paths.custom),
+        runtime(`/api/provider${query}`).catch(() => ({ data: [] })),
+        runtime(`/api/integration${query}`).catch(() => ({ data: [] })),
+      ]);
+      const runtimeProviders = isRecord(providerReply) && Array.isArray(providerReply.data) ? providerReply.data.filter(isRecord) : [];
+      const integrations = isRecord(integrationReply) && Array.isArray(integrationReply.data) ? integrationReply.data.filter(isRecord) : [];
+      const integrationById = new Map<string, Body>();
+      for (const item of integrations) {
+        const id = text(item.id);
+        if (id) integrationById.set(id, item);
       }
-      return json({ providers: result });
+      const allIds = new Set<string>([...userIds, ...projectIds, ...customIds]);
+      const providerById = new Map<string, Body>();
+      for (const item of runtimeProviders) {
+        const id = text(item.id);
+        if (id) {
+          allIds.add(id);
+          providerById.set(id, item);
+        }
+      }
+      const out: Record<string, Body> = {};
+      for (const id of allIds) {
+        const files: Array<{ scope: 'user' | 'project' | 'custom'; path: string }> = [];
+        const hasUser = userIds.has(id) && Boolean(paths.user);
+        const hasProject = projectIds.has(id) && Boolean(paths.project);
+        const hasCustom = customIds.has(id) && Boolean(paths.custom);
+        if (hasUser && paths.user) files.push({ scope: 'user', path: paths.user });
+        if (hasProject && paths.project) files.push({ scope: 'project', path: paths.project });
+        if (hasCustom && paths.custom) files.push({ scope: 'custom', path: paths.custom });
+        const prov = providerById.get(id);
+        const integrationID = text(prov?.integrationID) || id;
+        const integration = integrationById.get(integrationID);
+        const connections = Array.isArray(integration?.connections) ? integration.connections.filter(isRecord) : [];
+        const hasOAuth = connections.some((c) => c.type === 'credential' && c.method === 'oauth');
+        const hasExternal = connections.some((c) => c.type === 'credential' && c.method === 'external');
+        const hasKey = connections.some((c) => c.type === 'credential' && (c.method === 'key' || c.method === 'api'));
+        const hasEnv = connections.some((c) => c.type === 'env');
+        const authType = hasOAuth ? 'oauth' : hasExternal ? 'external' : hasKey ? 'api' : hasEnv ? 'env' : undefined;
+        const origin = files.length > 0 ? 'config' : prov?.source === 'builtin' ? 'builtin' : 'runtime';
+        out[id] = {
+          auth: { exists: Boolean(authType), ...(authType ? { type: authType } : {}) },
+          user: { exists: hasUser, path: hasUser ? paths.user : null },
+          project: { exists: hasProject, path: hasProject ? paths.project : null },
+          custom: { exists: hasCustom, path: hasCustom ? paths.custom : null },
+          files,
+          origin,
+        };
+      }
+      return json(out);
     }));
     router.get('/api/provider/:providerId/source', route(async (ctx) => {
       const providerId = ctx.params.providerId!;
@@ -432,13 +490,54 @@ export function createConfigService(deps: ConfigServiceDeps) {
 
     const saved = { success: true, requiresReload: false, application: 'watch' };
     const scopeOf = (value: unknown): entities.Scope => (value === 'project' ? 'project' : 'user');
+    const emptySources = () => ({
+      md: { exists: false, path: null, scope: null, fields: [] as string[] },
+      json: { exists: false, path: null, scope: null, fields: [] as string[] },
+    });
+    const describeMetadata = async (kind: entities.MarkdownKind, name: string, context: entities.ConfigRoots) =>
+      entities.isEntityName(name)
+        ? entities.describeEntity(kind, name, context)
+        : { name, scope: null, isBuiltIn: true, sources: emptySources() };
     const markdownRoutes = (segment: string, kind: entities.MarkdownKind) => {
       const base = `/api/config/${segment}`;
       router.post(`${base}/metadata`, route(async (ctx) => {
         const input = await body(ctx);
-        const names = (Array.isArray(input.names) ? input.names : []).slice(0, 500).map(entities.entityName);
         const context = await roots(ctx);
-        return json({ [segment]: await Promise.all(names.map((name) => entities.describeEntity(kind, name, context))) });
+        if (segment === 'commands' && input.catalog === true) {
+          const query = context.project ? `?location%5Bdirectory%5D=${encodeURIComponent(context.project)}` : '';
+          const raw = await runtime(`/api/command${query}`).catch(() => ({ data: [] }));
+          const list = Array.isArray(raw) ? raw : isRecord(raw) && Array.isArray(raw.data) ? raw.data : [];
+          const commands = await Promise.all(
+            list
+              .filter(isRecord)
+              .filter((cmd) => cmd.source !== 'skill' && typeof cmd.name === 'string' && cmd.name.trim())
+              .map(async (cmd) => {
+                const name = String(cmd.name).trim();
+                const described = await describeMetadata(kind, name, context);
+                return {
+                  name,
+                  description: typeof cmd.description === 'string' ? cmd.description : undefined,
+                  agent: typeof cmd.agent === 'string' ? cmd.agent : null,
+                  model: typeof cmd.model === 'string' ? cmd.model : null,
+                  source: typeof cmd.source === 'string' ? cmd.source : null,
+                  scope: described.scope,
+                  isBuiltIn: described.isBuiltIn,
+                  reference: described.sources.md.exists && described.sources.md.path ? described.sources.md.path : name,
+                };
+              }),
+          );
+          return json({ commands });
+        }
+        const names = [
+          ...new Set(
+            (Array.isArray(input.names) ? input.names : [])
+              .filter((candidate): candidate is string => typeof candidate === 'string')
+              .map((candidate) => candidate.trim())
+              .filter(Boolean),
+          ),
+        ].slice(0, 500);
+        const entries = await Promise.all(names.map(async (name) => [name, await describeMetadata(kind, name, context)] as const));
+        return json({ [segment]: Object.fromEntries(entries) });
       }));
       router.get(`${base}/:name`, route(async (ctx) => json(await entities.describeEntity(kind, entities.entityName(ctx.params.name), await roots(ctx)))));
       router.get(`${base}/:name/config`, route(async (ctx) => json(await entities.entityConfig(kind, entities.entityName(ctx.params.name), await roots(ctx)))));

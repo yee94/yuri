@@ -52,14 +52,20 @@ const statusLabel = (state: QuotaCredentialsState) => state.error !== 'load' && 
   : t(state.error === 'load' ? 'settings.providers.quota.loadFailed' : state.status?.configured ? 'settings.providers.quota.configured' : 'settings.providers.quota.optional');
 
 /** Provider-detail row only. Main owns navigation; no nested NavStack or credential modal. */
-export function SettingsQuotaCredentials(props: SettingsQuotaCredentialsProps & { onManage: () => void; onReveal?: (node: ViewRef) => void }) {
+export function SettingsQuotaCredentials(props: SettingsQuotaCredentialsProps & { onManage: () => void; onReveal?: (node: ViewRef) => void; embedded?: boolean }) {
   const { state, refresh } = quotaOwner(props, false);
+  const row = () => (
+    <SettingsRow separated={props.embedded} label={props.embedded ? t('settings.providers.quota.title') : undefined} testID={`quota-${props.providerId}-status`} description={statusLabel(state())}>
+      <SettingsActionButton compact={props.embedded} testID={`quota-${props.providerId}-manage`} label={t(state().error === 'load' ? 'settings.providers.quota.retry' : 'settings.providers.quota.manage')}
+        disabled={!props.active || state().loading || (!state().status && state().error !== 'load')} onPress={() => { if (state().error === 'load') void refresh(); else props.onManage(); }} />
+    </SettingsRow>
+  );
+  if (props.embedded) {
+    return <SettingsTarget id={`providers.${props.providerId}-credentials`} target={props.target} onReveal={props.onReveal}>{row()}</SettingsTarget>;
+  }
   return <SettingsTarget id={`providers.${props.providerId}-credentials`} target={props.target} onReveal={props.onReveal}>
     <SettingsGroup label={t('settings.providers.quota.title')}>
-      <SettingsRow testID={`quota-${props.providerId}-status`} description={statusLabel(state())}>
-        <SettingsActionButton testID={`quota-${props.providerId}-manage`} label={t(state().error === 'load' ? 'settings.providers.quota.retry' : 'settings.providers.quota.manage')}
-          disabled={!props.active || state().loading || (!state().status && state().error !== 'load')} onPress={() => { if (state().error === 'load') void refresh(); else props.onManage(); }} />
-      </SettingsRow>
+      {row()}
     </SettingsGroup>
   </SettingsTarget>;
 }

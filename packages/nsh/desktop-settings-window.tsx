@@ -659,6 +659,11 @@ function DesktopSettingsMasterDetailLayout(props: {
       prepareCollectionSearchTarget(r.page, r.target),
     );
   };
+  const masterSelectedEntity = () => {
+    const r = props.route();
+    return r.entity;
+  };
+  const detailRoute = () => props.route();
   const pageIcon = () => DESKTOP_SETTINGS_ENTRIES.find(e => e.page === page())?.icon ?? 'folder';
   const emptyHint = () => MASTER_DETAIL_EMPTY_HINTS[page()];
 
@@ -690,7 +695,7 @@ function DesktopSettingsMasterDetailLayout(props: {
                   page={page()}
                   directory={resolvedDirectory()}
                   target={page() === 'usage' && props.route().target === 'usage.magpie' ? props.route().target : undefined}
-                  selectedEntity={props.route().entity}
+                  selectedEntity={masterSelectedEntity()}
                   retention={retentionController()}
                   active
                   onOpen={next => props.onOpen(next)}
@@ -767,12 +772,12 @@ function DesktopSettingsMasterDetailLayout(props: {
         >
           <DesktopNavPageProvider
             suppressBack
-            showTitle
-            headerHeight={44}
+            showTitle={page() !== 'providers' || Boolean(props.route().create)}
+            headerHeight={page() === 'providers' && !props.route().create ? 36 : 44}
             trailingAction={() => <DesktopSettingsCloseButton />}
           >
             <Each
-              of={hasDetail() ? [props.route()] : []}
+              of={hasDetail() ? [detailRoute()] : []}
               key={r => `${r.page}:${r.entity ?? ''}:${r.create ? '1' : '0'}:${r.directory ?? ''}:${r.target ?? ''}`}
             >
               {route => (
