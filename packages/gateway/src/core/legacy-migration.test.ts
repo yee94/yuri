@@ -133,6 +133,27 @@ async function seedLegacySources(root: string) {
     .run('asst_migrated_1', 'Yuri Assistant');
   assistantsDb.close();
 
+  // 3b. Legacy session-unread.sqlite with high revisions and unread_meta watermark
+  const unreadDb = await openSqliteDb(path.join(yuriConfigDir, 'session-unread.sqlite'));
+  unreadDb.exec(`
+    CREATE TABLE unread_meta (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
+    INSERT INTO unread_meta VALUES (1, 1200);
+    CREATE TABLE session_unread (
+      id TEXT PRIMARY KEY, directory TEXT NOT NULL DEFAULT '',
+      unreadCount INTEGER NOT NULL DEFAULT 0, hasError INTEGER NOT NULL DEFAULT 0,
+      manual INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
+      terminal INTEGER NOT NULL DEFAULT 0, eventAt INTEGER NOT NULL DEFAULT 0,
+      sequence INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  unreadDb
+    .prepare(
+      `INSERT INTO session_unread (id, directory, unreadCount, hasError, manual, revision, terminal, eventAt, sequence)
+       VALUES (?, ?, ?, 0, 0, ?, 1, ?, 12)`,
+    )
+    .run('ses_active_recent', projectDir, 2, 1150, Date.now() - 1000);
+  unreadDb.close();
+
   // 4. Legacy Electron session-index.sqlite with historical baseline, pin, and explicit settle override
   const now = Date.now();
   const twoDaysAgo = now - 2 * 24 * 60 * 60 * 1000;
@@ -487,6 +508,36 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
         sttProvider: 'volcengine',
         dictationEnabled: true,
       });
+
+      // 7. Session unread state migrated with monotonic watermark (row.revision <= snapshot.revision)
+      const unreadRes = await server.fetch(new Request('http://127.0.0.1/api/yuri/session-unread'));
+      expect(unreadRes.status).toBe(200);
+      const unreadSnap = (await unreadRes.json()) as {
+        revision: number;
+        sessions: Record<string, { directory: string; unreadCount: number; revision: number; manual: boolean; hasError: boolean }>;
+      };
+      expect(unreadSnap.revision).toBeGreaterThanOrEqual(1200);
+      expect(unreadSnap.sessions.ses_active_recent).toMatchObject({
+        directory: sources.projectDir,
+        unreadCount: 2,
+        revision: 1150,
+      });
+      for (const row of Object.values(unreadSnap.sessions)) {
+        expect(row.revision).toBeLessThanOrEqual(unreadSnap.revision);
+      }
+
+      const markReadRes = await server.fetch(
+        new Request('http://127.0.0.1/api/yuri/session-unread/ses_active_recent', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ unread: false, expectedRevision: 1150 }),
+        }),
+      );
+      expect(markReadRes.status).toBe(200);
+      const afterRead = (await markReadRes.json()) as typeof unreadSnap;
+      expect(afterRead.revision).toBeGreaterThan(unreadSnap.revision);
+      expect(afterRead.sessions.ses_active_recent?.unreadCount).toBe(0);
+      expect(afterRead.sessions.ses_active_recent?.revision).toBe(afterRead.revision);
     } finally {
       await server.stop();
     }

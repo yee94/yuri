@@ -37,6 +37,9 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
       terminal INTEGER NOT NULL DEFAULT 0, eventAt INTEGER NOT NULL DEFAULT 0,
       sequence INTEGER NOT NULL DEFAULT 0
     );
+    UPDATE unread_meta
+    SET revision = MAX(revision, COALESCE((SELECT MAX(revision) FROM session_unread), 0))
+    WHERE id = 1;
   `);
   const find = db.prepare('SELECT * FROM session_unread WHERE id = ?');
   const readRevision = db.prepare('SELECT revision FROM unread_meta WHERE id = 1');

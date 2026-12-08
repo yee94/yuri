@@ -478,6 +478,42 @@ describe('notifications', () => {
     expect((await mark(snapshot.sessions.root.revision)).sessions.root.unreadCount).toBe(0);
   });
 
+  it('self-heals unread_meta watermark when existing rows have higher revisions', async () => {
+    const dataDir = tempDir();
+    const dbPath = path.join(dataDir, 'session-unread.sqlite');
+    const first = await harness({ config: { dataDir }, notifications: { loadSession } });
+    await first.dispose();
+
+    const { openSqliteDb } = await import('../../core/sqlite.ts');
+    const rawDb = await openSqliteDb(dbPath);
+    try {
+      rawDb.prepare('UPDATE unread_meta SET revision = 4 WHERE id = 1').run();
+      rawDb
+        .prepare(
+          `INSERT OR REPLACE INTO session_unread
+           (id, directory, unreadCount, hasError, manual, revision, terminal, eventAt, sequence)
+           VALUES ('root', '/repo', 1, 0, 0, 11369, 1, 1000, 10)`,
+        )
+        .run();
+    } finally {
+      rawDb.close();
+    }
+
+    const healed = await harness({ config: { dataDir }, notifications: { loadSession } });
+    const snapshot = (await (await healed.call('/api/yuri/session-unread')).json()) as any;
+    expect(snapshot.revision).toBe(11369);
+    expect(snapshot.sessions.root).toMatchObject({ unreadCount: 1, revision: 11369, directory: '/repo' });
+
+    const next = (await (
+      await healed.call('/api/yuri/session-unread/root', {
+        method: 'PUT',
+        body: { unread: false, expectedRevision: 11369 },
+      })
+    ).json()) as any;
+    expect(next.revision).toBe(11370);
+    expect(next.sessions.root).toMatchObject({ unreadCount: 0, revision: 11370 });
+  });
+
   it('publishes yuri:session-unread-changed with revision and occurredAt over /api/yuri/events', async () => {
     const h = await harness({ notifications: { loadSession } });
     const next = sseReader(await h.call('/api/yuri/events'));

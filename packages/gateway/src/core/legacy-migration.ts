@@ -952,7 +952,30 @@ async function migrateSessionUnread(srcUnreadDbPath: string, dstUnreadDbPath: st
         .get<{ sql: string | null }>()?.sql;
       if (ddl) dstDb.exec(ddl);
     }
-    return copyCommonRows(srcDb, dstDb, 'session_unread') > 0;
+    const copied = copyCommonRows(srcDb, dstDb, 'session_unread');
+    if (copied > 0) {
+      dstDb.exec(`
+        CREATE TABLE IF NOT EXISTS unread_meta (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
+        INSERT OR IGNORE INTO unread_meta VALUES (1, 0);
+      `);
+      let srcRevision = 0;
+      if (tableExists(srcDb, 'unread_meta')) {
+        srcRevision = Number(
+          srcDb.prepare('SELECT revision FROM unread_meta WHERE id = 1').get<{ revision: number }>()?.revision ?? 0,
+        );
+      }
+      const maxRowRevision = Number(
+        dstDb
+          .prepare('SELECT COALESCE(MAX(revision), 0) AS maxRevision FROM session_unread')
+          .get<{ maxRevision: number }>()?.maxRevision ?? 0,
+      );
+      const targetRevision = Math.max(
+        Number.isSafeInteger(srcRevision) && srcRevision >= 0 ? srcRevision : 0,
+        Number.isSafeInteger(maxRowRevision) && maxRowRevision >= 0 ? maxRowRevision : 0,
+      );
+      dstDb.prepare('UPDATE unread_meta SET revision = MAX(revision, ?) WHERE id = 1').run(targetRevision);
+    }
+    return copied > 0;
   } catch {
     return false;
   } finally {
