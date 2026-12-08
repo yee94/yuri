@@ -1,0 +1,44 @@
+# Yuri Native Layer 1 Private Relay systemd unit
+#
+# Preparation:
+#   sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin yuri-relay
+#   sudo install -d -m 0755 /etc/yuri-relay
+#   sudo install -m 0640 -o root -g yuri-relay yuri-relay.env.example /etc/yuri-relay/yuri-relay.env
+#   sudo cp yuri-relay.service /etc/systemd/system/yuri-relay.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now yuri-relay
+
+[Unit]
+Description=Yuri Native Private Relay (Layer 1)
+Documentation=https://github.com/yee94/yuri
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yuri-relay
+Group=yuri-relay
+EnvironmentFile=-/etc/yuri-relay/yuri-relay.env
+ExecStart=/usr/local/bin/yuri-relay
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+LimitNOFILE=65536
+
+# Security hardening (Layer 1 holds no persistent state or APNs secrets)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

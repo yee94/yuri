@@ -11,9 +11,14 @@ const PACKAGES = [
   'packages/ui/package.json',
   'packages/web/package.json',
   'packages/relay-server/package.json',
+  'packages/relay-native/package.json',
   'packages/electron/package.json',
   'packages/vscode/package.json',
   'packages/mobile/package.json',
+];
+
+const CARGO_TOMLS = [
+  'packages/relay-native/Cargo.toml',
 ];
 
 const newVersion = process.argv[2];
@@ -28,11 +33,33 @@ console.log(`Bumping version to ${newVersion}\n`);
 
 for (const pkgPath of PACKAGES) {
   const fullPath = path.join(ROOT, pkgPath);
+  if (!fs.existsSync(fullPath)) continue;
   const pkg = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
   const oldVersion = pkg.version;
   pkg.version = newVersion;
+  if (pkg.optionalDependencies) {
+    for (const dep of Object.keys(pkg.optionalDependencies)) {
+      if (dep.startsWith('@yuriai/gateway-native-') || dep.startsWith('@yuriai/relay-native-')) {
+        pkg.optionalDependencies[dep] = newVersion;
+      }
+    }
+  }
   fs.writeFileSync(fullPath, JSON.stringify(pkg, null, 2) + '\n');
   console.log(`  ${pkgPath}: ${oldVersion} -> ${newVersion}`);
+}
+
+for (const cargoPath of CARGO_TOMLS) {
+  const fullPath = path.join(ROOT, cargoPath);
+  if (!fs.existsSync(fullPath)) continue;
+  const text = fs.readFileSync(fullPath, 'utf8');
+  const updated = text.replace(
+    /(\[workspace\.package\][\s\S]*?^\s*version\s*=\s*")([^"]+)(")/m,
+    `$1${newVersion}$3`,
+  );
+  if (updated !== text) {
+    fs.writeFileSync(fullPath, updated);
+    console.log(`  ${cargoPath}: -> ${newVersion}`);
+  }
 }
 
 console.log('\nVersion bump complete. Review changes, then commit and tag.');

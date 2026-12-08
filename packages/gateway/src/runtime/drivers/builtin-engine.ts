@@ -1,0 +1,730 @@
+import crypto from 'node:crypto';
+import { Effect } from 'effect';
+import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
+import type { SqliteDb } from '../../core/sqlite.ts';
+import type { RuntimeRequestKind } from '../../core/types.ts';
+
+export interface BuiltinSessionInfo {
+  id: string;
+  parentID?: string;
+  fork?: { sessionID: string; boundary: string | null };
+  projectID: string;
+  agent?: string;
+  model?: { id: string; providerID: string; variant?: string };
+  cost: number;
+  tokens: { input: number; output: number; reasoning: number; cache: { read: number; write: number } };
+  outcome?: 'succeeded' | 'failed' | 'interrupted';
+  time: { created: number; updated: number; idle?: number; archived?: number };
+  title?: string;
+  metadata?: Record<string, unknown>;
+  revert?: { messageID: string };
+  location: { directory: string };
+}
+
+export interface BuiltinMessage {
+  id: string;
+  type: 'user' | 'assistant';
+  time: { created: number; completed?: number };
+  text?: string;
+  files?: unknown[];
+  agent?: string;
+  model?: { id: string; providerID: string; variant?: string };
+  content?: Array<{ type: 'text'; text: string }>;
+  error?: { type: string; message: string };
+  metadata?: Record<string, unknown>;
+}
+
+export interface TurnContext {
+  readonly session: Readonly<BuiltinSessionInfo>;
+  readonly history: ReadonlyArray<BuiltinMessage>;
+  readonly prompt: Readonly<BuiltinMessage>;
+  readonly signal: AbortSignal;
+  readonly emitText: (delta: string) => Promise<void>;
+  readonly ask: (kind: RuntimeRequestKind, payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  readonly takeSteering: () => BuiltinMessage[];
+  readonly reportDiff: (diffs: Array<Record<string, unknown>>) => void;
+}
+
+/** Model/tool execution for one turn. The state engine itself never invents model output. */
+export type TurnExecutor = (turn: TurnContext) => Promise<void>;
+
+export interface GuiPluginBundle {
+  readonly code: string;
+  readonly revision: string;
+  readonly options: Record<string, unknown>;
+}
+
+export interface BuiltinCatalog {
+  readonly agents?: ReadonlyArray<Record<string, unknown>>;
+  readonly commands?: ReadonlyArray<Record<string, unknown>>;
+  readonly mcp?: ReadonlyArray<Record<string, unknown>>;
+  readonly providers?: ReadonlyArray<Record<string, unknown>>;
+  /** Flat model list keyed by `providerID`; derived from `providers[].models` when omitted. */
+  readonly models?: ReadonlyArray<Record<string, unknown>>;
+  readonly config?: Record<string, unknown>;
+  readonly guiBundle?: (pluginId: string) => GuiPluginBundle | null;
+}
+
+export interface BuiltinEngineOptions {
+  readonly db: SqliteDb;
+  readonly bus: CanonicalEventBusService;
+  readonly instanceId: string;
+  readonly version: string;
+  readonly directory: string;
+  readonly turnExecutor?: TurnExecutor;
+  readonly catalog?: BuiltinCatalog;
+}
+
+interface ActiveTurn {
+  readonly controller: AbortController;
+  readonly steering: BuiltinMessage[];
+  readonly compaction: boolean;
+  readonly requests: Map<string, (response: Record<string, unknown>) => void>;
+  done: Promise<void>;
+}
+
+const newId = (prefix: string) => `${prefix}_${Date.now().toString(36)}${crypto.randomBytes(6).toString('hex')}`;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const notFound = (message: string) => Response.json({ _tag: 'NotFoundError', message }, { status: 404 });
+const invalid = (message: string) => Response.json({ _tag: 'InvalidRequestError', message }, { status: 400 });
+
+const COMPACTION_PROMPT =
+  'Summarize the conversation so far so that it can continue from the summary alone.';
+
+/** Accepts both the `{ text }` body and the `{ parts }` body; `null` means there is nothing to send. */
+function promptContent(body: Record<string, unknown>): { text: string; files?: unknown[] } | null {
+  const parts = Array.isArray(body.parts) ? body.parts.filter(isRecord) : [];
+  const texts = parts.flatMap((part) => (part.type === 'text' && typeof part.text === 'string' ? [part.text] : []));
+  const files = Array.isArray(body.files) ? body.files : parts.filter((part) => part.type === 'file');
+  const text = typeof body.text === 'string' ? body.text : texts.length ? texts.join('\n') : null;
+  if (text === null && !files.length) return null;
+  return { text: text ?? '', ...(files.length || Array.isArray(body.files) ? { files } : {}) };
+}
+
+/** A configured catalog may nest models under each provider, as an array or an id-keyed record. */
+function catalogModels(catalog: BuiltinCatalog): ReadonlyArray<Record<string, unknown>> {
+  if (catalog.models) return catalog.models;
+  return (catalog.providers ?? []).flatMap((provider) => {
+    const models = Array.isArray(provider.models)
+      ? provider.models.filter(isRecord)
+      : isRecord(provider.models)
+        ? Object.entries(provider.models).map(([id, model]) => ({ id, ...(isRecord(model) ? model : {}) }))
+        : [];
+    return models.map((model) => ({ ...model, providerID: provider.id }));
+  });
+}
+
+const projectIdFor = (directory: string) =>
+  `prj_${crypto.createHash('sha256').update(directory).digest('hex').slice(0, 16)}`;
+
+export function createBuiltinEngine(options: BuiltinEngineOptions) {
+  const { db, bus, instanceId, version, directory: defaultDirectory, catalog = {} } = options;
+  const active = new Map<string, ActiveTurn>();
+  const queued = new Map<string, BuiltinMessage[]>();
+  const diffs = new Map<string, Array<Record<string, unknown>>>();
+  let closed = false;
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS builtin_sessions (
+      id TEXT PRIMARY KEY, updated INTEGER NOT NULL, data TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS builtin_messages (
+      position INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+      UNIQUE(session_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS builtin_credentials (
+      id TEXT PRIMARY KEY, integration_id TEXT NOT NULL, label TEXT NOT NULL, value TEXT NOT NULL,
+      active INTEGER NOT NULL, created INTEGER NOT NULL
+    );
+  `);
+
+  const publish = (input: Omit<PublishEventInput, 'instanceId'>) =>
+    Effect.runPromise(bus.publish({ ...input, instanceId }));
+
+  const publishSession = (type: string, session: BuiltinSessionInfo, properties: Record<string, unknown> = {}) =>
+    publish({
+      type,
+      sessionId: session.id,
+      directory: session.location.directory,
+      properties: { sessionID: session.id, info: session, ...properties },
+    });
+
+  const getSession = (id: string): BuiltinSessionInfo | null => {
+    const row = db.prepare('SELECT data FROM builtin_sessions WHERE id = ?').get<{ data: string }>(id);
+    return row ? (JSON.parse(row.data) as BuiltinSessionInfo) : null;
+  };
+
+  const saveSession = (session: BuiltinSessionInfo) => {
+    session.time.updated = Date.now();
+    db.prepare(
+      'INSERT INTO builtin_sessions (id, updated, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated = excluded.updated, data = excluded.data',
+    ).run(session.id, session.time.updated, JSON.stringify(session));
+  };
+
+  const listSessions = (): BuiltinSessionInfo[] =>
+    db
+      .prepare('SELECT data FROM builtin_sessions ORDER BY updated DESC, rowid DESC')
+      .all<{ data: string }>()
+      .map((row) => JSON.parse(row.data) as BuiltinSessionInfo);
+
+  const listMessages = (sessionId: string): BuiltinMessage[] =>
+    db
+      .prepare('SELECT data FROM builtin_messages WHERE session_id = ? ORDER BY position ASC')
+      .all<{ data: string }>(sessionId)
+      .map((row) => JSON.parse(row.data) as BuiltinMessage);
+
+  const saveMessage = async (session: BuiltinSessionInfo, message: BuiltinMessage) => {
+    // A session deleted mid-turn must not be resurrected by late writes.
+    if (!getSession(session.id)) return;
+    db.prepare(
+      'INSERT INTO builtin_messages (session_id, id, data) VALUES (?, ?, ?) ON CONFLICT(session_id, id) DO UPDATE SET data = excluded.data',
+    ).run(session.id, message.id, JSON.stringify(message));
+    await publish({
+      type: 'message.updated',
+      sessionId: session.id,
+      directory: session.location.directory,
+      properties: { sessionID: session.id, message },
+    });
+  };
+
+  const createSession = async (input: Record<string, unknown>): Promise<BuiltinSessionInfo> => {
+    const location = isRecord(input.location) ? input.location : {};
+    const directory =
+      (typeof location.directory === 'string' && location.directory) ||
+      (typeof input.directory === 'string' && input.directory) ||
+      defaultDirectory;
+    const now = Date.now();
+    const session: BuiltinSessionInfo = {
+      id: typeof input.id === 'string' && input.id ? input.id : newId('ses'),
+      ...(typeof input.parentID === 'string' ? { parentID: input.parentID } : {}),
+      projectID: projectIdFor(directory),
+      ...(typeof input.agent === 'string' ? { agent: input.agent } : {}),
+      ...(isRecord(input.model) ? { model: input.model as BuiltinSessionInfo['model'] } : {}),
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: now, updated: now },
+      ...(typeof input.title === 'string' ? { title: input.title } : {}),
+      ...(isRecord(input.metadata) ? { metadata: input.metadata } : {}),
+      location: { directory },
+    };
+    saveSession(session);
+    await publishSession('session.created', session);
+    return session;
+  };
+
+  const runTurn = async (sessionId: string, prompt: BuiltinMessage, turn: ActiveTurn) => {
+    const session = getSession(sessionId);
+    if (!session) return;
+    const { signal } = turn.controller;
+    const assistant: BuiltinMessage = {
+      id: newId('msg'),
+      type: 'assistant',
+      time: { created: Date.now() },
+      agent: session.agent ?? 'build',
+      ...(session.model ? { model: session.model } : {}),
+      content: [],
+    };
+    const scope = { sessionId, directory: session.location.directory };
+    // Context starts at the latest successful compaction summary; the transcript itself is kept.
+    const transcript = listMessages(sessionId);
+    const summary = transcript.findLastIndex((item) => item.type === 'assistant' && item.metadata?.compaction === true);
+    const history = transcript.slice(Math.max(0, summary));
+    if (!history.some((item) => item.id === prompt.id)) history.push(prompt);
+    await publish({ ...scope, type: 'turn.started', properties: { sessionID: sessionId, messageID: assistant.id } });
+    await publish({ ...scope, type: 'session.status', properties: { sessionID: sessionId, status: { type: 'running' } } });
+
+    let outcome: NonNullable<BuiltinSessionInfo['outcome']> = 'succeeded';
+    const aborted = new Promise<never>((_, reject) => {
+      const fail = () => reject(new Error('Turn interrupted'));
+      if (signal.aborted) fail();
+      else signal.addEventListener('abort', fail, { once: true });
+    });
+    try {
+      const executor = options.turnExecutor;
+      if (!executor) {
+        throw Object.assign(new Error('No model executor is configured for the built-in runtime'), {
+          type: 'MODEL_EXECUTOR_UNAVAILABLE',
+        });
+      }
+      await Promise.race([
+        aborted,
+        executor({
+          session,
+          history,
+          prompt,
+          signal,
+          emitText: async (delta) => {
+            if (signal.aborted) return;
+            const text = (assistant.content?.[0]?.text ?? '') + delta;
+            assistant.content = [{ type: 'text', text }];
+            await publish({
+              ...scope,
+              type: 'message.part.delta',
+              properties: { sessionID: sessionId, messageID: assistant.id, delta },
+            });
+          },
+          ask: async (kind, payload) => {
+            const requestId = newId(kind === 'question' ? 'frm' : 'per');
+            const reply = new Promise<Record<string, unknown>>((resolve) => turn.requests.set(requestId, resolve));
+            await publish({
+              ...scope,
+              type: 'runtime.request.created',
+              properties: { sessionID: sessionId, requestID: requestId, kind, payload },
+            });
+            return Promise.race([reply, aborted]);
+          },
+          takeSteering: () => turn.steering.splice(0),
+          reportDiff: (next) => diffs.set(sessionId, next),
+        }),
+      ]);
+      if (signal.aborted) outcome = 'interrupted';
+    } catch (error) {
+      outcome = signal.aborted ? 'interrupted' : 'failed';
+      if (outcome === 'failed') {
+        const type = (error as { type?: unknown }).type;
+        assistant.error = {
+          type: typeof type === 'string' ? type : 'TURN_FAILED',
+          message: error instanceof Error ? error.message : 'Turn failed',
+        };
+      }
+    }
+
+    if (closed) return;
+    turn.requests.clear();
+    assistant.time.completed = Date.now();
+    if (turn.compaction && outcome === 'succeeded' && assistant.content?.length) assistant.metadata = { compaction: true };
+    await saveMessage(session, assistant);
+    const latest = getSession(sessionId);
+    if (!latest) return;
+    latest.outcome = outcome;
+    latest.time.idle = Date.now();
+    saveSession(latest);
+    const type = outcome === 'succeeded' ? 'turn.completed' : outcome === 'failed' ? 'turn.failed' : 'turn.interrupted';
+    await publish({
+      ...scope,
+      type,
+      properties: { sessionID: sessionId, messageID: assistant.id, ...(assistant.error ? { error: assistant.error } : {}) },
+    });
+    await publishSession('session.updated', latest);
+  };
+
+  const startTurn = (sessionId: string, prompt: BuiltinMessage, compaction = false) => {
+    const turn: ActiveTurn = {
+      controller: new AbortController(),
+      steering: [],
+      compaction,
+      requests: new Map(),
+      done: Promise.resolve(),
+    };
+    active.set(sessionId, turn);
+    turn.done = runTurn(sessionId, prompt, turn)
+      .catch(() => {})
+      .finally(async () => {
+        active.delete(sessionId);
+        if (closed) return;
+        const next = [...turn.steering, ...(queued.get(sessionId) ?? [])];
+        const following = next.shift();
+        queued.set(sessionId, next);
+        const session = getSession(sessionId);
+        if (following && session) {
+          startTurn(sessionId, following);
+        } else if (session) {
+          await publish({
+            sessionId,
+            directory: session.location.directory,
+            type: 'session.status',
+            properties: { sessionID: sessionId, status: { type: 'idle' } },
+          });
+        }
+      });
+  };
+
+  const prompt = async (session: BuiltinSessionInfo, body: Record<string, unknown>): Promise<Response> => {
+    const content = promptContent(body);
+    if (!content) return invalid('Prompt text is required');
+    // Apply per-prompt model/agent/variant overrides when provided
+    if (typeof body.agent === 'string' && body.agent) {
+      session.agent = body.agent;
+    }
+    if (typeof body.providerID === 'string' && body.providerID && typeof body.modelID === 'string' && body.modelID) {
+      session.model = {
+        providerID: body.providerID,
+        id: body.modelID,
+        ...(typeof body.variant === 'string' && body.variant ? { variant: body.variant } : {}),
+      };
+    } else if (isRecord(body.model) && typeof body.model.providerID === 'string' && typeof body.model.id === 'string') {
+      session.model = body.model as BuiltinSessionInfo['model'];
+    }
+    const id = [body.id, body.messageID].find((value): value is string => typeof value === 'string' && value !== '');
+    const message: BuiltinMessage = {
+      id: id ?? newId('msg'),
+      type: 'user',
+      time: { created: Date.now() },
+      ...content,
+      ...(isRecord(body.metadata) ? { metadata: body.metadata } : {}),
+    };
+    const delivery = body.delivery === 'queue' ? 'queue' : 'steer';
+    const admitted = Response.json({
+      data: { id: message.id, sessionID: session.id, type: 'user', delivery, time: message.time },
+    });
+    // A retried prompt id was already admitted; never run it twice.
+    if (listMessages(session.id).some((item) => item.id === message.id)) return admitted;
+
+    await saveMessage(session, message);
+    saveSession(session);
+    if (body.resume === false) return admitted;
+    const turn = active.get(session.id);
+    if (!turn) startTurn(session.id, message);
+    // A compaction turn only summarizes, so new input waits for it.
+    else if (delivery === 'steer' && !turn.compaction) turn.steering.push(message);
+    else queued.set(session.id, [...(queued.get(session.id) ?? []), message]);
+    return admitted;
+  };
+
+  const interrupt = async (sessionId: string): Promise<boolean> => {
+    queued.delete(sessionId);
+    const turn = active.get(sessionId);
+    if (!turn) return false;
+    turn.steering.length = 0;
+    turn.controller.abort();
+    await turn.done;
+    return true;
+  };
+
+  const compact = async (session: BuiltinSessionInfo): Promise<Response> => {
+    const busy = () => Response.json({ _tag: 'SessionBusyError', message: 'Session is running' }, { status: 409 });
+    if (active.has(session.id)) return busy();
+    if (!listMessages(session.id).length) return new Response(null, { status: 204 });
+    if (!options.turnExecutor) {
+      return Response.json(
+        { _tag: 'ServiceUnavailableError', message: 'No model executor is configured for the built-in runtime' },
+        { status: 503 },
+      );
+    }
+    const message: BuiltinMessage = {
+      id: newId('msg'),
+      type: 'user',
+      time: { created: Date.now() },
+      text: COMPACTION_PROMPT,
+      metadata: { compaction: true },
+    };
+    await saveMessage(session, message);
+    // The write above yields, so another request may have started a turn meanwhile.
+    if (active.has(session.id)) return busy();
+    startTurn(session.id, message, true);
+    return new Response(null, { status: 204 });
+  };
+
+  const listCredentials = () =>
+    db
+      .prepare('SELECT id, integration_id, label, value, active, created FROM builtin_credentials ORDER BY created, rowid')
+      .all<{ id: string; integration_id: string; label: string; value: string; active: number; created: number }>()
+      // Secrets are write-only over HTTP: only the credential type leaves the store.
+      .map((row) => ({
+        id: row.id,
+        integrationID: row.integration_id,
+        label: row.label,
+        type: (JSON.parse(row.value) as { type?: unknown }).type,
+        active: row.active === 1,
+        time: { created: row.created },
+      }));
+
+  const handleCredential = async (request: Request, segments: string[]): Promise<Response | null> => {
+    const [credentialId, ...rest] = segments;
+    if (rest.length) return null;
+    const method = request.method;
+    const existing = credentialId ? listCredentials().find((item) => item.id === credentialId) : undefined;
+    if (method === 'GET') {
+      if (!credentialId) return Response.json({ data: listCredentials() });
+      return existing ? Response.json({ data: existing }) : notFound('Credential not found');
+    }
+    if (method === 'DELETE') {
+      if (!existing) return notFound('Credential not found');
+      db.prepare('DELETE FROM builtin_credentials WHERE id = ?').run(existing.id);
+      return new Response(null, { status: 204 });
+    }
+    if (method !== 'POST' && method !== 'PUT') return null;
+    // A cross-origin page can send other content types without a preflight.
+    if ((request.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase() !== 'application/json') {
+      return invalid('Content-Type must be application/json');
+    }
+    const body = await readBody(request);
+    if (!body) return invalid('Request body must be a JSON object');
+    if (credentialId && !existing) return notFound('Credential not found');
+    const integrationID = typeof body.integrationID === 'string' && body.integrationID ? body.integrationID : existing?.integrationID;
+    const value = isRecord(body.value) && typeof body.value.type === 'string' ? JSON.stringify(body.value) : null;
+    if (!integrationID || (!value && !existing)) return invalid('integrationID and value are required');
+    const id = existing?.id ?? newId('cred');
+    const label = typeof body.label === 'string' ? body.label : (existing?.label ?? integrationID);
+    const activate = body.activate === true || (!existing && !listCredentials().some((item) => item.integrationID === integrationID));
+    db.transaction(() => {
+      if (activate) db.prepare('UPDATE builtin_credentials SET active = 0 WHERE integration_id = ?').run(integrationID);
+      if (existing) {
+        db.prepare('UPDATE builtin_credentials SET integration_id = ?, label = ?, active = ? WHERE id = ?').run(
+          integrationID, label, activate || existing.active ? 1 : 0, id,
+        );
+        if (value) db.prepare('UPDATE builtin_credentials SET value = ? WHERE id = ?').run(value, id);
+      } else {
+        db.prepare(
+          'INSERT INTO builtin_credentials (id, integration_id, label, value, active, created) VALUES (?, ?, ?, ?, ?, ?)',
+        ).run(id, integrationID, label, value, activate ? 1 : 0, Date.now());
+      }
+    });
+    return Response.json({ data: listCredentials().find((item) => item.id === id) });
+  };
+
+  const fork = async (source: BuiltinSessionInfo, before: string | undefined): Promise<Response> => {
+    const messages = listMessages(source.id);
+    const boundary = before ? messages.findIndex((message) => message.id === before) : messages.length;
+    if (boundary < 0) return notFound(`Message not found: ${before}`);
+    const created = await createSession({
+      title: source.title ? `${source.title} (fork)` : undefined,
+      agent: source.agent,
+      model: source.model,
+      metadata: source.metadata,
+      location: source.location,
+    });
+    created.fork = { sessionID: source.id, boundary: before ?? null };
+    saveSession(created);
+    for (const message of messages.slice(0, boundary)) await saveMessage(created, message);
+    return Response.json({ data: created });
+  };
+
+  const deleteSession = async (session: BuiltinSessionInfo) => {
+    await interrupt(session.id);
+    db.transaction(() => {
+      db.prepare('DELETE FROM builtin_messages WHERE session_id = ?').run(session.id);
+      db.prepare('DELETE FROM builtin_sessions WHERE id = ?').run(session.id);
+    });
+    diffs.delete(session.id);
+    await publishSession('session.deleted', session);
+  };
+
+  const readBody = async (request: Request): Promise<Record<string, unknown> | null> => {
+    const text = await request.text();
+    if (!text.trim()) return {};
+    try {
+      const value: unknown = JSON.parse(text);
+      return isRecord(value) ? value : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleSession = async (request: Request, url: URL, segments: string[]): Promise<Response | null> => {
+    const method = request.method;
+    const [sessionId, action, ...rest] = segments;
+
+    if (!sessionId) {
+      if (method === 'GET') {
+        const directory = url.searchParams.get('directory');
+        const parentID = url.searchParams.get('parentID');
+        const search = url.searchParams.get('search')?.toLowerCase();
+        const limit = Math.max(1, Number(url.searchParams.get('limit')) || 50);
+        const offset = Math.max(0, Number(url.searchParams.get('cursor')) || 0);
+        const matched = listSessions().filter(
+          (session) =>
+            (!directory || session.location.directory === directory) &&
+            (!parentID || (parentID === 'null' ? !session.parentID : session.parentID === parentID)) &&
+            (!search || (session.title ?? '').toLowerCase().includes(search)),
+        );
+        if (url.searchParams.get('order') === 'asc') matched.reverse();
+        return Response.json({
+          data: matched.slice(offset, offset + limit),
+          cursor: { next: offset + limit < matched.length ? String(offset + limit) : null },
+        });
+      }
+      if (method !== 'POST') return null;
+      const body = await readBody(request);
+      if (!body) return invalid('Request body must be a JSON object');
+      if (typeof body.id === 'string' && getSession(body.id)) return Response.json({ data: getSession(body.id) });
+      return Response.json({ data: await createSession(body) });
+    }
+
+    if (sessionId === 'active' && !action && method === 'GET') {
+      return Response.json({ data: Object.fromEntries([...active.keys()].map((id) => [id, { type: 'running' }])) });
+    }
+
+    const session = getSession(sessionId);
+    if (!session) return notFound(`Session not found: ${sessionId}`);
+
+    if (!action) {
+      if (method === 'GET') return Response.json({ data: session });
+      if (method === 'DELETE') {
+        await deleteSession(session);
+        return new Response(null, { status: 204 });
+      }
+      if (method !== 'PATCH') return null;
+      const body = await readBody(request);
+      if (!body) return invalid('Request body must be a JSON object');
+      if (typeof body.title === 'string') session.title = body.title;
+      if (isRecord(body.metadata)) session.metadata = body.metadata;
+      if (body.archived === true) session.time.archived = Date.now();
+      if (body.archived === false) delete session.time.archived;
+      saveSession(session);
+      await publishSession('session.updated', session);
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === 'GET') {
+      if (action === 'message') {
+        const messages = listMessages(sessionId);
+        if (rest[0]) {
+          const message = messages.find((item) => item.id === rest[0]);
+          return message ? Response.json({ data: message }) : notFound(`Message not found: ${rest[0]}`);
+        }
+        if (url.searchParams.get('order') === 'desc') messages.reverse();
+        const limit = Math.max(1, Number(url.searchParams.get('limit')) || 200);
+        const offset = Math.max(0, Number(url.searchParams.get('cursor')) || 0);
+        return Response.json({
+          data: messages.slice(offset, offset + limit),
+          cursor: { next: offset + limit < messages.length ? String(offset + limit) : null },
+        });
+      }
+      if (action === 'diff') return Response.json({ data: diffs.get(sessionId) ?? [] });
+      return null;
+    }
+
+    if (method !== 'POST') return null;
+    const body = await readBody(request);
+    if (!body) return invalid('Request body must be a JSON object');
+
+    switch (action) {
+      case 'prompt':
+        return prompt(session, body);
+      case 'abort':
+      case 'interrupt':
+        return Response.json({ interrupted: await interrupt(sessionId) });
+      case 'compact':
+        return compact(session);
+      case 'fork':
+        return fork(session, typeof body.before === 'string' ? body.before : undefined);
+      case 'agent':
+        if (typeof body.agent !== 'string') return invalid('agent is required');
+        session.agent = body.agent;
+        break;
+      case 'model':
+        if (!isRecord(body.model)) return invalid('model is required');
+        session.model = body.model as BuiltinSessionInfo['model'];
+        break;
+      case 'permission':
+      case 'form': {
+        const resolve = rest[1] === 'reply' ? active.get(sessionId)?.requests.get(rest[0] ?? '') : undefined;
+        if (!resolve) return notFound('Pending request not found');
+        active.get(sessionId)?.requests.delete(rest[0]!);
+        resolve(body);
+        await publish({
+          sessionId,
+          directory: session.location.directory,
+          type: 'runtime.request.resolved',
+          properties: { sessionID: sessionId, requestID: rest[0] },
+        });
+        return new Response(null, { status: 204 });
+      }
+      case 'revert': {
+        if (active.has(sessionId)) {
+          return Response.json({ _tag: 'SessionBusyError', message: 'Session is running' }, { status: 409 });
+        }
+        if (rest[0] === 'stage') {
+          const messageID = body.messageID;
+          if (typeof messageID !== 'string' || !listMessages(sessionId).some((item) => item.id === messageID)) {
+            return notFound('Message not found');
+          }
+          session.revert = { messageID };
+        } else if (rest[0] === 'commit') {
+          if (!session.revert) return invalid('No staged revert');
+          db.prepare(
+            `DELETE FROM builtin_messages WHERE session_id = ? AND position >=
+             (SELECT position FROM builtin_messages WHERE session_id = ? AND id = ?)`,
+          ).run(sessionId, sessionId, session.revert.messageID);
+          delete session.revert;
+        } else {
+          return null;
+        }
+        break;
+      }
+      default:
+        return null;
+    }
+
+    saveSession(session);
+    await publishSession('session.updated', session);
+    return new Response(null, { status: 204 });
+  };
+
+  const fetch = async (request: Request): Promise<Response> => {
+    const url = new URL(request.url);
+    const requested =
+      url.searchParams.get('location[directory]') || url.searchParams.get('directory') || defaultDirectory;
+    const located = (data: unknown) => Response.json({ location: { directory: requested }, data });
+
+    if (url.pathname === '/health' || url.pathname === '/api/health') {
+      return Response.json({ healthy: true, version, engine: 'gateway-state' });
+    }
+    const segments = url.pathname.split('/').filter(Boolean);
+    if (segments[0] !== 'api') return notFound('Not found');
+
+    if (segments[1] === 'session') {
+      return (await handleSession(request, url, segments.slice(2))) ?? notFound('Not found');
+    }
+    if (segments[1] === 'credential') {
+      return (await handleCredential(request, segments.slice(2))) ?? notFound('Not found');
+    }
+    if (request.method === 'POST' && segments.slice(1).join('/') === 'location/reload') {
+      return Response.json({ reloaded: true, directory: requested });
+    }
+    if (request.method !== 'GET') return notFound('Not found');
+
+    switch (segments.slice(1).join('/')) {
+      case 'info':
+        // This engine has no scheduler of its own.
+        return Response.json({ version, mode: 'builtin', automationsDisabled: true, ready: true });
+      case 'model':
+        return located(catalogModels(catalog));
+      case 'project': {
+        const directories = new Set([defaultDirectory, ...listSessions().map((session) => session.location.directory)]);
+        return Response.json(
+          [...directories].map((directory) => ({ id: projectIdFor(directory), canonical: directory })),
+        );
+      }
+      case 'agent':
+        return located(catalog.agents ?? []);
+      case 'command':
+        return located(catalog.commands ?? []);
+      case 'mcp':
+        return located(catalog.mcp ?? []);
+      case 'provider':
+        return located(catalog.providers ?? []);
+      case 'config':
+        return Response.json(catalog.config ?? {});
+      case 'plugin/gui': {
+        const pluginId = url.searchParams.get('id');
+        const bundle = pluginId ? catalog.guiBundle?.(pluginId) : null;
+        return bundle ? located(bundle) : notFound('GUI plugin not found');
+      }
+      default:
+        return notFound('Not found');
+    }
+  };
+
+  return {
+    fetch,
+    activeTurns: () => active.size,
+    /** Interrupts running turns and records their outcome, for a restart that keeps the transcript. */
+    drain: async () => {
+      await Promise.all([...active.keys()].map(interrupt));
+    },
+    close: async () => {
+      closed = true;
+      queued.clear();
+      const turns = [...active.values()];
+      for (const turn of turns) turn.controller.abort();
+      await Promise.all(turns.map((turn) => turn.done));
+    },
+  };
+}
+
+export type BuiltinEngine = ReturnType<typeof createBuiltinEngine>;

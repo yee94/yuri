@@ -11,7 +11,7 @@ const lifecycle = vi.hoisted(() => ({
   requestServerShutdown: vi.fn(async () => true),
   stopInstanceProcess: vi.fn(async () => true),
 }));
-vi.mock('../../server/lib/portable-installation.js', async (original) => ({
+vi.mock('../../dist-gateway/cli-support.mjs', async (original) => ({
   ...await original(),
   readPortableInstallation: () => portableFixture.installation,
 }));

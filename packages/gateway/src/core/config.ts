@@ -1,0 +1,128 @@
+import os from 'node:os';
+import path from 'node:path';
+import { Context, Layer } from 'effect';
+
+export interface GatewayConfigData {
+  readonly port: number;
+  readonly host: string;
+  readonly dataDir: string;
+  readonly settingsPath: string;
+  readonly sessionIndexDbPath: string;
+  readonly messageQueueDbPath: string;
+  readonly transcriptCacheDbPath: string | null;
+  readonly contentSearchDbPath: string;
+  readonly assistantsDbPath: string;
+  readonly scheduledTasksDbPath: string;
+  readonly notificationsDbPath: string;
+  readonly remoteHostsDbPath: string;
+  readonly usageAnalyticsDbPath: string;
+  readonly eventLogDbPath: string;
+  readonly messageQueueAttachmentRoot: string;
+  readonly hostUpdateStateFile: string;
+  readonly runtime: 'desktop' | 'web' | 'ssh-remote' | 'test';
+  readonly apiOnly: boolean;
+  readonly devMode: boolean;
+  readonly uiPassword: string | null;
+  readonly allowUnauthenticatedLan: boolean;
+  readonly opencodeBuiltinEnabled: boolean;
+  readonly opencodePinnedVersion: string;
+  readonly opencodeWorkspaceDir: string;
+  readonly disableOpenCodeNativeAutomations: boolean;
+  readonly nativeLibraryPath?: string;
+  readonly onDesktopNotification?: (payload: Record<string, unknown>) => void;
+  readonly settingsPersistLock?: <T>(work: () => Promise<T> | T) => Promise<T>;
+  readonly remoteHostsAdapter?: {
+    listHosts: () => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
+    prepareHost?: (hostId: string) => Promise<Record<string, unknown>>;
+    subscribe?: (listener: () => void) => () => void;
+  };
+  readonly remoteDesktopAdapter?: {
+    supported: boolean;
+    readonly enabled: boolean;
+    start: (options: Record<string, unknown>) => Promise<{ handle: (msg: unknown) => void | Promise<void>; close: () => void }>;
+    stop?: () => void;
+  };
+  readonly hostUpdateAdapter?: {
+    host: 'cli' | 'electron' | 'nsh';
+    supported: boolean;
+    reason?: string | null;
+    channel?: () => 'stable' | 'beta' | null;
+    inspect?: (channel: 'stable' | 'beta') => Promise<unknown>;
+    assertReady?: () => void | Promise<void>;
+    execute?: (context: unknown) => Promise<void>;
+  };
+}
+
+export class GatewayConfig extends Context.Service<GatewayConfig, GatewayConfigData>()(
+  '@yuriai/gateway/GatewayConfig',
+) {}
+
+export function resolveDefaultDataDir(): string {
+  const fromEnv = (process.env.YURI_DATA_DIR || '').trim();
+  if (fromEnv) return fromEnv;
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'yuri');
+  }
+  if (process.platform === 'win32') {
+    return path.join(process.env.APPDATA || os.homedir(), 'yuri');
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'yuri');
+}
+
+export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): GatewayConfigData {
+  const dataDir = overrides.dataDir ?? resolveDefaultDataDir();
+  const runtime =
+    overrides.runtime ??
+    ((process.env.YURI_RUNTIME as GatewayConfigData['runtime']) || 'desktop');
+  const devMode =
+    overrides.devMode ??
+    (process.env.NODE_ENV === 'development' ||
+      process.env.YURI_DEV === '1' ||
+      process.env.YURI_DEV === 'true');
+
+  return {
+    port: overrides.port ?? Number(process.env.YURI_PORT || 3456),
+    host: overrides.host ?? (process.env.YURI_HOST || '127.0.0.1'),
+    dataDir,
+    settingsPath: overrides.settingsPath ?? path.join(dataDir, 'settings.json'),
+    sessionIndexDbPath: overrides.sessionIndexDbPath ?? path.join(dataDir, 'session-index.sqlite'),
+    messageQueueDbPath: overrides.messageQueueDbPath ?? path.join(dataDir, 'message-queue.sqlite'),
+    transcriptCacheDbPath:
+      overrides.transcriptCacheDbPath !== undefined
+        ? overrides.transcriptCacheDbPath
+        : (process.env.YURI_TRANSCRIPT_CACHE_DB_PATH?.trim() || null),
+    contentSearchDbPath: overrides.contentSearchDbPath ?? path.join(dataDir, 'content-search.sqlite'),
+    assistantsDbPath: overrides.assistantsDbPath ?? path.join(dataDir, 'assistants.sqlite'),
+    scheduledTasksDbPath: overrides.scheduledTasksDbPath ?? path.join(dataDir, 'scheduled-tasks.sqlite'),
+    notificationsDbPath: overrides.notificationsDbPath ?? path.join(dataDir, 'session-unread.sqlite'),
+    remoteHostsDbPath: overrides.remoteHostsDbPath ?? path.join(dataDir, 'remote-hosts.sqlite'),
+    usageAnalyticsDbPath: overrides.usageAnalyticsDbPath ?? path.join(dataDir, 'usage-analytics-cache.sqlite'),
+    eventLogDbPath: overrides.eventLogDbPath ?? path.join(dataDir, 'gateway-events.sqlite'),
+    messageQueueAttachmentRoot:
+      overrides.messageQueueAttachmentRoot ?? path.join(dataDir, 'message-queue-attachments'),
+    hostUpdateStateFile: overrides.hostUpdateStateFile ?? path.join(dataDir, 'host-update-state.json'),
+    runtime,
+    apiOnly: overrides.apiOnly ?? process.env.YURI_API_ONLY === 'true',
+    devMode,
+    uiPassword:
+      overrides.uiPassword !== undefined
+        ? overrides.uiPassword
+        : (process.env.YURI_UI_PASSWORD?.trim() || null),
+    allowUnauthenticatedLan:
+      overrides.allowUnauthenticatedLan ?? process.env.YURI_ALLOW_UNAUTHENTICATED_LAN === 'true',
+    opencodeBuiltinEnabled: overrides.opencodeBuiltinEnabled ?? true,
+    opencodePinnedVersion: overrides.opencodePinnedVersion ?? '2.2.1',
+    opencodeWorkspaceDir:
+      overrides.opencodeWorkspaceDir ?? (process.env.YURI_OPENCODE_CWD || os.homedir()),
+    disableOpenCodeNativeAutomations: overrides.disableOpenCodeNativeAutomations ?? true,
+    nativeLibraryPath: overrides.nativeLibraryPath,
+    onDesktopNotification: overrides.onDesktopNotification,
+    settingsPersistLock: overrides.settingsPersistLock,
+    remoteHostsAdapter: overrides.remoteHostsAdapter,
+    remoteDesktopAdapter: overrides.remoteDesktopAdapter,
+    hostUpdateAdapter: overrides.hostUpdateAdapter,
+  };
+}
+
+export const GatewayConfigLive = (overrides: Partial<GatewayConfigData> = {}) =>
+  Layer.succeed(GatewayConfig, buildGatewayConfig(overrides));

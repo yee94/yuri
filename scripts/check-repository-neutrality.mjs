@@ -24,6 +24,7 @@ const skippedDirectories = new Set([
   'Pods',
   'release',
   'sidecar',
+  'target',
   'web-dist',
 ]);
 const prohibitedValues = [

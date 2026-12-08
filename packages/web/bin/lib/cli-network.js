@@ -5,7 +5,7 @@ import {
   getUnauthenticatedLanErrorMessage,
   isNetworkExposedBindHost,
   isUnsafeUnauthenticatedLanAllowed,
-} from '../../server/lib/security/bind-host.js';
+} from '../../dist-gateway/cli-support.mjs';
 
 // Browser-unsafe ports (Fetch/Chromium restricted ports).
 const UNSAFE_BROWSER_PORTS = new Set([

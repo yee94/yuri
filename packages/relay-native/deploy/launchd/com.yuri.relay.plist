@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Yuri Native Private Relay macOS launchd template.
+
+  System-wide LaunchDaemon:
+    sudo cp com.yuri.relay.plist /Library/LaunchDaemons/com.yuri.relay.plist
+    sudo chown root:wheel /Library/LaunchDaemons/com.yuri.relay.plist
+    sudo chmod 0644 /Library/LaunchDaemons/com.yuri.relay.plist
+    sudo launchctl bootstrap system /Library/LaunchDaemons/com.yuri.relay.plist
+
+  Per-user LaunchAgent:
+    cp com.yuri.relay.plist ~/Library/LaunchAgents/com.yuri.relay.plist
+    # Update StandardOutPath / StandardErrorPath to a user-writable log directory.
+    launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.yuri.relay.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.yuri.relay</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/yuri-relay</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>YURI_RELAY_SERVER_HOST</key>
+    <string>127.0.0.1</string>
+    <key>YURI_RELAY_SERVER_PORT</key>
+    <string>8787</string>
+    <key>YURI_RELAY_SERVER_PATH</key>
+    <string>/ws</string>
+    <key>YURI_RELAY_SERVER_PUBLIC_URL</key>
+    <string>wss://relay.example.com/ws</string>
+    <key>YURI_RELAY_SERVER_TRUST_PROXY</key>
+    <string>false</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/var/log/yuri-relay.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/yuri-relay.err.log</string>
+</dict>
+</plist>

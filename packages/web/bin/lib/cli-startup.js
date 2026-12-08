@@ -7,8 +7,11 @@ import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import { getDataDir } from './cli-paths.js';
 import { hasUiPasswordConfigured } from './cli-network.js';
 import { resolveExplicitBinary, searchPathFor } from './cli-executables.js';
-import { isAcceptableOpenCode2HealthVersion, isOpenCode1xVersion } from '../../server/lib/opencode/opencode2-pin.js';
-import { readPortableInstallation } from '../../server/lib/portable-installation.js';
+import {
+  isAcceptableOpenCode2HealthVersion,
+  isOpenCode1xVersion,
+  readPortableInstallation,
+} from '../../dist-gateway/cli-support.mjs';
 
 const STARTUP_SERVICE_ID = 'dev.yuri.web';
 

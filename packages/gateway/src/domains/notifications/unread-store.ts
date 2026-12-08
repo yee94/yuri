@@ -1,0 +1,135 @@
+/** Durable attention, independent of notification delivery settings and client presence. */
+import type { SqliteDb } from '../../core/sqlite.ts';
+
+export interface UnreadSession {
+  readonly directory: string;
+  readonly unreadCount: number;
+  readonly hasError: boolean;
+  readonly manual: boolean;
+  readonly revision: number;
+}
+
+export interface UnreadSnapshot {
+  readonly revision: number;
+  readonly sessions: Record<string, UnreadSession>;
+}
+
+interface Row {
+  id: string;
+  directory: string;
+  unreadCount: number;
+  hasError: number;
+  manual: number;
+  revision: number;
+  terminal: number;
+  eventAt: number;
+  sequence: number;
+}
+
+export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) => void = () => {}) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS unread_meta (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
+    INSERT OR IGNORE INTO unread_meta VALUES (1, 0);
+    CREATE TABLE IF NOT EXISTS session_unread (
+      id TEXT PRIMARY KEY, directory TEXT NOT NULL DEFAULT '',
+      unreadCount INTEGER NOT NULL DEFAULT 0, hasError INTEGER NOT NULL DEFAULT 0,
+      manual INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
+      terminal INTEGER NOT NULL DEFAULT 0, eventAt INTEGER NOT NULL DEFAULT 0,
+      sequence INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  const find = db.prepare('SELECT * FROM session_unread WHERE id = ?');
+  const readRevision = db.prepare('SELECT revision FROM unread_meta WHERE id = 1');
+  const revision = () => Number(readRevision.get<{ revision: number }>()!.revision);
+  const bump = () => {
+    db.prepare('UPDATE unread_meta SET revision = revision + 1 WHERE id = 1').run();
+    return revision();
+  };
+  const write = db.prepare(`INSERT OR REPLACE INTO session_unread
+    (id, directory, unreadCount, hasError, manual, revision, terminal, eventAt, sequence)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const current = (id: string): Row =>
+    find.get<Row>(id) ?? { id, directory: '', unreadCount: 0, hasError: 0, manual: 0, revision: 0, terminal: 0, eventAt: 0, sequence: 0 };
+
+  const commit = (decide: () => { row: Row; publish: boolean } | null) => {
+    const published = db.transaction(() => {
+      const next = decide();
+      if (!next) return null;
+      const { row } = next;
+      if (next.publish) row.revision = bump();
+      write.run(row.id, row.directory, row.unreadCount, row.hasError, row.manual, row.revision, row.terminal, row.eventAt, row.sequence);
+      return next.publish ? row.revision : null;
+    });
+    if (published !== null) onChanged(published);
+  };
+
+  const snapshot = (): UnreadSnapshot =>
+    db.transaction(() => ({
+      revision: revision(),
+      sessions: Object.fromEntries(
+        db.prepare('SELECT * FROM session_unread').all<Row>().map((row) => [
+          row.id,
+          {
+            directory: row.directory,
+            unreadCount: Number(row.unreadCount),
+            hasError: Boolean(row.hasError),
+            manual: Boolean(row.manual),
+            revision: Number(row.revision),
+          },
+        ]),
+      ),
+    }));
+
+  return {
+    snapshot,
+    observe(input: { id: string; directory?: string; kind: 'running' | 'complete' | 'error'; eventAt?: number; sequence?: number }) {
+      const { id, directory = '', kind, eventAt = 0, sequence = 0 } = input;
+      commit(() => {
+        const before = current(id);
+        if (sequence && sequence <= before.sequence) return null;
+        if (!sequence && eventAt && eventAt < before.eventAt) return null;
+        const row: Row = {
+          ...before,
+          directory: directory || before.directory,
+          eventAt: Math.max(eventAt, before.eventAt),
+          sequence: Math.max(sequence, before.sequence),
+        };
+        if (kind === 'running') {
+          row.terminal = 0;
+          if (row.hasError) row.unreadCount = Math.max(0, row.unreadCount - 1);
+          row.hasError = 0;
+        } else if (!row.terminal) {
+          row.terminal = 1;
+          row.unreadCount += 1;
+          if (kind === 'error') row.hasError = 1;
+        }
+        return { row, publish: row.unreadCount !== before.unreadCount || row.hasError !== before.hasError };
+      });
+    },
+    mark(input: { id: string; directory?: string; unread: boolean; expectedRevision?: number }): UnreadSnapshot {
+      const { id, directory = '', unread, expectedRevision } = input;
+      commit(() => {
+        const before = current(id);
+        // Read only the exact state the client observed, never a newer completion or manual mark.
+        if (!unread && (expectedRevision !== before.revision || before.unreadCount === 0)) return null;
+        return {
+          row: {
+            ...before,
+            directory: directory || before.directory,
+            unreadCount: unread ? Math.max(1, before.unreadCount) : 0,
+            hasError: unread ? before.hasError : 0,
+            manual: unread ? 1 : 0,
+          },
+          publish: true,
+        };
+      });
+      return snapshot();
+    },
+    remove(id: string) {
+      const published = db.transaction(() =>
+        db.prepare('DELETE FROM session_unread WHERE id = ?').run(id).changes ? bump() : null,
+      );
+      if (published !== null) onChanged(published);
+    },
+  };
+}

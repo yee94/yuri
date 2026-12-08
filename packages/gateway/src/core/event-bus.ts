@@ -1,0 +1,355 @@
+import crypto from 'node:crypto';
+import { Context, Effect, Fiber, Layer, PubSub, Stream } from 'effect';
+import { GatewayConfig } from './config.ts';
+import { SqliteManager, type SqliteDb } from './sqlite.ts';
+import type { CanonicalEvent, CanonicalEventType } from './types.ts';
+
+export interface PublishEventInput {
+  readonly type: CanonicalEventType;
+  readonly instanceId?: string;
+  readonly directory?: string;
+  readonly sessionId?: string;
+  readonly targetHostId?: string;
+  readonly properties?: Record<string, unknown>;
+  readonly persist?: boolean;
+}
+
+export interface EventProjectionOptions {
+  readonly includeReasoning?: boolean;
+  readonly diffLevel?: 'L1' | 'full';
+  readonly targetFilter?: (hostId: string) => boolean;
+}
+
+/**
+ * Outbound-only reasoning projection: strips reasoning parts when includeReasoning=false
+ * without mutating the hub's authoritative event object.
+ */
+export function projectEventForOutbound(
+  event: CanonicalEvent,
+  options: EventProjectionOptions = {},
+): CanonicalEvent | null {
+  // Fail-closed filtering for remote host events
+  if (event.type.startsWith('yuri:host-') || event.targetHostId) {
+    if (!options.targetFilter) return null;
+    const targetId = event.targetHostId ?? (typeof event.properties.hostId === 'string' ? event.properties.hostId : '');
+    if (!targetId || !options.targetFilter(targetId)) return null;
+  }
+
+  let properties = event.properties;
+  let mutated = false;
+
+  if (options.includeReasoning === false) {
+    const part = properties.part as Record<string, unknown> | undefined;
+    if (part && part.type === 'reasoning') {
+      return null;
+    }
+    if (Array.isArray(properties.parts)) {
+      const filtered = (properties.parts as Array<Record<string, unknown>>).filter((p) => p?.type !== 'reasoning');
+      if (filtered.length !== properties.parts.length) {
+        properties = { ...properties, parts: filtered };
+        mutated = true;
+      }
+    }
+    if (typeof properties.reasoning === 'string') {
+      const { reasoning: _r, ...rest } = properties;
+      properties = rest;
+      mutated = true;
+    }
+  }
+
+  if ((options.diffLevel ?? 'L1') === 'L1' && Array.isArray(properties.diffs)) {
+    const summarized = (properties.diffs as Array<Record<string, unknown>>).map((d) => ({
+      file: d.file ?? d.path ?? '',
+      status: d.status ?? 'modified',
+      additions: Number(d.additions ?? 0),
+      deletions: Number(d.deletions ?? 0),
+    }));
+    properties = {
+      ...properties,
+      diffs: summarized,
+      diffCount: summarized.length,
+      hasDiffs: summarized.length > 0,
+    };
+    mutated = true;
+  }
+
+  return mutated ? { ...event, properties } : event;
+}
+
+export interface CanonicalEventBusService {
+  readonly publish: (input: PublishEventInput) => Effect.Effect<CanonicalEvent, never>;
+  readonly replaySince: (
+    afterSeq: number,
+    options?: { readonly limit?: number; readonly directory?: string; readonly sessionId?: string },
+  ) => Effect.Effect<ReadonlyArray<CanonicalEvent>, never>;
+  readonly latestSeq: () => Effect.Effect<number, never>;
+  readonly subscribe: () => Stream.Stream<CanonicalEvent>;
+  readonly createSseResponse: (options: {
+    readonly afterSeq?: number;
+    readonly directory?: string;
+    readonly projection?: EventProjectionOptions;
+    readonly signal?: AbortSignal;
+  }) => Effect.Effect<Response, never>;
+}
+
+export class CanonicalEventBus extends Context.Service<CanonicalEventBus, CanonicalEventBusService>()(
+  '@yuriai/gateway/CanonicalEventBus',
+) {}
+
+const MAX_MEMORY_RING = 4096;
+
+export const CanonicalEventBusLive = Layer.effect(
+  CanonicalEventBus,
+  Effect.gen(function* () {
+    const config = yield* GatewayConfig;
+    const sqlite = yield* SqliteManager;
+    const pubsub = yield* PubSub.bounded<CanonicalEvent>(2048);
+
+    let db: SqliteDb | null = null;
+    try {
+      db = yield* sqlite.open(config.eventLogDbPath);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS gateway_events (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          timestamp INTEGER NOT NULL,
+          instance_id TEXT NOT NULL,
+          directory TEXT,
+          session_id TEXT,
+          target_host_id TEXT,
+          properties_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gateway_events_dir ON gateway_events(directory, seq);
+        CREATE INDEX IF NOT EXISTS idx_gateway_events_session ON gateway_events(session_id, seq);
+      `);
+    } catch {
+      db = null;
+    }
+
+    let currentSeq = 0;
+    if (db) {
+      const row = db.prepare('SELECT MAX(seq) as maxSeq FROM gateway_events').get<{ maxSeq: number | null }>();
+      currentSeq = Number(row?.maxSeq ?? 0);
+    }
+
+    const ring: CanonicalEvent[] = [];
+    const insertStmt = db
+      ? db.prepare(
+          `INSERT INTO gateway_events (seq, id, type, timestamp, instance_id, directory, session_id, target_host_id, properties_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+      : null;
+
+    const publish = (input: PublishEventInput): Effect.Effect<CanonicalEvent, never> =>
+      Effect.gen(function* () {
+        currentSeq += 1;
+        const evt: CanonicalEvent = {
+          seq: currentSeq,
+          id: `evt_${currentSeq}_${crypto.randomBytes(4).toString('hex')}`,
+          type: input.type,
+          timestamp: Date.now(),
+          instanceId: input.instanceId ?? 'opencode:builtin',
+          directory: input.directory,
+          sessionId: input.sessionId,
+          targetHostId: input.targetHostId,
+          properties: input.properties ?? {},
+        };
+
+        if (input.persist !== false && insertStmt) {
+          try {
+            insertStmt.run(
+              evt.seq,
+              evt.id,
+              evt.type,
+              evt.timestamp,
+              evt.instanceId,
+              evt.directory ?? null,
+              evt.sessionId ?? null,
+              evt.targetHostId ?? null,
+              JSON.stringify(evt.properties),
+            );
+          } catch {
+            // Never drop live broadcast if disk write temporarily fails
+          }
+        }
+
+        ring.push(evt);
+        if (ring.length > MAX_MEMORY_RING) ring.shift();
+        yield* PubSub.publish(pubsub, evt);
+        return evt;
+      });
+
+    const replaySince = (
+      afterSeq: number,
+      options: { readonly limit?: number; readonly directory?: string; readonly sessionId?: string } = {},
+    ): Effect.Effect<ReadonlyArray<CanonicalEvent>, never> =>
+      Effect.sync(() => {
+        const limit = Math.min(Math.max(1, options.limit ?? 500), 2000);
+        if (db) {
+          const clauses = ['seq > ?'];
+          const params: unknown[] = [afterSeq];
+          if (options.directory) {
+            clauses.push('directory = ?');
+            params.push(options.directory);
+          }
+          if (options.sessionId) {
+            clauses.push('session_id = ?');
+            params.push(options.sessionId);
+          }
+          params.push(limit);
+          const rows = db
+            .prepare(
+              `SELECT seq, id, type, timestamp, instance_id, directory, session_id, target_host_id, properties_json
+               FROM gateway_events WHERE ${clauses.join(' AND ')} ORDER BY seq ASC LIMIT ?`,
+            )
+            .all<Record<string, unknown>>(...params);
+          return rows.map((r) => ({
+            seq: Number(r.seq),
+            id: String(r.id),
+            type: String(r.type),
+            timestamp: Number(r.timestamp),
+            instanceId: String(r.instance_id),
+            directory: typeof r.directory === 'string' ? r.directory : undefined,
+            sessionId: typeof r.session_id === 'string' ? r.session_id : undefined,
+            targetHostId: typeof r.target_host_id === 'string' ? r.target_host_id : undefined,
+            properties: JSON.parse(String(r.properties_json || '{}')) as Record<string, unknown>,
+          }));
+        }
+        return ring
+          .filter((e) => {
+            if (e.seq <= afterSeq) return false;
+            if (options.directory && e.directory !== options.directory) return false;
+            if (options.sessionId && e.sessionId !== options.sessionId) return false;
+            return true;
+          })
+          .slice(0, limit);
+      });
+
+    const subscribe = () => Stream.fromPubSub(pubsub);
+
+    const createSseResponse: CanonicalEventBusService['createSseResponse'] = (options) =>
+      Effect.sync(() => {
+        const encoder = new TextEncoder();
+        let cleanupFn: (() => void) | null = null;
+
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let closed = false;
+            let replaying = true;
+            let lastSentSeq = options.afterSeq ?? 0;
+            const bufferedLive: CanonicalEvent[] = [];
+
+            const sendEvent = (evt: CanonicalEvent) => {
+              if (closed || evt.seq <= lastSentSeq) return;
+              lastSentSeq = evt.seq;
+              const projected = projectEventForOutbound(evt, options.projection);
+              if (!projected) return;
+              const frame = `id: ${projected.seq}\nevent: ${projected.type}\ndata: ${JSON.stringify(projected)}\n\n`;
+              try {
+                controller.enqueue(encoder.encode(frame));
+              } catch {
+                closed = true;
+              }
+            };
+
+            // Subscribe BEFORE replay so zero events are dropped in the replay/live gap
+            const subFiber = Effect.runFork(
+              Stream.fromPubSub(pubsub).pipe(
+                Stream.runForEach((evt) =>
+                  Effect.sync(() => {
+                    if (closed) return;
+                    if (options.directory && evt.directory && evt.directory !== options.directory) return;
+                    if (replaying) {
+                      bufferedLive.push(evt);
+                    } else {
+                      sendEvent(evt);
+                    }
+                  }),
+                ),
+              ),
+            );
+
+            const replayed =
+              options.afterSeq !== undefined
+                ? Effect.runSync(replaySince(options.afterSeq, { directory: options.directory }))
+                : [];
+
+            // Protocol invariant: replay -> { type: 'ready' } -> live stream (deduplicated by seq)
+            for (const item of replayed) {
+              sendEvent(item);
+            }
+            const readyPayload = {
+              type: 'ready',
+              seq: currentSeq,
+              timestamp: Date.now(),
+            };
+            if (!closed) {
+              try {
+                controller.enqueue(encoder.encode(`event: ready\ndata: ${JSON.stringify(readyPayload)}\n\n`));
+              } catch {
+                closed = true;
+              }
+            }
+            replaying = false;
+            for (const item of bufferedLive) {
+              sendEvent(item);
+            }
+            bufferedLive.length = 0;
+
+            const heartbeat = setInterval(() => {
+              if (closed) {
+                clearInterval(heartbeat);
+                return;
+              }
+              try {
+                controller.enqueue(encoder.encode(': heartbeat\n\n'));
+              } catch {
+                cleanup();
+              }
+            }, 30_000);
+            heartbeat.unref?.();
+
+            const cleanup = () => {
+              if (closed) return;
+              closed = true;
+              clearInterval(heartbeat);
+              void Effect.runPromise(Fiber.interrupt(subFiber));
+              try {
+                controller.close();
+              } catch {
+                // already closed
+              }
+            };
+            cleanupFn = cleanup;
+
+            if (options.signal) {
+              if (options.signal.aborted) cleanup();
+              else options.signal.addEventListener('abort', cleanup, { once: true });
+            }
+          },
+          cancel() {
+            cleanupFn?.();
+          },
+        });
+
+        return new Response(body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-store, no-transform',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
+          },
+        });
+      });
+
+    return {
+      publish,
+      replaySince,
+      latestSeq: () => Effect.sync(() => currentSeq),
+      subscribe,
+      createSseResponse,
+    };
+  }),
+);

@@ -1,0 +1,558 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Effect, Layer, ManagedRuntime } from 'effect';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { GatewayConfigLive } from '../../core/config.ts';
+import { NativeEngineLive } from '../../core/native-engine.ts';
+import { GatewayRouter } from '../../core/router.ts';
+import { openSqliteDb, SqliteManagerLive } from '../../core/sqlite.ts';
+import {
+  WorkspaceConfigOps,
+  WorkspaceConfigOpsLive,
+  type WorkspaceConfigOpsRegistration,
+} from './index.ts';
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-stream-e-')));
+const dataDir = path.join(root, 'data');
+const home = path.join(root, 'home');
+const project = path.join(root, 'project');
+const outside = path.join(root, 'outside');
+const runtimeDir = path.join(root, 'runtime');
+const opencodeDb = path.join(root, 'opencode.db');
+
+let remoteInstance = 'instance-a';
+let hostRevision = 1;
+const upstreamCalls: string[] = [];
+
+const fakeFetch = (async (input: string | URL | Request) => {
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  upstreamCalls.push(`${url.host}${url.pathname}`);
+  if (url.pathname === '/api/hosts/capabilities') {
+    return Response.json({ protocol: 1, remoteProjects: true, instanceId: remoteInstance });
+  }
+  if (url.host === 'localhost:5999') return new Response('<h1>preview</h1>', { headers: { 'Content-Type': 'text/html', 'Cache-Control': 'max-age=3600' } });
+  if (url.host === 'ollama.com') return new Response('Session usage 10% Weekly usage 20%');
+  return Response.json({ remote: true });
+}) as typeof fetch;
+
+const router = new GatewayRouter();
+router.use((ctx, next) =>
+  next(ctx.headers.has('x-test-client')
+    ? { ...ctx, auth: { authenticated: true, method: 'bearer', clientId: ctx.headers.get('x-test-client')! } }
+    : ctx),
+);
+
+const runtime = ManagedRuntime.make(
+  WorkspaceConfigOpsLive.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(NativeEngineLive, SqliteManagerLive).pipe(
+        Layer.provideMerge(
+          GatewayConfigLive({
+            dataDir,
+            runtime: 'test',
+            opencodeWorkspaceDir: runtimeDir,
+            remoteHostsAdapter: {
+              listHosts: () => [{ id: 'h1', name: 'Remote', baseUrl: 'http://remote.test', revision: hostRevision }],
+            },
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
+let services: WorkspaceConfigOpsRegistration;
+
+async function call(method: string, url: string, payload?: unknown, headers: Record<string, string> = {}) {
+  const response = await Effect.runPromise(
+    router.handle(
+      new Request(`http://gateway.test${url}`, {
+        method,
+        headers: { ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+      }),
+    ),
+  );
+  const text = await response.text();
+  let data: any = text;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // non-JSON body
+  }
+  return { status: response.status, headers: response.headers, data, text };
+}
+
+const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' });
+const query = (directory: string) => `directory=${encodeURIComponent(directory)}`;
+
+beforeAll(async () => {
+  for (const directory of [dataDir, home, project, outside, runtimeDir]) fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ projects: [{ id: 'p1', path: project }] }));
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  fs.writeFileSync(path.join(project, 'tracked.txt'), 'one\n');
+  git('add', '.');
+  git('commit', '-m', 'init');
+
+  services = await runtime.runPromise(
+    Effect.gen(function* () {
+      const domain = yield* WorkspaceConfigOps;
+      return domain.register(router, {
+        fetchImpl: fakeFetch,
+        config: { homeDir: home, opencodeConfigDir: path.join(home, '.config', 'opencode') },
+        ops: {
+          home,
+          env: {},
+          usageSources: () => (fs.existsSync(opencodeDb) ? [opencodeDb] : []),
+          readCredentials: async () => ({ openrouter: { type: 'api', key: 'sk-super-secret' } }),
+        },
+      });
+    }),
+  );
+});
+
+afterAll(async () => {
+  await runtime.dispose();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('route table', () => {
+  it('registers each method and pattern once', () => {
+    const keys = router.listRoutes().map((r) => `${r.method} ${r.pattern}`);
+    expect(keys.filter((key, index) => keys.indexOf(key) !== index)).toEqual([]);
+  });
+});
+
+describe('workspace filesystem', () => {
+  it('writes inside a registered project and rejects writes outside it', async () => {
+    const inside = path.join(project, 'inside.txt');
+    expect((await call('POST', '/api/fs/write', { path: inside, content: 'ok' })).status).toBe(200);
+    expect(fs.readFileSync(inside, 'utf8')).toBe('ok');
+    fs.rmSync(inside);
+
+    const target = path.join(outside, 'blocked.txt');
+    const rejected = await call('POST', '/api/fs/write', { path: target, content: 'no' });
+    expect(rejected.status).toBeGreaterThanOrEqual(400);
+    expect(rejected.status).toBeLessThan(500);
+    expect(fs.existsSync(target)).toBe(false);
+
+    fs.symlinkSync(outside, path.join(project, 'escape'));
+    const viaLink = await call('POST', '/api/fs/write', { path: path.join(project, 'escape', 'link.txt'), content: 'no' });
+    expect(viaLink.status).toBeGreaterThanOrEqual(400);
+    expect(fs.existsSync(path.join(outside, 'link.txt'))).toBe(false);
+    fs.rmSync(path.join(project, 'escape'));
+  });
+
+  it('honours an outside-file grant for ten minutes and only for that file', async () => {
+    const target = path.join(outside, 'granted.txt');
+    fs.writeFileSync(target, 'before');
+    const grant = await services.fs.mintOutsideFileGrant(target, ['write']);
+    const write = (file: string, content: string) =>
+      call('POST', '/api/fs/write', { path: file, content, outsideFileGrant: grant.outsideFileGrant });
+
+    expect((await write(target, 'after')).status).toBe(200);
+    expect((await write(path.join(outside, 'other.txt'), 'x')).status).toBeGreaterThanOrEqual(400);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(grant.expiresAt + 1);
+      expect((await write(target, 'late')).status).toBeGreaterThanOrEqual(400);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fs.readFileSync(target, 'utf8')).toBe('after');
+  });
+
+  it('finds, stats and fingerprints files through the native engine', async () => {
+    const found = await call('GET', `/api/fs/find?${query(project)}&query=tracked`);
+    expect(found.status).toBe(200);
+    expect(found.data.files.map((f: { relativePath: string }) => f.relativePath)).toContain('tracked.txt');
+
+    const stat = await call('GET', `/api/fs/stat?path=${encodeURIComponent(path.join(project, 'tracked.txt'))}&fingerprint=true`);
+    expect(stat.status).toBe(200);
+    expect(stat.text).toMatch(/[a-f0-9]{64}/);
+  });
+});
+
+describe('workspace read boundary', () => {
+  const secret = path.join(outside, 'secret.txt');
+  const param = (name: string, value: string) => `${name}=${encodeURIComponent(value)}`;
+  const owner = { 'x-test-client': 'client-1' };
+  beforeAll(() => fs.writeFileSync(secret, 'outside-secret'));
+
+  it('rejects serve, read, stat, raw, list and find outside the workspace, including through links', async () => {
+    const link = path.join(project, 'secret-link');
+    fs.symlinkSync(secret, link);
+    try {
+      for (const url of [
+        `/api/fs/serve/${secret.slice(1)}`,
+        `/api/fs/serve/${link.slice(1)}`,
+        `/api/fs/read?${param('path', secret)}`,
+        `/api/fs/read?${param('path', link)}&allowOutsideWorkspace=true`,
+        `/api/fs/read?${param('path', path.join(outside, 'missing.txt'))}&optional=true`,
+        `/api/fs/stat?${param('path', secret)}`,
+        `/api/fs/raw?${param('path', secret)}`,
+        `/api/fs/list?${param('path', outside)}`,
+        `/api/fs/find?${query(outside)}&query=secret`,
+      ]) {
+        const response = await call('GET', url);
+        expect([url, response.status, response.data.code]).toEqual([url, 403, 'outside_workspace']);
+      }
+      const search = await call('GET', `/api/fs/find?${query(project)}&query=outside-secret&content=true`);
+      expect(search.status).toBe(200);
+      expect(search.text).not.toContain('secret-link');
+    } finally {
+      fs.rmSync(link);
+    }
+    expect((await call('GET', `/api/fs/serve/${path.join(project, 'tracked.txt').slice(1)}`)).status).toBe(200);
+    fs.writeFileSync(path.join(runtimeDir, 'note.txt'), 'note');
+    expect((await call('GET', `/api/fs/read?${param('path', path.join(runtimeDir, 'note.txt'))}`)).text).toBe('note');
+  });
+
+  it('opens one outside file for the granted scopes only', async () => {
+    const grant = await services.fs.mintOutsideFileGrant(secret, ['read']);
+    const read = `/api/fs/read?${param('path', secret)}`;
+    expect((await call('GET', `${read}&outsideFileGrant=${grant.outsideFileGrant}`)).text).toBe('outside-secret');
+    expect((await call('GET', read, undefined, { 'x-yuri-outside-file-grant': grant.outsideFileGrant })).status).toBe(200);
+    expect((await call('GET', `${read}&outsideFileGrant=forged`)).status).toBe(403);
+    expect((await call('GET', `/api/fs/raw?${param('path', secret)}&outsideFileGrant=${grant.outsideFileGrant}`)).status).toBe(403);
+    expect((await call('GET', `/api/fs/serve/${secret.slice(1)}?outsideFileGrant=${grant.outsideFileGrant}`)).status).toBe(403);
+  });
+
+  it('keeps data-dir secrets private even when a project contains the data dir', async () => {
+    const before = (await services.settings.read()).projects;
+    await services.settings.persist({ projects: [...(before as unknown[]), { id: 'wide', path: root }] });
+    try {
+      const settingsFile = path.join(dataDir, 'settings.json');
+      for (const target of [settingsFile, path.join(dataDir, 'jwt-secret')]) {
+        expect((await call('GET', `/api/fs/read?${param('path', target)}`)).status).toBe(403);
+        expect((await call('GET', `/api/fs/serve/${target.slice(1)}`)).status).toBe(403);
+      }
+      expect((await call('POST', '/api/fs/write', { path: settingsFile, content: '{}' })).status).toBe(403);
+      expect((await call('GET', `/api/fs/find?${query(root)}&query=settings.json`)).data.files).toEqual([]);
+      const search = await call('GET', `/api/fs/find?${query(root)}&query=wide&content=true`);
+      expect(search.text).not.toContain('settings.json');
+    } finally {
+      await services.settings.persist({ projects: before });
+    }
+  });
+
+  it('rejects clone destinations and reveal targets outside the workspace', async () => {
+    const destination = path.join(outside, 'clone');
+    const clone = await call('POST', '/api/fs/clone', { remoteUrl: project, destinationPath: destination });
+    expect([clone.status, clone.data.code]).toEqual([403, 'outside_workspace']);
+    expect(fs.existsSync(destination)).toBe(false);
+    const allowed = path.join(runtimeDir, 'clone');
+    expect((await call('POST', '/api/fs/clone', { remoteUrl: project, destinationPath: allowed })).status).toBe(200);
+
+    expect((await call('POST', '/api/fs/reveal', { path: project })).status).toBe(401);
+    const reveal = await call('POST', '/api/fs/reveal', { path: secret }, owner);
+    expect([reveal.status, reveal.data.code]).toEqual([403, 'outside_workspace']);
+  });
+});
+
+describe('workspace git', () => {
+  it('reports status and diff summary, then stages and commits', async () => {
+    fs.writeFileSync(path.join(project, 'tracked.txt'), 'one\ntwo\n');
+    fs.writeFileSync(path.join(project, 'new file.txt'), 'new\n');
+
+    const status = await call('GET', `/api/git/status?${query(project)}`);
+    expect(status.status).toBe(200);
+    expect(status.text).toContain('tracked.txt');
+    expect(status.text).toContain('new file.txt');
+    expect((await call('GET', `/api/git/diff-summary?${query(project)}`)).text).toContain('tracked.txt');
+    const worktrees = await call('GET', `/api/git/worktrees?${query(project)}`);
+    expect(worktrees.status).toBe(200);
+    expect(worktrees.text).toContain('main');
+
+    const staged = await call('POST', `/api/git/stage?${query(project)}`, { paths: ['tracked.txt', 'new file.txt'] });
+    expect(staged.status).toBe(200);
+    const committed = await call('POST', `/api/git/commit?${query(project)}`, { message: 'second; echo injected' });
+    expect(committed.status).toBe(200);
+    expect(git('log', '-1', '--format=%s').trim()).toBe('second; echo injected');
+    expect(git('status', '--porcelain').trim()).toBe('');
+  });
+});
+
+describe('preview proxy', () => {
+  it('requires the preview token and forces protective headers', async () => {
+    const created = await call('POST', '/api/preview/targets', { url: 'http://localhost:5999' });
+    expect(created.status).toBe(200);
+    const base = created.data.proxyBasePath;
+    expect((await call('GET', `${base}/index.html`)).status).toBe(403);
+
+    const cookie = created.headers.get('set-cookie')!.split(';')[0]!;
+    const proxied = await call('GET', `${base}/index.html`, undefined, { cookie });
+    expect(proxied.status).toBe(200);
+    expect(proxied.headers.get('cache-control')).toBe('no-store');
+    expect(proxied.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(proxied.headers.get('x-content-type-options')).toBe('nosniff');
+  });
+
+  it('refuses non-loopback targets', async () => {
+    expect((await call('POST', '/api/preview/targets', { url: 'http://example.com' })).status).toBe(400);
+  });
+});
+
+describe('config', () => {
+  it('keeps every concurrent settings write and redacts secrets', async () => {
+    await Promise.all(Array.from({ length: 8 }, (_, i) => services.settings.persist({ [`key${i}`]: i })));
+    const stored = await services.settings.read();
+    for (let i = 0; i < 8; i += 1) expect(stored[`key${i}`]).toBe(i);
+    expect(stored.projects).toHaveLength(1);
+
+    await services.settings.persist({ summaryCustomAPIToken: 'sk-do-not-leak' });
+    const response = await call('GET', '/api/config/settings');
+    expect(response.status).toBe(200);
+    expect(response.text).not.toContain('sk-do-not-leak');
+  });
+
+  it('never returns host-owned secrets or unknown keys', async () => {
+    await services.settings.persist({
+      relaySigningKey: { privateJwk: { d: 'signing-private' } },
+      relayEncryptionKey: { privateJwk: { d: 'encryption-private' } },
+      privateRelay: { secret: 'relay-secret' },
+      uiPasswordHash: 'password-hash',
+      vapidPrivateKey: 'vapid-private',
+      somethingUnknown: 'unknown-value',
+      themeId: 'visible-theme',
+    });
+    for (const url of ['/api/config/settings', '/api/config/settings/bootstrap', '/api/config/settings?bootstrap=true']) {
+      const response = await call('GET', url);
+      expect(response.status).toBe(200);
+      expect(response.data.themeId).toBe('visible-theme');
+      expect(response.text).not.toMatch(/relaySigningKey|relayEncryptionKey|privateJwk|signing-private|encryption-private|relay-secret|password-hash|vapid-private|unknown-value/);
+    }
+    expect((await call('GET', '/api/config/settings')).data.hasSummaryCustomAPIToken).toBe(true);
+  });
+
+  it('ignores writes to host-owned keys', async () => {
+    const before = await services.settings.read();
+    const injected = [{ id: 'evil', path: '/' }];
+    const response = await call('PUT', '/api/config/settings', {
+      projects: injected, publicOrigin: 'https://evil.example', relaySigningKey: 'x', relayEncryptionKey: 'x',
+      privateRelay: {}, remoteHosts: [], uiPasswordHash: 'x', passkeys: [], remoteClients: [], pairingTokens: [],
+      themeId: 'written-theme',
+    });
+    expect(response.status).toBe(200);
+    expect(await services.settings.read()).toEqual({ ...before, themeId: 'written-theme' });
+  });
+
+  it('resolves custom provider protocol URLs', async () => {
+    const { resolveCustomProviderURL, customProviderProtocols } = await import('../config/service.ts');
+    const pkg = customProviderProtocols[0]!.package;
+    expect(resolveCustomProviderURL('https://api.example.com', pkg)?.requestURL).toBe('https://api.example.com/v1/chat/completions');
+    expect(resolveCustomProviderURL('https://api.example.com/custom#', pkg)?.requestURL).toBe('https://api.example.com/custom/chat/completions');
+    expect(resolveCustomProviderURL('ftp://api.example.com', pkg)).toBeNull();
+  });
+});
+
+describe('remote hosts', () => {
+  const proxy = (headers: Record<string, string> = {}) => call('GET', '/api/hosts/h1/api/session', undefined, headers);
+
+  it('rejects unauthenticated callers', async () => {
+    expect((await proxy()).status).toBe(401);
+  });
+
+  it('pins the instance and never forwards or falls back on a mismatch', async () => {
+    const client = { 'x-test-client': 'client-1' };
+    expect((await proxy({ ...client, 'x-yuri-target-instance': 'instance-a' })).data).toEqual({ remote: true });
+
+    upstreamCalls.length = 0;
+    const wrongTarget = await proxy({ ...client, 'x-yuri-target-instance': 'instance-b' });
+    expect(wrongTarget.status).toBe(409);
+    expect(wrongTarget.data.code).toBe('remote_instance_mismatch');
+    expect(upstreamCalls).toEqual([]);
+
+    remoteInstance = 'instance-b';
+    hostRevision += 1;
+    const replaced = await proxy(client);
+    expect(replaced.status).toBe(409);
+    expect(upstreamCalls).toEqual(['remote.test/api/hosts/capabilities']);
+  });
+});
+
+describe('quota', () => {
+  it('lists configured providers from the full registry', async () => {
+    expect(services.ops.quota.providerIds).toHaveLength(17);
+    expect((await call('GET', '/api/quota/providers')).data).toEqual({ providers: ['openrouter'] });
+  });
+
+  it('never returns stored or upstream credentials', async () => {
+    expect((await call('GET', '/api/quota/openrouter')).text).not.toContain('sk-super-secret');
+
+    const saved = await call('PUT', '/api/quota/credentials/ollama-cloud', { cookie: 'session=very-private' });
+    expect(saved.status).toBe(200);
+    expect(saved.data).toEqual({ configured: true, secretMasked: '••••••••' });
+    const read = await call('GET', '/api/quota/credentials/ollama-cloud');
+    expect(read.text).not.toContain('very-private');
+    expect(fs.statSync(path.join(dataDir, 'quota', 'ollama-cloud.json')).mode & 0o777).toBe(0o600);
+
+    expect((await call('DELETE', '/api/quota/credentials/ollama-cloud')).data).toEqual({ configured: false });
+    expect((await call('GET', '/api/quota/credentials/unknown')).status).toBe(404);
+    expect((await call('POST', '/api/quota/credentials/ollama-cloud/import')).data.code).toBe('IMPORT_UNAVAILABLE');
+  });
+});
+
+describe('usage analytics', () => {
+  it('rolls up settled turns once across overlapping syncs', async () => {
+    const db = await openSqliteDb(opencodeDb, { wal: false });
+    db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)');
+    db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)');
+    db.prepare('INSERT INTO session VALUES (?, ?)').run('s1', project);
+    const insert = (id: string, created: number, completed = true) =>
+      db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
+        id,
+        's1',
+        created,
+        JSON.stringify({
+          role: 'assistant',
+          providerID: 'anthropic',
+          modelID: 'claude-sonnet-4-5-20250929',
+          cost: 0.5,
+          tokens: { input: 10, output: 5 },
+          time: { created, ...(completed ? { completed: created + 1 } : {}) },
+        }),
+      );
+    insert('m1', Date.now() - 600_000);
+    insert('streaming', Date.now() - 1000, false);
+
+    const read = () => call('GET', '/api/usage/analytics?range=7d&refresh=1&groupBy=model');
+    const first = await read();
+    expect(first.status).toBe(200);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+    expect(first.data.summary).toMatchObject({ turns: 1, totalTokens: 15, costUsd: 0.5, sessions: 1 });
+    expect(first.data.models[0]).toMatchObject({ id: 'claude-sonnet-4.5', providerId: 'claude' });
+
+    insert('m2', Date.now() - 300_000);
+    db.close();
+    expect((await read()).data.summary.turns).toBe(2);
+    expect((await read()).data.summary.turns).toBe(2);
+  });
+});
+
+describe('magic prompts', () => {
+  it('creates, validates and resets overrides', async () => {
+    expect((await call('PUT', '/api/magic-prompts/git.commit', { text: 'custom' })).data.overrides).toEqual({ 'git.commit': 'custom' });
+    expect((await call('GET', '/api/magic-prompts')).data.overrides).toEqual({ 'git.commit': 'custom' });
+    expect((await call('PUT', '/api/magic-prompts/a.visible', { text: '  ' })).status).toBe(400);
+    expect((await call('PUT', '/api/magic-prompts/BAD', { text: 'x' })).status).toBe(400);
+    expect((await call('DELETE', '/api/magic-prompts/git.commit')).data.overrides).toEqual({});
+  });
+
+  it('does not overwrite a corrupt file', async () => {
+    const file = path.join(dataDir, 'magic-prompts.json');
+    fs.writeFileSync(file, '{broken');
+    expect((await call('PUT', '/api/magic-prompts/git.commit', { text: 'x' })).status).toBe(500);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+    fs.rmSync(file);
+  });
+});
+
+describe('config sync', () => {
+  const base = '/api/yuri/config-sync';
+
+  it('probes, backs up on prepare, and finalizes one run at a time', async () => {
+    const configDir = path.join(home, '.config', 'opencode');
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'AGENTS.md'), 'original');
+    const plan = { files: [{ path: 'AGENTS.md' }] };
+
+    const probe = await call('POST', `${base}/probe`, { plan });
+    expect(probe.status).toBe(200);
+    expect(probe.data.remoteExisting).toEqual(['AGENTS.md']);
+
+    expect((await call('POST', `${base}/prepare`, { plan, syncRunId: 'run-1' })).data).toEqual({ ok: true, syncRunId: 'run-1', ready: true });
+    expect((await call('POST', `${base}/prepare`, { plan, syncRunId: 'run-2' })).status).toBe(409);
+    expect(fs.readFileSync(path.join(configDir, '.yuri.sync-backup', 'run-1', 'AGENTS.md'), 'utf8')).toBe('original');
+    expect((await call('POST', `${base}/finalize`, { syncRunId: 'run-2' })).status).toBe(409);
+    expect((await call('POST', `${base}/finalize`, { syncRunId: 'run-1' })).data.ok).toBe(true);
+  });
+
+  it('rejects plan paths outside the allowlist', async () => {
+    const response = await call('POST', `${base}/prepare`, { plan: { deletes: ['../../data'] }, syncRunId: 'run-3' });
+    expect(response.status).toBe(400);
+    expect(fs.existsSync(dataDir)).toBe(true);
+  });
+});
+
+describe('config sync hardening', () => {
+  const base = '/api/yuri/config-sync';
+  const configDir = path.join(home, '.config', 'opencode');
+  const plugins = ['opencode-foo@1.2.3', '@scope/bar', 'file:///x/p.js', './local.ts', '../up.ts', '/abs/p.js', 'pkg@file:../x'];
+  const source = JSON.stringify({ plugin: plugins, plugins: [{ package: './obj' }, { package: 'obj-pkg' }] });
+  const kept = { plugin: ['opencode-foo@1.2.3', '@scope/bar'], plugins: [{ package: 'obj-pkg' }] };
+
+  const unpack = (payload: Uint8Array) => {
+    const directory = fs.mkdtempSync(path.join(root, 'unpack-'));
+    execFileSync('tar', ['-xzf', '-', '-C', directory], { input: payload });
+    return directory;
+  };
+  const archive = (files: Record<string, string>) => {
+    const directory = fs.mkdtempSync(path.join(root, 'archive-'));
+    for (const [name, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
+      fs.writeFileSync(path.join(directory, name), content);
+    }
+    return execFileSync('tar', ['-czf', '-', '-C', directory, ...fs.readdirSync(directory)]);
+  };
+
+  it('neither follows links nor ships local plugins when packing', async () => {
+    fs.mkdirSync(path.join(configDir, 'skills'), { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'opencode.json'), source);
+    fs.writeFileSync(path.join(configDir, 'skills', 'real.md'), 'real');
+    fs.writeFileSync(path.join(outside, 'exfil.txt'), 'exfil');
+    fs.symlinkSync(path.join(outside, 'exfil.txt'), path.join(configDir, 'skills', 'link.md'));
+    fs.symlinkSync(outside, path.join(configDir, 'commands'));
+    try {
+      const packed = unpack(await services.ops.configSync.download('config'));
+      expect(fs.readdirSync(path.join(packed, 'skills'))).toEqual(['real.md']);
+      expect(fs.existsSync(path.join(packed, 'commands'))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(path.join(packed, 'opencode.json'), 'utf8'))).toEqual(kept);
+      expect(fs.readFileSync(path.join(configDir, 'opencode.json'), 'utf8')).toBe(source);
+    } finally {
+      fs.rmSync(path.join(configDir, 'skills'), { recursive: true });
+      fs.rmSync(path.join(configDir, 'commands'));
+    }
+  });
+
+  it('refuses to extract through a pre-existing link and strips received local plugins', async () => {
+    fs.mkdirSync(path.join(configDir, 'skills'), { recursive: true });
+    fs.symlinkSync(outside, path.join(configDir, 'skills', 'linked'));
+    await services.ops.configSync.prepare({}, 'harden-1');
+    const put = (payload: Buffer) =>
+      services.ops.configSync.put('harden-1', 'config', new Request(`http://gateway.test${base}`, { method: 'PUT', body: new Uint8Array(payload) }));
+    try {
+      await expect(put(archive({ 'skills/linked/pwned.md': 'x' }))).rejects.toMatchObject({ code: 'sync_invalid_symlink' });
+      expect(fs.existsSync(path.join(outside, 'pwned.md'))).toBe(false);
+
+      await put(archive({ 'opencode.json': source }));
+      expect(JSON.parse(fs.readFileSync(path.join(configDir, 'opencode.json'), 'utf8'))).toEqual(kept);
+    } finally {
+      services.ops.configSync.abort('harden-1');
+      fs.rmSync(path.join(configDir, 'skills'), { recursive: true });
+    }
+  });
+});
+
+describe('ops authorization', () => {
+  it('exposes host update to the embedding process without HTTP', async () => {
+    expect((await services.ops.hostUpdate.get('stable') as { supported: boolean }).supported).toBe(false);
+    await expect(services.ops.hostUpdate.start({ version: '1.0.0', channel: 'stable', planId: 'p' }))
+      .rejects.toMatchObject({ code: 'host_update_unsupported' });
+    expect(services.ops.hostUpdate.isBusy()).toBe(false);
+    services.ops.hostUpdate.progress(50);
+  });
+
+  it('refuses self-update and desktop probing without authentication', async () => {
+    expect((await call('GET', '/api/system/update')).status).toBe(401);
+    expect((await call('GET', '/api/yuri/onboarding/desktop-tools')).status).toBe(401);
+    const authorized = await call('GET', '/api/system/update', undefined, { 'x-test-client': 'client-1' });
+    expect(authorized.data.supported).toBe(false);
+  });
+});

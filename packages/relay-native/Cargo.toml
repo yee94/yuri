@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/relay-core",
+    "crates/relay-server",
+    "crates/relay-wasm",
+]
+
+[workspace.package]
+version = "0.4.0-beta.26"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/yee94/yuri"
+
+[workspace.dependencies]
+base64 = "0.22"
+bytes = "1"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+yuri-relay-core = { path = "crates/relay-core" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
+panic = "abort"

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import '../server/lib/brand-migration-bootstrap.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -24,7 +23,7 @@ import {
   assertOpenCode2Binary,
   readConfiguredOpenCodeBinary,
 } from './lib/cli-startup.js';
-import { ensurePinnedOpenCode2Cli } from '../server/lib/opencode/ensure-cli.js';
+import { ensurePinnedOpenCode2Cli } from '../dist-gateway/cli-support.mjs';
 import { startupCommand } from './lib/commands-startup.js';
 import { logsCommand } from './lib/commands-logs.js';
 import { statusCommand } from './lib/commands-status.js';
@@ -139,6 +138,10 @@ async function checkOpenCodeCLI(onNotice, options = {}) {
       process.env.OPENCODE_BINARY = ensured.path;
       return ensured.path;
     }
+    // vNext Yuri Gateway embeds OpenCode 2 in-process; external CLI is optional.
+    if (ensured?.version === 'builtin') {
+      return '';
+    }
   } catch (error) {
     if (error?.code === 'OPENCODE_CLI_MISSING') {
       throw new Error(
@@ -175,7 +178,7 @@ const commands = {
 };
 
 commands.serve = createServeCommand({
-  serverPath: path.join(__dirname, '..', 'server', 'index.js'),
+  serverPath: path.join(__dirname, '..', 'dist-gateway', 'index.mjs'),
   checkOpenCodeCLI,
   setForegroundServerActive(value) { foregroundServerActive = value; },
   setForegroundShutdown(handler) { foregroundShutdown = handler; },
@@ -193,7 +196,7 @@ commands['connect-url'] = createConnectUrlCommand({
 
 commands.update = createUpdateCommand({
   importFromFilePath,
-  packageManagerPath: path.join(__dirname, '..', 'server', 'lib', 'package-manager.js'),
+  packageManagerPath: path.join(__dirname, '..', 'dist-gateway', 'cli-support.mjs'),
   serveCommand: commands.serve.bind(commands),
 });
 

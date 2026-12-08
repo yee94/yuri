@@ -18,8 +18,8 @@ const legacyPattern = new RegExp([
 const excludedNames = new Set([
   '.git', '.scratch', '.graymatter', '.nsh', 'node_modules', '.gradle', 'Pods',
   'DerivedData', '.turbo', '.vite', '.cache', '.vercel', '.idea',
-  'dist', 'dist-ssr', 'dist-preview', 'dist-bundle', 'dist-assistant-preview',
-  'web-dist', 'build', 'release', 'coverage', 'test-results',
+  'dist', 'dist-ssr', 'dist-gateway', 'dist-preview', 'dist-bundle', 'dist-assistant-preview',
+  'web-dist', 'build', 'release', 'coverage', 'test-results', 'target',
 ]);
 const excludedRoots = [
   '.tmp', '.worktrees', '.slim', 'data', 'workspaces', 'logs', '.opencode/images', '.opencode/plans',

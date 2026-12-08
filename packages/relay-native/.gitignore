@@ -1,0 +1,7 @@
+target/
+dist/
+npm/
+worker/wasm/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

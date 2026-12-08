@@ -42,3 +42,21 @@ _Avoid_: 为已有会话逐条回填归档记录
 
 **整窗切换**：窗口改用另一个实例的完整视角；切换后的项目、连接与配置属于目标实例。
 _Avoid_: 仅切换当前项目
+
+**Yuri Gateway（vNext 后端网关）**：基于 Effect v4 + Bun 原生运行时 + Rust 原生数据面构建的新一代 Yuri 服务端，完整覆盖既有全部后端业务能力，取代原有 Node.js Express `.js` 后端。
+_Avoid_: 把它缩水成只做转发的薄代理或阉割版服务
+
+**RuntimeInstance（运行时实例租户）**：Yuri Gateway 中挂载的一个独立 Agent Runtime 槽位（如内置 OpenCode 2、远端 Host、ACP Agent），拥有独立身份、作用域、凭据与声明式能力矩阵。
+_Avoid_: 把底层 Agent Runtime 硬编码为全局唯一单例
+
+**AgentRuntimeDriver（运行时驱动）**：面向多 Agent Runtime 的极窄统一接口（探测、能力声明、Scoped 会话、规范事件流与受控扩展直通槽）；编排层与客户端只读能力矩阵，不按驱动名称分叉。
+_Avoid_: 在核心编排或 UI 中写死特定引擎分支
+
+**Built-in OpenCode Runtime（内置 OpenCode 运行时）**：在 Yuri Gateway 进程与 Effect Scope 内直接加载运行的固定版本 OpenCode 2 引擎，无需外部挂载独立 OpenCode Server 进程与端口。
+_Avoid_: 依赖外部子进程启动或临时下载不固定版本的 OpenCode Server
+
+**Native Engine（Rust 原生引擎）**：承载中继 E2EE 加解密与隧道编解码、大仓文件扫描检索、文件指纹及高频 Git 快照的 Rust 原生模块，通过 FFI 与独立进程双形态服务网关。
+_Avoid_: 把高耦合第三方 IM SDK 或业务路由强行迁入 Rust
+
+**GUI 插件静默降级**：当客户端或目标 Runtime 不支持 GUI bundle 渲染（例如企业微信 Skill 等 GUI 插件在非 WebView 场景）时，GUI 视图静默降级且不阻断 Skill 自身的工具与助手管线。
+_Avoid_: 因 GUI 视图不可用而报错中断对话或弹出全局错误横幅

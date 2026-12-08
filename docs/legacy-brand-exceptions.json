@@ -213,26 +213,6 @@
     },
     {
       "kind": "content",
-      "path": "packages/web/server/lib/brand-migration-desktop.integration.test.js",
-      "line": "  const sourceRoot = path.join(appData, `OpenChamber${suffix}`, 'openchamber-data');",
-      "count": 1,
-      "category": "migration-test",
-      "reason": "Exercise real legacy Preview and Dev Host roots through the desktop coordinator and Host importer",
-      "owner": "Host and Desktop runtime owners",
-      "exitCondition": "Remove together with desktop legacy Host import support"
-    },
-    {
-      "kind": "content",
-      "path": "packages/web/server/lib/brand-migration-desktop.integration.test.js",
-      "line": "    const release = path.join(f.appData, 'OpenChamber', 'openchamber-data');",
-      "count": 1,
-      "category": "migration-test",
-      "reason": "Verify Preview and Dev import never consumes the separate release Host profile",
-      "owner": "Host and Desktop runtime owners",
-      "exitCondition": "Remove together with desktop legacy Host import support"
-    },
-    {
-      "kind": "content",
       "path": "packages/electron/brand-migration.mjs",
       "line": "  const hostSource = path.join(source, 'openchamber-data');",
       "count": 1,
@@ -463,36 +443,6 @@
     },
     {
       "kind": "content",
-      "path": "packages/web/server/lib/session-metadata/session-projection.js",
-      "line": "  const legacy = metadata.openchamber;",
-      "count": 1,
-      "category": "migration-read",
-      "reason": "Read historical session metadata only when the Yuri namespace is absent",
-      "owner": "Host runtime owner",
-      "exitCondition": "Remove when all supported historical session metadata has a conversion path"
-    },
-    {
-      "kind": "content",
-      "path": "packages/web/server/lib/session-metadata/session-projection.test.js",
-      "line": "    const session = { id: 'ses_migrated', metadata: { openchamber: legacy }, time: {} };",
-      "count": 1,
-      "category": "migration-test",
-      "reason": "Exercise real historical archive and goal metadata projection",
-      "owner": "Host runtime owner",
-      "exitCondition": "Remove together with historical session metadata reads"
-    },
-    {
-      "kind": "content",
-      "path": "packages/web/server/lib/session-metadata/session-projection.test.js",
-      "line": "    expect(projected.metadata.openchamber).toBe(legacy);",
-      "count": 1,
-      "category": "migration-test",
-      "reason": "Verify projection preserves the historical record rather than mutating user data",
-      "owner": "Host runtime owner",
-      "exitCondition": "Remove together with historical session metadata reads"
-    },
-    {
-      "kind": "content",
       "path": "LICENSE",
       "line": "Copyright (c) 2025 Bohdan Triapitsyn",
       "count": 1,
@@ -630,46 +580,6 @@
       "reason": "Real Electron old-origin localStorage/IndexedDB evidence and user-text preservation assertions",
       "owner": "Electron runtime owner",
       "exitCondition": "Remove with the corresponding old-origin importer"
-    },
-    {
-      "kind": "content",
-      "path": "packages/web/server/lib/brand-migration.js",
-      "line": "const LEGACY_ROOT_NAMES = ['openchamber', 'openchambery'];",
-      "count": 1,
-      "category": "migration-read",
-      "reason": "Read legacy default data roots during resource-journal migration",
-      "owner": "Host runtime owner",
-      "exitCondition": "Remove after the supported legacy Host import window closes"
-    },
-    {
-      "kind": "content",
-      "path": "packages/web/server/lib/brand-migration.test.js",
-      "line": "  const old = path.join(home, '.config', 'openchamber');",
-      "count": 1,
-      "category": "migration-fixture",
-      "reason": "Real disk legacy-root migration fixture",
-      "owner": "Host runtime owner",
-      "exitCondition": "Remove with the legacy Host importer"
-    },
-    {
-      "kind": "content",
-      "path": "packages/web/server/lib/opencode/core-routes.js",
-      "line": "  app.use('/api/openchamber', (_req, res) => {",
-      "count": 1,
-      "category": "retired-protocol-gate",
-      "reason": "Reject the retired API prefix with HTTP 426 rather than serving incompatible UI/proxy responses",
-      "owner": "Host runtime owner",
-      "exitCondition": "Remove after the mixed-version support window closes"
-    },
-    {
-      "kind": "content",
-      "path": "packages/web/server/lib/opencode/core-routes.test.js",
-      "line": "    const response = await request(app).get('/api/openchamber/relay/status').expect(426);",
-      "count": 1,
-      "category": "migration-fixture",
-      "reason": "Assert HTTP 426 for retired API requests",
-      "owner": "Host runtime owner",
-      "exitCondition": "Remove with the retired API rejection gate"
     },
     {
       "kind": "content",

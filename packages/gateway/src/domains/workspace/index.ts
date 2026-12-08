@@ -1,0 +1,103 @@
+import { Context, Effect, Layer } from 'effect';
+import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
+import { NativeEngine, type NativeEngineService } from '../../core/native-engine.ts';
+import { RouteTier, type GatewayRouter } from '../../core/router.ts';
+import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
+import { createConfigService, type ConfigServiceDeps } from '../config/service.ts';
+import { createSettingsStore } from '../config/settings-store.ts';
+import { createOpsService, type OpsServiceDeps } from '../ops/service.ts';
+import { createRemoteHostsService, type RemoteHostsDeps } from '../remote-hosts/service.ts';
+import { createFsService } from './fs-service.ts';
+import { createGitService, type GitServiceDeps } from './git-service.ts';
+import { createProjectsPreviewTerminal, type ProjectsDeps } from './projects-preview-terminal.ts';
+
+/** Integrations owned by other domains. Each one is optional and fails closed when absent. */
+export interface WorkspaceConfigOpsOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly runtimeRequest?: ConfigServiceDeps['runtimeRequest'];
+  readonly config?: Omit<ConfigServiceDeps, 'config' | 'settings' | 'runtimeRequest' | 'fetchImpl'>;
+  readonly queue?: GitServiceDeps['queue'];
+  readonly onTopologyChanged?: GitServiceDeps['onTopologyChanged'];
+  readonly onProjectsChanged?: ProjectsDeps['onProjectsChanged'];
+  readonly terminalDelegate?: ProjectsDeps['terminalDelegate'];
+  readonly githubFactory?: ProjectsDeps['githubFactory'];
+  readonly authorizeRemoteHosts?: RemoteHostsDeps['authorize'];
+  readonly ops?: Omit<OpsServiceDeps, 'config' | 'settings' | 'fetchImpl'>;
+}
+
+export interface WorkspaceConfigOpsServices {
+  readonly config: GatewayConfigData;
+  readonly native: NativeEngineService;
+  readonly remoteHostsDb: SqliteDb;
+  readonly options?: WorkspaceConfigOpsOptions;
+}
+
+export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services: WorkspaceConfigOpsServices) {
+  const { config, native, remoteHostsDb, options = {} } = services;
+  const { fetchImpl } = options;
+  const settings = createSettingsStore(config);
+  const git = createGitService({ config, native, queue: options.queue, onTopologyChanged: options.onTopologyChanged });
+  const fs = createFsService({ config, native, settings });
+  const projects = createProjectsPreviewTerminal({
+    config,
+    settings,
+    fetchImpl,
+    onProjectsChanged: options.onProjectsChanged,
+    terminalDelegate: options.terminalDelegate,
+    githubFactory: options.githubFactory,
+    assertPreviewFileAllowed: fs.assertPreviewFileAllowed,
+  });
+  const configService = createConfigService({
+    ...options.config,
+    config,
+    settings,
+    fetchImpl,
+    runtimeRequest: options.runtimeRequest,
+  });
+  const remoteHosts = createRemoteHostsService({
+    config,
+    db: remoteHostsDb,
+    fetchImpl,
+    authorize: options.authorizeRemoteHosts,
+  });
+  const ops = createOpsService({ ...options.ops, config, settings, fetchImpl });
+
+  remoteHosts.register(router, RouteTier.YURI_REMOTE_HOSTS);
+  fs.register(router, { resolveIdentity: git.resolveIdentity });
+  git.register(router);
+  projects.register(router);
+  configService.register(router);
+  ops.register(router);
+
+  return { settings, fs, git, projects, configService, remoteHosts, ops, close: ops.close };
+}
+
+export type WorkspaceConfigOpsRegistration = ReturnType<typeof registerWorkspaceConfigOpsRoutes>;
+
+export class WorkspaceConfigOps extends Context.Service<
+  WorkspaceConfigOps,
+  { readonly register: (router: GatewayRouter, options?: WorkspaceConfigOpsOptions) => WorkspaceConfigOpsRegistration }
+>()('@yuriai/gateway/WorkspaceConfigOps') {}
+
+export const WorkspaceConfigOpsLive = Layer.effect(
+  WorkspaceConfigOps,
+  Effect.gen(function* () {
+    const config = yield* GatewayConfig;
+    const native = yield* NativeEngine;
+    const sqlite = yield* SqliteManager;
+    const remoteHostsDb = yield* sqlite.open(config.remoteHostsDbPath);
+    const registrations: WorkspaceConfigOpsRegistration[] = [];
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(async () => {
+        await Promise.all(registrations.map((registration) => registration.close()));
+      }),
+    );
+    return {
+      register: (router: GatewayRouter, options?: WorkspaceConfigOpsOptions) => {
+        const registration = registerWorkspaceConfigOpsRoutes(router, { config, native, remoteHostsDb, options });
+        registrations.push(registration);
+        return registration;
+      },
+    };
+  }),
+);

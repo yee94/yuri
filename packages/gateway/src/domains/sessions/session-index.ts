@@ -1,0 +1,855 @@
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { Context, Effect, Layer, Stream } from 'effect';
+import { GatewayConfig } from '../../core/config.ts';
+import { CanonicalEventBus } from '../../core/event-bus.ts';
+import type { GatewayRouter } from '../../core/router.ts';
+import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
+import type { CanonicalEvent } from '../../core/types.ts';
+import {
+  SessionUpstream, bodyRoute, isLocalUpstream, isNotFound, isPlainObject, json, noContent, route, sha256,
+  type Json, type SessionUpstreamService,
+} from './shared.ts';
+
+const SCHEMA_VERSION = 6;
+const MAX_ROOT_SESSIONS = 20;
+const SCAN_PAGE_BUDGET = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_SETTLE_AFTER_DAYS = 7;
+const BACKGROUND_TITLE = /^\[(?:Scheduled|Assistant|yuri-llm)\]/;
+
+const timestamp = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0);
+const bounded = (value: unknown, max = 512): string | null =>
+  typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
+
+/** Same visibility contract as the sidebar: subagent workers, scheduled, assistant and LLM helpers stay out. */
+export const isVisibleSession = (session: Json | null | undefined): boolean => {
+  if (!session) return false;
+  if (session.title === 'smartfetch-secondary') return false;
+  if (typeof session.title === 'string' && BACKGROUND_TITLE.test(session.title)) return false;
+  const yuri = session.metadata?.yuri;
+  if (!isPlainObject(yuri)) return true;
+  if (yuri.worker?.parentSessionID) return false;
+  if (yuri.assistant?.assistantID && yuri.assigned?.from !== 'contact') return false;
+  return !(yuri.scheduledTask?.taskID || yuri.smallModel?.purpose || yuri.llm?.purpose);
+};
+
+const lexicalDirectory = (value: unknown): string | null => {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  return value.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+};
+
+/** Bounded realpath cache. Only successful resolutions are cached so recreated paths recover. */
+export const createDirectoryResolver = (isLocal: () => boolean, maxEntries = 512) => {
+  const cache = new Map<string, string>();
+  return (value: unknown): string | null => {
+    const input = lexicalDirectory(value);
+    if (!input || !isLocal() || !path.isAbsolute(input)) return input;
+    const hit = cache.get(input);
+    if (hit) return hit;
+    try {
+      const resolved = lexicalDirectory(fsSync.realpathSync.native(input)) ?? input;
+      cache.set(input, resolved);
+      if (cache.size > maxEntries) cache.delete(cache.keys().next().value!);
+      return resolved;
+    } catch {
+      return input;
+    }
+  };
+};
+
+const normalizeModel = (model: unknown): Json | null => {
+  if (!isPlainObject(model)) return null;
+  const providerID = bounded(model.providerID);
+  const id = bounded(model.id ?? model.modelID);
+  if (!providerID || !id) return null;
+  const variant = bounded(model.variant);
+  return { providerID, id, ...(variant ? { variant } : {}) };
+};
+
+interface SummaryRow {
+  session_id: string;
+  directory: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  activity_updated_at: number;
+  archived_at: number;
+  status: string | null;
+  status_changed_at: number;
+  parent_id: string | null;
+  has_children: number;
+  assistant_id: string | null;
+  assistant_name: string | null;
+  model_json: string | null;
+  worktree_json: string | null;
+  workspace_id: string | null;
+  project_id: string | null;
+}
+
+const COLUMNS: Array<keyof SummaryRow> = [
+  'session_id', 'directory', 'title', 'created_at', 'updated_at', 'activity_updated_at', 'archived_at', 'status',
+  'status_changed_at', 'parent_id', 'has_children', 'assistant_id', 'assistant_name', 'model_json', 'worktree_json',
+  'workspace_id', 'project_id',
+];
+
+export interface SessionIndexOptions {
+  readonly db: SqliteDb;
+  readonly upstream: SessionUpstreamService;
+  readonly getSettleAfterDays?: () => number;
+  readonly now?: () => number;
+  /** Folds Host-owned metadata/archive onto upstream or indexed sessions. Throwing keeps the previous snapshot. */
+  readonly projectSession?: (session: Json) => Promise<Json> | Json;
+  readonly publishTip?: (revision: number) => void;
+}
+
+const initializeSchema = (db: SqliteDb) => {
+  db.exec('CREATE TABLE IF NOT EXISTS session_index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const version = db.prepare("SELECT value FROM session_index_meta WHERE key = 'schema_version'").get<{ value: string }>();
+  if (version && Number(version.value) !== SCHEMA_VERSION) {
+    // Acceleration index only: rebuild from OpenCode. Pins and settle state survive.
+    db.exec('DROP TABLE IF EXISTS session_summary; DROP TABLE IF EXISTS session_child; DROP TABLE IF EXISTS runtime_directory');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS runtime_directory (
+      runtime_key TEXT NOT NULL, directory TEXT NOT NULL, cursor INTEGER, has_more INTEGER NOT NULL DEFAULT 0,
+      last_synced_at INTEGER NOT NULL DEFAULT 0, last_full_synced_at INTEGER NOT NULL DEFAULT 0,
+      last_accessed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (runtime_key, directory));
+    CREATE TABLE IF NOT EXISTS session_summary (
+      runtime_key TEXT NOT NULL, directory TEXT NOT NULL, session_id TEXT NOT NULL, title TEXT NOT NULL,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, activity_updated_at INTEGER NOT NULL,
+      archived_at INTEGER NOT NULL DEFAULT 0, pinned_at INTEGER, status TEXT, status_changed_at INTEGER NOT NULL DEFAULT 0,
+      parent_id TEXT, has_children INTEGER NOT NULL DEFAULT 0, assistant_id TEXT, assistant_name TEXT,
+      PRIMARY KEY (runtime_key, directory, session_id),
+      FOREIGN KEY (runtime_key, directory) REFERENCES runtime_directory(runtime_key, directory) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS session_child (
+      runtime_key TEXT NOT NULL, directory TEXT NOT NULL, session_id TEXT NOT NULL, parent_id TEXT NOT NULL,
+      PRIMARY KEY (runtime_key, directory, session_id));
+    CREATE INDEX IF NOT EXISTS session_summary_runtime_activity
+      ON session_summary(runtime_key, directory, activity_updated_at DESC, session_id DESC);
+    CREATE TABLE IF NOT EXISTS session_pin (
+      runtime_key TEXT NOT NULL, session_id TEXT NOT NULL, pinned_at INTEGER NOT NULL, PRIMARY KEY (runtime_key, session_id));
+    CREATE TABLE IF NOT EXISTS session_settle (
+      runtime_key TEXT NOT NULL, session_id TEXT NOT NULL, override TEXT NOT NULL CHECK (override IN ('settled', 'active')),
+      settled_at INTEGER NOT NULL, PRIMARY KEY (runtime_key, session_id));
+    CREATE TABLE IF NOT EXISTS session_settle_baseline (runtime_key TEXT PRIMARY KEY, baseline_at INTEGER NOT NULL);
+  `);
+  const addColumns = (table: string, definitions: Array<[string, string]>) => {
+    const present = new Set(db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>().map((column) => column.name));
+    for (const [name, type] of definitions) if (!present.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  };
+  db.transaction(() => {
+    addColumns('session_summary', [
+      ['pinned_at', 'INTEGER'], ['model_json', 'TEXT'], ['model_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
+      ['model_sequence', 'INTEGER'], ['worktree_json', 'TEXT'], ['workspace_id', 'TEXT'], ['project_id', 'TEXT'],
+    ]);
+    addColumns('runtime_directory', [['partial', 'INTEGER NOT NULL DEFAULT 0']]);
+    db.prepare('INSERT OR REPLACE INTO session_index_meta(key, value) VALUES (?, ?)').run('schema_version', String(SCHEMA_VERSION));
+  });
+};
+
+export const createSessionIndex = ({
+  db, upstream, now = Date.now, getSettleAfterDays = () => DEFAULT_SETTLE_AFTER_DAYS,
+  projectSession = (session) => session, publishTip,
+}: SessionIndexOptions) => {
+  initializeSchema(db);
+  const runtimeKey = () => sha256(upstream.apiBaseUrl()?.trim() || 'local-managed-opencode');
+  const resolveDirectory = createDirectoryResolver(() => isLocalUpstream(upstream));
+  let revision = 0;
+  const pending = new Set<string>();
+  const completed = new Set<string>();
+  const failed = new Set<string>();
+  let tail: Promise<void> = Promise.resolve();
+  let batchSize = 0;
+  let stopped = false;
+
+  const publishChange = () => {
+    revision += 1;
+    publishTip?.(revision);
+  };
+
+  const baseline = (key: string): number => {
+    db.prepare('INSERT OR IGNORE INTO session_settle_baseline(runtime_key, baseline_at) VALUES (?, ?)').run(key, now());
+    return db.prepare('SELECT baseline_at FROM session_settle_baseline WHERE runtime_key = ?')
+      .get<{ baseline_at: number }>(key)!.baseline_at;
+  };
+  baseline(runtimeKey());
+
+  const rowsFor = (key: string, directory: string) => db.prepare(
+    'SELECT * FROM session_summary WHERE runtime_key = ? AND directory = ? ORDER BY activity_updated_at DESC, session_id DESC',
+  ).all<SummaryRow>(key, directory);
+
+  const insertRow = (key: string, row: SummaryRow) => db.prepare(
+    `INSERT OR REPLACE INTO session_summary(runtime_key, ${COLUMNS.join(', ')}, pinned_at)
+     VALUES (?, ${COLUMNS.map(() => '?').join(', ')}, (SELECT pinned_at FROM session_pin WHERE runtime_key = ? AND session_id = ?))`,
+  ).run(key, ...COLUMNS.map((column) => row[column] ?? null), key, row.session_id);
+
+  const ensureDirectory = (key: string, directory: string) => db.prepare(
+    `INSERT INTO runtime_directory(runtime_key, directory, last_accessed_at) VALUES (?, ?, ?)
+     ON CONFLICT(runtime_key, directory) DO UPDATE SET last_accessed_at = excluded.last_accessed_at`,
+  ).run(key, directory, now());
+
+  const trim = (key: string, directory: string) => db.prepare(
+    `DELETE FROM session_summary WHERE runtime_key = ? AND directory = ? AND session_id IN (
+       SELECT session_id FROM session_summary WHERE runtime_key = ? AND directory = ?
+       ORDER BY activity_updated_at DESC, session_id DESC LIMIT -1 OFFSET ?)`,
+  ).run(key, directory, key, directory, MAX_ROOT_SESSIONS);
+
+  /** Merge symlink aliases onto the physical directory; any failure rolls the whole conversion back. */
+  const reconcileAliases = (key: string) => {
+    const aliases = db.prepare('SELECT directory FROM runtime_directory WHERE runtime_key = ?')
+      .all<{ directory: string }>(key)
+      .map(({ directory }) => ({ source: directory, target: resolveDirectory(directory) }))
+      .filter((entry): entry is { source: string; target: string } => Boolean(entry.target) && entry.target !== entry.source);
+    if (aliases.length === 0) return;
+    db.transaction(() => {
+      for (const { source, target } of aliases) {
+        ensureDirectory(key, target);
+        const merged = new Map<string, SummaryRow>();
+        for (const row of [...rowsFor(key, target), ...rowsFor(key, source)]) {
+          const previous = merged.get(row.session_id);
+          if (!previous) { merged.set(row.session_id, row); continue; }
+          const newest = row.updated_at > previous.updated_at ? row : previous;
+          const status = row.status_changed_at > previous.status_changed_at ? row : previous;
+          merged.set(row.session_id, {
+            ...newest,
+            activity_updated_at: Math.max(row.activity_updated_at, previous.activity_updated_at),
+            status: status.status,
+            status_changed_at: status.status_changed_at,
+            has_children: Math.max(row.has_children, previous.has_children),
+            model_json: newest.model_json ?? row.model_json ?? previous.model_json,
+          });
+        }
+        db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND directory IN (?, ?)').run(key, source, target);
+        for (const row of merged.values()) insertRow(key, { ...row, directory: target });
+        trim(key, target);
+        db.prepare('UPDATE OR REPLACE session_child SET directory = ? WHERE runtime_key = ? AND directory = ?').run(target, key, source);
+        db.prepare('UPDATE runtime_directory SET has_more = 1, last_full_synced_at = 0 WHERE runtime_key = ? AND directory = ?').run(key, target);
+        db.prepare('DELETE FROM runtime_directory WHERE runtime_key = ? AND directory = ?').run(key, source);
+      }
+    });
+  };
+
+  const toRow = (session: Json, fallbackDirectory?: string): SummaryRow | null => {
+    if (typeof session?.id !== 'string' || !session.id || !isVisibleSession(session)) return null;
+    const directory = resolveDirectory(session.location?.directory ?? session.directory ?? session.project?.worktree ?? fallbackDirectory);
+    if (!directory) return null;
+    const yuri = session.metadata?.yuri;
+    const model = normalizeModel(session.model);
+    const assistant = yuri?.assigned?.from === 'contact' ? undefined : yuri?.assistant;
+    return {
+      session_id: session.id,
+      directory,
+      title: typeof session.title === 'string' ? session.title : '',
+      created_at: timestamp(session.time?.created),
+      updated_at: timestamp(session.time?.updated),
+      activity_updated_at: Math.max(
+        timestamp(yuri?.titleRefresh?.activityUpdatedAt), timestamp(session.time?.updated), timestamp(session.time?.created)),
+      archived_at: timestamp(session.time?.archived),
+      status: null,
+      status_changed_at: 0,
+      parent_id: bounded(session.parentID),
+      has_children: session.hasChildren ? 1 : 0,
+      assistant_id: bounded(assistant?.assistantID),
+      assistant_name: bounded(assistant?.name),
+      model_json: model ? JSON.stringify(model) : null,
+      worktree_json: isPlainObject(yuri?.worktree) ? JSON.stringify(yuri.worktree) : null,
+      workspace_id: bounded(yuri?.workspaceId, 256),
+      project_id: bounded(session.projectID, 256),
+    };
+  };
+
+  /** Fields a light refresh omits keep their previous value; clocks never regress. */
+  const mergeRow = (row: SummaryRow, previous: SummaryRow | undefined): SummaryRow => previous ? {
+    ...row,
+    activity_updated_at: Math.max(row.activity_updated_at, previous.activity_updated_at),
+    status: previous.status,
+    status_changed_at: previous.status_changed_at,
+    has_children: Math.max(row.has_children, previous.has_children),
+    model_json: row.model_json ?? previous.model_json,
+    worktree_json: row.worktree_json ?? previous.worktree_json,
+    workspace_id: row.workspace_id ?? previous.workspace_id,
+    project_id: row.project_id ?? previous.project_id,
+  } : row;
+
+  const findRow = (sessionID: string) => db.prepare(
+    'SELECT * FROM session_summary WHERE runtime_key = ? AND session_id = ? ORDER BY activity_updated_at DESC LIMIT 1',
+  ).get<SummaryRow>(runtimeKey(), sessionID);
+
+  const remove = (sessionID: string): boolean => {
+    const key = runtimeKey();
+    return db.transaction(() => {
+      let changes = 0;
+      for (const table of ['session_pin', 'session_settle', 'session_summary']) {
+        changes += db.prepare(`DELETE FROM ${table} WHERE runtime_key = ? AND session_id = ?`).run(key, sessionID).changes;
+      }
+      db.prepare('DELETE FROM session_child WHERE runtime_key = ? AND (session_id = ? OR parent_id = ?)').run(key, sessionID, sessionID);
+      return changes > 0;
+    });
+  };
+
+  const upsert = (session: Json): boolean => {
+    if (!isVisibleSession(session) || session.time?.archived) return typeof session?.id === 'string' && remove(session.id);
+    const row = toRow(session);
+    if (!row) return false;
+    const key = runtimeKey();
+    return db.transaction(() => {
+      ensureDirectory(key, row.directory);
+      if (row.parent_id) {
+        db.prepare('INSERT OR REPLACE INTO session_child(runtime_key, directory, session_id, parent_id) VALUES (?, ?, ?, ?)')
+          .run(key, row.directory, row.session_id, row.parent_id);
+        db.prepare('UPDATE session_summary SET has_children = 1 WHERE runtime_key = ? AND session_id = ?').run(key, row.parent_id);
+        return true;
+      }
+      const previous = findRow(row.session_id);
+      const next = mergeRow(row, previous);
+      if (previous && COLUMNS.every((column) => (previous[column] ?? null) === (next[column] ?? null))) return false;
+      db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, row.session_id);
+      insertRow(key, next);
+      trim(key, row.directory);
+      return true;
+    });
+  };
+
+  const setPinned = (sessionID: string): boolean => {
+    const key = runtimeKey();
+    const pinnedAt = timestamp(now());
+    return db.transaction(() => {
+      db.prepare(`INSERT INTO session_pin(runtime_key, session_id, pinned_at) VALUES (?, ?, ?)
+        ON CONFLICT(runtime_key, session_id) DO UPDATE SET pinned_at = excluded.pinned_at`).run(key, sessionID, pinnedAt);
+      db.prepare('UPDATE session_summary SET pinned_at = ? WHERE runtime_key = ? AND session_id = ?').run(pinnedAt, key, sessionID);
+      return true;
+    });
+  };
+
+  const clearPinned = (sessionID: string): boolean => {
+    const key = runtimeKey();
+    return db.transaction(() => {
+      const pin = db.prepare('DELETE FROM session_pin WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
+      const summary = db.prepare('UPDATE session_summary SET pinned_at = NULL WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
+      return pin.changes + summary.changes > 0;
+    });
+  };
+
+  /** Task-view shelf only: never archives, removes the summary, or (unless asked) unpins. */
+  const writeSettle = (sessionID: string, override: 'settled' | 'active', unpin = false): boolean => {
+    const key = runtimeKey();
+    baseline(key);
+    db.transaction(() => {
+      db.prepare(`INSERT INTO session_settle(runtime_key, session_id, override, settled_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(runtime_key, session_id) DO UPDATE SET override = excluded.override, settled_at = excluded.settled_at
+        WHERE session_settle.override != excluded.override`).run(key, sessionID, override, timestamp(now()));
+      if (unpin) {
+        db.prepare('DELETE FROM session_pin WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
+        db.prepare('UPDATE session_summary SET pinned_at = NULL WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
+      }
+    });
+    return true;
+  };
+
+  /** A newer user activity advances ordering and lifts an older settle override. */
+  const touchUserActivity = (sessionID: string, at: number): boolean => {
+    const key = runtimeKey();
+    const touched = db.prepare(
+      'UPDATE session_summary SET activity_updated_at = ? WHERE runtime_key = ? AND session_id = ? AND activity_updated_at < ?',
+    ).run(at, key, sessionID, at).changes;
+    const expired = db.prepare('DELETE FROM session_settle WHERE runtime_key = ? AND session_id = ? AND settled_at < ?')
+      .run(key, sessionID, at).changes;
+    return touched + expired > 0;
+  };
+
+  const toSession = (row: SummaryRow): Json => {
+    const worktree = row.worktree_json ? (JSON.parse(row.worktree_json) as Json) : null;
+    return {
+      id: row.session_id,
+      title: row.title,
+      directory: row.directory,
+      ...(row.project_id ? { projectID: row.project_id } : {}),
+      ...(row.model_json ? { model: JSON.parse(row.model_json) as Json } : {}),
+      time: { created: row.created_at, updated: row.updated_at, ...(row.archived_at ? { archived: row.archived_at } : {}) },
+      metadata: {
+        yuri: {
+          titleRefresh: { activityUpdatedAt: row.activity_updated_at },
+          sessionStatus: { type: row.status ?? 'idle', changedAt: row.status_changed_at },
+          ...(row.assistant_id
+            ? { assistant: { assistantID: row.assistant_id, ...(row.assistant_name ? { name: row.assistant_name } : {}) } }
+            : {}),
+          ...(worktree ? { worktree } : {}),
+          ...(row.workspace_id ? { workspaceId: row.workspace_id } : {}),
+        },
+      },
+      ...(row.parent_id ? { parentID: row.parent_id } : {}),
+      ...(row.has_children ? { hasChildren: true } : {}),
+    };
+  };
+
+  const syncState = () => ({
+    active: pending.size > 0,
+    enriching: false,
+    completed: completed.size,
+    total: batchSize,
+    pendingDirectories: [...pending],
+    completedDirectories: [...completed],
+    failedDirectories: [...failed],
+  });
+
+  const snapshot = (): Json => {
+    const key = runtimeKey();
+    reconcileAliases(key);
+    const pins = db.prepare('SELECT session_id, pinned_at FROM session_pin WHERE runtime_key = ? ORDER BY pinned_at DESC, session_id DESC')
+      .all<{ session_id: string; pinned_at: number }>(key);
+    const pinById = new Map(pins.map((pin) => [pin.session_id, pin.pinned_at]));
+    const overrides = new Map(db.prepare('SELECT session_id, override, settled_at FROM session_settle WHERE runtime_key = ?')
+      .all<{ session_id: string; override: string; settled_at: number }>(key).map((row) => [row.session_id, row]));
+    const baselineAt = baseline(key);
+    const days = getSettleAfterDays();
+    const cooldown = (Number.isFinite(days) ? Math.min(90, Math.max(1, Math.trunc(days))) : DEFAULT_SETTLE_AFTER_DAYS) * DAY_MS;
+    const observedAt = now();
+    const settledAt = (row: SummaryRow): number => {
+      const override = overrides.get(row.session_id);
+      if (override) return override.override === 'settled' ? override.settled_at : 0;
+      if (row.activity_updated_at < baselineAt) return baselineAt;
+      return observedAt - row.activity_updated_at >= cooldown ? row.activity_updated_at + cooldown : 0;
+    };
+    const directories = db.prepare(
+      'SELECT * FROM runtime_directory WHERE runtime_key = ? ORDER BY last_accessed_at DESC, directory ASC',
+    ).all<Json>(key).map((entry) => ({
+      directory: entry.directory as string,
+      cursor: entry.cursor ?? null,
+      hasMore: Boolean(entry.has_more),
+      partial: Boolean(entry.partial),
+      lastSyncedAt: entry.last_synced_at as number,
+      lastFullSyncedAt: entry.last_full_synced_at as number,
+      lastAccessedAt: entry.last_accessed_at as number,
+      sessions: rowsFor(key, entry.directory).map((row) => {
+        const session = toSession(row);
+        const pinned = pinById.get(row.session_id);
+        const settled = settledAt(row);
+        if (pinned) session.time.pinned = pinned;
+        if (settled) session.time.settled = settled;
+        return session;
+      }).filter(isVisibleSession),
+    }));
+    return {
+      revision,
+      sync: syncState(),
+      partial: failed.size > 0 || directories.some((entry) => entry.partial),
+      directories,
+      pinnedSessionIds: pins.map((pin) => pin.session_id),
+      supportsTaskSettle: true,
+    };
+  };
+
+  /** Upsert: a directory whose very first sync fails must still report `partial`. */
+  const markPartial = (key: string, directory: string) => {
+    db.prepare(`INSERT INTO runtime_directory(runtime_key, directory, has_more, partial, last_accessed_at) VALUES (?, ?, 1, 1, ?)
+      ON CONFLICT(runtime_key, directory) DO UPDATE SET partial = 1, has_more = 1, last_accessed_at = excluded.last_accessed_at
+    `).run(key, directory, now());
+  };
+
+  const listPage = async (query: Record<string, string>): Promise<{ data: Json[]; next: string | null }> => {
+    const url = new URL('/api/session', upstream.apiBaseUrl() ?? 'http://opencode.internal');
+    for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+    const response = await upstream.fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6_000) });
+    if (!response.ok) throw new Error(`OpenCode session list failed (${response.status})`);
+    const payload = (await response.json()) as Json;
+    if (!Array.isArray(payload?.data)) throw new Error('Invalid OpenCode session list payload');
+    const next = payload.cursor?.next;
+    return { data: payload.data, next: typeof next === 'string' && next ? next : null };
+  };
+
+  /** Replaces a directory only on proof of completeness; otherwise the previous snapshot stays, marked partial. */
+  const refreshDirectory = async (directory: string): Promise<'completed' | 'discarded'> => {
+    const key = runtimeKey();
+    if (isLocalUpstream(upstream)) {
+      const missing = await fs.stat(directory).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+      if (missing) {
+        db.prepare(`DELETE FROM runtime_directory WHERE runtime_key = ? AND directory = ?
+          AND (has_more = 0 OR (partial = 1 AND last_synced_at = 0))
+          AND NOT EXISTS (SELECT 1 FROM session_summary s WHERE s.runtime_key = runtime_directory.runtime_key AND s.directory = runtime_directory.directory)
+          AND NOT EXISTS (SELECT 1 FROM session_child c WHERE c.runtime_key = runtime_directory.runtime_key AND c.directory = runtime_directory.directory)
+        `).run(key, directory);
+        return 'completed';
+      }
+    }
+    const collected = new Map<string, Json>();
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    let exhausted = false;
+    const visible = async () => {
+      const projected = await Promise.all([...collected.values()].map(projectSession));
+      return projected.filter((session) => !session.parentID && !session.time?.archived && isVisibleSession(session)
+        && toRow(session, directory)?.directory === directory);
+    };
+    let active: Json[] = [];
+    for (let page = 0; page < SCAN_PAGE_BUDGET; page += 1) {
+      const result: { data: Json[]; next: string | null } = await listPage(
+        { directory, limit: String(MAX_ROOT_SESSIONS), ...(cursor ? { cursor } : {}) });
+      for (const session of result.data) if (typeof session?.id === 'string') collected.set(session.id, session);
+      active = await visible();
+      cursor = result.next;
+      if (!cursor) { exhausted = true; break; }
+      if (active.length >= MAX_ROOT_SESSIONS || seenCursors.has(cursor)) break;
+      seenCursors.add(cursor);
+    }
+    if (stopped || key !== runtimeKey()) return 'discarded';
+    if (!exhausted && active.length < MAX_ROOT_SESSIONS) throw new Error('Directory scan incomplete; retaining prior session index');
+    const rows = active.map((session) => toRow(session, directory)!)
+      .sort((left, right) => right.activity_updated_at - left.activity_updated_at || right.session_id.localeCompare(left.session_id));
+    db.transaction(() => {
+      reconcileDirectoryRows(key, directory, rows.slice(0, MAX_ROOT_SESSIONS), !exhausted || rows.length > MAX_ROOT_SESSIONS);
+    });
+    return 'completed';
+  };
+
+  const reconcileDirectoryRows = (key: string, directory: string, rows: SummaryRow[], hasMore: boolean) => {
+    const previous = new Map(rowsFor(key, directory).map((row) => [row.session_id, row]));
+    db.prepare(`INSERT INTO runtime_directory(runtime_key, directory, has_more, last_synced_at, last_full_synced_at, last_accessed_at, partial)
+      VALUES (?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(runtime_key, directory) DO UPDATE SET has_more = excluded.has_more, last_synced_at = excluded.last_synced_at,
+        last_full_synced_at = excluded.last_full_synced_at, last_accessed_at = excluded.last_accessed_at, partial = 0
+    `).run(key, directory, hasMore ? 1 : 0, now(), now(), now());
+    db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND directory = ?').run(key, directory);
+    for (const row of rows) insertRow(key, mergeRow(row, previous.get(row.session_id)));
+  };
+
+  /** One bounded 30-day pass; each page and its cursor commit together so failures resume. */
+  const backfill = async () => {
+    const key = runtimeKey();
+    const metaKey = `history_backfill:model_project_ref_v2:${key}`;
+    const stored = db.prepare('SELECT value FROM session_index_meta WHERE key = ?').get<{ value: string }>(metaKey);
+    const progress: { cutoff: number; cursor: string | null; complete: boolean } = stored
+      ? JSON.parse(stored.value)
+      : { cutoff: now() - 30 * DAY_MS, cursor: null, complete: false };
+    while (!progress.complete && !stopped) {
+      const page: { data: Json[]; next: string | null } = await listPage(
+        { limit: '100', ...(progress.cursor ? { cursor: progress.cursor } : { order: 'desc' }) });
+      if (page.data.some((session) => !session?.id || !(timestamp(session.time?.updated ?? session.time?.created) > 0))) {
+        throw new Error('Invalid OpenCode history session');
+      }
+      const recent = page.data.filter((session) => timestamp(session.time?.updated ?? session.time?.created) >= progress.cutoff);
+      const sessions = await Promise.all(recent.map(projectSession));
+      if (stopped || key !== runtimeKey()) return;
+      if (page.next && page.next === progress.cursor) throw new Error('Repeated OpenCode history cursor');
+      progress.complete = recent.length !== page.data.length || !page.next || page.data.length === 0;
+      progress.cursor = page.next;
+      db.transaction(() => {
+        for (const session of sessions) if (typeof session.id === 'string' && !findRow(session.id)) upsert(session);
+        db.prepare('INSERT OR REPLACE INTO session_index_meta(key, value) VALUES (?, ?)').run(metaKey, JSON.stringify(progress));
+      });
+      publishChange();
+    }
+  };
+
+  const enqueue = (directories: unknown[], { startup = false } = {}): Json => {
+    if (pending.size === 0) {
+      completed.clear();
+      failed.clear();
+      batchSize = 0;
+    }
+    if (startup) tail = tail.then(() => backfill()).catch(() => { failed.add('history'); publishChange(); });
+    for (const value of directories) {
+      const directory = resolveDirectory(value);
+      if (!directory || pending.has(directory) || stopped) continue;
+      pending.add(directory);
+      batchSize += 1;
+      tail = tail.then(async () => {
+        const key = runtimeKey();
+        try {
+          if (await refreshDirectory(directory) === 'completed') completed.add(directory);
+        } catch {
+          if (stopped) return;
+          failed.add(directory);
+          if (key === runtimeKey()) markPartial(key, directory);
+        } finally {
+          pending.delete(directory);
+          if (!stopped) publishChange();
+        }
+      });
+    }
+    publishChange();
+    return snapshot();
+  };
+
+  const adopting = new Map<string, Promise<boolean>>();
+  /** Brings a session the index does not hold back in (outside the newest-20 window, or resumed from history). */
+  const adopt = (sessionID: string, activityAt = now()): Promise<boolean> => {
+    const running = adopting.get(sessionID);
+    if (running) return running;
+    const work = (async () => {
+      if (findRow(sessionID)) return touchUserActivity(sessionID, activityAt);
+      const url = new URL(`/api/session/${encodeURIComponent(sessionID)}`, upstream.apiBaseUrl() ?? 'http://opencode.internal');
+      const response = await upstream.fetch(url, { signal: AbortSignal.timeout(6_000) });
+      if (response.status === 404) throw Object.assign(new Error('session_not_found'), { status: 404 });
+      if (!response.ok) throw new Error(`OpenCode session read failed (${response.status})`);
+      const payload = (await response.json()) as Json;
+      const session = await projectSession((payload.data ?? payload) as Json);
+      // A row written live meanwhile wins; the user message lifts the retention clock.
+      if (!findRow(sessionID)) {
+        upsert({ ...session, time: { ...session.time, updated: Math.max(timestamp(session.time?.updated), activityAt) } });
+      }
+      touchUserActivity(sessionID, activityAt);
+      return Boolean(findRow(sessionID));
+    })().finally(() => adopting.delete(sessionID));
+    adopting.set(sessionID, work);
+    return work;
+  };
+
+  const rename = (sessionID: string, title: string, at: number): boolean => {
+    const row = findRow(sessionID);
+    if (!row || row.updated_at > at) return false;
+    if (!isVisibleSession({ title })) return remove(sessionID);
+    return db.prepare('UPDATE session_summary SET title = ?, updated_at = ? WHERE runtime_key = ? AND session_id = ? AND title != ?')
+      .run(title, at, runtimeKey(), sessionID, title).changes > 0;
+  };
+
+  const updateStatus = (sessionID: string, status: string, at: number): boolean => {
+    if (!['busy', 'retry', 'idle'].includes(status)) return false;
+    return db.prepare(`UPDATE session_summary SET status = ?, status_changed_at = ?
+      WHERE runtime_key = ? AND session_id = ? AND status_changed_at <= ? AND COALESCE(status, '') != ?`)
+      .run(status, at, runtimeKey(), sessionID, at, status).changes > 0;
+  };
+
+  /** Applies canonical runtime events; unknown sessions are never fabricated from partial payloads. */
+  const ingestEvent = async (event: CanonicalEvent): Promise<void> => {
+    const properties = event.properties as Json;
+    const info = properties.info as Json | undefined;
+    const sessionID = event.sessionId ?? properties.sessionID ?? info?.sessionID ?? info?.id;
+    if (typeof sessionID !== 'string' || !sessionID) return;
+    let changed = false;
+    if (event.type === 'session.deleted') changed = remove(sessionID);
+    else if ((event.type === 'session.created' || event.type === 'session.updated') && info?.id) changed = upsert(await projectSession(info));
+    else if (event.type === 'session.renamed') changed = rename(sessionID, String(properties.title ?? ''), event.timestamp);
+    else if (event.type === 'session.status') changed = updateStatus(sessionID, properties.status?.type, event.timestamp);
+    else if (event.type === 'turn.completed') changed = touchUserActivity(sessionID, event.timestamp);
+    else if (event.type === 'message.updated' && info?.role === 'user') {
+      const at = timestamp(info.time?.created) || event.timestamp;
+      if (findRow(sessionID)) changed = touchUserActivity(sessionID, at);
+      else changed = await adopt(sessionID, at).catch(() => false);
+    }
+    if (changed) publishChange();
+  };
+
+  return {
+    runtimeKey,
+    snapshot,
+    upsert,
+    remove,
+    findBySessionId: (sessionID: string): Json | null => {
+      const row = findRow(sessionID);
+      if (!row) return null;
+      const session = toSession(row);
+      return {
+        ...session,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        activityUpdatedAt: row.activity_updated_at,
+        archivedAt: row.archived_at,
+        parentID: row.parent_id,
+        hasChildren: Boolean(row.has_children),
+        assistantID: row.assistant_id,
+        assistantName: row.assistant_name,
+      };
+    },
+    setPinned,
+    clearPinned,
+    setSettled: (sessionID: string, options: { unpin?: boolean } = {}) => writeSettle(sessionID, 'settled', options.unpin),
+    clearSettled: (sessionID: string) => writeSettle(sessionID, 'active'),
+    touchUserActivity,
+    updateStatus,
+    rename,
+    enqueue,
+    adopt,
+    ingestEvent,
+    publishChange,
+    projectSession,
+    whenIdle: () => tail,
+    stop: async () => {
+      stopped = true;
+      await tail;
+    },
+  };
+};
+
+export type SessionIndexApi = ReturnType<typeof createSessionIndex>;
+
+export class SessionIndexService extends Context.Service<SessionIndexService, SessionIndexApi>()(
+  '@yuriai/gateway/sessions/SessionIndexService',
+) {}
+
+/** Host-owned projection hook, provided by the metadata module. */
+export class SessionProjector extends Context.Service<SessionProjector, { readonly project: (session: Json) => Promise<Json> }>()(
+  '@yuriai/gateway/sessions/SessionProjector',
+) {}
+
+const readSettleAfterDays = (settingsPath: string) => () => {
+  try {
+    const value = (JSON.parse(fsSync.readFileSync(settingsPath, 'utf8')) as Json).taskSettleAfterDays;
+    return typeof value === 'number' ? value : DEFAULT_SETTLE_AFTER_DAYS;
+  } catch {
+    return DEFAULT_SETTLE_AFTER_DAYS;
+  }
+};
+
+export const SessionIndexServiceLive = Layer.effect(
+  SessionIndexService,
+  Effect.gen(function* () {
+    const config = yield* GatewayConfig;
+    const sqlite = yield* SqliteManager;
+    const bus = yield* CanonicalEventBus;
+    const upstream = yield* SessionUpstream;
+    const projector = yield* SessionProjector;
+    const db = yield* sqlite.open(config.sessionIndexDbPath);
+    const index = createSessionIndex({
+      db,
+      upstream,
+      getSettleAfterDays: readSettleAfterDays(config.settingsPath),
+      projectSession: projector.project,
+      publishTip: (revision) => {
+        Effect.runFork(bus.publish({
+          type: 'yuri:session-index-changed',
+          properties: { revision, occurredAt: Date.now() },
+          persist: false,
+        }));
+      },
+    });
+    yield* Effect.forkScoped(bus.subscribe().pipe(
+      Stream.filter((event) => !event.targetHostId && !event.type.startsWith('yuri:')),
+      Stream.runForEach((event) => Effect.promise(() => index.ingestEvent(event).catch(() => {}))),
+    ));
+    yield* Effect.addFinalizer(() => Effect.promise(() => index.stop()));
+    return index;
+  }),
+);
+
+const FIVE_SECONDS = 5_000;
+
+/** Git HEAD of indexed local directories; bounded async reads shared through a 5s cache. */
+export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) => {
+  const cache = new Map<string, { until: number; value: Promise<Json | undefined> }>();
+  const readSmall = async (file: string) => {
+    const info = await fs.stat(file);
+    return info.isFile() && info.size < 4096 ? (await fs.readFile(file, 'utf8')).trim() : '';
+  };
+  const readCheckout = async (directory: string): Promise<Json | undefined> => {
+    if (!path.isAbsolute(directory)) return undefined;
+    for (let root = directory; ; root = path.dirname(root)) {
+      const marker = path.join(root, '.git');
+      const entry = await fs.stat(marker).catch(() => null);
+      if (entry) {
+        let gitDir = marker;
+        let linked = false;
+        if (entry.isFile()) {
+          const pointer = /^gitdir: (.+)$/i.exec(await readSmall(marker));
+          if (!pointer) return undefined;
+          gitDir = path.resolve(root, pointer[1]!);
+          linked = await fs.stat(path.join(gitDir, 'commondir')).then((info) => info.isFile(), () => false);
+        }
+        const head = await readSmall(path.join(gitDir, 'HEAD'));
+        const branch = /^ref: refs\/heads\/([^\s]+)$/.exec(head)?.[1] ?? null;
+        return branch || /^[a-f0-9]{40,64}$/i.test(head) ? { path: root.replace(/\\/g, '/'), linked, branch } : undefined;
+      }
+      if (root === path.dirname(root)) return undefined;
+    }
+  };
+  return async (snapshot: Json): Promise<Json> => {
+    if (!isLocal()) return snapshot;
+    const directories: Json[] = [...snapshot.directories];
+    let next = 0;
+    const worker = async () => {
+      while (next < directories.length) {
+        const index = next++;
+        const entry = directories[index]!;
+        if (!entry.sessions.length) continue;
+        let lookup = cache.get(entry.directory);
+        if (!lookup || lookup.until <= now()) {
+          lookup = { until: now() + FIVE_SECONDS, value: readCheckout(entry.directory).catch(() => undefined) };
+          cache.set(entry.directory, lookup);
+          if (cache.size > 512) cache.delete(cache.keys().next().value!);
+        }
+        const checkout = await lookup.value;
+        if (checkout) directories[index] = { ...entry, checkout };
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    return { ...snapshot, directories };
+  };
+};
+
+export const registerSessionIndexRoutes = (router: GatewayRouter, index: SessionIndexApi, upstream: SessionUpstreamService) => {
+  const base = '/api/yuri/session-index';
+  const checkouts = createCheckoutProjector(() => isLocalUpstream(upstream));
+  const notFound = (sessionId: string) => json({ error: 'session_not_found', sessionId }, 404);
+  const unavailable = () => json({ error: 'session metadata is unavailable', code: 'session_metadata_unavailable', retryable: true }, 503);
+
+  /** Committed Host archive authority applies to every list response. */
+  const projectList = async (snapshot: Json): Promise<Json> => {
+    const hidden = new Set<string>();
+    const directories = await Promise.all((snapshot.directories as Json[]).map(async (directory) => ({
+      ...directory,
+      sessions: (await Promise.all((directory.sessions as Json[]).map(index.projectSession))).filter((session) => {
+        if (!session.time?.archived) return true;
+        hidden.add(session.id);
+        return false;
+      }),
+    })));
+    const pinned = await Promise.all((snapshot.pinnedSessionIds as string[]).map(async (id) =>
+      hidden.has(id) || (await index.projectSession({ id, time: {} })).time?.archived ? null : id));
+    return { ...snapshot, directories, pinnedSessionIds: pinned.filter(Boolean) };
+  };
+
+  const list = async (snapshot: Json, status: number, extra: Json = {}) => {
+    let projected: Json;
+    try {
+      projected = await projectList(snapshot);
+    } catch {
+      return unavailable();
+    }
+    return json({ ...extra, ...(await checkouts(projected)) }, status);
+  };
+
+  router.get(base, route(() => list(index.snapshot(), 200, { available: true })));
+  router.post(`${base}/sync`, bodyRoute((_ctx, body) => list(
+    body.startup === true
+      ? index.enqueue([], { startup: true })
+      : index.enqueue(Array.isArray(body.directories) ? body.directories.slice(0, 1024) : []),
+    202,
+  )));
+  router.post(`${base}/adopt`, bodyRoute(async (_ctx, body) => {
+    const sessionID = bounded(body.sessionID ?? body.sessionId);
+    if (!sessionID) return json({ error: 'sessionId is required' }, 400);
+    try {
+      const adopted = await index.adopt(sessionID, timestamp(body.activityAt) || undefined);
+      if (!adopted) return notFound(sessionID);
+    } catch (error) {
+      return isNotFound(error) ? notFound(sessionID) : json({ error: 'upstream' }, 502);
+    }
+    index.publishChange();
+    return noContent();
+  }));
+  router.get(`${base}/session/:id`, route(async ({ params }) => {
+    const hit = index.findBySessionId(params.id!);
+    if (!hit) return notFound(params.id!);
+    let session: Json;
+    try {
+      session = await index.projectSession(hit);
+    } catch {
+      return unavailable();
+    }
+    if (session.time?.archived) return notFound(params.id!);
+    return json({ available: true, session: { ...session, archivedAt: session.time?.archived ?? 0 } });
+  }));
+
+  const mutate = (method: 'post' | 'delete', suffix: string, action: (id: string, query: URLSearchParams) => boolean) => {
+    router[method](`${base}/session/:id/${suffix}`, route(({ params, query }) => {
+      if (!action(params.id!, query)) return notFound(params.id!);
+      index.publishChange();
+      return noContent();
+    }));
+  };
+  mutate('post', 'pin', (id) => index.setPinned(id));
+  mutate('delete', 'pin', (id) => index.clearPinned(id));
+  mutate('post', 'settle', (id, query) => index.setSettled(id, { unpin: query.get('unpin') === 'true' }));
+  mutate('delete', 'settle', (id) => index.clearSettled(id));
+};
