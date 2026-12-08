@@ -31,6 +31,7 @@ import {
   type AssistantExecutorPort,
   type AssistantsAndAutomationServices,
 } from './domains/assistants/index.ts';
+import { httpError } from './domains/auth/http.ts';
 import {
   assertSafeBindHost,
   AuthSecurityService,
@@ -974,6 +975,28 @@ export async function startGatewayServer(
       } catch {
         return null;
       }
+    },
+    loadSessionInbox: async (sessionId, directory) => {
+      const qs = directory ? `?directory=${encodeURIComponent(directory)}` : '';
+      const res = await builtinFetch(
+        `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/inbox${qs}`,
+      ).catch(() => {
+        throw httpError(503, 'Session delivery state unavailable');
+      });
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw httpError(res.status, detail || `Failed to read session inbox (${res.status})`);
+      }
+      const body = (await res.json().catch(() => null)) as { data?: unknown } | unknown[] | null;
+      const items = Array.isArray(body)
+        ? body
+        : body && typeof body === 'object' && Array.isArray(body.data)
+          ? body.data
+          : null;
+      if (!items) {
+        throw httpError(502, 'Invalid session inbox payload');
+      }
+      return items;
     },
   }).pipe(Layer.provide(Layer.mergeAll(coreLayer, authLayer)));
 

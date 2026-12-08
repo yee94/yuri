@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startGatewayServer, type GatewayServerController } from './server.ts';
 
 function makeTempDir(prefix: string): string {
@@ -1087,6 +1087,169 @@ describe('Yuri Gateway full-stack composition integration', () => {
       expect(listRes.status).toBe(200);
       const listBody = (await listRes.json()) as { data: Array<{ id: string; title: string }> };
       expect(listBody.data.some((s) => s.id === 'ses_indep_1' && s.title === 'Survives Yuri Restart')).toBe(true);
+    } finally {
+      for (const client of sseClients) client.end();
+      sseClients.clear();
+      await new Promise<void>((resolve) => opencodeServer.close(() => resolve()));
+    }
+  });
+
+  it('serves /api/sessions/:id/delivery in shared-service mode using upstream /api/session/:id/inbox and live compaction SSE', async () => {
+    const dataDir = makeTempDir('yuri-gw-delivery-data-');
+    const stateDir = makeTempDir('yuri-gw-delivery-state-');
+    tempDirs.push(dataDir, stateDir);
+
+    const password = 'delivery-test-secret';
+    const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
+    const sseClients = new Set<http.ServerResponse>();
+    const observedInboxDirs: Array<string | null> = [];
+    let inboxResponse: { status: number; body: unknown } = {
+      status: 200,
+      body: {
+        data: [
+          {
+            id: 'msg_q1',
+            sessionID: 'ses_delivery_1',
+            type: 'user',
+            delivery: 'queue',
+            payload: { text: 'queued after compact' },
+          },
+        ],
+      },
+    };
+
+    const opencodeServer = http.createServer((req, res) => {
+      if (req.headers.authorization !== expectedAuth) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/api/info') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ version: '2.4.5', pid: process.pid }));
+        return;
+      }
+      if (url.pathname === '/api/event') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        res.write(`data: ${JSON.stringify({ type: 'server.connected', data: { stream: 's-delivery' } })}\n\n`);
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname === '/api/session/ses_delivery_1/inbox' && req.method === 'GET') {
+        observedInboxDirs.push(url.searchParams.get('directory'));
+        res.statusCode = inboxResponse.status;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(inboxResponse.body));
+        return;
+      }
+      // Official OpenCode does NOT implement /api/sessions/:id/delivery (Yuri-owned route).
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'Not Found' }));
+    });
+
+    await new Promise<void>((resolve) => opencodeServer.listen(0, '127.0.0.1', () => resolve()));
+    const ocPort = (opencodeServer.address() as { port: number }).port;
+    const serviceFile = path.join(stateDir, 'service.json');
+    fs.writeFileSync(
+      serviceFile,
+      JSON.stringify({
+        id: 'svc_delivery_1',
+        version: '2.4.5',
+        url: `http://127.0.0.1:${ocPort}`,
+        pid: process.pid,
+        password,
+      }),
+      { mode: 0o600 },
+    );
+
+    try {
+      const gw = await startGatewayServer({
+        port: 0,
+        host: '127.0.0.1',
+        dataDir,
+        runtime: 'desktop',
+        devMode: true,
+        opencodeServiceFile: serviceFile,
+        messageQueueDispatchIntervalMs: 0,
+        listen: true,
+      });
+      controllers.push(gw);
+
+      const base = `http://127.0.0.1:${gw.getPort()}`;
+      const token = await gw.ensureDesktopLocalClientToken();
+      const headers = { Authorization: `Bearer ${token}` };
+      const encodedDir = encodeURIComponent(dataDir);
+
+      // Wait for upstream SSE bridge
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3000;
+        const wait = () => {
+          if (sseClients.size > 0) return resolve();
+          if (Date.now() > deadline) return reject(new Error('Expected upstream /api/event subscriber'));
+          setTimeout(wait, 20);
+        };
+        wait();
+      });
+
+      const initialRes = await fetch(`${base}/api/sessions/ses_delivery_1/delivery?directory=${encodedDir}`, { headers });
+      expect(initialRes.status).toBe(200);
+      expect(await initialRes.json()).toEqual({
+        compactionRunning: false,
+        data: [
+          {
+            id: 'msg_q1',
+            sessionID: 'ses_delivery_1',
+            type: 'user',
+            delivery: 'queue',
+            payload: { text: 'queued after compact' },
+          },
+        ],
+      });
+      expect(observedInboxDirs).toEqual([dataDir]);
+
+      // Upstream compaction lifecycle SSE updates compactionRunning
+      for (const client of sseClients) {
+        client.write(
+          `data: ${JSON.stringify({
+            type: 'session.compaction.started',
+            location: { directory: dataDir },
+            data: { sessionID: 'ses_delivery_1', reason: 'manual' },
+          })}\n\n`,
+        );
+      }
+      await vi.waitFor(async () => {
+        const res = await fetch(`${base}/api/sessions/ses_delivery_1/delivery?directory=${encodedDir}`, { headers });
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { compactionRunning: boolean };
+        expect(body.compactionRunning).toBe(true);
+      });
+
+      for (const client of sseClients) {
+        client.write(
+          `data: ${JSON.stringify({
+            type: 'session.compaction.ended',
+            location: { directory: dataDir },
+            data: { sessionID: 'ses_delivery_1', reason: 'manual', text: 'summary' },
+          })}\n\n`,
+        );
+      }
+      await vi.waitFor(async () => {
+        const res = await fetch(`${base}/api/sessions/ses_delivery_1/delivery?directory=${encodedDir}`, { headers });
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { compactionRunning: boolean };
+        expect(body.compactionRunning).toBe(false);
+      });
+
+      // Upstream inbox failures must propagate instead of pretending the inbox is empty
+      inboxResponse = { status: 503, body: { error: 'upstream busy' } };
+      const failedRes = await fetch(`${base}/api/sessions/ses_delivery_1/delivery?directory=${encodedDir}`, { headers });
+      expect(failedRes.status).toBe(503);
     } finally {
       for (const client of sseClients) client.end();
       sseClients.clear();

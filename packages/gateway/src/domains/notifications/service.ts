@@ -33,6 +33,7 @@ export interface NotificationsOptions {
    * that was never observed has unknown ancestry: no completion notice or unread mark.
    */
   readonly loadSession?: (id: string) => Promise<SessionMeta | null>;
+  readonly loadSessionInbox?: (id: string, directory?: string) => Promise<ReadonlyArray<unknown>>;
   readonly loadActiveSessionIds?: () => Promise<Iterable<string>>;
   readonly retryMs?: number;
 }
@@ -112,6 +113,7 @@ const makeNotifications = (
       { needsAttention: boolean; lastUserMessageAt: number | null; lastStatusChangeAt: number; status: string; viewers: Set<string> }
     >();
     const activity = new Map<string, 'busy' | 'cooldown' | 'idle'>();
+    const compactionRunning = new Set<string>();
     const cooldowns = new Map<string, ReturnType<typeof setTimeout>>();
     const autoAccept = new Set<string>();
     const visibility = new Map<string, { visible: boolean; updatedAt: number; platform?: string }>();
@@ -268,6 +270,14 @@ const makeNotifications = (
         });
         return Promise.resolve();
       }
+      if (type === 'session.compaction.started' || type === 'session.compaction.delta') {
+        compactionRunning.add(id);
+        return Promise.resolve();
+      }
+      if (type === 'session.compaction.ended' || type === 'session.compaction.failed') {
+        compactionRunning.delete(id);
+        return Promise.resolve();
+      }
       if (type === 'permission.asked' || type === 'question.asked' || type === 'runtime.request.created') {
         const question = type === 'question.asked' || event.properties.kind === 'question';
         if (!question && autoAccept.has(id)) return Promise.resolve();
@@ -277,11 +287,15 @@ const makeNotifications = (
       }
 
       const status = statusOf(event);
-      if (status) updateStatus(id, status);
+      if (status) {
+        if (status === 'idle') compactionRunning.delete(id);
+        updateStatus(id, status);
+      }
       if (type === 'session.deleted') {
         states.delete(id);
         attention.delete(id);
         activity.delete(id);
+        compactionRunning.delete(id);
         autoAccept.delete(id);
       }
 
@@ -331,6 +345,11 @@ const makeNotifications = (
       notify,
       processEvent,
       loadSession,
+      loadSessionInbox: (id: string, directory?: string) => {
+        if (!options.loadSessionInbox) throw httpError(503, 'Session delivery state unavailable');
+        return options.loadSessionInbox(id, directory);
+      },
+      compactionRunning: (id: string) => compactionRunning.has(id),
       subscribe(listener: (event: CanonicalEvent) => void) {
         listeners.add(listener);
         return () => void listeners.delete(listener);
@@ -566,6 +585,16 @@ export function registerNotificationRoutes(router: GatewayRouter, service: Notif
     });
   router.get('/api/sessions/:id/status', single(service.status, 'Session not found or no state available'), tier);
   router.get('/api/sessions/:id/attention', single(service.attention, 'Session not found or no attention state available'), tier);
+  router.get('/api/sessions/:id/delivery', route(async ({ params, url }) => {
+    const id = params.id!;
+    if (!id || id.length > 512) throw httpError(400, 'Invalid session id');
+    const directory = url.searchParams.get('directory') ?? url.searchParams.get('location[directory]') ?? undefined;
+    const data = await service.loadSessionInbox(id, directory);
+    return Response.json({
+      data,
+      compactionRunning: service.compactionRunning(id),
+    });
+  }), tier);
 
   const viewerId = (ctx: RouteContext) => ctx.headers.get('x-client-id') || ctx.auth?.clientId || 'anonymous';
   router.post('/api/sessions/:id/view', route((ctx) => {

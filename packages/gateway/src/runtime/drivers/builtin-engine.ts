@@ -423,6 +423,9 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
     const history = transcript.slice(Math.max(0, summary));
     if (!history.some((item) => item.id === prompt.id)) history.push(prompt);
     await publish({ ...scope, type: 'turn.started', properties: { sessionID: sessionId, messageID: assistant.id } });
+    if (turn.compaction) {
+      await publish({ ...scope, type: 'session.compaction.started', properties: { sessionID: sessionId, reason: 'manual' } });
+    }
     await publish({ ...scope, type: 'session.status', properties: { sessionID: sessionId, status: { type: 'running' } } });
 
     let outcome: NonNullable<BuiltinSessionInfo['outcome']> = 'succeeded';
@@ -502,6 +505,17 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
     latest.time.idle = Date.now();
     saveSession(latest);
     const type = outcome === 'succeeded' ? 'turn.completed' : outcome === 'failed' ? 'turn.failed' : 'turn.interrupted';
+    if (turn.compaction) {
+      await publish({
+        ...scope,
+        type: outcome === 'succeeded' ? 'session.compaction.ended' : 'session.compaction.failed',
+        properties: {
+          sessionID: sessionId,
+          reason: 'manual',
+          ...(assistant.error ? { error: assistant.error } : {}),
+        },
+      });
+    }
     await publish({
       ...scope,
       type,

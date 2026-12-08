@@ -597,6 +597,70 @@ describe('notifications', () => {
     expect(fs.readFileSync(path.join(h.dataDir, 'push-subscriptions.json'), 'utf8')).toContain('push.example.com');
     expect((await h.call('/api/push/apns-token', { method: 'POST', body: { token: 'abc' } })).status).toBe(200);
   });
+
+  it('serves /api/sessions/:id/delivery with upstream inbox items and tracked compactionRunning phase', async () => {
+    const inboxCalls: Array<{ id: string; directory?: string }> = [];
+    let inboxItems: Array<Record<string, unknown>> = [
+      { id: 'inb_1', sessionID: 'root', type: 'user', delivery: 'queue', text: 'later' },
+    ];
+    let inboxFailure: Error | null = null;
+    const h = await harness({
+      notifications: {
+        loadSession,
+        loadSessionInbox: async (id, directory) => {
+          inboxCalls.push({ id, directory });
+          if (inboxFailure) throw inboxFailure;
+          return inboxItems;
+        },
+      },
+    });
+
+    const readDelivery = () => h.call('/api/sessions/root/delivery?directory=%2Frepo%2Fwt');
+    const first = await readDelivery();
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ compactionRunning: false, data: inboxItems });
+    expect(inboxCalls).toEqual([{ id: 'root', directory: '/repo/wt' }]);
+
+    await h.publish({ type: 'session.compaction.started', properties: { sessionID: 'root' } });
+    await vi.waitFor(async () => {
+      const res = await readDelivery();
+      expect(await res.json()).toEqual({ compactionRunning: true, data: inboxItems });
+    });
+
+    await h.publish({ type: 'session.compaction.ended', properties: { sessionID: 'root' } });
+    await vi.waitFor(async () => {
+      const res = await readDelivery();
+      expect(await res.json()).toEqual({ compactionRunning: false, data: inboxItems });
+    });
+
+    await h.publish({ type: 'session.compaction.delta', properties: { sessionID: 'root', text: 'chunk' } });
+    await vi.waitFor(async () => {
+      const res = await readDelivery();
+      expect(await res.json()).toEqual({ compactionRunning: true, data: inboxItems });
+    });
+
+    await h.publish({ type: 'session.compaction.failed', properties: { sessionID: 'root' } });
+    await vi.waitFor(async () => {
+      const res = await readDelivery();
+      expect(await res.json()).toEqual({ compactionRunning: false, data: inboxItems });
+    });
+
+    await h.publish({ type: 'session.compaction.started', properties: { sessionID: 'root' } });
+    await vi.waitFor(async () => {
+      const res = await readDelivery();
+      expect(await res.json()).toEqual({ compactionRunning: true, data: inboxItems });
+    });
+    await h.publish({ type: 'session.idle', properties: { sessionID: 'root' } });
+    await vi.waitFor(async () => {
+      const res = await readDelivery();
+      expect(await res.json()).toEqual({ compactionRunning: false, data: inboxItems });
+    });
+
+    inboxItems = [];
+    inboxFailure = Object.assign(new Error('upstream down'), { status: 503 });
+    const failed = await readDelivery();
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+  });
 });
 
 // Independent WebCrypto Relay E2EE v1 reference client (matches @yuriai/ui handshake wire format).
