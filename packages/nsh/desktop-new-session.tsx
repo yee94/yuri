@@ -1,10 +1,10 @@
 import { cleanup, computed, createMotion, effect, keymap, platform, reduceMotion, Scroll, signal, Text, untracked, View, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
 import {
+  clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
-  hasPastedFiles,
-  hasTooLargePastedFiles,
-  resolvePastedSelection,
+  planDesktopPaste,
+  splicePastedText,
   stagePastedAttachments,
   type PasteSelectionRange,
 } from './desktop-paste';
@@ -23,8 +23,17 @@ import {
 } from '../ui/src/lib/worktrees/branchSearch';
 import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { NativeAttachmentCard } from './attachment-card';
-import { localAttachmentURI } from './attachments';
+import {
+  appendPromptAttachmentReminders,
+  discardLocalAttachments,
+  filePathFromUri,
+  isImagePromptAttachment,
+  isOversizedImageAttachment,
+  localAttachmentURI,
+  partitionSessionPromptFiles,
+} from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
+import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { planGoalSubmission } from './chat-goal-model';
 import {
@@ -88,6 +97,7 @@ import {
   type DesktopCatalogModel,
 } from './desktop-model-catalog';
 import {
+  createDesktopSessionEntranceMotion,
   DESKTOP_BTN_TRANSITION,
   DESKTOP_GLASS_PILL_ACTIVE_STYLE,
   DESKTOP_SEND_ACTIVE_STYLE,
@@ -102,6 +112,7 @@ import {
 } from './desktop-motion';
 import { DesktopKbd, DesktopLeaderKeyHint, subscribeDesktopShortcutCommand } from './desktop-shortcuts';
 import {
+  desktopClearPendingComposerFocus,
   desktopCurrentDirectory,
   desktopHasOpenModal,
   desktopOpenSession,
@@ -112,6 +123,7 @@ import {
 import {
   DESKTOP_GEOMETRY,
   desktopGlassActiveFill,
+  desktopGlassComposerStyle,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
@@ -526,16 +538,23 @@ function BranchFollowupOption(props: {
   );
 }
 
-export function DesktopNewSessionWelcome() {
+export type DesktopNewSessionWelcomeProps = {
+  animateEntrance?: boolean;
+};
+
+export function DesktopNewSessionWelcome(props?: DesktopNewSessionWelcomeProps) {
   return (
     <Each of={[desktopConnectionScopeKey()]} key={k => k}>
-      {() => <DesktopNewSessionWelcomeBody />}
+      {() => <DesktopNewSessionWelcomeBody animateEntrance={props?.animateEntrance} />}
     </Each>
   );
 }
 
-function DesktopNewSessionWelcomeBody() {
+function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const p = () => desktopPalette();
+  const entranceMotion = createDesktopSessionEntranceMotion({
+    animate: props?.animateEntrance === true,
+  });
   const lane = createScopeLane({ requireLifecycleActive: false });
   const alive = createActive(undefined, false);
   const actionToastTimer = createTimeout();
@@ -617,9 +636,11 @@ function DesktopNewSessionWelcomeBody() {
   });
 
   let draftInputRef: InputRef | null = null;
+  const draftInputReady = signal(false);
   let draftInputBoxRef: ViewRef | null = null;
   let draftSelectionNonEmpty = false;
   let draftSelection: PasteSelectionRange | undefined;
+  let draftComposing = false;
   const draftSelectedRange = signal<{ start: number } | undefined>(undefined);
   let agentPickerFocusSearch: (() => void) | null = null;
   let modelPickerFocusSearch: (() => void) | null = null;
@@ -1183,15 +1204,64 @@ function DesktopNewSessionWelcomeBody() {
       !desktopState.activeChat(),
   );
 
-  function focusDraftInputNow() {
-    if (!alive() || !isDraftActive() || draft.submitting()) return;
-    if (untracked(pickers.open) !== null || desktopHasOpenModal()) return;
-    draftInputRef?.focus();
+  function isMainChatPaneVisible(): boolean {
+    return (
+      !(desktopState.contextPanelOpen() && desktopState.contextPanelExpanded()) &&
+      !(desktopState.bottomTerminalOpen() && desktopState.bottomTerminalExpanded())
+    );
+  }
+
+  function focusDraftInputNow(): boolean {
+    if (!alive() || !isDraftActive() || draft.submitting() || !isMainChatPaneVisible()) return false;
+    if (
+      untracked(pickers.open) !== null ||
+      desktopHasOpenModal() ||
+      desktopState.setupTourOpen() ||
+      desktopState.sessionSwitcherOpen()
+    ) {
+      return false;
+    }
+    if (!draftInputRef) return false;
+    draftInputRef.focus();
+    return true;
+  }
+
+  function focusDraftInputForNavigation() {
+    if (!focusDraftInputNow()) return;
+    const len = untracked(newSessionDraft.text).length;
+    if (len > 0) draftInputRef?.setSelection?.(len, len);
   }
 
   function scheduleDraftInputFocus() {
     draftFocusTimer.schedule(focusDraftInputNow, 0);
   }
+
+  let lastConsumedDraftFocusNonce = 0;
+  effect(() => {
+    const pending = desktopState.pendingComposerFocus();
+    const ready = draftInputReady();
+    const active = isDraftActive();
+    if (!pending || pending.nonce === lastConsumedDraftFocusNonce) return;
+    if (pending.targetKey !== null && pending.targetKey !== 'draft') return;
+    if (!active) return;
+    if (
+      draft.submitting() ||
+      desktopHasOpenModal() ||
+      desktopState.setupTourOpen() ||
+      desktopState.sessionSwitcherOpen() ||
+      !isMainChatPaneVisible()
+    ) {
+      lastConsumedDraftFocusNonce = pending.nonce;
+      untracked(() => desktopClearPendingComposerFocus(pending.nonce));
+      return;
+    }
+    if (!ready || !draftInputRef) return;
+    lastConsumedDraftFocusNonce = pending.nonce;
+    untracked(() => {
+      desktopClearPendingComposerFocus(pending.nonce);
+      draftFocusTimer.schedule(focusDraftInputForNavigation, 0);
+    });
+  });
 
   function openPicker(kind: 'model' | 'agent') {
     restoreDraftFocusAfterPicker = false;
@@ -1340,15 +1410,43 @@ function DesktopNewSessionWelcomeBody() {
 
   async function handlePasteAttachment(event: PasteEvent) {
     const currentLane = untracked(lane.lane);
-    const tooLarge = hasTooLargePastedFiles(event);
-    if (!hasPastedFiles(event)) {
-      if (tooLarge && !draft.submitting()) {
-        showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'error');
+    const plan = planDesktopPaste(event);
+    if (!plan.hasFiles) {
+      if (!draft.submitting()) {
+        if (plan.textToInsert) {
+          dictation.cancelPendingInputHold();
+          if (draftInputRef) {
+            draftInputRef.insertText(plan.textToInsert);
+          } else {
+            const spliced = splicePastedText(untracked(newSessionDraft.text), plan.textToInsert, draftSelection);
+            draftSelection = spliced.selection;
+            draftSelectedRange.set({ start: spliced.selection.start });
+            newSessionDraft.setText(spliced.text);
+          }
+        }
+        if (plan.hasTooLarge) {
+          showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'error');
+        }
       }
       return;
     }
-    if (!currentLane?.scope || draft.submitting()) return;
-    const selectionBeforePaste = draftSelection;
+    if (draft.submitting()) return;
+    if (!currentLane?.scope) {
+      if (plan.textToInsert) {
+        dictation.cancelPendingInputHold();
+        draftInputRef?.insertText(plan.textToInsert);
+      }
+      return;
+    }
+    dictation.cancelPendingInputHold();
+    let targetSelection = draftSelection;
+    if (plan.textToInsert) {
+      const spliced = splicePastedText(untracked(newSessionDraft.text), plan.textToInsert, draftSelection);
+      targetSelection = spliced.selection;
+      draftSelection = spliced.selection;
+      draftSelectedRange.set({ start: spliced.selection.start });
+      newSessionDraft.setText(spliced.text);
+    }
     try {
       const staged = await stagePastedAttachments(event, currentLane.scope);
       if (!staged) return;
@@ -1356,13 +1454,9 @@ function DesktopNewSessionWelcomeBody() {
         discardStagedResults(staged, currentLane.scope);
         return;
       }
-      const selection = resolvePastedSelection(
-        untracked(newSessionDraft.text),
-        event,
-        selectionBeforePaste,
-      );
+      const selection = clampPasteSelection(untracked(newSessionDraft.text), targetSelection);
       addDraftAttachments(staged, selection);
-      if (tooLarge) {
+      if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
     } catch (failure) {
@@ -1517,7 +1611,7 @@ function DesktopNewSessionWelcomeBody() {
           if (!isStillCurrent()) return;
         }
 
-        const uploadedFiles: Array<{ uri: string; name?: string }> = [];
+        const compiledFiles: Array<{ uri: string; name?: string; referenceOnly?: boolean; sourceUri?: string }> = [];
         const citationFiles: Attachment[] = [];
         const scope = currentLane.scope;
         for (const att of pendingFiles) {
@@ -1534,18 +1628,49 @@ function DesktopNewSessionWelcomeBody() {
             if (!isStillCurrent()) return;
             const remoteUri = text(uploaded.uri);
             if (remoteUri) {
-              uploadedFiles.push({ uri: remoteUri, name: att.name });
+              const uploadedName = text(uploaded.name) || att.name;
+              const uploadedMime = text(uploaded.mime) || att.mime;
+              const uploadedSize = typeof uploaded.size === 'number' ? uploaded.size : undefined;
+              const referenceOnly = isOversizedImageAttachment({
+                uri: remoteUri,
+                name: uploadedName,
+                mime: uploadedMime,
+                size: uploadedSize,
+              });
+              compiledFiles.push({
+                uri: remoteUri,
+                name: uploadedName,
+                sourceUri: att.uri,
+                ...(referenceOnly ? { referenceOnly: true } : {}),
+              });
               citationFiles.push({ ...att, uri: remoteUri });
             }
           } else if (att.uri) {
-            uploadedFiles.push({ uri: att.uri, name: att.name });
+            let referenceOnly = false;
+            if (att.uri.toLowerCase().startsWith('file://') && isImagePromptAttachment(att)) {
+              try {
+                const stat = record(unwrap(await req(`/api/fs/stat?path=${encodeURIComponent(filePathFromUri(att.uri))}`)));
+                if (!isStillCurrent()) return;
+                if (typeof stat.size === 'number' && isOversizedImageAttachment({ ...att, size: stat.size })) {
+                  referenceOnly = true;
+                }
+              } catch {
+                // Best-effort stat: legacy hosts without /api/fs/stat keep inline image behavior.
+              }
+            }
+            compiledFiles.push({ uri: att.uri, name: att.name, ...(referenceOnly ? { referenceOnly: true } : {}) });
             citationFiles.push(att);
           }
         }
 
-        const deliveredPrompt = messageWithComposerQuotes(
-          pendingQuotes,
-          deliverAttachmentCitations(rawPrompt, citationFiles),
+        const promptFiles = partitionSessionPromptFiles(compiledFiles);
+        const uploadedFiles = promptFiles.files;
+        const deliveredPrompt = appendPromptAttachmentReminders(
+          messageWithComposerQuotes(
+            pendingQuotes,
+            deliverAttachmentCitations(rawPrompt, citationFiles),
+          ),
+          promptFiles.reminders,
         );
 
         const goalPlan = planGoalSubmission({
@@ -1576,6 +1701,11 @@ function DesktopNewSessionWelcomeBody() {
           );
         }
         if (!isStillCurrent()) return;
+        if (scope) {
+          discardLocalAttachments(pendingFiles, uri =>
+            native('runtime.discardStagedAttachment', { uri, expectedHost: scope }),
+          );
+        }
         await newSessionDraft.clear();
         setDraft({
           userManuallyPickedModel: false,
@@ -2202,14 +2332,15 @@ function DesktopNewSessionWelcomeBody() {
       style={{
         flex: 1,
         position: 'relative',
-        backgroundColor: p().background,
+        backgroundColor: 'transparent',
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: 24,
+        paddingTop: DESKTOP_GEOMETRY.headerHeight,
         paddingBottom: 56,
       }}
     >
-      <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth }}>
+      <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth, ...entranceMotion.style }}>
         <Text
           style={{
             fontSize: 30,
@@ -3014,21 +3145,12 @@ function DesktopNewSessionWelcomeBody() {
           <View
             testID="desktop-new-session-composer"
             style={{
-              borderRadius: 20,
-              borderWidth: 1,
-              borderColor: dictation.active() ? p().voiceActive : 'transparent',
-              backgroundColor: p().composerSurface,
+              ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
               paddingHorizontal: 16,
               paddingTop: 14,
               paddingBottom: 10,
               gap: 8,
-              ...(platform.os === 'android'
-                ? {}
-                : {
-                    boxShadow: p().dark
-                      ? '0 6px 24px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
-                      : '0 4px 20px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
-                  }),
+              ...(dictation.active() ? { borderWidth: 1.5, borderColor: p().voiceActive } : {}),
             }}
           >
           <If when={newSessionDraft.attachments().length > 0}>
@@ -3062,6 +3184,7 @@ function DesktopNewSessionWelcomeBody() {
             }}
           />
           <View
+            testID="desktop-new-session-editor"
             ref={r => { draftInputBoxRef = r; }}
             style={{ position: 'relative' }}
             onPressDown={dictation.onInputPressDown}
@@ -3069,9 +3192,20 @@ function DesktopNewSessionWelcomeBody() {
             onPressUp={dictation.onInputPressUp}
             onMouseUp={dictation.onInputPressUp}
           >
+          <NativeComposerInlineChips
+            ownerID="desktop-new-session-editor"
+            inputID="desktop-new-session-input"
+            textLength={newSessionDraft.text().length}
+            text={newSessionDraft.text()}
+            attachments={newSessionDraft.attachments()}
+            references={newSessionDraft.references()}
+            active={alive() && isDraftActive() && !draft.submitting()}
+            foreground={p().foreground}
+          />
           <Input
             ref={r => {
               draftInputRef = r;
+              draftInputReady.set(Boolean(r));
             }}
             testID="desktop-new-session-input"
             autoFocus
@@ -3082,23 +3216,32 @@ function DesktopNewSessionWelcomeBody() {
             value={newSessionDraft.text()}
             selectedRange={draftSelectedRange()}
             onFocus={() => draftInputFocused.set(true)}
-            onBlur={() => draftInputFocused.set(false)}
+            onBlur={() => {
+              draftComposing = false;
+              draftInputFocused.set(false);
+            }}
+            onCompositionChange={e => {
+              draftComposing = e.composing;
+            }}
             onKeyPress={() => dictation.cancelPendingInputHold()}
             onChange={e => {
               dictation.cancelPendingInputHold();
-              const edited = newSessionDraft.editAttachmentCitations(e.value);
-              if (edited) {
-                if (edited.text !== e.value) {
-                  draftSelection = { start: edited.caret, end: edited.caret };
-                  draftSelectedRange.set({ start: edited.caret });
-                } else {
-                  draftSelectedRange.set(undefined);
+              if (!draftComposing) {
+                const edited = newSessionDraft.editAttachmentCitations(e.value);
+                if (edited) {
+                  if (edited.text !== e.value) {
+                    draftSelection = { start: edited.caret, end: edited.caret };
+                    draftSelectedRange.set({ start: edited.caret });
+                  } else {
+                    draftSelectedRange.set(undefined);
+                  }
+                  return;
                 }
-                return;
               }
               draftSelectedRange.set(undefined);
               newSessionDraft.setText(e.value);
             }}
+            pasteBehavior="report"
             pasteMaxSize={DESKTOP_PASTE_MAX_BYTES}
             onPaste={e => { void handlePasteAttachment(e); }}
             onSelectionChange={e => {
@@ -3121,6 +3264,7 @@ function DesktopNewSessionWelcomeBody() {
               fontSize: 14,
               lineHeight: 22,
               color: p().foreground,
+              placeholderColor: p().mutedForeground,
               paddingHorizontal: 2,
             }}
           />

@@ -6,6 +6,7 @@ import {
   effect,
   Image,
   keymap,
+  lifecycle,
   List,
   openUrl,
   platform,
@@ -24,11 +25,11 @@ import {
 } from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
 import {
+  clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
-  hasPastedFiles,
-  hasTooLargePastedFiles,
-  resolvePastedSelection,
+  planDesktopPaste,
+  splicePastedText,
   stagePastedAttachments,
   type PasteSelectionRange,
 } from './desktop-paste';
@@ -99,6 +100,7 @@ import {
   type DesktopCatalogModel,
 } from './desktop-model-catalog';
 import {
+  createDesktopSessionEntranceMotion,
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
   DESKTOP_ICON_SPRING_ACTIVE_STYLE,
@@ -113,22 +115,24 @@ import {
   type DesktopToastMessage,
   desktopCloseButtonHoverStyle,
   desktopFloatingPillHoverStyle,
-  desktopIconSpringHoverStyle,
   desktopSendButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
 import { DesktopChatEmptyState } from './desktop-illustrations';
 import { createDesktopComposerController } from './desktop-composer-controller';
+import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import {
   DesktopComposerPopups,
   DesktopComposerReferenceChips,
   DesktopComposerShellBanner,
   desktopComposerShellAccentStyle,
 } from './desktop-composer-popups';
-import { createDesktopScrollController } from './desktop-scroll-controller';
+import { createDesktopScrollController, desktopScrollSnapshots } from './desktop-scroll-controller';
 import { DesktopLeaderKeyHint, subscribeDesktopShortcutCommand } from './desktop-shortcuts';
 import {
+  desktopClearPendingComposerFocus,
   desktopClearPendingFocusMessage,
+  desktopComposerFocusTargetKey,
   desktopHasOpenModal,
   desktopOpenContextTab,
   desktopOpenFileDiff,
@@ -138,13 +142,17 @@ import {
   desktopOpenSession,
   desktopOpenSettings,
   desktopOpenTurnDiff,
+  desktopSetPromptNavigatorPanelOpen,
   desktopState,
+  desktopTogglePromptNavigatorPanel,
+  useDesktopWindowState,
   type DesktopContextUsage,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
   desktopColorWithAlpha,
   desktopGlassActiveFill,
+  desktopGlassComposerStyle,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
@@ -152,6 +160,8 @@ import {
   desktopGlassPillStyle,
   desktopGlassPopoverStyle,
   desktopPalette,
+  desktopStageOpaqueColor,
+  desktopStageSurfaceColor,
 } from './desktop-theme';
 import {
   createDesktopDictation,
@@ -162,6 +172,12 @@ import {
   desktopVoiceInputPlaceholder,
 } from './desktop-voice';
 import { DesktopWorkStatusPanel } from './desktop-work-status';
+import { DesktopPromptNavigatorRail } from './desktop-prompt-navigator';
+import {
+  buildDesktopPromptNavigatorModel,
+  EMPTY_PROMPT_NAVIGATOR_MODEL,
+  resolveActivePromptTurnId,
+} from './desktop-prompt-navigator-core';
 import { sameAttachment } from './drafts';
 import { feedbackErrorKey } from './error-feedback';
 import { NativeForkProgress, type NativeForkStage } from './fork-progress';
@@ -180,6 +196,7 @@ import {
   type ScopeLane,
 } from './kit';
 import {
+  eventSessionID,
   id as generateId,
   list,
   messageFrom,
@@ -262,6 +279,14 @@ type DesktopModelInfo = {
   modelId?: string;
   variant?: string;
   contextLimit?: number;
+};
+
+type DesktopSessionMetaSnapshot = {
+  session: Row;
+  modelInfo: DesktopModelInfo;
+  primaryAgents?: string[];
+  catalogModels?: DesktopCatalogModel[];
+  contextUsage?: DesktopContextUsage;
 };
 
 type DesktopAssistantPreviewState = {
@@ -349,7 +374,7 @@ function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; bottomIn
         flex: 1,
         alignItems: 'center',
         paddingHorizontal: 24,
-        paddingTop: props.assistantSurface ? 112 : 36,
+        paddingTop: props.assistantSurface ? 112 : 64,
         paddingBottom: props.bottomInset ?? 0,
       }}
     >
@@ -514,6 +539,11 @@ export type DesktopChatProps = {
   target: ChatTarget;
   active?: () => boolean;
   assistantSurface?: boolean;
+  miniChat?: boolean;
+  /** Play crisp session-switch entrance motion once transcript reveal settles. */
+  animateEntrance?: boolean;
+  /** Monotonic session-switch token for warm-retained views returning from hidden state. */
+  transitionToken?: () => number;
   contactBot?: () => Row | null;
   onTitleChange?: (title: string) => void;
   onContextUsageChange?: (usage: DesktopContextUsage | null) => void;
@@ -544,6 +574,7 @@ export function DesktopChat(props: DesktopChatProps) {
       ]
     : [];
 
+  const desktopWindow = useDesktopWindowState();
   const mounted = createActive(undefined, false);
   const lane = createScopeLane({ active: mounted, remote: props.target.remote });
   const current = lane.displayCurrent;
@@ -561,6 +592,7 @@ export function DesktopChat(props: DesktopChatProps) {
     onQuotesAdmitted: admitted => desktopClearAdmittedConversationQuotes(quoteKey(), admitted),
     onGoalError: () => showActionToast(t('chat.goal.toast.actionFailed'), 'error'),
     beforeOlderHistoryCommit: () => holdReadingPositionRef?.(),
+    canMarkRemoteViewed: () => (props.active?.() ?? true) && lifecycle() === 'active' && desktopWindow.windowFocused(),
     ...(session ? { loadLatestUser: true, beforeInboxDelivery: item => animateInboxDeliveryRef?.(item) } : {}),
   });
   cleanup(() => { chat.active.set(false); });
@@ -581,6 +613,14 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   const viewActive = () => props.active?.() ?? true;
+  // Sync chat.active with viewActive so warm-retained background views pause polling,
+  // SSE streams, and shortcut listeners with zero background CPU/network churn.
+  effect(() => {
+    const isActive = mounted() && viewActive();
+    untracked(() => {
+      if (chat.active() !== isActive) chat.active.set(isActive);
+    });
+  });
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
   const statusCurrent = createActive(() => current() && chat.active() && viewActive());
   const goalEnabled = () => !remote && session && nativeAppearance.current()?.sessionGoalEnabled === true;
@@ -608,6 +648,8 @@ export function DesktopChat(props: DesktopChatProps) {
   const [ui, setUi] = createStore({
     listRef: null as ListRef | null,
     columnWidth: estimateInitialColumnWidth() as number | undefined,
+    viewportWidth: 0,
+    viewportHeight: 0,
     pickerOpen: null as 'model' | 'agent' | null,
     goalPanelOpen: false,
     forkStage: null as NativeForkStage | null,
@@ -623,6 +665,7 @@ export function DesktopChat(props: DesktopChatProps) {
     primaryAgents: ['build', 'plan'] as string[],
     catalogModels: (cachedCatalogFor(untracked(hostScope), props.target.directory) ?? []) as DesktopCatalogModel[],
     modelInfo: { modelLabel: '', agentLabel: 'build' } as DesktopModelInfo,
+    sessionRow: {} as Row,
   });
 
   const toastTimer = createTimeout();
@@ -630,6 +673,13 @@ export function DesktopChat(props: DesktopChatProps) {
   const composerFocusTimer = createTimeout();
   const skeletonTimer = createTimeout();
   const revealFallbackTimer = createTimeout();
+
+  const contentRevealMotion = createDesktopSessionEntranceMotion({
+    animate: props.animateEntrance === true,
+    revealed: () => ui.listRevealed(),
+    active: viewActive,
+    transitionToken: props.transitionToken,
+  });
 
   function showActionToast(
     title: string,
@@ -738,7 +788,28 @@ export function DesktopChat(props: DesktopChatProps) {
   const INITIAL_TAIL_MESSAGES = 48;
   const TAIL_WINDOW_STEP = 36;
   const MAX_VIEWPORT_AUTOFILL_STEPS = 3;
-  const visibleTailCount = signal(INITIAL_TAIL_MESSAGES);
+  const scrollSnapshotKey = JSON.stringify([
+    desktopWindow.windowId,
+    untracked(() => app.connection()?.id ?? 'local'),
+    ...remoteIdentityParts,
+    props.target.kind,
+    props.target.directory,
+    props.target.id,
+  ]);
+  const pendingFocusForThisSession = untracked(() => {
+    const pending = desktopState.pendingFocusMessage();
+    return Boolean(pending && pending.sessionId === props.target.id);
+  });
+  const savedScrollSnapshot = pendingFocusForThisSession
+    ? undefined
+    : desktopScrollSnapshots.get(scrollSnapshotKey);
+  const restoreDetachedSnapshot =
+    savedScrollSnapshot && !savedScrollSnapshot.following ? savedScrollSnapshot : null;
+  const visibleTailCount = signal(
+    restoreDetachedSnapshot?.visibleTailCount
+      ? Math.max(INITIAL_TAIL_MESSAGES, restoreDetachedSnapshot.visibleTailCount)
+      : INITIAL_TAIL_MESSAGES,
+  );
   const expandingLocalPrefix = signal(false);
   const projectHistoryRows = createNativeHistoryRows(
     !session ? props.target.id : undefined,
@@ -881,6 +952,45 @@ export function DesktopChat(props: DesktopChatProps) {
   const historyList = createNativeHistoryList(coldOpeningRows);
   const latestRowKey = computed(() => coldOpeningRows().at(-1)?.key);
   const latestIsReply = computed(() => coldOpeningRows().at(-1)?.head.role === 'assistant');
+
+  const promptNavigatorViewabilityConfig = Object.freeze({ itemVisibleThreshold: 0.01 });
+  const visibleRowKeys = signal<ReadonlySet<string>>(new Set());
+  const promptNavigatorAvailable = computed(
+    () => session && !assistantSurface() && !props.miniChat && desktopState.promptNavigatorEnabled(),
+  );
+  const promptNavigatorModel = computed(() =>
+    promptNavigatorAvailable()
+      ? buildDesktopPromptNavigatorModel(windowedMessages(), coldOpeningRows())
+      : EMPTY_PROMPT_NAVIGATOR_MODEL,
+  );
+  const visiblePromptTurnIds = computed<ReadonlySet<string>>(previous => {
+    const model = promptNavigatorModel();
+    const rowKeys = visibleRowKeys();
+    if (model.entries.length === 0 || rowKeys.size === 0) {
+      return previous && previous.size === 0 ? previous : new Set<string>();
+    }
+    const next = new Set<string>();
+    for (const key of rowKeys) {
+      const turnId = model.rowKeyToTurnId.get(key);
+      if (turnId) next.add(turnId);
+    }
+    if (previous && previous.size === next.size) {
+      let same = true;
+      for (const id of next) {
+        if (!previous.has(id)) { same = false; break; }
+      }
+      if (same) return previous;
+    }
+    return next;
+  });
+  const showPromptNavigator = computed(
+    () =>
+      promptNavigatorAvailable() &&
+      !openingHistory() &&
+      !coldHistoryError() &&
+      ui.listRevealed() &&
+      promptNavigatorModel().entries.length >= 2,
+  );
   const sessionGallery = createSessionMediaGallery({
     target: () => props.target,
     rows: bodyRows,
@@ -893,6 +1003,7 @@ export function DesktopChat(props: DesktopChatProps) {
     listRef: ui.listRef,
     keys: historyList.keys,
     indexOf: historyList.indexOf,
+    initialSnapshot: restoreDetachedSnapshot,
     canLoadOlderHistory: () =>
       !untracked(openingHistory) &&
       untracked(ui.listRevealed) &&
@@ -903,8 +1014,45 @@ export function DesktopChat(props: DesktopChatProps) {
       void loadOlderMessagesRef?.(true);
     },
   });
+  const activePromptTurnId = computed(() =>
+    resolveActivePromptTurnId(promptNavigatorModel().entries, visiblePromptTurnIds(), scroll.following()),
+  );
+  function handlePromptNavigatorSelect(turnId: string) {
+    const list = untracked(ui.listRef);
+    if (!list) return;
+    const entry = untracked(promptNavigatorModel).entryByTurnId.get(turnId);
+    const rows = untracked(coldOpeningRows);
+    let idx = entry ? historyList.indexOf(entry.rowKey) : undefined;
+    if (idx === undefined || idx < 0) {
+      idx = rows.findIndex(r => r.head.id === turnId || r.turn?.turnId === turnId || r.messages.some(m => m.id === turnId));
+    }
+    if (idx === undefined || idx < 0) return;
+    if (untracked(sendFlight.pending)) sendFlight.cancel();
+    speechFollow.pause();
+    scroll.following.set(false);
+    list.scrollToIndex({
+      index: idx,
+      viewPosition: 0,
+      viewOffset: DESKTOP_GEOMETRY.headerHeight + 16,
+      animated: !reduceMotion(),
+    });
+  }
+  effect(() => {
+    if (!showPromptNavigator() && viewActive() && untracked(desktopState.promptNavigatorPanelOpen)) {
+      desktopSetPromptNavigatorPanelOpen(false);
+    }
+  });
   holdReadingPositionRef = () => scroll.holdReadingPosition();
-  cleanup(scroll.dispose);
+  let restoredInitialSnapshot = false;
+  const persistScrollSnapshot = () => {
+    if (!untracked(ui.listRevealed) && !restoredInitialSnapshot) return;
+    const snapshot = scroll.captureSnapshot({ visibleTailCount: untracked(visibleTailCount) });
+    if (snapshot) desktopScrollSnapshots.set(scrollSnapshotKey, snapshot);
+  };
+  cleanup(() => {
+    persistScrollSnapshot();
+    scroll.dispose();
+  });
 
   async function loadOlderMessages(automatic = false) {
     if (untracked(hasLocalPrefix)) {
@@ -938,6 +1086,7 @@ export function DesktopChat(props: DesktopChatProps) {
   // until content overflows the viewport or history completes.
   let viewportAutofillSteps = 0;
   effect(() => {
+    if (!viewActive()) return;
     const metrics = scroll.viewportMetrics();
     const revealed = ui.listRevealed();
     const opening = openingHistory();
@@ -953,6 +1102,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   let composerInputRef: InputRef | null = null;
+  const composerInputReady = signal(false);
   let composerInputBoxRef: ViewRef | null = null;
   let composerSelectionNonEmpty = false;
   let composerSelection: PasteSelectionRange | undefined;
@@ -1042,6 +1192,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   let lastFocusNonce = 0;
   effect(() => {
+    if (!viewActive()) return;
     const pending = desktopState.pendingFocusMessage();
     focusScope();
     if (
@@ -1189,6 +1340,10 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   effect(() => {
+    if (!viewActive()) {
+      skeletonTimer.clear();
+      return;
+    }
     const waiting = openingHistory() && coldOpeningRows().length === 0;
     skeletonTimer.clear();
     if (!waiting) {
@@ -1219,11 +1374,20 @@ export function DesktopChat(props: DesktopChatProps) {
       return;
     }
     if (revealRaf !== undefined || untracked(revealFallbackTimer.active)) return;
-    scroll.pinImmediately();
+    const applyInitialPosition = () => {
+      if (restoreDetachedSnapshot && !scroll.hasUserInteracted()) {
+        if (scroll.restoreSnapshot(restoreDetachedSnapshot)) {
+          restoredInitialSnapshot = true;
+        }
+      } else if (untracked(scroll.following)) {
+        scroll.pinImmediately();
+      }
+    };
+    applyInitialPosition();
     const finish = () => {
       clearRevealTimers();
       if (!mounted() || untracked(ui.listRevealed)) return;
-      if (untracked(scroll.following)) scroll.pinImmediately();
+      applyInitialPosition();
       setUi('listRevealed', true);
     };
     if (typeof requestAnimationFrame === 'function') {
@@ -1236,6 +1400,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   effect(() => {
+    if (!viewActive()) return;
     const opening = openingHistory();
     const rowCount = coldOpeningRows().length;
     const ref = ui.listRef();
@@ -1432,7 +1597,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   effect(() => {
-    if (!assistantSurface() || !statusCurrent() || openingHistory() || !ui.listRevealed() || !scroll.following()) {
+    if (!assistantSurface() || !statusCurrent() || openingHistory() || !ui.listRevealed() || !scroll.following() || lifecycle() !== 'active' || !desktopWindow.windowFocused()) {
       return;
     }
     const bot = resolvedContactBot();
@@ -1500,6 +1665,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   effect(() => {
+    if (!viewActive()) return;
     const title = chat.title();
     if (title) props.onTitleChange?.(title);
   });
@@ -1509,6 +1675,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const rawMessageCount = computed(() => rawMessages().length);
   let lastContextKey = '';
   function emitContextUsage(next: DesktopContextUsage) {
+    if (!untracked(viewActive)) return;
     const key = `${next.pending ? 1 : 0}:${next.totalTokens}:${next.contextLimit}:${next.percentage.toFixed(2)}`;
     if (key !== lastContextKey) {
       lastContextKey = key;
@@ -1518,6 +1685,10 @@ export function DesktopChat(props: DesktopChatProps) {
 
   effect(() => {
     if (!session || assistantSurface()) return;
+    if (!viewActive()) {
+      lastContextKey = '';
+      return;
+    }
     const streaming = isStreaming();
     const limit = meta.modelInfo().contextLimit ?? 200_000;
     const msgs = streaming ? (rawMessageCount(), untracked(rawMessages)) : rawMessages();
@@ -1558,16 +1729,34 @@ export function DesktopChat(props: DesktopChatProps) {
     }
   });
 
-  const sessionMetaQuery = createQuery<boolean>({
-    lane,
+  const sessionMetaQuery = createQuery<DesktopSessionMetaSnapshot>({
+    active: () => mounted() && viewActive(),
+    remote: props.target.remote,
     key: () => (session ? ['desktop-session-meta', props.target.id, props.target.directory] : null),
-    staleTime: 0,
-    queryFn: async ({ request, current: queryCurrent }) => {
+    staleTime: 30_000,
+    invalidateOn: session
+      ? {
+          key: 'any',
+          debounceMs: 120,
+          match: event => {
+            if (event.directory && event.directory !== props.target.directory) return false;
+            if (event.type === 'reconnected' || event.type === 'server.connected') return true;
+            if (!/^session\.(updated|model\.|agent\.)/.test(event.type)) return false;
+            const sid =
+              eventSessionID(event) ||
+              (event.type === 'session.updated' ? text(record(event.body.info).id) : '');
+            return sid === props.target.id;
+          },
+        }
+      : undefined,
+    queryFn: async ({ request, signal, current: queryCurrent }) => {
       const sessionId = props.target.id;
       const dir = props.target.directory;
       const scopeKey = untracked(hostScope);
       const cachedCatalog = scopeKey ? cachedCatalogFor(scopeKey, dir) : undefined;
-      if (cachedCatalog && cachedCatalog.length > 0) setMeta('catalogModels', cachedCatalog);
+      if (cachedCatalog && cachedCatalog.length > 0 && untracked(meta.catalogModels).length === 0) {
+        setMeta('catalogModels', cachedCatalog);
+      }
 
       const [sessionRes, agentsRes, catalogRes] = await Promise.allSettled([
         request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`),
@@ -1576,16 +1765,20 @@ export function DesktopChat(props: DesktopChatProps) {
           ? Promise.resolve(null)
           : request(`/api/config/catalog/providers?${query(dir)}`),
       ]);
-      if (!queryCurrent() || props.target.id !== sessionId) return false;
+      if (signal.aborted || props.target.id !== sessionId) {
+        throw new Error('page_operation_stale');
+      }
 
-      let models = untracked(meta.catalogModels);
+      let models = cachedCatalog && cachedCatalog.length > 0 ? cachedCatalog : untracked(meta.catalogModels);
+      let parsedCatalog: DesktopCatalogModel[] | undefined;
       if (catalogRes.status === 'fulfilled' && catalogRes.value !== null) {
-        const parsedCatalog = cacheDesktopCatalog(scopeKey, dir, catalogRes.value);
-        if (parsedCatalog.length > 0) {
-          models = parsedCatalog;
-          setMeta('catalogModels', parsedCatalog);
+        const nextCatalog = cacheDesktopCatalog(scopeKey, dir, catalogRes.value);
+        if (nextCatalog.length > 0) {
+          models = nextCatalog;
+          parsedCatalog = nextCatalog;
         }
       }
+      let primaryAgents: string[] | undefined;
       if (agentsRes.status === 'fulfilled') {
         const rawAgents = unwrap(agentsRes.value);
         if (Array.isArray(rawAgents)) {
@@ -1602,13 +1795,25 @@ export function DesktopChat(props: DesktopChatProps) {
                 .filter(Boolean),
             ),
           ];
-          if (names.length > 0) setMeta('primaryAgents', names);
+          if (names.length > 0) primaryAgents = names;
         }
       }
-      if (sessionRes.status !== 'fulfilled') return true;
+      if (sessionRes.status !== 'fulfilled') {
+        if (queryCurrent()) {
+          if (parsedCatalog) setMeta('catalogModels', parsedCatalog);
+          if (primaryAgents) setMeta('primaryAgents', primaryAgents);
+        }
+        throw sessionRes.reason instanceof Error
+          ? sessionRes.reason
+          : new Error(String(sessionRes.reason ?? 'session-meta-unavailable'));
+      }
 
       const raw = record(sessionRes.value);
       const data = record(raw.data ?? raw);
+      const returnedId = text(data.id);
+      if (returnedId && returnedId !== sessionId) {
+        throw new Error('session-meta-mismatch');
+      }
       const model = record(data.model);
       const agent = text(data.agent);
       const providerId = text(model.providerID) || text(data.providerID);
@@ -1620,53 +1825,168 @@ export function DesktopChat(props: DesktopChatProps) {
         typeof usage.contextLimit === 'number' && usage.contextLimit > 0
           ? usage.contextLimit
           : catalogMatch?.contextLimit ?? 200_000;
-      setMeta('modelInfo', {
+      const modelInfo: DesktopModelInfo = {
         modelLabel: resolveModelDisplayName(providerId || undefined, modelId || undefined, models),
         agentLabel: agent || 'build',
         providerId: providerId || undefined,
         modelId: modelId || undefined,
         variant: variant || undefined,
         contextLimit,
-      });
+      };
 
       const pct = typeof usage.percentage === 'number' ? usage.percentage : null;
       const total = typeof usage.totalTokens === 'number' ? usage.totalTokens : 0;
       const outputLimit = typeof usage.outputLimit === 'number' && usage.outputLimit > 0 ? usage.outputLimit : 0;
-      if (pct != null || total > 0) {
-        emitContextUsage({
-          totalTokens: total,
-          contextLimit,
-          outputLimit,
-          percentage: pct ?? (contextLimit > 0 ? Math.min(999, (total / contextLimit) * 100) : 0),
-          pending: usage.pending === true,
-        });
-      }
-      return true;
+      const contextUsage: DesktopContextUsage | undefined =
+        pct != null || total > 0
+          ? {
+              totalTokens: total,
+              contextLimit,
+              outputLimit,
+              percentage: pct ?? (contextLimit > 0 ? Math.min(999, (total / contextLimit) * 100) : 0),
+              pending: usage.pending === true,
+            }
+          : undefined;
+
+      return {
+        session: data,
+        modelInfo,
+        ...(primaryAgents ? { primaryAgents } : {}),
+        ...(parsedCatalog ? { catalogModels: parsedCatalog } : models.length > 0 ? { catalogModels: models } : {}),
+        ...(contextUsage ? { contextUsage } : {}),
+      };
     },
   });
 
-  const refreshSessionMeta = () => {
-    void sessionMetaQuery.refetch(true);
+  let lastAppliedMetaSnap: DesktopSessionMetaSnapshot | undefined;
+  effect(() => {
+    const snap = sessionMetaQuery.data();
+    const active = viewActive();
+    if (!snap) return;
+    untracked(() => {
+      if (snap !== lastAppliedMetaSnap) {
+        lastAppliedMetaSnap = snap;
+        setMeta({
+          sessionRow: snap.session,
+          modelInfo: snap.modelInfo,
+          ...(snap.primaryAgents && snap.primaryAgents.length > 0 ? { primaryAgents: snap.primaryAgents } : {}),
+          ...(snap.catalogModels && snap.catalogModels.length > 0 ? { catalogModels: snap.catalogModels } : {}),
+        });
+      }
+      if (active && snap.contextUsage) emitContextUsage(snap.contextUsage);
+    });
+  });
+
+  let lastMissingModelRetryCount = 0;
+  effect(() => {
+    if (!session || assistantSurface() || !viewActive()) return;
+    const count = rawMessageCount();
+    const hasModel = !!meta.modelInfo().modelId;
+    if (hasModel) {
+      lastMissingModelRetryCount = 0;
+      return;
+    }
+    if (count > 0 && count !== lastMissingModelRetryCount && sessionMetaQuery.lane.current() && !untracked(sessionMetaQuery.isFetching)) {
+      lastMissingModelRetryCount = count;
+      untracked(() => {
+        void sessionMetaQuery.refetch(true);
+      });
+    }
+  });
+
+  const refreshSessionMeta = async (): Promise<boolean> => {
+    const result = await sessionMetaQuery.refetch(true);
+    return result !== undefined;
   };
+
+  function applySavedSessionSelection(body: {
+    model?: { providerID: string; id: string; variant?: string };
+    agent?: string;
+  }) {
+    const prev = untracked(meta.modelInfo);
+    const models = untracked(meta.catalogModels);
+    const nextProviderId = body.model ? text(body.model.providerID) || undefined : prev.providerId;
+    const nextModelId = body.model ? text(body.model.id) || undefined : prev.modelId;
+    const nextVariant = body.model ? text(body.model.variant) || undefined : prev.variant;
+    const nextAgent = body.agent ? text(body.agent) || prev.agentLabel : prev.agentLabel;
+    const catalogMatch = models.find(
+      m => (!nextProviderId || m.providerID === nextProviderId) && m.id === nextModelId,
+    );
+    const nextModelInfo: DesktopModelInfo = {
+      ...prev,
+      agentLabel: nextAgent || 'build',
+      providerId: nextProviderId,
+      modelId: nextModelId,
+      variant: nextVariant,
+      modelLabel: resolveModelDisplayName(nextProviderId, nextModelId, models),
+      contextLimit: catalogMatch?.contextLimit ?? prev.contextLimit ?? 200_000,
+    };
+    const nextSessionRow: Row = {
+      ...untracked(meta.sessionRow),
+      id: props.target.id,
+      agent: nextModelInfo.agentLabel,
+      ...(nextProviderId || nextModelId
+        ? {
+            model: {
+              ...(nextProviderId ? { providerID: nextProviderId } : {}),
+              ...(nextModelId ? { id: nextModelId } : {}),
+              ...(nextVariant ? { variant: nextVariant } : {}),
+            },
+          }
+        : {}),
+    };
+    setMeta({ modelInfo: nextModelInfo, sessionRow: nextSessionRow });
+    sessionMetaQuery.setData(existing => ({
+      ...(existing ?? {}),
+      session: nextSessionRow,
+      modelInfo: nextModelInfo,
+    }));
+  }
+
+  const desktopSessionSelectionRow = computed<Row>(() => {
+    const info = meta.modelInfo();
+    const base = meta.sessionRow();
+    return {
+      ...base,
+      id: props.target.id,
+      agent: info.agentLabel,
+      ...(info.providerId || info.modelId
+        ? {
+            model: {
+              ...(info.providerId ? { providerID: info.providerId } : {}),
+              ...(info.modelId ? { id: info.modelId } : {}),
+              ...(info.variant ? { variant: info.variant } : {}),
+            },
+          }
+        : {}),
+    };
+  });
 
   const agentMutation = createMutation<string, unknown>({
     lane,
     lockKey: nextAgent => nextAgent,
     onMutate: nextAgent => {
-      setMeta('modelInfo', prev => ({ ...prev, agentLabel: nextAgent }));
+      applySavedSessionSelection({ agent: nextAgent });
     },
     mutationFn: (nextAgent, { request }) =>
       request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', {
         agent: nextAgent,
       }),
-    onError: refreshSessionMeta,
+    onSuccess: () => {
+      void refreshSessionMeta();
+    },
+    onError: () => {
+      void refreshSessionMeta();
+    },
   });
 
   const thinkingMutation = createMutation<{ providerId: string; modelId: string; next: string | undefined }, unknown>({
     lane,
     lockKey: ({ next }) => String(next ?? 'default'),
-    onMutate: ({ next }) => {
-      setMeta('modelInfo', prev => ({ ...prev, variant: next }));
+    onMutate: ({ providerId, modelId, next }) => {
+      applySavedSessionSelection({
+        model: { providerID: providerId, id: modelId, ...(next ? { variant: next } : {}) },
+      });
       showActionToast(
         `${t('chat.modelControls.thinking')}: ${variantLabel(next, t('chat.modelControls.default'))}`,
         'info',
@@ -1676,8 +1996,11 @@ export function DesktopChat(props: DesktopChatProps) {
       request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', {
         model: { providerID: providerId, id: modelId, ...(next ? { variant: next } : {}) },
       }),
+    onSuccess: () => {
+      void refreshSessionMeta();
+    },
     onError: () => {
-      refreshSessionMeta();
+      void refreshSessionMeta();
       showActionToast(t('assistants.composer.selectionSaveFailed'), 'error');
     },
   });
@@ -1717,17 +2040,95 @@ export function DesktopChat(props: DesktopChatProps) {
     }
   }
 
+  function isMainChatPaneVisible(): boolean {
+    return (
+      !(desktopState.contextPanelOpen() && desktopState.contextPanelExpanded()) &&
+      !(desktopState.bottomTerminalOpen() && desktopState.bottomTerminalExpanded())
+    );
+  }
+
   let restoreComposerFocusAfterPicker = false;
   function focusComposerNow() {
-    if (!mounted() || assistantSurface() || !chat.active() || readOnlyPrompt()) return;
-    if (desktopState.activeMainTab() !== 'chat') return;
-    if (untracked(ui.pickerOpen) !== null || untracked(ui.goalPanelOpen) || desktopHasOpenModal()) return;
+    if (!mounted() || assistantSurface() || !chat.active() || !viewActive() || readOnlyPrompt()) return;
+    if (!props.miniChat) {
+      if (desktopState.activeMainTab() !== 'chat' || !isMainChatPaneVisible()) return;
+      if (desktopHasOpenModal() || desktopState.setupTourOpen() || desktopState.sessionSwitcherOpen()) return;
+    }
+    if (untracked(ui.pickerOpen) !== null || untracked(ui.goalPanelOpen)) return;
     composerInputRef?.focus();
   }
+
+  function focusComposerForSessionSwitch() {
+    if (!mounted() || !chat.active() || !viewActive() || readOnlyPrompt()) return;
+    const isAssistant = assistantSurface();
+    if (!props.miniChat) {
+      if (isAssistant) {
+        if (desktopState.activeMainTab() !== 'assistant') return;
+      } else {
+        if (desktopState.activeMainTab() !== 'chat' || !isMainChatPaneVisible()) return;
+      }
+      if (desktopHasOpenModal() || desktopState.setupTourOpen() || desktopState.sessionSwitcherOpen()) return;
+    }
+    if (untracked(ui.pickerOpen) !== null || untracked(ui.goalPanelOpen)) return;
+    const input = composerInputRef;
+    if (!input) return;
+    input.focus();
+    const len = untracked(displayedDraft).length;
+    if (len > 0) input.setSelection?.(len, len);
+  }
+
+  const composerFocusKey = desktopComposerFocusTargetKey(props.target);
+  let lastConsumedComposerFocusNonce = 0;
+  let miniChatAutoFocused = false;
+  effect(() => {
+    const ready = composerInputReady();
+    const active = chat.active();
+    const visible = viewActive();
+    const readOnly = readOnlyPrompt();
+    if (props.miniChat) {
+      if (miniChatAutoFocused || !ready || !active || !visible || readOnly || !composerInputRef) return;
+      miniChatAutoFocused = true;
+      untracked(() => {
+        composerFocusTimer.schedule(focusComposerForSessionSwitch, 0);
+      });
+      return;
+    }
+    const pending = desktopState.pendingComposerFocus();
+    if (!pending || pending.nonce === lastConsumedComposerFocusNonce) return;
+    if (pending.targetKey !== null && pending.targetKey !== composerFocusKey) return;
+    const isAssistant = assistantSurface();
+    const tabMatches = isAssistant
+      ? desktopState.activeMainTab() === 'assistant'
+      : desktopState.activeMainTab() === 'chat';
+    if (!tabMatches || !active || !visible) return;
+    if (
+      readOnly ||
+      desktopHasOpenModal() ||
+      desktopState.setupTourOpen() ||
+      desktopState.sessionSwitcherOpen() ||
+      (!isAssistant && !isMainChatPaneVisible())
+    ) {
+      lastConsumedComposerFocusNonce = pending.nonce;
+      untracked(() => desktopClearPendingComposerFocus(pending.nonce));
+      return;
+    }
+    if (!ready || !composerInputRef) return;
+    lastConsumedComposerFocusNonce = pending.nonce;
+    untracked(() => {
+      desktopClearPendingComposerFocus(pending.nonce);
+      composerFocusTimer.schedule(focusComposerForSessionSwitch, 0);
+    });
+  });
 
   function openPicker(kind: 'model' | 'agent') {
     restoreComposerFocusAfterPicker = false;
     setUi('pickerOpen', kind);
+    if (
+      session &&
+      (!untracked(sessionMetaQuery.isReady) || !untracked(meta.modelInfo).modelId || !!untracked(sessionMetaQuery.error))
+    ) {
+      void refreshSessionMeta();
+    }
   }
 
   function closePicker(restoreFocus: boolean) {
@@ -1755,8 +2156,9 @@ export function DesktopChat(props: DesktopChatProps) {
   effect(() => {
     if (!chat.active()) return;
     cleanup(
-      subscribeDesktopShortcutCommand(cmd => {
+      subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
         if (!mounted() || !chat.active()) return;
+        if (targetWindowId && targetWindowId !== desktopWindow.windowId) return;
         const isAssistant = assistantSurface();
         const tabActive = isAssistant
           ? desktopState.activeMainTab() === 'assistant'
@@ -1777,6 +2179,10 @@ export function DesktopChat(props: DesktopChatProps) {
         }
         if (isAssistant) return;
 
+        if (cmd === 'toggle-prompt-navigator') {
+          if (untracked(showPromptNavigator)) desktopTogglePromptNavigatorPanel();
+          return;
+        }
         if (cmd === 'toggle-model-picker') togglePicker('model');
         else if (cmd === 'toggle-agent-picker') togglePicker('agent');
         else if (cmd === 'cycle-thinking-variant') void cycleThinkingVariant();
@@ -1937,7 +2343,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   effect(() => {
-    if (!session || remote) return;
+    if (!session || remote || !viewActive()) return;
     desktopSyncBtwModel(props.target.id, btwModelBadge());
   });
 
@@ -1964,6 +2370,23 @@ export function DesktopChat(props: DesktopChatProps) {
         model: untracked(btwModelBadge),
       });
     },
+  });
+
+  effect(() => {
+    if (!viewActive()) {
+      untracked(() => {
+        persistScrollSnapshot();
+        pickerTimer.clear();
+        composerFocusTimer.clear();
+        skeletonTimer.clear();
+        if (ui.pickerOpen() !== null) setUi('pickerOpen', null);
+        if (ui.goalPanelOpen()) setUi('goalPanelOpen', false);
+        if (desktopState.promptNavigatorPanelOpen()) desktopSetPromptNavigatorPanelOpen(false);
+        if (ui.assistantPreview()) closeAssistantPreview();
+        if (textSelection.open()) textSelection.dismiss();
+        dictation.cancel();
+      });
+    }
   });
 
   function applyResourcePreview(title: string, content: ResourceContent, isStillCurrent: () => boolean) {
@@ -2104,7 +2527,7 @@ export function DesktopChat(props: DesktopChatProps) {
   // Keep the latest settled/diff-bearing turn of the active session available for
   // the Diff workbench's ChangeScopeSelector ("Last turn"), matching Electron DiffView.
   effect(() => {
-    if (!session || assistantSurface()) return;
+    if (!session || assistantSurface() || !viewActive()) return;
     const active = desktopState.activeChat();
     if (!active || active.id !== props.target.id || active.directory !== props.target.directory) return;
     const rows = bodyRows();
@@ -2325,16 +2748,50 @@ export function DesktopChat(props: DesktopChatProps) {
 
   async function handlePasteAttachment(event: PasteEvent) {
     const scope = app.runtimeScope();
-    const tooLarge = hasTooLargePastedFiles(event);
-    if (!hasPastedFiles(event)) {
-      if (tooLarge && !readOnlyPrompt()) {
-        showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'error');
+    const plan = planDesktopPaste(event);
+    if (!plan.hasFiles) {
+      if (!readOnlyPrompt()) {
+        if (plan.textToInsert) {
+          dictation.cancelPendingInputHold();
+          if (composerInputRef) {
+            composerInputRef.insertText(plan.textToInsert);
+          } else {
+            const spliced = splicePastedText(displayedDraft(), plan.textToInsert, composerSelection);
+            composerSelection = spliced.selection;
+            if (assistantSurface()) {
+              setComposerText(spliced.text);
+            } else {
+              composer.handleChange(spliced.text);
+            }
+          }
+        }
+        if (plan.hasTooLarge) {
+          showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'error');
+        }
       }
       return;
     }
-    if (!scope || readOnlyPrompt()) return;
+    if (readOnlyPrompt()) return;
+    if (!scope) {
+      if (plan.textToInsert) {
+        dictation.cancelPendingInputHold();
+        composerInputRef?.insertText(plan.textToInsert);
+      }
+      return;
+    }
+    dictation.cancelPendingInputHold();
     const operation = chat.captureOperation();
-    const selectionBeforePaste = composerSelection;
+    let targetSelection = composerSelection;
+    if (plan.textToInsert) {
+      const spliced = splicePastedText(displayedDraft(), plan.textToInsert, composerSelection);
+      targetSelection = spliced.selection;
+      composerSelection = spliced.selection;
+      if (assistantSurface()) {
+        setComposerText(spliced.text);
+      } else {
+        composer.handleChange(spliced.text);
+      }
+    }
     let contactAdoption: ReturnType<NonNullable<typeof chat.captureAttachment>> | undefined;
     let adopted = false;
     try {
@@ -2357,11 +2814,11 @@ export function DesktopChat(props: DesktopChatProps) {
       }
       const selection = assistantSurface()
         ? undefined
-        : resolvePastedSelection(displayedDraft(), event, selectionBeforePaste);
+        : clampPasteSelection(displayedDraft(), targetSelection);
       adopted = adoptAttachmentPayload(staged, selection, contactAdoption);
       if (!adopted) {
         discardStagedResults(staged, scope);
-      } else if (tooLarge) {
+      } else if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
     } catch (failure) {
@@ -2502,7 +2959,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   let prevComposerHeight = 0;
   function onComposerContainerLayout(height: number) {
-    if (!(height > 0)) return;
+    if (!untracked(viewActive) || !(height > 0)) return;
     setUi('composerHeight', height);
     if (
       prevComposerHeight > 0 &&
@@ -2576,6 +3033,13 @@ export function DesktopChat(props: DesktopChatProps) {
               active={() => ui.pickerOpen() === pProps.kind}
               initialTab={pProps.kind}
               embedded
+              sessionSelection={{
+                value: desktopSessionSelectionRow,
+                ready: () => sessionMetaQuery.isReady() || !!meta.modelInfo().modelId,
+                loading: () => sessionMetaQuery.isLoading(),
+                reload: refreshSessionMeta,
+                onSaved: applySavedSessionSelection,
+              }}
               focusSearchRef={fn => {
                 focusSearch = fn;
                 if (fn && untracked(ui.pickerOpen) === pProps.kind) fn();
@@ -2583,7 +3047,7 @@ export function DesktopChat(props: DesktopChatProps) {
               onCycleAgent={dir => cycleAgent(dir)}
               onDone={() => {
                 closePicker(true);
-                refreshSessionMeta();
+                void refreshSessionMeta();
               }}
             />
           </If>
@@ -2592,8 +3056,7 @@ export function DesktopChat(props: DesktopChatProps) {
     );
   }
 
-  function DesktopComposerStopButton(bProps: { size: number; marginBottom?: number; secondary?: boolean }) {
-    const isSecondary = () => bProps.secondary === true;
+  function DesktopComposerStopButton(bProps: { size: number; marginBottom?: number }) {
     return (
       <Button
         testID="desktop-composer-stop"
@@ -2604,22 +3067,17 @@ export function DesktopChat(props: DesktopChatProps) {
           borderRadius: bProps.size / 2,
           flexShrink: 0,
           ...(bProps.marginBottom ? { marginBottom: bProps.marginBottom } : {}),
-          backgroundColor: isSecondary() ? desktopGlassInsetFill() : p().foreground,
-          borderWidth: isSecondary() ? 0.5 : 0,
-          borderColor: p().dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.08)',
+          backgroundColor: p().foreground,
+          borderWidth: 0,
           alignItems: 'center',
           justifyContent: 'center',
           ...desktopSpringTransition(),
         }}
-        hoverStyle={
-          isSecondary()
-            ? desktopIconSpringHoverStyle(desktopGlassActiveFill())
-            : desktopSendButtonHoverStyle()
-        }
+        hoverStyle={desktopSendButtonHoverStyle()}
         activeStyle={DESKTOP_SEND_ACTIVE_STYLE}
         onPress={() => { void chat.stop(); }}
       >
-        <View style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: isSecondary() ? p().foreground : p().background }} />
+        <View style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: p().background }} />
       </Button>
     );
   }
@@ -2710,7 +3168,7 @@ export function DesktopChat(props: DesktopChatProps) {
       style={{
         flex: 1,
         position: 'relative',
-        backgroundColor: assistantSurface() ? 'transparent' : p().background,
+        backgroundColor: assistantSurface() ? 'transparent' : props.miniChat ? desktopStageSurfaceColor() : 'transparent',
         flexDirection: 'column',
       }}
     >
@@ -2722,8 +3180,16 @@ export function DesktopChat(props: DesktopChatProps) {
       <View
         style={{ flex: 1, position: 'relative' }}
         onLayout={e => {
+          if (!untracked(viewActive)) return;
           const width = e.bounds.size.width;
+          const height = e.bounds.size.height;
+          if (height > 0 && Math.abs(height - untracked(ui.viewportHeight)) > 1) {
+            setUi('viewportHeight', height);
+          }
           if (!(width > 0)) return;
+          if (Math.abs(width - untracked(ui.viewportWidth)) > 1) {
+            setUi('viewportWidth', width);
+          }
           const maxW = chatMaxWidth();
           const clamped = Math.min(width, maxW);
           const prev = untracked(ui.columnWidth);
@@ -2751,7 +3217,7 @@ export function DesktopChat(props: DesktopChatProps) {
               alignItems: 'center',
               justifyContent: 'center',
               paddingHorizontal: 24,
-              paddingTop: assistantSurface() ? 120 : 24,
+              paddingTop: assistantSurface() ? 120 : 64,
               paddingBottom: ui.composerHeight(),
               gap: 10,
             }}
@@ -2801,7 +3267,10 @@ export function DesktopChat(props: DesktopChatProps) {
         </If>
 
         <If when={!openingHistory() && !coldHistoryError()}>
-          <View style={{ flex: 1, opacity: ui.listRevealed() ? 1 : 0 }} onLayout={() => scheduleListReveal()}>
+          <View
+            style={{ flex: 1, position: 'relative', ...contentRevealMotion.style }}
+            onLayout={() => { if (untracked(viewActive)) scheduleListReveal(); }}
+          >
                 <List
                   ref={r => {
                     setUi('listRef', r);
@@ -2811,10 +3280,10 @@ export function DesktopChat(props: DesktopChatProps) {
                   testID="desktop-chat-transcript"
                   style={{ flex: 1 }}
                   estimatedItemSize={120}
-                  initialScrollAtEnd
+                  initialScrollAtEnd={!restoreDetachedSnapshot}
                   maintainVisibleContentPosition={scroll.maintainVisibleContentPosition()}
                   onLayout={e => {
-                    if (e.bounds.size.height > 0) listViewportHeight = e.bounds.size.height;
+                    if (untracked(viewActive) && e.bounds.size.height > 0) listViewportHeight = e.bounds.size.height;
                   }}
                   onScroll={e => {
                     scroll.onScroll(e);
@@ -2840,6 +3309,25 @@ export function DesktopChat(props: DesktopChatProps) {
                       void loadOlderMessages(true);
                     }
                   }}
+                  viewabilityConfig={promptNavigatorViewabilityConfig}
+                  onViewableItemsChange={info => {
+                    if (!untracked(promptNavigatorAvailable)) return;
+                    const next = new Set<string>();
+                    for (const token of info.viewableItems) {
+                      if (token.isViewable && typeof token.key === 'string') {
+                        next.add(token.key);
+                      }
+                    }
+                    const prev = untracked(visibleRowKeys);
+                    if (prev.size === next.size) {
+                      let same = true;
+                      for (const key of next) {
+                        if (!prev.has(key)) { same = false; break; }
+                      }
+                      if (same) return;
+                    }
+                    visibleRowKeys.set(next);
+                  }}
                   each={historyList.keys()}
                   keyExtractor={key => key}
                   header={() => (
@@ -2847,7 +3335,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       style={{
                         alignItems: 'center',
                         paddingHorizontal: assistantSurface() ? 16 : 24,
-                        paddingTop: assistantSurface() ? 120 : 16,
+                        paddingTop: assistantSurface() ? 120 : 64,
                       }}
                     >
                       <View style={{ width: '100%', maxWidth: chatMaxWidth() }} />
@@ -3295,7 +3783,6 @@ export function DesktopChat(props: DesktopChatProps) {
                     );
                   }}
                 </List>
-          </View>
           <If
             when={
               assistantSurface() &&
@@ -3369,13 +3856,14 @@ export function DesktopChat(props: DesktopChatProps) {
           >
             <DesktopChatEmptyState bottomInset={ui.composerHeight()} />
           </If>
+          </View>
         </If>
 
         {/* Floating top Liquid Glass status disc while loading older history, plus gap/error recovery pill */}
         <View
           style={{
             position: 'absolute',
-            top: 12,
+            top: assistantSurface() ? 12 : 60,
             left: 0,
             right: 0,
             alignItems: 'center',
@@ -3465,6 +3953,24 @@ export function DesktopChat(props: DesktopChatProps) {
             </Button>
           </DesktopFadeSlide>
         </View>
+
+        <If when={showPromptNavigator()}>
+          <DesktopPromptNavigatorRail
+            entries={() => promptNavigatorModel().entries}
+            visibleTurnIds={visiblePromptTurnIds}
+            activeTurnId={activePromptTurnId}
+            canLoadEarlier={canLoadOlder}
+            isLoadingOlder={loadingOlder}
+            onLoadEarlier={() => { void loadOlderMessages(false); }}
+            onSelectTurn={handlePromptNavigatorSelect}
+            viewportWidth={() => ui.viewportWidth()}
+            viewportHeight={() => ui.viewportHeight()}
+            maxColumnWidth={chatMaxWidth}
+            topInset={() => DESKTOP_GEOMETRY.headerHeight}
+            bottomInset={() => Math.max(0, ui.composerHeight())}
+            active={() => viewActive() && chat.active() && showPromptNavigator()}
+          />
+        </If>
       </View>
 
       {/* Bottom Desktop Composer Column (floats over full-height List so send-flight bubbles launch unclipped) */}
@@ -3498,8 +4004,14 @@ export function DesktopChat(props: DesktopChatProps) {
               pointerEvents: 'none',
               backgroundImage: (() => {
                 const total = Math.max(48, ui.composerHeight()) + 16;
-                const bg = p().background;
+                const bg = desktopStageOpaqueColor();
                 const at = (o: number) => `${Math.min(100, (o / total) * 100).toFixed(2)}%`;
+                if (platform.os === 'macos') {
+                  if (!p().dark) {
+                    return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.22)} ${at(18)}, ${desktopColorWithAlpha(bg, 0.62)} 76%, ${desktopColorWithAlpha(bg, 0.96)} 100%)`;
+                  }
+                  return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.28)} ${at(18)}, ${desktopColorWithAlpha(bg, 0.64)} 78%, ${desktopColorWithAlpha(bg, 0.94)} 100%)`;
+                }
                 return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.65)} ${at(16)}, ${desktopColorWithAlpha(bg, 0.94)} ${at(40)}, ${desktopColorWithAlpha(bg, 0.98)} 100%)`;
               })(),
             }}
@@ -3559,23 +4071,14 @@ export function DesktopChat(props: DesktopChatProps) {
                   <View
                     testID="desktop-composer-card"
                   style={{
-                    borderRadius: 20,
-                    borderWidth: 1,
-                    borderColor: dictation.active() ? p().voiceActive : 'transparent',
-                    backgroundColor: p().composerSurface,
+                    position: 'relative',
+                    ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
                     paddingHorizontal: 16,
                     paddingTop: 14,
                     paddingBottom: 10,
                     gap: 8,
-                    ...(platform.os === 'android'
-                      ? {}
-                      : {
-                          boxShadow: p().dark
-                            ? '0 6px 24px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
-                            : '0 4px 20px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
-                        }),
                     ...desktopComposerShellAccentStyle(composer.isShellMode()),
-                    ...(dictation.active() ? { borderColor: p().voiceActive } : {}),
+                    ...(dictation.active() ? { borderWidth: 1.5, borderColor: p().voiceActive } : {}),
                   }}
                 >
                   <DesktopComposerShellBanner controller={composer} />
@@ -3604,11 +4107,13 @@ export function DesktopChat(props: DesktopChatProps) {
                       </Each>
                     </View>
                   </If>
-                  <DesktopComposerReferenceChips
-                    references={chat.references()}
-                    disabled={readOnlyPrompt()}
-                    onRemove={composer.removeReference}
-                  />
+                  <If when={platform.os !== 'macos'}>
+                    <DesktopComposerReferenceChips
+                      references={chat.references()}
+                      disabled={readOnlyPrompt()}
+                      onRemove={composer.removeReference}
+                    />
+                  </If>
                   <If when={session && !composer.isShellMode()}>
                     <NativeConversationQuoteChips
                       quotes={conversationQuotes()}
@@ -3621,6 +4126,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     />
                   </If>
                   <View
+                    testID="desktop-composer-editor"
                     ref={r => { composerInputBoxRef = r; }}
                     style={{ position: 'relative', minHeight: submittedText() ? sessionEditorHeight : undefined }}
                     onLayout={({ bounds }) => {
@@ -3639,8 +4145,27 @@ export function DesktopChat(props: DesktopChatProps) {
                       justifyContent="flex-start"
                       textStyle={{ fontSize: 14, lineHeight: 22, color: p().foreground }}
                     />
+                    <NativeComposerInlineChips
+                      ownerID="desktop-composer-editor"
+                      inputID="desktop-composer-input"
+                      textLength={displayedDraft().length}
+                      text={displayedDraft()}
+                      attachments={composer.isShellMode() ? undefined : displayedAttachments()}
+                      references={composer.isShellMode() ? [] : chat.references()}
+                      active={
+                        !displayingSubmittedDraft() &&
+                        current() &&
+                        chat.active() &&
+                        viewActive() &&
+                        !composer.isShellMode()
+                      }
+                      foreground={p().foreground}
+                    />
                     <Input
-                      ref={r => { composerInputRef = r; }}
+                      ref={r => {
+                        composerInputRef = r;
+                        composerInputReady.set(Boolean(r));
+                      }}
                       testID="desktop-composer-input"
                       multiline
                       submitBehavior="submit"
@@ -3663,6 +4188,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         composerSelection = { start: e.start, end: e.end };
                         composer.handleSelectionChange(e);
                       }}
+                      pasteBehavior="report"
                       pasteMaxSize={DESKTOP_PASTE_MAX_BYTES}
                       onPaste={e => { void handlePasteAttachment(e); }}
                       onCaretMove={dictation.onCaretMove}
@@ -3691,6 +4217,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         fontSize: 14,
                         lineHeight: 22,
                         color: p().foreground,
+                        placeholderColor: p().mutedForeground,
                         paddingHorizontal: 2,
                       }}
                     />
@@ -3814,18 +4341,38 @@ export function DesktopChat(props: DesktopChatProps) {
                         />
                       </If>
 
-                      <If when={chat.busy()}>
-                        <DesktopComposerStopButton size={28} secondary={canSendNow() || chat.sending()} />
-                      </If>
-                      <If when={!chat.busy() || canSendNow() || chat.sending()}>
-                        <DesktopComposerSendButton
-                          size={28}
-                          label={t('chat.chatInput.actions.sendMessageAria')}
-                          emptyBg={emptySendFill}
-                        />
+                      <If
+                        when={chat.busy()}
+                        else={() => (
+                          <DesktopComposerSendButton
+                            size={28}
+                            label={t('chat.chatInput.actions.sendMessageAria')}
+                            emptyBg={emptySendFill}
+                          />
+                        )}
+                      >
+                        <DesktopComposerStopButton size={28} />
                       </If>
                     </View>
                   </View>
+                  <If when={chat.busy() && (canSendNow() || chat.sending())}>
+                    <View
+                      testID="desktop-composer-floating-send"
+                      style={{
+                        position: 'absolute',
+                        right: 16,
+                        bottom: 42,
+                        zIndex: 30,
+                        opacity: dictation.active() ? 0.4 : 1,
+                      }}
+                    >
+                      <DesktopComposerSendButton
+                        size={28}
+                        label={t('chat.chatInput.actions.sendMessageAria')}
+                        emptyBg={emptySendFill}
+                      />
+                    </View>
+                  </If>
                 </View>
                 </View>
               </View>
@@ -3924,7 +4471,10 @@ export function DesktopChat(props: DesktopChatProps) {
                   textStyle={{ fontSize: 14, lineHeight: 20, color: p().foreground }}
                 />
                 <Input
-                  ref={r => { composerInputRef = r; }}
+                  ref={r => {
+                    composerInputRef = r;
+                    composerInputReady.set(Boolean(r));
+                  }}
                   testID="desktop-composer-input"
                   multiline
                   submitBehavior="submit"
@@ -3942,6 +4492,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     composerSelectionNonEmpty = e.start !== e.end;
                     composerSelection = { start: e.start, end: e.end };
                   }}
+                  pasteBehavior="report"
                   pasteMaxSize={DESKTOP_PASTE_MAX_BYTES}
                   onPaste={e => { void handlePasteAttachment(e); }}
                   onCaretMove={dictation.onCaretMove}
@@ -3967,6 +4518,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     fontSize: 14,
                     lineHeight: 20,
                     color: p().foreground,
+                    placeholderColor: p().mutedForeground,
                     paddingVertical: 5,
                     paddingHorizontal: 2,
                   }}

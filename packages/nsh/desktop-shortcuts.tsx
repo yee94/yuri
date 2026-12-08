@@ -24,6 +24,7 @@ export type DesktopShortcutCommand =
   | 'focus-input'
   | 'abort-active-run'
   | 'toggle-dictation'
+  | 'toggle-prompt-navigator'
   | 'open-new-terminal'
   | 'new-terminal-tab'
   | 'close-terminal-tab'

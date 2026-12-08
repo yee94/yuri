@@ -199,6 +199,12 @@ export const DESKTOP_SHORTCUT_ACTIONS: readonly DesktopShortcutAction[] = [
     customizable: true,
   },
   {
+    id: 'toggle_prompt_navigator',
+    defaultCombo: 'mod+alt+p',
+    label: 'Toggle prompt navigator',
+    customizable: true,
+  },
+  {
     id: 'toggle_right_sidebar',
     defaultCombo: 'mod+alt+b',
     defaultAliases: ['mod+\\'],

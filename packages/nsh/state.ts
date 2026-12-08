@@ -2372,7 +2372,9 @@ export function createChat(target: ChatTarget, dependencies: {
     if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); cancelTransientWork(); void durable.flush().catch(() => {}); return; }
     activation++;
     const lane = operationLane, ownerID = `chat-${owner}-${activation}`, useChatStream = !remote && isSession && mode !== null;
-    nativeStreamReady = false; idleConfirmed = false; warmOpening = !!retainedOpening; retainedOpening = false;
+    nativeStreamReady = false; idleConfirmed = false;
+    warmOpening = !!(retainedOpening || (isSession && messagesLoaded && historySWR.isFresh()));
+    retainedOpening = false;
     if (useChatStream) streamOwnerID = ownerID;
     if (isSession) streamDisconnected = !!remote || mode === null;
     pub.streamState.set(!remote && isSession && mode === null ? 'inactive' : 'connecting');
@@ -2451,7 +2453,17 @@ export function createChat(target: ChatTarget, dependencies: {
   });
 
   // Display→overview changes retain one existing stream/poll owner while UI actions become inactive.
-  if (!detached) effect(() => { const req = pub.active() || pub.syncActive(); untracked(() => { if (!req) cancelTransientWork(); if (priv.syncDemand() !== req) priv.syncDemand.set(req); }); });
+  if (!detached) effect(() => {
+    const active = pub.active();
+    const req = active || pub.syncActive();
+    untracked(() => {
+      if (active && !boundRuntime && chatOwners().at(-1) !== owner) {
+        chatOwners.set([...chatOwners().filter(v => v !== owner), owner]);
+      }
+      if (!req) cancelTransientWork();
+      if (priv.syncDemand() !== req) priv.syncDemand.set(req);
+    });
+  });
   if (fillInitialContext) effect(() => { if (pub.active()) untracked(() => { loadInitialHistory(operationLane); }); });
   void durable.ready.then(async () => {
     if (!laneCurrent(initialOperationLane)) return;

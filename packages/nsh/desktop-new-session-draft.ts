@@ -6,6 +6,7 @@ import {
   reconcileAttachmentCitations,
   removeAttachmentCitation,
 } from './composer-attachments';
+import type { NativeReference } from './composer-references';
 import { openDraft, sameAttachment } from './drafts';
 import type { Attachment, ChatTarget } from './model';
 
@@ -112,6 +113,11 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
   const attachments = computed<Attachment[]>(() => {
     const current = active();
     return current ? current.attachments() : fallbackAttachments();
+  });
+
+  const references = computed<readonly NativeReference[]>(() => {
+    const current = active();
+    return current ? current.references() : [];
   });
 
   const status = computed<'loading' | 'ready' | 'error'>(() => {
@@ -259,6 +265,7 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
   return {
     text,
     attachments,
+    references,
     status,
     error,
     setText,

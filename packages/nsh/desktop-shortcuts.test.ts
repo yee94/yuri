@@ -657,10 +657,12 @@ describe('desktop zoom shortcuts & state persistence', () => {
     const zoomIn = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'zoom_in');
     const zoomOut = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'zoom_out');
     const zoomReset = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'zoom_reset');
+    const togglePromptNav = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'toggle_prompt_navigator');
 
     expect(zoomIn).toMatchObject({ id: 'zoom_in', defaultCombo: 'mod+=', customizable: true });
     expect(zoomOut).toMatchObject({ id: 'zoom_out', defaultCombo: 'mod+-', customizable: true });
     expect(zoomReset).toMatchObject({ id: 'zoom_reset', defaultCombo: 'mod+0', customizable: true });
+    expect(togglePromptNav).toMatchObject({ id: 'toggle_prompt_navigator', defaultCombo: 'mod+alt+p', customizable: true });
 
     expect(registry.shortcutComboToNshKeystroke('mod+=')).toBe('mod+plus');
     expect(registry.shortcutComboToNshKeystroke('mod+-')).toBe('mod+minus');
@@ -1262,6 +1264,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './desktop-theme') {
         return {
           desktopColorWithAlpha: (c: string) => c,
+          desktopElevatedPaneStyle: () => ({}),
           desktopGlassDividerColor: () => '#222',
           desktopGlassHoverFill: () => '#222',
           desktopGlassPopoverStyle: () => ({}),
