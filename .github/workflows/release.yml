@@ -299,6 +299,7 @@ jobs:
             packages/gateway-native -> target
             packages/nsh/desktop -> target
           prefix-key: v1-nsh-desktop-macos
+          cache-on-failure: true
 
       - name: Build Rust gateway native engine
         run: cargo build --release --manifest-path packages/gateway-native/Cargo.toml
@@ -479,6 +480,7 @@ jobs:
             packages/gateway-native -> target
             packages/nsh/desktop -> target
           prefix-key: v1-nsh-desktop-windows
+          cache-on-failure: true
 
       - name: Build Rust gateway native engine
         run: cargo build --release --manifest-path packages/gateway-native/Cargo.toml
@@ -492,6 +494,13 @@ jobs:
           YURI_NSH_RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
           YURI_NSH_RELEASE_BUILD: ${{ needs.create-release.outputs.build_number }}
         run: bun run --cwd packages/nsh desktop:build
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
 
       - name: Package Windows NSIS installer and feed
         shell: pwsh

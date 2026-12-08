@@ -54,7 +54,7 @@ UninstPage instfiles
 
 Section "Install"
   SetOutPath "`$INSTDIR"
-  File /r "$ResolvedStage\*.*"
+  File /r "$ResolvedStage\*"
   WriteUninstaller "`$INSTDIR\Uninstall.exe"
 
   CreateDirectory "`$SMPROGRAMS\Yuri"
@@ -65,7 +65,7 @@ Section "Install"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Yuri" "DisplayName" "Yuri"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Yuri" "DisplayVersion" "$Version"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Yuri" "Publisher" "Yuri"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Yuri" "UninstallString" "`"`$INSTDIR\Uninstall.exe`""
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Yuri" "UninstallString" '"`$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Yuri" "InstallLocation" "`$INSTDIR"
 SectionEnd
 
