@@ -9,6 +9,7 @@ import * as model from './model';
 import { createAttachmentPick } from './attachment-pick';
 import { createNativeComposerCommandRouter } from './composer-command-router';
 import { getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace } from '../ui/src/lib/workspacePaths';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
@@ -41,7 +42,7 @@ const createTimeout = () => {
   return { clear, schedule: (fn: () => void, ms: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, ms); } };
 };
 const basePorts = { ...helpers, ...model, ...pickerHelpers, app: { runtimeScope: () => null, connection: () => null }, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: () => {}, cleanup: () => {}, t: (key: string) => key, stableCatalogScope: () => undefined, catalogHydrationRevision: signal(0), createStore, createActive: (active: () => boolean = () => true) => active, createTimeout, createScopeLane: () => ({ current: () => true, displayCurrent: () => true, lane: () => null, capture: () => ({ current: () => true, request: async () => ({}) }), onRetire: () => () => {} }), createPageOperations: () => ({ current: () => true, displayCurrent: () => true, operation: () => null, capture: () => ({ current: () => true, request: async () => ({}) }), onRetire: () => () => {} }) };
-const pickerPorts = { ...basePorts, epoch: () => 1, platform: { os: 'ios' }, rowClass: '', token: (name: string) => name,
+const pickerPorts = { ...basePorts, scoreByFuzzyQuery, epoch: () => 1, platform: { os: 'ios' }, rowClass: '', token: (name: string) => name,
   openModelVariantMemory: () => ({ read: async () => ({}) }), View: 'View', Scroll: 'Scroll', Text: 'Text', Button: 'Button', If: 'If', Each: 'Each', NativeModelPickerHandle: 'Handle', NativeModelVariantHeader: 'VariantHeader', NativeModelVariants: 'Variants', NativeSheetSearch: 'Search', NativeNewSessionInputAX: 'InputAX', Icon: 'Icon', h: () => null };
 
 function starters() {

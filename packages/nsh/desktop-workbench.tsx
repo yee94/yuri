@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, Image, keymap, List, openUrl, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type JSX } from 'nsh';
+import { batch, cleanup, computed, effect, Image, keymap, List, openUrl, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type ScrollRef, type ViewRef } from 'nsh';
 import {
   Button,
   DiffView,
@@ -8,10 +8,13 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
   type DiffHunk,
+  type DiffLineRange,
   type DiffViewRef,
+  type EditorPosition,
+  type EditorRef,
 } from 'nsh/base';
-import { formatContextTokens } from '../ui/src/mobile/chat/mobileContextUsage';
 import { isImageFile } from '../ui/src/lib/toolHelpers';
+import { DesktopContextUsagePane } from './desktop-context-usage';
 import { nativeAgentPaletteTokens, nativeAppearance, nativeChatTextStyle } from './appearance';
 import { nativeDiffLayout } from './chat-changes-layout';
 import {
@@ -39,10 +42,14 @@ import {
   type ScopeLaneRequest,
 } from './kit';
 import { NativeMessageText } from './message-text';
-import { list, record, text, unwrap } from './model';
+import { id as generateId, list, nameOf, record, text, unwrap } from './model';
+import { NativeContentImage, NativeImagePreview } from './native-image-preview';
 import { createChangesOwner } from './chat-changes-owner';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
-import { query, sessionPath } from './runtime';
+import { resourceKind, type ResourceContent } from './resources-model';
+import { bindResourceRead } from './resources-request';
+import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction } from './speech';
+import { native, query, sessionPath } from './runtime';
 import { app, run } from './state';
 import {
   desktopBumpGitStatus,
@@ -52,13 +59,17 @@ import {
   desktopOpenFileDiff,
   desktopOpenRightSidebar,
   desktopOpenSession,
+  desktopOpenSettings,
+  desktopShowToast,
   desktopState,
   desktopUpdateDiffTabScope,
   schedulePersistDesktopLayout,
+  useDesktopWindowState,
   type DesktopContextTab,
   type DesktopDiffContextTab,
   type DesktopDiffScope,
 } from './desktop-state';
+import { setDesktopTerminalFocused } from './desktop-shortcuts';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -73,12 +84,32 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import { DESKTOP_GEOMETRY, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
+import { DesktopFilePreviewError } from './desktop-illustrations';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
   desktopGuiPluginsAvailable,
   type DesktopGuiPluginPhase,
 } from './desktop-gui-plugins';
+import {
+  DesktopBtwTabContent,
+  desktopCanOpenBtw,
+  desktopOpenBtw,
+} from './desktop-btw';
+import {
+  anchorBoundsFromEditorRange,
+  createDesktopTextSelectionController,
+  DESKTOP_SELECTION_CLEAR_DELAY_MS,
+  DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS,
+  DesktopSelectionActionMenu,
+  DesktopSelectionActionPill,
+  desktopAddConversationQuote,
+  dismissDesktopSelection,
+  formatCodeSelectionQuote,
+  normalizeEditorSelectionRange,
+  registerDesktopSelection,
+  unregisterDesktopSelection,
+} from './desktop-selection';
 
 function desktopEditorFontSize(): number {
   const dev = deviceAppearance();
@@ -421,7 +452,27 @@ function DesktopFilesTreePane(props: { directory: string }) {
         <Text style={{ fontSize: 12, color: p().mutedForeground, padding: 12 }}>{t('common.loading')}</Text>
       </If>
       <If when={!!rootQuery.error()}>
-        <Text style={{ fontSize: 12, color: p().error, padding: 12 }}>{rootQuery.error()}</Text>
+        <View style={{ padding: 14, alignItems: 'center', gap: 8 }}>
+          <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
+            {t('native.feedback.operation')}
+          </Text>
+          <Button
+            style={{
+              height: 26,
+              paddingHorizontal: 10,
+              borderRadius: 6,
+              backgroundColor: p().buttonSolid,
+              alignItems: 'center',
+              justifyContent: 'center',
+              ...DESKTOP_BTN_TRANSITION,
+            }}
+            hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+            activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+            onPress={refreshRoot}
+          >
+            <Text style={{ fontSize: 12, color: p().foreground }}>{t('chat.questionDelegate.retry')}</Text>
+          </Button>
+        </View>
       </If>
       <List
         testID="desktop-files-list"
@@ -526,23 +577,89 @@ function DesktopGitSidebarPane(props: { directory: string }) {
 function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'file' }>; active: () => boolean }) {
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false });
+  const fileKind = computed(() => resourceKind(props.tab.path));
+  const isMediaImage = computed(() => fileKind() === 'image' || fileKind() === 'svg');
+  const isMediaVideo = computed(() => fileKind() === 'video');
+  const isNonTextBinary = computed(
+    () => fileKind() === 'pdf' || fileKind() === 'audio' || fileKind() === 'binary',
+  );
   const [st, setSt] = createStore<{
     content: string;
     original: string;
     previewMarkdown: boolean;
     pluginPhase: DesktopGuiPluginPhase | 'idle';
     pluginViewMode: 'preview' | 'source';
+    imageLoading: boolean;
+    imageError: boolean;
+    imageContent: ResourceContent | null;
+    videoModalOpen: boolean;
   }>({
     content: '',
     original: '',
     previewMarkdown: false,
     pluginPhase: 'idle',
     pluginViewMode: 'preview',
+    imageLoading: false,
+    imageError: false,
+    imageContent: null,
+    videoModalOpen: false,
   });
+
+  let heldImageLease: string | undefined;
+  let imageLoadRevision = 0;
+  function releaseImageLease(lease: string | undefined) {
+    if (!lease) return;
+    void native('resources.close', { lease })
+      .catch(() => {})
+      .then(() => native('resources.release', { lease }))
+      .catch(() => {});
+  }
+  function clearImagePreview() {
+    imageLoadRevision += 1;
+    if (heldImageLease) {
+      releaseImageLease(heldImageLease);
+      heldImageLease = undefined;
+    }
+    setSt({ imageContent: null, imageLoading: false, imageError: false });
+  }
+  async function loadImagePreview() {
+    const filePath = props.tab.path;
+    const activeLane = lane.lane();
+    if (!filePath || !activeLane?.scope || !activeLane.current()) {
+      setSt({ imageLoading: false, imageError: true });
+      return;
+    }
+    const rev = ++imageLoadRevision;
+    setSt({ imageLoading: true, imageError: false });
+    try {
+      const content = (await bindResourceRead(activeLane.scope, native)(filePath, generateId())) as ResourceContent;
+      if (rev !== imageLoadRevision || !activeLane.current()) {
+        releaseImageLease(content?.lease);
+        return;
+      }
+      if (!content?.thumbnail && content?.kind !== 'video') {
+        releaseImageLease(content?.lease);
+        setSt({ imageLoading: false, imageError: true });
+        return;
+      }
+      const prev = heldImageLease;
+      heldImageLease = content.lease;
+      setSt({ imageContent: content, imageLoading: false, imageError: false });
+      if (prev && prev !== content.lease) releaseImageLease(prev);
+    } catch {
+      if (rev === imageLoadRevision) {
+        setSt({ imageLoading: false, imageError: true });
+      }
+    }
+  }
+  cleanup(clearImagePreview);
 
   const fileQuery = createQuery<string>({
     lane,
-    key: () => (props.tab.path ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path] : null),
+    key: () =>
+      props.tab.path && !isMediaImage() && !isMediaVideo() && !isNonTextBinary()
+        ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path]
+        : null,
     keepPreviousData: false,
     staleTime: 0,
     queryFn: async ({ request }) => {
@@ -554,11 +671,15 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   let lastSyncedBaseline: string | undefined;
   effect(() => {
-    props.tab.path;
+    const path = props.tab.path;
     props.tab.directory;
+    const mediaMode = isMediaImage() || isMediaVideo();
+    lane.lane();
     lastSyncedBaseline = undefined;
     untracked(() => {
-      setSt({ pluginPhase: 'idle', pluginViewMode: 'preview' });
+      setSt({ pluginPhase: 'idle', pluginViewMode: 'preview', videoModalOpen: false });
+      clearImagePreview();
+      if (path && mediaMode) void loadImagePreview();
     });
   });
 
@@ -595,12 +716,17 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     },
   });
 
-  const dirty = computed(() => st.content() !== st.original());
-  const loading = () => fileQuery.isLoading() || (!fileQuery.isReady() && !fileQuery.error());
+  const dirty = computed(() => !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && st.content() !== st.original());
+  const loading = () =>
+    isMediaImage() || isMediaVideo()
+      ? st.imageLoading()
+      : isNonTextBinary()
+        ? false
+        : fileQuery.isLoading() || (!fileQuery.isReady() && !fileQuery.error());
   const saving = () => saveMutation.isPending();
   const isMarkdown = () => /\.(md|markdown)$/i.test(props.tab.path);
   const canTryGuiPlugin = computed(
-    () => desktopGuiPluginsAvailable() && !!props.tab.directory && !!props.tab.path,
+    () => !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && desktopGuiPluginsAvailable() && !!props.tab.directory && !!props.tab.path,
   );
   const pluginMatched = computed(
     () => st.pluginPhase() === 'mounted' || st.pluginPhase() === 'source',
@@ -612,6 +738,15 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       st.pluginPhase() !== 'error' &&
       st.pluginPhase() !== 'closed',
   );
+  const revealLabel = () => t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder');
+  const revealFile = () => {
+    if (!props.tab.path) return;
+    void native('desktop.revealInFileManager', { path: props.tab.path }).catch(() => {});
+  };
+  const openFileExternally = () => {
+    if (!props.tab.path) return;
+    void native('desktop.openInApp', { directory: props.tab.path }).catch(() => {});
+  };
 
   const saveFile = () => {
     if (!dirty() || saving()) return;
@@ -628,6 +763,31 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     !desktopState.addProjectDialogOpen() &&
     !desktopState.addConnectionDialogOpen();
 
+  let markdownScrollRef: ScrollRef | null = null;
+  const fileSpeechID = () => `file:${props.tab.path}`;
+  const fileSpeech = createNativeSpeech({
+    current: () => isVisibleActive() && isMarkdown(),
+    operation: lane.lane,
+    onError: key => {
+      if (key === 'chat.messageBody.tts.notConfigured') {
+        desktopShowToast(t(key), 'error', {
+          action: {
+            label: t('settings.providers.noModel.configure'),
+            onPress: () => desktopOpenSettings({ page: 'voice', target: 'voice.voiceProvider' }),
+          },
+        });
+      } else {
+        desktopShowToast(t(key), 'error');
+      }
+    },
+  });
+  const fileSpeechFollow = createNativeSpeechFollow({
+    speech: fileSpeech,
+    viewport: () => markdownScrollRef,
+    current: () => isVisibleActive() && st.previewMarkdown() && isMarkdown(),
+    owns: id => id === fileSpeechID(),
+  });
+
   effect(() => {
     if (!isVisibleActive()) return;
     const unbind = keymap.bind(
@@ -638,6 +798,174 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       { when: 'always' },
     );
     cleanup(unbind);
+  });
+
+  type EditorCodeSelectionState = {
+    text: string;
+    startLine: number;
+    endLine: number;
+    end: EditorPosition;
+    anchor: Bounds | ViewRef;
+  };
+  let editorRef: EditorRef | null = null;
+  let editorSelectionSeq = 0;
+  let editorSelectionClearTimer: ReturnType<typeof setTimeout> | undefined;
+  let editorSelectionReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let editorMenuPressed = false;
+  let editorClearedWhilePressed = false;
+  const editorSelectionOwner = {};
+  const editorSelection = signal<EditorCodeSelectionState | null>(null);
+
+  const canSendCodeToChat = () => {
+    const active = desktopState.activeChat();
+    return !active || active.kind === 'session';
+  };
+  const canSendCodeToBtw = () => desktopCanOpenBtw();
+
+  const cancelEditorSelectionTimers = () => {
+    clearTimeout(editorSelectionClearTimer);
+    editorSelectionClearTimer = undefined;
+    clearTimeout(editorSelectionReleaseTimer);
+    editorSelectionReleaseTimer = undefined;
+  };
+
+  const holdEditorMenuPress = () => {
+    editorMenuPressed = true;
+    editorClearedWhilePressed = false;
+    cancelEditorSelectionTimers();
+  };
+
+  const releaseEditorMenuPress = () => {
+    clearTimeout(editorSelectionReleaseTimer);
+    editorSelectionReleaseTimer = setTimeout(() => {
+      editorSelectionReleaseTimer = undefined;
+      editorMenuPressed = false;
+      if (editorClearedWhilePressed) {
+        editorClearedWhilePressed = false;
+        editorSelection.set(null);
+        unregisterDesktopSelection(editorSelectionOwner);
+      }
+    }, DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS);
+  };
+
+  const dismissEditorSelection = (collapseNative = false) => {
+    editorSelectionSeq++;
+    editorMenuPressed = false;
+    editorClearedWhilePressed = false;
+    cancelEditorSelectionTimers();
+    const prev = untracked(editorSelection);
+    editorSelection.set(null);
+    unregisterDesktopSelection(editorSelectionOwner);
+    if (collapseNative && prev && editorRef) {
+      try {
+        editorRef.setSelections([{ anchor: prev.end, head: prev.end }]);
+      } catch {
+        // Ignore selection collapse errors when editor is unmounted.
+      }
+    }
+  };
+
+  const dispatchEditorSelection = (toBtw: boolean) => {
+    const sel = untracked(editorSelection);
+    if (!sel || !isVisibleActive()) return;
+    if (toBtw ? !canSendCodeToBtw() : !canSendCodeToChat()) return;
+    const quote = formatCodeSelectionQuote({
+      path: props.tab.path,
+      startLine: sel.startLine,
+      endLine: sel.endLine,
+      language: guessLanguage(props.tab.path),
+      code: sel.text,
+    });
+    dismissEditorSelection(true);
+    if (!quote) return;
+    if (toBtw) {
+      const active = untracked(desktopState.activeChat);
+      if (active?.kind === 'session') {
+        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote });
+      }
+    } else {
+      desktopAddConversationQuote(quote);
+    }
+  };
+
+  const handleEditorSelectionChange = (selections: readonly { anchor: EditorPosition; head: EditorPosition }[]) => {
+    const normalized = normalizeEditorSelectionRange(selections.at(-1));
+    if (!normalized) {
+      editorSelectionSeq++;
+      if (!untracked(editorSelection)) return;
+      if (editorMenuPressed) {
+        editorClearedWhilePressed = true;
+        return;
+      }
+      clearTimeout(editorSelectionClearTimer);
+      editorSelectionClearTimer = setTimeout(() => {
+        editorSelectionClearTimer = undefined;
+        if (!editorMenuPressed) {
+          editorSelection.set(null);
+          unregisterDesktopSelection(editorSelectionOwner);
+        }
+      }, DESKTOP_SELECTION_CLEAR_DELAY_MS);
+      return;
+    }
+
+    editorClearedWhilePressed = false;
+    clearTimeout(editorSelectionClearTimer);
+    editorSelectionClearTimer = undefined;
+    if (!isVisibleActive() || !editorRef) return;
+
+    const currentRef = editorRef;
+    const seq = ++editorSelectionSeq;
+    void Promise.all([
+      currentRef.selectedText().catch(() => ''),
+      currentRef.rangeBounds({ start: normalized.start, end: normalized.end }).catch(() => []),
+    ]).then(([selectedText, bounds]) => {
+      if (seq !== editorSelectionSeq || editorRef !== currentRef || !untracked(isVisibleActive)) return;
+      if (!selectedText.trim()) {
+        editorSelection.set(null);
+        unregisterDesktopSelection(editorSelectionOwner);
+        return;
+      }
+      const anchor = anchorBoundsFromEditorRange(bounds) ?? currentRef.node;
+      editorSelection.set({
+        text: selectedText,
+        startLine: normalized.startLine,
+        endLine: normalized.endLine,
+        end: normalized.end,
+        anchor,
+      });
+      registerDesktopSelection(editorSelectionOwner, {
+        canAddToChat: canSendCodeToChat,
+        canAddToSideChat: canSendCodeToBtw,
+        addToChat: () => dispatchEditorSelection(false),
+        addToSideChat: () => dispatchEditorSelection(true),
+        dismiss: () => dismissEditorSelection(false),
+      });
+    });
+  };
+
+  const markdownSelection = createDesktopTextSelectionController({
+    allowed: () => isVisibleActive() && st.previewMarkdown() && isMarkdown(),
+    canAddToChat: canSendCodeToChat,
+    canAddToSideChat: canSendCodeToBtw,
+    onAddToChat: markdown => {
+      desktopAddConversationQuote(markdown);
+    },
+    onAddToSideChat: markdown => {
+      const active = untracked(desktopState.activeChat);
+      if (active?.kind === 'session') {
+        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote: markdown });
+      }
+    },
+  });
+
+  effect(() => {
+    const visible = isVisibleActive() && !(st.previewMarkdown() && isMarkdown()) && !loading() && !fileQuery.error();
+    if (!visible) untracked(() => dismissEditorSelection(false));
+  });
+
+  cleanup(() => {
+    cancelEditorSelectionTimers();
+    unregisterDesktopSelection(editorSelectionOwner);
   });
 
   return (
@@ -680,6 +1008,14 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             </WorkbenchIconButton>
           </If>
           <If when={isMarkdown() && !(pluginMatched() && st.pluginViewMode() === 'preview')}>
+            <NativeSpeechAction
+              speech={fileSpeech}
+              messageID={fileSpeechID()}
+              text={st.content()}
+              color={p().mutedForeground}
+              file
+              current={() => isVisibleActive() && isMarkdown()}
+            />
             <WorkbenchIconButton
               selected={st.previewMarkdown()}
               accessibilityLabel={
@@ -735,6 +1071,9 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             onPhaseChange={next => {
               setSt('pluginPhase', next);
             }}
+            onViewSource={() => {
+              setSt('pluginViewMode', 'source');
+            }}
           />
         </View>
       </If>
@@ -744,19 +1083,253 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           <WorkbenchCenterState text={t('common.loading')} />
         </If>
 
-        <If when={!loading() && !!fileQuery.error()}>
-          <View style={{ padding: 16 }}>
-            <Text style={{ fontSize: 13, color: p().error }}>{fileQuery.error()}</Text>
+        <If when={!loading() && isMediaImage()}>
+          <If
+            when={!st.imageError() && !!st.imageContent()?.thumbnail}
+            else={() => (
+              <DesktopFilePreviewError
+                testID="desktop-image-preview-error"
+                message={t('chat.fileAttachment.image.loadFailed')}
+                retryLabel={t('chat.questionDelegate.retry')}
+                onRetry={() => { void loadImagePreview(); }}
+                secondaryLabel={t('filesView.binary.openSystemApp')}
+                onSecondary={openFileExternally}
+              />
+            )}
+          >
+            <Scroll style={{ flex: 1 }} contentStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }}>
+              <NativeContentImage
+                testID="desktop-file-image-preview"
+                src={st.imageContent()?.thumbnail ?? ''}
+                label={nameOf(props.tab.path)}
+                width={st.imageContent()?.width}
+                height={st.imageContent()?.height}
+                frameWidth={Math.max(240, Math.min(windowSize().width - 120, 720))}
+                frameHeight={Math.max(200, Math.min(windowSize().height - 200, 520))}
+                thumbnailPosition="center"
+                radius={8}
+              />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <If when={!!st.imageContent()?.width && !!st.imageContent()?.height}>
+                  <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                    {`${st.imageContent()?.width} × ${st.imageContent()?.height}`}
+                  </Text>
+                </If>
+                <Button
+                  style={{
+                    height: 28,
+                    paddingHorizontal: 10,
+                    borderRadius: 7,
+                    borderWidth: 1,
+                    borderColor: p().border,
+                    backgroundColor: p().card,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={{ backgroundColor: p().hover }}
+                  onPress={openFileExternally}
+                >
+                  <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
+                </Button>
+                <Button
+                  style={{
+                    height: 28,
+                    paddingHorizontal: 10,
+                    borderRadius: 7,
+                    borderWidth: 1,
+                    borderColor: p().border,
+                    backgroundColor: p().card,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={{ backgroundColor: p().hover }}
+                  onPress={revealFile}
+                >
+                  <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
+                </Button>
+              </View>
+            </Scroll>
+          </If>
+        </If>
+
+        <If when={!loading() && isMediaVideo()}>
+          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }}>
+            <Button
+              testID="desktop-file-video-preview"
+              accessibilityLabel={t('mobile.files.media.playAria')}
+              style={{
+                width: 72,
+                height: 72,
+                borderRadius: 36,
+                backgroundColor: p().buttonSolid,
+                alignItems: 'center',
+                justifyContent: 'center',
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              onPress={() => {
+                if (st.imageContent()?.mediaUrl) {
+                  setSt('videoModalOpen', true);
+                } else {
+                  openFileExternally();
+                }
+              }}
+            >
+              <Icon name="play" size={28} color={p().foreground} />
+            </Button>
+            <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground, textAlign: 'center' }}>
+              {nameOf(props.tab.path)}
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
+              <If when={!!st.imageContent()?.mediaUrl}>
+                <Button
+                  style={{
+                    height: 30,
+                    paddingHorizontal: 12,
+                    borderRadius: 8,
+                    backgroundColor: p().buttonSolid,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                  onPress={() => setSt('videoModalOpen', true)}
+                >
+                  <Text style={{ fontSize: 12, color: p().foreground }}>{t('mobile.files.media.playAria')}</Text>
+                </Button>
+              </If>
+              <Button
+                style={{
+                  height: 30,
+                  paddingHorizontal: 12,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: p().border,
+                  backgroundColor: p().card,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().hover }}
+                onPress={openFileExternally}
+              >
+                <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
+              </Button>
+              <Button
+                style={{
+                  height: 30,
+                  paddingHorizontal: 12,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: p().border,
+                  backgroundColor: p().card,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().hover }}
+                onPress={revealFile}
+              >
+                <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
+              </Button>
+            </View>
+            <If when={st.videoModalOpen() && !!st.imageContent()?.mediaUrl}>
+              <NativeImagePreview
+                open={st.videoModalOpen()}
+                items={[
+                  {
+                    kind: 'video',
+                    src: '',
+                    videoSrc: st.imageContent()!.mediaUrl,
+                    label: nameOf(props.tab.path),
+                    onOpenExternal: openFileExternally,
+                  },
+                ]}
+                index={0}
+                active={props.active()}
+                current={props.active}
+                identity={`workbench-video:${props.tab.path}`}
+                onOpenChange={open => { if (!open) setSt('videoModalOpen', false); }}
+                onClosed={() => setSt('videoModalOpen', false)}
+              />
+            </If>
           </View>
         </If>
 
-        <If when={!loading() && !fileQuery.error()}>
+        <If when={!loading() && isNonTextBinary()}>
+          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 }}>
+            <NativeFileTypeIcon path={props.tab.path} size={32} />
+            <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground, textAlign: 'center' }}>
+              {nameOf(props.tab.path)}
+            </Text>
+            <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center', maxWidth: 320 }}>
+              {t('filesView.binary.description')}
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
+              <Button
+                style={{
+                  height: 30,
+                  paddingHorizontal: 12,
+                  borderRadius: 8,
+                  backgroundColor: p().buttonSolid,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().buttonSolidHover }}
+                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                onPress={openFileExternally}
+              >
+                <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
+              </Button>
+              <Button
+                style={{
+                  height: 30,
+                  paddingHorizontal: 12,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: p().border,
+                  backgroundColor: p().card,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().hover }}
+                onPress={revealFile}
+              >
+                <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
+              </Button>
+            </View>
+          </View>
+        </If>
+
+        <If when={!loading() && !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && !!fileQuery.error()}>
+          <DesktopFilePreviewError
+            testID="desktop-file-preview-error"
+            message={fileQuery.error()?.trim() || t('filesView.error.readFileFailed')}
+            retryLabel={t('chat.questionDelegate.retry')}
+            onRetry={() => { void fileQuery.refetch(true); }}
+          />
+        </If>
+
+        <If when={!loading() && !isMediaImage() && !isMediaVideo() && !isNonTextBinary() && !fileQuery.error()}>
           <If
             when={st.previewMarkdown() && isMarkdown()}
             else={() => (
               <Editor
+                ref={r => {
+                  editorRef = r;
+                }}
                 value={st.content()}
                 onChange={e => setSt('content', e.value)}
+                onSelectionChange={e => handleEditorSelectionChange(e.selections)}
+                onScroll={() => {
+                  if (untracked(editorSelection)) dismissEditorSelection(false);
+                }}
                 language={guessLanguage(props.tab.path)}
                 fontSize={desktopEditorFontSize()}
                 lineNumbers
@@ -764,12 +1337,54 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               />
             )}
           >
-            <Scroll style={{ flex: 1, padding: 20 }}>
-              <NativeMessageText markdown={st.content()} selectable />
+            <Scroll
+              ref={r => {
+                markdownScrollRef = r;
+              }}
+              style={{ flex: 1, padding: 20 }}
+              onScroll={e => {
+                fileSpeechFollow.onScroll(e);
+                if (untracked(markdownSelection.open)) markdownSelection.dismiss();
+              }}
+              onWheel={() => fileSpeechFollow.pause()}
+            >
+              <NativeMessageText
+                markdown={st.content()}
+                selectable
+                current={() => isVisibleActive() && st.previewMarkdown() && isMarkdown()}
+                speech={fileSpeech}
+                speechMessageID={fileSpeechID()}
+                speechFollow={fileSpeechFollow}
+                onQuoteSelection={markdownSelection.onQuoteSelection}
+              />
             </Scroll>
           </If>
         </If>
       </If>
+
+      <DesktopSelectionActionMenu
+        open={() => isVisibleActive() && !(st.previewMarkdown() && isMarkdown()) && editorSelection() !== null}
+        anchor={() => editorSelection()?.anchor ?? null}
+        canAddToChat={canSendCodeToChat}
+        canAddToSideChat={canSendCodeToBtw}
+        onAddToChat={() => dispatchEditorSelection(false)}
+        onAddToSideChat={() => dispatchEditorSelection(true)}
+        onHoldPress={holdEditorMenuPress}
+        onReleasePress={releaseEditorMenuPress}
+        onDismiss={() => dismissEditorSelection(false)}
+      />
+
+      <DesktopSelectionActionMenu
+        open={markdownSelection.open}
+        anchor={markdownSelection.anchor}
+        canAddToChat={canSendCodeToChat}
+        canAddToSideChat={canSendCodeToBtw}
+        onAddToChat={markdownSelection.addToChat}
+        onAddToSideChat={markdownSelection.addToSideChat}
+        onHoldPress={markdownSelection.holdMenuPress}
+        onReleasePress={markdownSelection.releaseMenuPress}
+        onDismiss={markdownSelection.dismiss}
+      />
     </View>
   );
 }
@@ -1107,8 +1722,99 @@ function DesktopNativeDiffCanvas(props: {
   const codeFontSize = () => desktopDiffFontSize();
   const codeLineHeight = () => Math.max(16, Math.round((20 * codeFontSize()) / 13));
 
+  const diffSelectionOwner = {};
+  let diffSelectionSeq = 0;
+  const diffSelection = signal<{ range: DiffLineRange; text: string } | null>(null);
+  const canSendDiffToChat = () => {
+    const active = desktopState.activeChat();
+    return !active || active.kind === 'session';
+  };
+  const canSendDiffToBtw = () => desktopCanOpenBtw();
+  const diffSelectionAllowed = () =>
+    alive() &&
+    desktopState.contextPanelOpen() &&
+    desktopState.activeMainTab() === 'chat' &&
+    !desktopState.settingsOpen() &&
+    !desktopState.commandPaletteOpen() &&
+    !desktopState.shortcutsHelpOpen() &&
+    !desktopState.addProjectDialogOpen() &&
+    !desktopState.addConnectionDialogOpen();
+
+  const dismissDiffSelection = (clearNative = false) => {
+    diffSelectionSeq++;
+    diffSelection.set(null);
+    unregisterDesktopSelection(diffSelectionOwner);
+    if (clearNative && ref) {
+      try {
+        ref.setSelectedLines(null);
+      } catch {
+        // Ignore clear errors on unmounted diff views.
+      }
+    }
+  };
+
+  const dispatchDiffSelection = (toBtw: boolean) => {
+    const sel = untracked(diffSelection);
+    if (!sel || !diffSelectionAllowed()) return;
+    if (toBtw ? !canSendDiffToBtw() : !canSendDiffToChat()) return;
+    const quote = formatCodeSelectionQuote({
+      path: props.diff.path,
+      startLine: sel.range.start + 1,
+      endLine: sel.range.end + 1,
+      language: guessLanguage(props.diff.path),
+      code: sel.text,
+    });
+    dismissDiffSelection(true);
+    if (!quote) return;
+    if (toBtw) {
+      const active = untracked(desktopState.activeChat);
+      if (active?.kind === 'session') {
+        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote });
+      }
+    } else {
+      desktopAddConversationQuote(quote);
+    }
+  };
+
+  const handleDiffLineSelectionChange = (range: DiffLineRange | null) => {
+    const view = ref;
+    if (!range || !view || !untracked(diffSelectionAllowed)) {
+      dismissDiffSelection(false);
+      return;
+    }
+    const seq = ++diffSelectionSeq;
+    void view
+      .selectedText()
+      .then(selectedText => {
+        if (seq !== diffSelectionSeq || ref !== view || !untracked(diffSelectionAllowed)) return;
+        if (!selectedText.trim()) {
+          dismissDiffSelection(false);
+          return;
+        }
+        diffSelection.set({ range, text: selectedText });
+        registerDesktopSelection(diffSelectionOwner, {
+          canAddToChat: canSendDiffToChat,
+          canAddToSideChat: canSendDiffToBtw,
+          addToChat: () => dispatchDiffSelection(false),
+          addToSideChat: () => dispatchDiffSelection(true),
+          dismiss: () => dismissDiffSelection(false),
+        });
+      })
+      .catch(() => {
+        if (seq === diffSelectionSeq) dismissDiffSelection(false);
+      });
+  };
+
+  effect(() => {
+    if (!diffSelectionAllowed()) untracked(() => dismissDiffSelection(false));
+  });
+
+  cleanup(() => {
+    unregisterDesktopSelection(diffSelectionOwner);
+  });
+
   return (
-    <View style={{ flex: 1, flexDirection: 'column' }}>
+    <View style={{ flex: 1, flexDirection: 'column', position: 'relative' }}>
       <If when={props.diff.isBinary === true}>
         <WorkbenchCenterState text={t('diffView.binary.unavailable')} padding={20} />
       </If>
@@ -1201,6 +1907,7 @@ function DesktopNativeDiffCanvas(props: {
           onStatsChange={() => {
             void readHunks();
           }}
+          onLineSelectionChange={e => handleDiffLineSelectionChange(e.range)}
           onScroll={() => {
             if (!laidOut) {
               laidOut = true;
@@ -1208,6 +1915,27 @@ function DesktopNativeDiffCanvas(props: {
             }
           }}
         />
+        <If when={diffSelectionAllowed() && diffSelection() !== null}>
+          <View
+            testID="desktop-diff-selection-actions"
+            style={{
+              position: 'absolute',
+              top: 10,
+              left: 0,
+              right: 0,
+              alignItems: 'center',
+              pointerEvents: 'box-none',
+              zIndex: 25,
+            }}
+          >
+            <DesktopSelectionActionPill
+              canAddToChat={canSendDiffToChat}
+              canAddToSideChat={canSendDiffToBtw}
+              onAddToChat={() => dispatchDiffSelection(false)}
+              onAddToSideChat={() => dispatchDiffSelection(true)}
+            />
+          </View>
+        </If>
       </If>
     </View>
   );
@@ -1610,25 +2338,16 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
         </If>
 
         <If when={isBodyError()}>
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 20 }}>
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-              {t(
-                isUnavailable()
-                  ? 'mobile.changes.diffDetail.historyUnavailable'
-                  : 'diffView.state.failedToLoadDiff',
-              )}
-            </Text>
-            <If when={!isUnavailable()}>
-              <WorkbenchIconButton
-                size={28}
-                backgroundColor={p().selection}
-                accessibilityLabel={t('diffView.actions.retry')}
-                onPress={() => { void bodyQuery.refetch(true); }}
-              >
-                <Icon name="refresh" size={14} color={p().foreground} />
-              </WorkbenchIconButton>
-            </If>
-          </View>
+          <DesktopFilePreviewError
+            testID="desktop-diff-preview-error"
+            message={t(
+              isUnavailable()
+                ? 'mobile.changes.diffDetail.historyUnavailable'
+                : 'diffView.state.failedToLoadDiff',
+            )}
+            retryLabel={t('diffView.actions.retry')}
+            onRetry={isUnavailable() ? undefined : () => { void bodyQuery.refetch(true); }}
+          />
         </If>
 
         <If when={!!diff()}>
@@ -1764,6 +2483,35 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
     };
   });
 
+  const DIFF_SCOPES: readonly DesktopDiffScope[] = ['working', 'staged', 'turn'];
+  const scopeActiveIndex = signal(0);
+
+  effect(() => {
+    if (!ui.scopePopoverOpen()) return;
+    cleanup(
+      keymap.bind(
+        {
+          up: () => scopeActiveIndex.update(i => (i - 1 + DIFF_SCOPES.length) % DIFF_SCOPES.length),
+          down: () => scopeActiveIndex.update(i => (i + 1) % DIFF_SCOPES.length),
+        },
+        { when: 'always', repeat: true, overFocused: true },
+      ),
+    );
+    cleanup(
+      keymap.bind(
+        {
+          enter: () => {
+            const chosen = DIFF_SCOPES[scopeActiveIndex()] ?? 'working';
+            setUi('scopePopoverOpen', false);
+            desktopUpdateDiffTabScope(props.tab.id, chosen);
+          },
+          escape: () => setUi('scopePopoverOpen', false),
+        },
+        { when: 'always', overFocused: true },
+      ),
+    );
+  });
+
   return (
     <View testID="desktop-diff-pane" style={{ flex: 1, flexDirection: 'column' }}>
       {/* Electron-aligned toolbar: scope selector (or single-file header) on left, icon-only controls on right */}
@@ -1791,7 +2539,13 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
               margin={8}
               closeOnEscape
               closeOnPressOutside
-              onOpenChange={e => setUi('scopePopoverOpen', e.open)}
+              onOpenChange={e => {
+                if (e.open) {
+                  const idx = DIFF_SCOPES.indexOf(activeScope());
+                  scopeActiveIndex.set(idx >= 0 ? idx : 0);
+                }
+                setUi('scopePopoverOpen', e.open);
+              }}
               popupStyle={{
                 ...desktopGlassPopoverStyle(10),
                 width: 176,
@@ -1815,7 +2569,13 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
                   }}
                   hoverStyle={{ backgroundColor: p().hover }}
                   activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                  onPress={() => setUi('scopePopoverOpen', v => !v)}
+                  onPress={() => {
+                    if (!ui.scopePopoverOpen()) {
+                      const idx = DIFF_SCOPES.indexOf(activeScope());
+                      scopeActiveIndex.set(idx >= 0 ? idx : 0);
+                    }
+                    setUi('scopePopoverOpen', v => !v);
+                  }}
                 >
                   <Text style={{ fontSize: 12, fontWeight: '600', color: p().foreground }}>
                     {currentScopeLabel()}
@@ -1830,8 +2590,9 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
                   ['staged', t('diffView.scope.staged'), () => stagedFiles().length],
                   ['turn', t('diffView.scope.lastTurn'), () => turnFiles().length],
                 ] as const
-              ).map(([scopeId, label, countOf]) => {
+              ).map(([scopeId, label, countOf], idx) => {
                 const selected = () => activeScope() === scopeId;
+                const focused = () => scopeActiveIndex() === idx;
                 return (
                   <Button
                     testID={`desktop-diff-scope-${scopeId}`}
@@ -1842,10 +2603,11 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
                       flexDirection: 'row',
                       alignItems: 'center',
                       gap: 6,
-                      backgroundColor: selected() ? p().selection : 'transparent',
+                      backgroundColor: focused() || selected() ? p().selection : 'transparent',
                       ...DESKTOP_BTN_TRANSITION,
                     }}
-                    hoverStyle={{ backgroundColor: selected() ? p().selection : p().hover }}
+                    hoverStyle={{ backgroundColor: focused() || selected() ? p().selection : p().hover }}
+                    onMouseEnter={() => scopeActiveIndex.set(idx)}
                     onPress={() => {
                       setUi('scopePopoverOpen', false);
                       desktopUpdateDiffTabScope(props.tab.id, scopeId);
@@ -2067,301 +2829,6 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
   );
 }
 
-function DesktopContextTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'context' }> }) {
-  const p = () => desktopPalette();
-  const lane = createScopeLane({ requireLifecycleActive: false });
-
-  const sessionQuery = createQuery<Record<string, unknown>>({
-    lane,
-    key: () =>
-      props.tab.sessionId
-        ? ['desktop-context-session', props.tab.directory, props.tab.sessionId]
-        : null,
-    keepPreviousData: false,
-    staleTime: 0,
-    queryFn: async ({ request }) => {
-      const raw = record(
-        await request(`/api/session/${encodeURIComponent(props.tab.sessionId)}?${query(props.tab.directory)}`),
-      );
-      return record(raw.data ?? raw);
-    },
-  });
-
-  const compactMutation = createMutation<void, void>({
-    lane,
-    mutationFn: async (_input, { request }) => {
-      if (!props.tab.sessionId) return;
-      await run(async () => {
-        await request(`${sessionPath(props.tab.sessionId, 'compact')}?${query(props.tab.directory)}`, 'POST', {
-          delivery: 'queue',
-        });
-      });
-    },
-    onSuccess: () => {
-      void sessionQuery.refetch(true);
-    },
-  });
-
-  const data = () => sessionQuery.data() ?? null;
-  const loading = () => sessionQuery.isFetching();
-  const error = () => sessionQuery.error();
-  const compacting = () => compactMutation.isPending();
-
-  const usage = () => record(data()?.contextUsage ?? data()?.usage);
-  const usedTokens = () => {
-    const val = usage().totalTokens;
-    return typeof val === 'number' && Number.isFinite(val) ? val : null;
-  };
-  const contextLimit = () => {
-    const val = usage().contextLimit;
-    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
-  };
-  const outputLimit = () => {
-    const val = usage().outputLimit;
-    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
-  };
-  const percentage = () => {
-    const rawPct = usage().percentage;
-    if (typeof rawPct === 'number' && Number.isFinite(rawPct)) return Math.max(0, Math.min(100, rawPct));
-    const used = usedTokens();
-    const limit = contextLimit();
-    if (used !== null && limit !== null) return Math.max(0, Math.min(100, (used / limit) * 100));
-    return null;
-  };
-  const freeTokens = () => {
-    const used = usedTokens();
-    const limit = contextLimit();
-    if (used === null || limit === null) return null;
-    return Math.max(0, limit - used);
-  };
-  const barColor = () => {
-    const pct = percentage() ?? 0;
-    if (pct >= 85) return p().error;
-    if (pct >= 65) return p().warning;
-    return p().primary;
-  };
-  const healthLabel = () => {
-    const pct = percentage();
-    if (pct === null) return null;
-    if (pct >= 85) return t('contextSidebar.window.health.bad');
-    if (pct >= 65) return t('contextSidebar.window.health.warn');
-    return t('contextSidebar.window.health.ok');
-  };
-  const sessionTitle = () => text(data()?.title) || t('contextSidebar.session.untitled');
-  const modelLabel = () => {
-    const m = record(data()?.model);
-    const provider = text(m.providerID);
-    const modelId = text(m.id ?? m.modelID);
-    if (provider && modelId) return `${provider} / ${modelId}`;
-    return modelId || provider;
-  };
-  const isPending = () => usage().pending === true;
-
-  return (
-    <Scroll testID="desktop-context-usage-pane" style={{ flex: 1, padding: 16 }}>
-      <View style={{ gap: 14 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text style={{ fontSize: 15, fontWeight: '600', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-              {t('contextUsage.mobile.title')}
-            </Text>
-            <Text style={{ fontSize: 12, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-              {modelLabel() ? `${sessionTitle()} · ${modelLabel()}` : sessionTitle()}
-            </Text>
-          </View>
-          <WorkbenchIconButton
-            size={26}
-            accessibilityLabel={t('filesView.tree.actions.refreshTitle')}
-            onPress={() => { void sessionQuery.refetch(true); }}
-          >
-            <DesktopSpinner name="refresh" size={13} color={p().mutedForeground} spinning={loading()} />
-          </WorkbenchIconButton>
-        </View>
-
-        <If when={loading() && !data()}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12 }}>
-            <DesktopSpinner size={14} color={p().mutedForeground} />
-            <Text style={{ fontSize: 13, color: p().mutedForeground }}>{t('common.loading')}</Text>
-          </View>
-        </If>
-
-        <If when={!!error()}>
-          <View
-            style={{
-              padding: 12,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: p().error,
-              backgroundColor: p().card,
-            }}
-          >
-            <Text style={{ fontSize: 12, color: p().error }}>{error()}</Text>
-          </View>
-        </If>
-
-        <If when={!loading() || !!data()}>
-          <View
-            style={{
-              padding: 14,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: p().border,
-              backgroundColor: p().card,
-              gap: 12,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground }}>
-                {t('contextSidebar.window.title')}
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <If when={!!healthLabel()}>
-                  <View
-                    style={{
-                      paddingHorizontal: 7,
-                      paddingVertical: 2,
-                      borderRadius: 999,
-                      backgroundColor: p().muted,
-                    }}
-                  >
-                    <Text style={{ fontSize: 11, fontWeight: '500', color: barColor() }}>
-                      {healthLabel() ?? ''}
-                    </Text>
-                  </View>
-                </If>
-                <Text style={{ fontSize: 12, fontWeight: '600', color: p().foreground }}>
-                  {percentage() !== null
-                    ? t('contextSidebar.context.percentUsed', { percent: String(Math.round(percentage()!)) })
-                    : '—'}
-                </Text>
-              </View>
-            </View>
-
-            {/* Visual usage progress bar */}
-            <View
-              style={{
-                height: 8,
-                borderRadius: 4,
-                backgroundColor: p().muted,
-                overflow: 'hidden',
-                flexDirection: 'row',
-              }}
-            >
-              <If when={(percentage() ?? 0) > 0}>
-                <View
-                  style={{
-                    width: `${Math.max(2, Math.round(percentage() ?? 0))}%`,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: barColor(),
-                  }}
-                />
-              </If>
-            </View>
-
-            <If when={isPending()}>
-              <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                {t('contextUsage.pendingDescription')}
-              </Text>
-            </If>
-
-            {/* Token breakdown metrics */}
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {(
-                [
-                  [t('contextUsage.mobile.usedTokens'), usedTokens],
-                  [t('contextUsage.mobile.contextLimit'), contextLimit],
-                  [t('contextSidebar.window.freeSpace'), freeTokens],
-                ] as const
-              ).map(([label, readVal]) => (
-                <View
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    padding: 10,
-                    borderRadius: 8,
-                    backgroundColor: p().background,
-                    borderWidth: 1,
-                    borderColor: p().divider,
-                    gap: 2,
-                  }}
-                >
-                  <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1 }}>
-                    {label}
-                  </Text>
-                  <Text style={{ fontSize: 13, fontWeight: '600', color: p().foreground }}>
-                    {readVal() !== null ? formatContextTokens(readVal()!) : '—'}
-                  </Text>
-                </View>
-              ))}
-            </View>
-
-            <If when={outputLimit() !== null}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                  {t('contextUsage.mobile.outputLimit')}
-                </Text>
-                <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                  {formatContextTokens(outputLimit()!)}
-                </Text>
-              </View>
-            </If>
-          </View>
-
-          {/* Compaction hint & action */}
-          <View
-            style={{
-              padding: 12,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: p().divider,
-              backgroundColor: p().card,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-            }}
-          >
-            <Text style={{ flex: 1, fontSize: 12, color: p().mutedForeground, lineHeight: 17 }}>
-              {t('chat.commandAutocomplete.command.compactDescription')}
-            </Text>
-            <Button
-              testID="desktop-context-compact-button"
-              disabled={compacting() || loading()}
-              style={{
-                height: 28,
-                paddingHorizontal: 10,
-                borderRadius: 6,
-                backgroundColor: p().buttonSolid,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 5,
-                flexShrink: 0,
-                opacity: compacting() || loading() ? 0.55 : 1,
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => { if (!compacting()) compactMutation.mutate(undefined); }}
-            >
-              <If
-                when={compacting()}
-                else={<Icon name="contract-up-down" size={13} color={p().foreground} />}
-              >
-                <DesktopSpinner size={12} color={p().foreground} />
-              </If>
-              <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                {compacting() ? t('chat.activity.compacting') : t('chat.leaderKey.action.compact')}
-              </Text>
-            </Button>
-          </View>
-        </If>
-      </View>
-    </Scroll>
-  );
-}
-
 function DesktopFallbackContextTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'btw' | 'chat' }> }) {
   const p = () => desktopPalette();
   const isBtw = () => props.tab.kind === 'btw';
@@ -2580,18 +3047,19 @@ function DesktopBrowserTabContent(props: {
             <View
               style={{
                 position: 'absolute',
-                left: 12,
-                right: 12,
-                bottom: 12,
-                paddingHorizontal: 10,
-                paddingVertical: 8,
-                borderRadius: 8,
-                backgroundColor: p().elevated,
-                borderWidth: 1,
-                borderColor: p().border,
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                backgroundColor: p().background,
               }}
             >
-              <Text style={{ fontSize: 12, color: p().error }}>{browser.loadError()}</Text>
+              <DesktopFilePreviewError
+                testID="desktop-browser-preview-error"
+                message={browser.loadError()}
+                retryLabel={t('contextPanel.preview.actions.retry')}
+                onRetry={() => setBrowser(prev => ({ loadError: '', reloadNonce: prev.reloadNonce + 1 }))}
+              />
             </View>
           </If>
         </View>
@@ -2610,6 +3078,7 @@ const TAB_KIND_ICON = {
 
 export function DesktopWorkbench() {
   const p = () => desktopPalette();
+  const ownerWindowId = useDesktopWindowState().windowId;
   const connKey = computed(desktopConnKey);
   const directory = computed(() => desktopCurrentDirectory(app.projects()));
   const tabs = () => desktopState.contextTabs();
@@ -2630,6 +3099,8 @@ export function DesktopWorkbench() {
   return (
     <View
       testID="desktop-workbench"
+      onFocusIn={() => setDesktopTerminalFocused(false, ownerWindowId)}
+      onPressDown={() => setDesktopTerminalFocused(false, ownerWindowId)}
       style={{
         flex: 1,
         height: '100%',
@@ -2809,11 +3280,12 @@ export function DesktopWorkbench() {
                 borderRadius: 7,
                 alignItems: 'center',
                 justifyContent: 'center',
-                ...desktopSpringTransition(460, 26),
+                ...desktopSpringTransition(),
               }}
               hoverStyle={desktopCloseButtonHoverStyle(false)}
               activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
               onPress={() => {
+                dismissDesktopSelection();
                 batch(() => {
                   desktopState.contextPanelOpen.set(false);
                   desktopState.contextPanelExpanded.set(false);
@@ -2853,12 +3325,30 @@ export function DesktopWorkbench() {
                           <DesktopDiffTabContent tab={tab() as Extract<DesktopContextTab, { kind: 'diff' }>} />
                         </If>
                         <If when={tab().kind === 'context'}>
-                          <DesktopContextTabContent tab={tab() as Extract<DesktopContextTab, { kind: 'context' }>} />
+                          <DesktopContextUsagePane
+                            tab={tab() as Extract<DesktopContextTab, { kind: 'context' }>}
+                            active={selected}
+                          />
                         </If>
                         <If when={tab().kind === 'browser'}>
                           <DesktopBrowserTabContent tab={tab() as Extract<DesktopContextTab, { kind: 'browser' }>} />
                         </If>
-                        <If when={tab().kind === 'btw' || tab().kind === 'chat'}>
+                        <If when={tab().kind === 'btw'}>
+                          <DesktopBtwTabContent
+                            tab={tab() as Extract<DesktopContextTab, { kind: 'btw' }>}
+                            active={selected}
+                            onOpenFile={(filePath, dir) =>
+                              desktopOpenContextTab({
+                                id: `file:${filePath}`,
+                                kind: 'file',
+                                title: basename(filePath) || filePath,
+                                directory: dir,
+                                path: filePath,
+                              })
+                            }
+                          />
+                        </If>
+                        <If when={tab().kind === 'chat'}>
                           <DesktopFallbackContextTabContent
                             tab={tab() as Extract<DesktopContextTab, { kind: 'btw' | 'chat' }>}
                           />

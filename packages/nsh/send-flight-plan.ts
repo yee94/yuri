@@ -27,13 +27,16 @@ const visibleOffset = (desired: number, start: number, end: number, min: number,
   (!clipStart && start < min) || end > max ? 0 : Math.min(max - end, Math.max(clipStart && start < min ? -Infinity : min - start, desired));
 
 /** A single send's geometry and capture handshake. All positions are untransformed layout coordinates. */
-export function createSendFlightPlan(options: { composerHeight: number; reserveRow: boolean; media?: boolean; capture: boolean; requireUpward: boolean; sourceInset: number; textPadding: { x: number; y: number }; lineHeight?: number; tailOutset?: number }) {
+export function createSendFlightPlan(options: { composerHeight: number; reserveRow: boolean; media?: boolean; capture: boolean; requireUpward: boolean; sourceInset: number; textPadding: { x: number; y: number }; lineHeight?: number; tailOutset?: number; alignStartX?: boolean }) {
   const media = options.media || options.capture;
   let previous: Landing | undefined, phase: 'measuring' | 'capturing' | 'captured' | 'moving' | 'settled' = 'measuring';
   let snapshotSize: { width: number; height: number } | undefined, committedRowHeight = 0, committedViewport: TranscriptViewport | undefined;
 
   const textOrigin = (source: SendFlightRect, target: SendFlightRect) => {
-    const dx = source.x + source.width / 2 - (target.x + target.width / 2), top = source.y + options.sourceInset - target.y - options.textPadding.y;
+    const dx = options.alignStartX
+      ? source.x - (target.x + options.textPadding.x)
+      : source.x + source.width / 2 - (target.x + target.width / 2);
+    const top = source.y + options.sourceInset - target.y - options.textPadding.y;
     // Blend the two anchors as the actual bubble grows from one line to two.
     const bodyH = target.height - 2 * options.textPadding.y;
     const lower = options.lineHeight && source.height > 2 * options.sourceInset ? Math.max(0, Math.min(1, (bodyH - options.lineHeight) / options.lineHeight)) : 0;

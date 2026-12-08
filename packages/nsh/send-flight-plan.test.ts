@@ -268,4 +268,22 @@ describe('text flight geometry', () => {
     const offset = plan.flightOffset(origin, attachment, extendedSurface);
     expect(attachment.y + offset.dy + attachment.height).toBe(520);
   });
+
+  it('aligns wide desktop text launches to the left-aligned composer text origin', () => {
+    const plan = createSendFlightPlan({
+      ...config,
+      reserveRow: false,
+      sourceInset: 0,
+      textPadding: { x: 12, y: 6 },
+      lineHeight: 22,
+      alignStartX: true,
+    });
+    const desktopSurface = { x: 240, y: 48, width: 1040, height: 612, launchBottom: 780 };
+    const editor = { x: 376, y: 690, width: 768, height: 44 };
+    const bubble = { x: 1080, y: 260, width: 56, height: 34 };
+    const offset = plan.flightOffset(editor, bubble, desktopSurface);
+    expect(offset).toEqual({ dx: 376 - (1080 + 12), dy: 690 - 260 - 6 });
+    expect(bubble.x + offset.dx + 12).toBe(editor.x);
+    expect(bubble.y + offset.dy + 6).toBe(editor.y);
+  });
 });

@@ -1,0 +1,485 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const hoisted = await vi.hoisted(async () => {
+  const { createTestNshRuntime } = await import('./kit/test-signals');
+  const storageMap = new Map<string, string>();
+  const platformState = { os: 'macos' as 'macos' | 'windows' | 'linux' | 'ios' | 'android' };
+  const requests: Array<{ path: string; method: string; body: unknown }> = [];
+  const runtimeScopeRef = {
+    current: { hostID: 'host-local', lease: 'lease-1' } as { hostID: string; lease: string } | null,
+  };
+  const rt = createTestNshRuntime();
+
+  return {
+    rt,
+    platformState,
+    requests,
+    runtimeScopeRef,
+    storageMap,
+    reset() {
+      rt.disposeAll();
+      storageMap.clear();
+      requests.length = 0;
+      platformState.os = 'macos';
+      runtimeScopeRef.current = { hostID: 'host-local', lease: 'lease-1' };
+    },
+  };
+});
+
+vi.mock('nsh', () => ({
+  signal: <T,>(initial: T) => hoisted.rt.signal(initial),
+  computed: <T,>(fn: () => T) => hoisted.rt.computed(fn),
+  effect: (fn: () => void) => hoisted.rt.effect(fn),
+  batch: <T,>(fn: () => T) => hoisted.rt.batch(fn),
+  untracked: <T,>(fn: () => T) => hoisted.rt.untracked(fn),
+  cleanup: (fn: () => void) => hoisted.rt.cleanup(fn),
+  createContext: <T,>(defaultValue: T) => {
+    const stack: T[] = [];
+    const read = (() => (stack.length > 0 ? stack[stack.length - 1]! : defaultValue)) as {
+      (): T;
+      Provider: (props: { value: T; children?: unknown }) => unknown;
+    };
+    read.Provider = props => {
+      stack.push(props.value);
+      try {
+        return typeof props.children === 'function'
+          ? (props.children as () => unknown)()
+          : props.children;
+      } finally {
+        stack.pop();
+      }
+    };
+    return read;
+  },
+  platform: new Proxy(hoisted.platformState, {
+    get(target, prop) {
+      return target[prop as keyof typeof target];
+    },
+  }),
+  reduceMotion: () => true,
+  createMotion: () => ({ style: {}, reset() {}, stop() {} }),
+  keymap: { bind: () => () => {} },
+  Clipboard: { writeText: vi.fn(async () => {}) },
+  openUrl: vi.fn(async () => {}),
+  Overlay: 'Overlay',
+  Scroll: 'Scroll',
+  Text: 'Text',
+  View: 'View',
+  Storage: {
+    getItem: async (key: string) => hoisted.storageMap.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      hoisted.storageMap.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      hoisted.storageMap.delete(key);
+    },
+  },
+}));
+
+vi.mock('nsh/base', () => ({
+  Button: 'Button',
+  Input: 'Input',
+}));
+
+vi.mock('./i18n', () => ({
+  t: (key: string) => key,
+}));
+
+vi.mock('./runtime', () => ({
+  bindRequest: () => async (path: string, method = 'GET', body?: unknown) => {
+    hoisted.requests.push({ path, method, body });
+    return { data: { text: 'Quick side answer' } };
+  },
+}));
+
+vi.mock('./state', () => ({
+  app: {
+    runtimeScope: () => hoisted.runtimeScopeRef.current,
+    connection: () => ({ id: 'local', url: 'http://127.0.0.1:3456' }),
+  },
+}));
+
+vi.mock('./chat-btw', () => ({
+  NativeConversationQuoteChips: 'NativeConversationQuoteChips',
+}));
+
+vi.mock('./message-text', () => ({
+  NativeConversationMessageText: 'NativeConversationMessageText',
+  NativeMessageText: 'NativeMessageText',
+}));
+
+vi.mock('./chat-identity', () => ({
+  NativeModelLogo: 'NativeModelLogo',
+}));
+
+vi.mock('./transcript-body-markdown', () => ({
+  nativeTranscriptMarkdownStyles: () => ({}),
+}));
+
+vi.mock('./transcript-tools-turn', () => ({
+  NativeTurnMetrics: 'NativeTurnMetrics',
+}));
+
+vi.mock('./assistants-send-flight', () => ({
+  nativeSessionUserBubbleStyle: () => ({}),
+}));
+
+vi.mock('./appearance', () => ({
+  nativeChatTextStyle: () => ({}),
+}));
+
+vi.mock('./desktop-theme', () => ({
+  DESKTOP_GEOMETRY: {
+    sidebarDefaultWidth: 264,
+    sidebarMinWidth: 220,
+    sidebarMaxWidth: 420,
+    contextPanelDefaultWidth: 460,
+    contextPanelMinWidth: 320,
+    contextPanelMaxWidth: 960,
+    rightSidebarDefaultWidth: 240,
+    rightSidebarMinWidth: 200,
+    rightSidebarMaxWidth: 420,
+    bottomTerminalDefaultHeight: 240,
+    bottomTerminalMinHeight: 140,
+    bottomTerminalMaxHeight: 540,
+  },
+  desktopPalette: () => ({
+    dark: true,
+    background: '#111',
+    elevated: '#1a1a1a',
+    composerSurface: '#1e1e1e',
+    border: '#333',
+    hover: '#2a2a2a',
+    muted: '#222',
+    foreground: '#fff',
+    mutedForeground: '#999',
+  }),
+}));
+
+vi.mock('./desktop-motion', () => ({
+  DESKTOP_BTN_TRANSITION: {},
+  DESKTOP_SEND_ACTIVE_STYLE: {},
+  DESKTOP_SOLID_ACTIVE_STYLE: {},
+  DesktopSpinner: 'DesktopSpinner',
+  desktopConfigureDisclosureLayout: () => {},
+  desktopSendButtonHoverStyle: () => ({}),
+}));
+
+vi.mock('./desktop-shortcuts', () => ({
+  emitDesktopShortcutCommand: vi.fn(),
+}));
+
+import { emitDesktopShortcutCommand } from './desktop-shortcuts';
+import {
+  createDesktopWindowState,
+  desktopCloseContextTab,
+  desktopResetForHostSwitch,
+  desktopState,
+  disposeDesktopWindowState,
+  runWithDesktopWindowState,
+  setDesktopState,
+} from './desktop-state';
+import {
+  anchorBoundsFromEditorRange,
+  consumeDesktopSelectionShortcut,
+  createDesktopTextSelectionController,
+  DESKTOP_SELECTION_CLEAR_DELAY_MS,
+  DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS,
+  desktopAddConversationQuote,
+  desktopClearAdmittedConversationQuotes,
+  desktopConversationQuoteKey,
+  desktopConversationQuotes,
+  desktopRemoveConversationQuote,
+  desktopResetSelectionState,
+  formatCodeSelectionQuote,
+  formatDesktopSelectionShortcut,
+  normalizeEditorSelectionRange,
+  registerDesktopSelection,
+  unregisterDesktopSelection,
+} from './desktop-selection-core';
+import {
+  desktopBtwTabId,
+  desktopCanOpenBtw,
+  desktopOpenBtw,
+  desktopResetBtwState,
+  desktopSyncBtwModel,
+  getDesktopBtwEntry,
+} from './desktop-btw-core';
+
+describe('desktop selection & btw alignment', () => {
+  beforeEach(() => {
+    hoisted.reset();
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    createDesktopWindowState('main');
+    setDesktopState({
+      activeMainTab: 'chat',
+      activeChat: {
+        kind: 'session',
+        id: 'ses_1',
+        title: 'Main Session',
+        directory: '/workspace/yuri',
+      },
+      contextTabs: [],
+      activeContextTabId: null,
+      contextPanelOpen: false,
+    });
+  });
+
+  afterEach(() => {
+    desktopResetSelectionState('main');
+    desktopResetBtwState('main');
+    disposeDesktopWindowState('win-2');
+    vi.useRealTimers();
+  });
+
+  it('formats compact selection shortcuts for macOS and non-macOS', () => {
+    hoisted.platformState.os = 'macos';
+    expect(formatDesktopSelectionShortcut('mod+l')).toBe('⌘L');
+    expect(formatDesktopSelectionShortcut('mod+shift+s')).toBe('⇧⌘S');
+
+    hoisted.platformState.os = 'windows';
+    expect(formatDesktopSelectionShortcut('mod+l')).toBe('Ctrl+L');
+    expect(formatDesktopSelectionShortcut('mod+shift+s')).toBe('Ctrl+Shift+S');
+  });
+
+  it('normalizes editor selections and excludes trailing column-0 line', () => {
+    expect(normalizeEditorSelectionRange({ anchor: { line: 2, column: 4 }, head: { line: 2, column: 4 } })).toBeNull();
+
+    // Forward single-line selection
+    expect(
+      normalizeEditorSelectionRange({ anchor: { line: 4, column: 2 }, head: { line: 4, column: 10 } }),
+    ).toEqual({
+      start: { line: 4, column: 2 },
+      end: { line: 4, column: 10 },
+      startLine: 5,
+      endLine: 5,
+    });
+
+    // Reverse multi-line selection ending at column 0 of line 8 => lines 6-8 (1-based: 6..8)
+    expect(
+      normalizeEditorSelectionRange({ anchor: { line: 8, column: 0 }, head: { line: 5, column: 0 } }),
+    ).toEqual({
+      start: { line: 5, column: 0 },
+      end: { line: 8, column: 0 },
+      startLine: 6,
+      endLine: 8,
+    });
+  });
+
+  it('picks the first non-empty editor range pageBounds for menu anchoring', () => {
+    const first = { origin: { x: 120, y: 80 }, size: { width: 90, height: 20 } };
+    const second = { origin: { x: 120, y: 100 }, size: { width: 140, height: 20 } };
+    expect(
+      anchorBoundsFromEditorRange([
+        { bounds: first, pageBounds: { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } } },
+        { bounds: first, pageBounds: first },
+        { bounds: second, pageBounds: second },
+      ]),
+    ).toEqual(first);
+    expect(anchorBoundsFromEditorRange([])).toBeNull();
+  });
+
+  it('formats code selection quotes with file/line header and safe markdown fence', () => {
+    expect(
+      formatCodeSelectionQuote({
+        path: '/workspace/yuri/src/index.ts',
+        startLine: 10,
+        endLine: 12,
+        language: 'ts',
+        code: '  const x = 1;\n  return x;\n',
+      }),
+    ).toBe('`index.ts:10-12`\n```ts\n  const x = 1;\n  return x;\n```');
+
+    expect(
+      formatCodeSelectionQuote({
+        path: 'README.md',
+        startLine: 5,
+        endLine: 5,
+        language: 'markdown',
+        code: '```ts\nhello();\n```',
+      }),
+    ).toBe('`README.md:5`\n````markdown\n```ts\nhello();\n```\n````');
+
+    expect(formatCodeSelectionQuote({ path: 'empty.ts', code: '   \n\n' })).toBe('');
+  });
+
+  it('keeps single active selection per window and isolates shortcuts across windows', () => {
+    createDesktopWindowState('win-2');
+    const dismissA = vi.fn();
+    const chatA = vi.fn();
+    const btwA = vi.fn();
+    const dismissB = vi.fn();
+    const chatB = vi.fn();
+    const btwB = vi.fn();
+    const ownerA = {};
+    const ownerB = {};
+    const ownerWin2 = {};
+    const chatWin2 = vi.fn();
+
+    registerDesktopSelection(ownerA, { addToChat: chatA, addToSideChat: btwA, dismiss: dismissA }, 'main');
+    registerDesktopSelection(ownerB, { addToChat: chatB, addToSideChat: btwB, dismiss: dismissB }, 'main');
+    registerDesktopSelection(ownerWin2, { addToChat: chatWin2, dismiss: vi.fn() }, 'win-2');
+
+    expect(dismissA).toHaveBeenCalledTimes(1);
+    expect(dismissB).not.toHaveBeenCalled();
+
+    expect(consumeDesktopSelectionShortcut('chat', 'main')).toBe(true);
+    expect(chatB).toHaveBeenCalledTimes(1);
+    expect(chatA).not.toHaveBeenCalled();
+    expect(chatWin2).not.toHaveBeenCalled();
+
+    expect(consumeDesktopSelectionShortcut('btw', 'main')).toBe(true);
+    expect(btwB).toHaveBeenCalledTimes(1);
+
+    // win-2 has no side-chat handler => shortcut is not consumed
+    expect(consumeDesktopSelectionShortcut('btw', 'win-2')).toBe(false);
+    expect(consumeDesktopSelectionShortcut('chat', 'win-2')).toBe(true);
+    expect(chatWin2).toHaveBeenCalledTimes(1);
+
+    unregisterDesktopSelection(ownerB, 'main');
+    expect(consumeDesktopSelectionShortcut('chat', 'main')).toBe(false);
+  });
+
+  it('stages, deduplicates, focuses composer, and selectively clears admitted conversation quotes', () => {
+    const target = desktopState.activeChat()!;
+    const key = desktopConversationQuoteKey(target);
+
+    setDesktopState('activeMainTab', 'usage');
+    expect(desktopAddConversationQuote('First quote', target)).toBe(true);
+    expect(desktopAddConversationQuote('First quote', target)).toBe(true);
+    expect(desktopAddConversationQuote('Second quote', target)).toBe(true);
+
+    expect(desktopState.activeMainTab()).toBe('chat');
+    expect(emitDesktopShortcutCommand).toHaveBeenCalledWith('focus-input');
+    expect(desktopConversationQuotes(key)).toEqual(['First quote', 'Second quote']);
+
+    // Simulate quote added while first batch is in flight
+    desktopClearAdmittedConversationQuotes(key, ['First quote']);
+    expect(desktopConversationQuotes(key)).toEqual(['Second quote']);
+
+    desktopRemoveConversationQuote(key, 0);
+    expect(desktopConversationQuotes(key)).toEqual([]);
+  });
+
+  it('handles TextView selection press-clear race and dispatches markdown to chat or BTW', async () => {
+    const addToChat = vi.fn();
+    const addToSideChat = vi.fn();
+    const clearA = vi.fn();
+    const clearB = vi.fn();
+    const tvA = {
+      node: { clearSelection: clearA } as any,
+      selectedText: vi.fn(async () => '**Quoted markdown**'),
+    };
+    const tvB = {
+      node: { clearSelection: clearB } as any,
+      selectedText: vi.fn(async () => '`code snippet`'),
+    };
+    const bounds = { origin: { x: 40, y: 120 }, size: { width: 200, height: 24 } };
+
+    const controller = createDesktopTextSelectionController({
+      allowed: () => true,
+      canAddToChat: () => true,
+      canAddToSideChat: () => true,
+      onAddToChat: addToChat,
+      onAddToSideChat: addToSideChat,
+    });
+
+    controller.onQuoteSelection(tvA as any, 'Quoted markdown', { text: 'Quoted markdown', pageBounds: bounds });
+    await Promise.resolve();
+    expect(controller.open()).toBe(true);
+    expect(controller.anchor()).toEqual(bounds);
+
+    // Simulate hovering/pressing menu pill while native view transiently clears selection
+    controller.holdMenuPress();
+    controller.onQuoteSelection(tvA as any, '');
+    vi.advanceTimersByTime(DESKTOP_SELECTION_CLEAR_DELAY_MS + 20);
+    expect(controller.open()).toBe(true);
+
+    // Triggering action uses cached markdown even if live selectedText now returns empty
+    tvA.selectedText.mockResolvedValueOnce('');
+    await controller.addToChat();
+
+    expect(addToChat).toHaveBeenCalledWith('**Quoted markdown**');
+    expect(clearA).toHaveBeenCalledTimes(1);
+    expect(controller.open()).toBe(false);
+
+    // Switching selection to another TextView clears the previous one and dispatches to BTW
+    controller.onQuoteSelection(tvA as any, 'Old text', { text: 'Old text', pageBounds: bounds });
+    controller.onQuoteSelection(tvB as any, 'code snippet', { text: 'code snippet', pageBounds: bounds });
+    expect(clearA).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+
+    await controller.addToSideChat();
+    expect(addToSideChat).toHaveBeenCalledWith('`code snippet`');
+    expect(clearB).toHaveBeenCalledTimes(1);
+
+    // Releasing press after transient clear drops the selection cleanly
+    controller.onQuoteSelection(tvB as any, 'Another', { text: 'Another', pageBounds: bounds });
+    controller.holdMenuPress();
+    controller.onQuoteSelection(tvB as any, '');
+    controller.releaseMenuPress();
+    vi.advanceTimersByTime(DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS + 10);
+    expect(controller.open()).toBe(false);
+  });
+
+  it('opens desktop BTW tab with quotes and retires it when tab closes or host resets', () => {
+    expect(desktopCanOpenBtw()).toBe(true);
+
+    expect(
+      desktopOpenBtw({
+        sessionId: 'ses_1',
+        directory: '/workspace/yuri',
+        quote: '`app.ts:1-2`\n```ts\nconst a = 1;\n```',
+        model: { providerID: 'anthropic', modelID: 'claude-4', label: 'Claude 4' },
+      }),
+    ).toBe(true);
+
+    const tabId = desktopBtwTabId('ses_1');
+    expect(desktopState.contextPanelOpen()).toBe(true);
+    expect(desktopState.activeContextTabId()).toBe(tabId);
+    expect(desktopState.contextTabs().some(tab => tab.id === tabId && tab.kind === 'btw')).toBe(true);
+
+    const entry = getDesktopBtwEntry('ses_1', 'main');
+    expect(entry).not.toBeNull();
+    expect(entry!.owner.snapshot().quotes).toEqual(['`app.ts:1-2`\n```ts\nconst a = 1;\n```']);
+    expect(entry!.model()?.label).toBe('Claude 4');
+
+    desktopSyncBtwModel('ses_1', { providerID: 'openai', modelID: 'gpt-5', label: 'GPT-5' }, 'main');
+    expect(entry!.model()?.label).toBe('GPT-5');
+
+    // Second quote appends to the same open BTW owner
+    expect(
+      desktopOpenBtw({
+        sessionId: 'ses_1',
+        directory: '/workspace/yuri',
+        quote: 'Second excerpt',
+      }),
+    ).toBe(true);
+    expect(entry!.owner.snapshot().quotes).toEqual([
+      '`app.ts:1-2`\n```ts\nconst a = 1;\n```',
+      'Second excerpt',
+    ]);
+
+    // Closing the BTW context tab clears & retires its owner via lifecycle hooks
+    desktopCloseContextTab(tabId);
+    expect(getDesktopBtwEntry('ses_1', 'main')).toBeNull();
+    expect(entry!.owner.isCurrent()).toBe(false);
+
+    // Reopen and verify host switch clears both quotes and BTW entries
+    desktopAddConversationQuote('Pending quote');
+    desktopOpenBtw({ sessionId: 'ses_1', directory: '/workspace/yuri', quote: 'BTW quote' });
+    desktopResetForHostSwitch();
+    expect(getDesktopBtwEntry('ses_1', 'main')).toBeNull();
+    expect(desktopConversationQuotes('session:/workspace/yuri:ses_1', 'main')).toEqual([]);
+
+    // Window disposal cleans up isolated window entries
+    createDesktopWindowState('win-2');
+    runWithDesktopWindowState('win-2', () => {
+      desktopOpenBtw({ sessionId: 'ses_w2', directory: '/workspace/yuri', quote: 'Win2 quote' });
+    });
+    expect(getDesktopBtwEntry('ses_w2', 'win-2')).not.toBeNull();
+    disposeDesktopWindowState('win-2');
+    expect(getDesktopBtwEntry('ses_w2', 'win-2')).toBeNull();
+  });
+});

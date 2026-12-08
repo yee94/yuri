@@ -51,6 +51,7 @@
       "runtime.stop",
       "runtime.reload",
       "runtime.pickAttachment",
+      "runtime.stagePastedAttachments",
       "runtime.uploadStagedAttachment",
       "runtime.previewStagedAttachment",
       "runtime.discardStagedAttachment",

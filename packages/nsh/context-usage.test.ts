@@ -21,7 +21,10 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 function webContextWindowMap(): Record<string, unknown> {
   const source = ts.transpileModule(readFileSync(path.join(root, '../ui/src/components/layout/contextWindowMap.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
   const exports: Record<string, unknown> = {};
-  const imports: Record<string, unknown> = { '@/components/chat/message/messageRole': { deriveMessageRole } };
+  const imports: Record<string, unknown> = {
+    '@/components/chat/message/messageRole': { deriveMessageRole },
+    '../chat/message/messageRole': { deriveMessageRole },
+  };
   vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Web parity import escaped its test boundary: ' + id); return imports[id]; } });
   return exports;
 }

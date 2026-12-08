@@ -1,0 +1,539 @@
+import {
+  cleanup,
+  computed,
+  effect,
+  platform,
+  signal,
+  untracked,
+  type Bounds,
+  type Signal,
+  type ViewRef,
+} from 'nsh';
+import type {
+  EditorBounds,
+  EditorPosition,
+  EditorSelection,
+  TextViewRef,
+  TextViewSelectionEvent,
+} from 'nsh/base';
+import { appendComposerQuote, EMPTY_COMPOSER_QUOTES } from '../ui/src/stores/composerQuotes';
+import type { ChatTarget } from './model';
+import { emitDesktopShortcutCommand } from './desktop-shortcuts';
+import {
+  desktopOpenMainTab,
+  desktopState,
+  registerDesktopLifecycleHooks,
+  useDesktopWindowState,
+} from './desktop-state';
+
+export const DESKTOP_ADD_TO_CHAT_SHORTCUT = 'mod+l';
+export const DESKTOP_ADD_TO_SIDE_CHAT_SHORTCUT = 'mod+shift+s';
+
+/** Grace delay before dropping selection when a native view briefly reports empty outside a menu press. */
+export const DESKTOP_SELECTION_CLEAR_DELAY_MS = 80;
+/** Grace window after releasing the selection menu so a press-clear race never drops onPress. */
+export const DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS = 140;
+
+export type DesktopSelectionActionHandlers = {
+  addToChat: () => void | Promise<void>;
+  addToSideChat?: () => void | Promise<void>;
+  canAddToChat?: () => boolean;
+  canAddToSideChat?: () => boolean;
+  dismiss: () => void;
+};
+
+type DesktopSelectionRegistration = {
+  owner: object;
+  handlers: DesktopSelectionActionHandlers;
+};
+
+const activeSelectionByWindow = new Map<string, DesktopSelectionRegistration>();
+const quotesStoreByWindow = new Map<string, Signal<Record<string, readonly string[]>>>();
+
+function resolveWindowId(explicit?: string): string {
+  return explicit?.trim() || useDesktopWindowState().windowId;
+}
+
+function getWindowQuotesSignal(windowId: string): Signal<Record<string, readonly string[]>> {
+  let store = quotesStoreByWindow.get(windowId);
+  if (!store) {
+    store = signal<Record<string, readonly string[]>>({});
+    quotesStoreByWindow.set(windowId, store);
+  }
+  return store;
+}
+
+/** Compact shortcut glyph aligned with WebView `TextSelectionMenu.tsx` (e.g. `⌘L`, `⇧⌘S`). */
+export function formatDesktopSelectionShortcut(combo: string): string {
+  const mac = platform.os === 'macos';
+  const parts = combo
+    .split('+')
+    .map(part => part.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  const keyRaw = parts[parts.length - 1]!;
+  const key = keyRaw.length === 1 ? keyRaw.toUpperCase() : keyRaw;
+  const mods = parts.slice(0, -1);
+  if (!mac) {
+    const labels = mods.map(mod =>
+      mod === 'mod' || mod === 'ctrl' || mod === 'control'
+        ? 'Ctrl'
+        : mod === 'shift'
+          ? 'Shift'
+          : mod === 'alt' || mod === 'option'
+            ? 'Alt'
+            : mod,
+    );
+    return [...labels, key].join('+');
+  }
+  const order = ['⌃', '⌥', '⇧', '⌘'];
+  const symbols = mods
+    .map(mod =>
+      mod === 'mod' || mod === 'meta' || mod === 'cmd' || mod === 'command'
+        ? '⌘'
+        : mod === 'shift'
+          ? '⇧'
+          : mod === 'alt' || mod === 'option'
+            ? '⌥'
+            : mod === 'ctrl' || mod === 'control'
+              ? '⌃'
+              : mod,
+    )
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return [...symbols, key].join('');
+}
+
+function compareEditorPos(a: EditorPosition, b: EditorPosition): number {
+  return a.line !== b.line ? a.line - b.line : a.column - b.column;
+}
+
+export type NormalizedEditorSelectionRange = {
+  start: EditorPosition;
+  end: EditorPosition;
+  /** 1-based inclusive start line number. */
+  startLine: number;
+  /** 1-based inclusive end line number. */
+  endLine: number;
+};
+
+/** Normalizes an editor selection into ordered endpoints and 1-based inclusive line numbers. */
+export function normalizeEditorSelectionRange(
+  selection: EditorSelection | null | undefined,
+): NormalizedEditorSelectionRange | null {
+  if (!selection) return null;
+  const cmp = compareEditorPos(selection.anchor, selection.head);
+  if (cmp === 0) return null;
+  const start = cmp < 0 ? selection.anchor : selection.head;
+  const end = cmp < 0 ? selection.head : selection.anchor;
+  const startLine = start.line + 1;
+  // When a multi-line selection stops at column 0 of the next line, exclude that trailing line.
+  const endLine = end.column === 0 && end.line > start.line ? end.line : end.line + 1;
+  return { start, end, startLine, endLine: Math.max(startLine, endLine) };
+}
+
+/** Picks the best root-view anchor bounds for an editor selection (first visible row, matching WebView). */
+export function anchorBoundsFromEditorRange(bounds: readonly EditorBounds[]): Bounds | null {
+  for (const item of bounds) {
+    const page = item?.pageBounds;
+    if (!page) continue;
+    if (
+      Number.isFinite(page.origin.x) &&
+      Number.isFinite(page.origin.y) &&
+      Number.isFinite(page.size.width) &&
+      Number.isFinite(page.size.height) &&
+      (page.size.width > 0 || page.size.height > 0)
+    ) {
+      return page;
+    }
+  }
+  return null;
+}
+
+function fileBasename(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function fenceForCode(code: string): string {
+  let maxRun = 0;
+  const matches = code.match(/`+/g);
+  if (matches) {
+    for (const run of matches) {
+      if (run.length > maxRun) maxRun = run.length;
+    }
+  }
+  return '`'.repeat(Math.max(3, maxRun + 1));
+}
+
+/** Formats selected code from Editor / DiffView into a Markdown quote carrying file path & line range. */
+export function formatCodeSelectionQuote(input: {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+  language?: string;
+  code: string;
+}): string {
+  const normalizedCode = input.code.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  if (!normalizedCode.trim()) return '';
+  const name = fileBasename(input.path) || input.path.trim();
+  const hasStart = typeof input.startLine === 'number' && Number.isFinite(input.startLine) && input.startLine > 0;
+  const hasEnd = typeof input.endLine === 'number' && Number.isFinite(input.endLine) && input.endLine > 0;
+  const lineSuffix = hasStart
+    ? hasEnd && input.endLine !== input.startLine
+      ? `:${Math.min(input.startLine!, input.endLine!)}-${Math.max(input.startLine!, input.endLine!)}`
+      : `:${input.startLine}`
+    : '';
+  const header = name ? `\`${name}${lineSuffix}\`\n` : '';
+  const lang = input.language?.trim() ?? '';
+  const fence = fenceForCode(normalizedCode);
+  return `${header}${fence}${lang}\n${normalizedCode}\n${fence}`;
+}
+
+export function registerDesktopSelection(
+  owner: object,
+  handlers: DesktopSelectionActionHandlers,
+  windowId?: string,
+): void {
+  const id = resolveWindowId(windowId);
+  const previous = activeSelectionByWindow.get(id);
+  if (previous && previous.owner !== owner) {
+    activeSelectionByWindow.delete(id);
+    try {
+      previous.handlers.dismiss();
+    } catch {
+      // Previous owner teardown must not block new selection registration.
+    }
+  }
+  activeSelectionByWindow.set(id, { owner, handlers });
+}
+
+export function unregisterDesktopSelection(owner: object, windowId?: string): void {
+  const id = resolveWindowId(windowId);
+  const current = activeSelectionByWindow.get(id);
+  if (current && current.owner === owner) {
+    activeSelectionByWindow.delete(id);
+  }
+}
+
+export function dismissDesktopSelection(windowId?: string): void {
+  const id = resolveWindowId(windowId);
+  const current = activeSelectionByWindow.get(id);
+  if (!current) return;
+  activeSelectionByWindow.delete(id);
+  try {
+    current.handlers.dismiss();
+  } catch {
+    // Ignore dismiss errors during navigation or teardown.
+  }
+}
+
+/**
+ * Intercepts selection shortcuts (`mod+l` / `mod+shift+s`) when the window has an active
+ * text or code selection, matching WebView's capture-phase priority over global bindings.
+ */
+export function consumeDesktopSelectionShortcut(
+  action: 'chat' | 'btw',
+  windowId?: string,
+): boolean {
+  const id = resolveWindowId(windowId);
+  const current = activeSelectionByWindow.get(id);
+  if (!current) return false;
+  if (action === 'chat') {
+    if (current.handlers.canAddToChat && !current.handlers.canAddToChat()) return false;
+    void current.handlers.addToChat();
+    return true;
+  }
+  if (!current.handlers.addToSideChat) return false;
+  if (current.handlers.canAddToSideChat && !current.handlers.canAddToSideChat()) return false;
+  void current.handlers.addToSideChat();
+  return true;
+}
+
+export function desktopConversationQuoteKey(target: ChatTarget | null | undefined): string {
+  if (!target || target.kind !== 'session' || !target.id) return 'draft';
+  if (target.remote) {
+    return `remote:${target.remote.hubId}:${target.remote.hostId}:${target.remote.instanceId}:${target.directory}:${target.id}`;
+  }
+  return `session:${target.directory}:${target.id}`;
+}
+
+export function desktopConversationQuotes(key: string, windowId?: string): readonly string[] {
+  const store = getWindowQuotesSignal(resolveWindowId(windowId));
+  return store()[key] ?? EMPTY_COMPOSER_QUOTES;
+}
+
+export function desktopAddConversationQuote(
+  quote: string,
+  target?: ChatTarget | null,
+  options?: { windowId?: string; focusComposer?: boolean },
+): boolean {
+  const trimmed = quote.trim();
+  if (!trimmed) return false;
+  const resolvedTarget = target !== undefined ? target : untracked(desktopState.activeChat);
+  if (resolvedTarget && resolvedTarget.kind !== 'session') return false;
+  const key = desktopConversationQuoteKey(resolvedTarget);
+  const id = resolveWindowId(options?.windowId);
+  const store = getWindowQuotesSignal(id);
+  const prevMap = untracked(store);
+  const prev = prevMap[key] ?? EMPTY_COMPOSER_QUOTES;
+  const next = appendComposerQuote(prev, trimmed);
+  if (next !== prev) {
+    store.set({ ...prevMap, [key]: next });
+  }
+  if (untracked(desktopState.activeMainTab) !== 'chat') {
+    desktopOpenMainTab('chat');
+  }
+  if (options?.focusComposer !== false) {
+    emitDesktopShortcutCommand('focus-input');
+  }
+  return true;
+}
+
+export function desktopRemoveConversationQuote(key: string, index: number, windowId?: string): void {
+  const store = getWindowQuotesSignal(resolveWindowId(windowId));
+  const prevMap = untracked(store);
+  const prev = prevMap[key];
+  if (!prev || index < 0 || index >= prev.length) return;
+  const next = prev.filter((_, i) => i !== index);
+  if (next.length === 0) {
+    const rest = { ...prevMap };
+    delete rest[key];
+    store.set(rest);
+  } else {
+    store.set({ ...prevMap, [key]: next });
+  }
+}
+
+export function desktopClearAdmittedConversationQuotes(
+  key: string,
+  admitted: readonly string[],
+  windowId?: string,
+): void {
+  if (admitted.length === 0) return;
+  const store = getWindowQuotesSignal(resolveWindowId(windowId));
+  const prevMap = untracked(store);
+  const staged = prevMap[key];
+  if (!staged || staged.length === 0) return;
+  // Clear only the exact prefix/set admitted on send so quotes added while in-flight survive.
+  const exactMatch =
+    staged.length === admitted.length && staged.every((item, idx) => item === admitted[idx]);
+  if (exactMatch) {
+    const rest = { ...prevMap };
+    delete rest[key];
+    store.set(rest);
+    return;
+  }
+  const admittedSet = new Set(admitted);
+  const remaining = staged.filter(item => !admittedSet.has(item));
+  if (remaining.length === 0) {
+    const rest = { ...prevMap };
+    delete rest[key];
+    store.set(rest);
+  } else if (remaining.length !== staged.length) {
+    store.set({ ...prevMap, [key]: remaining });
+  }
+}
+
+export function desktopResetSelectionState(windowId?: string): void {
+  const id = resolveWindowId(windowId);
+  dismissDesktopSelection(id);
+  const store = quotesStoreByWindow.get(id);
+  if (store) store.set({});
+}
+
+export function desktopDisposeSelectionWindow(windowId: string): void {
+  const id = windowId.trim();
+  if (!id) return;
+  dismissDesktopSelection(id);
+  activeSelectionByWindow.delete(id);
+  quotesStoreByWindow.delete(id);
+}
+
+registerDesktopLifecycleHooks({
+  onHostReset: windowId => desktopResetSelectionState(windowId),
+  onWindowDispose: windowId => desktopDisposeSelectionWindow(windowId),
+});
+
+export type DesktopTextSelectionEntry = {
+  source: TextViewRef;
+  text: string;
+  markdown?: string;
+  pageBounds: Bounds | null;
+};
+
+/**
+ * Reusable state machine for selectable `TextView` regions on desktop (Chat transcript
+ * and Markdown preview), handling press-clear races, markdown prefetch, and window-level
+ * single-active-selection coordination.
+ */
+export function createDesktopTextSelectionController(deps: {
+  allowed: () => boolean;
+  canAddToChat?: () => boolean;
+  canAddToSideChat: () => boolean;
+  onAddToChat: (markdown: string) => void | Promise<void>;
+  onAddToSideChat: (markdown: string) => void | Promise<void>;
+  fallbackAnchor?: () => Bounds | ViewRef | null;
+}) {
+  const owner = {};
+  const entry = signal<DesktopTextSelectionEntry | null>(null);
+  let clearTimer: ReturnType<typeof setTimeout> | undefined;
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let menuPressed = false;
+  let clearedWhilePressed = false;
+
+  const cancelTimers = () => {
+    clearTimeout(clearTimer);
+    clearTimer = undefined;
+    clearTimeout(releaseTimer);
+    releaseTimer = undefined;
+  };
+
+  const holdMenuPress = () => {
+    menuPressed = true;
+    clearedWhilePressed = false;
+    cancelTimers();
+  };
+
+  const releaseMenuPress = () => {
+    clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(() => {
+      releaseTimer = undefined;
+      menuPressed = false;
+      if (clearedWhilePressed) {
+        clearedWhilePressed = false;
+        entry.set(null);
+        unregisterDesktopSelection(owner);
+      }
+    }, DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS);
+  };
+
+  const dismiss = (clearNative = false) => {
+    menuPressed = false;
+    clearedWhilePressed = false;
+    cancelTimers();
+    const prev = untracked(entry);
+    entry.set(null);
+    unregisterDesktopSelection(owner);
+    if (clearNative && prev) {
+      try {
+        prev.source.node.clearSelection();
+      } catch {
+        // Ignore clear failures on unmounted native nodes.
+      }
+    }
+  };
+
+  async function resolveMarkdown(selected: DesktopTextSelectionEntry): Promise<string> {
+    const live = await selected.source.selectedText({ format: 'markdown' }).catch(() => '');
+    return live.trim() || selected.markdown || selected.text.trim();
+  }
+
+  async function runAction(toBtw: boolean) {
+    menuPressed = false;
+    clearedWhilePressed = false;
+    cancelTimers();
+    const selected = untracked(entry);
+    if (!selected || !deps.allowed()) return;
+    if (toBtw ? !deps.canAddToSideChat() : deps.canAddToChat && !deps.canAddToChat()) return;
+    const markdown = await resolveMarkdown(selected);
+    if (!markdown) {
+      dismiss(true);
+      return;
+    }
+    dismiss(true);
+    if (toBtw) await deps.onAddToSideChat(markdown);
+    else await deps.onAddToChat(markdown);
+  }
+
+  function onQuoteSelection(source: TextViewRef, text: string, event?: TextViewSelectionEvent) {
+    const previous = untracked(entry);
+    if (!text.trim()) {
+      if (previous?.source !== source) return;
+      if (menuPressed) {
+        clearedWhilePressed = true;
+        return;
+      }
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => {
+        clearTimer = undefined;
+        if (!menuPressed && untracked(entry) === previous) {
+          entry.set(null);
+          unregisterDesktopSelection(owner);
+        }
+      }, DESKTOP_SELECTION_CLEAR_DELAY_MS);
+      return;
+    }
+
+    clearedWhilePressed = false;
+    clearTimeout(clearTimer);
+    clearTimer = undefined;
+    if (!deps.allowed()) return;
+
+    const pageBounds = event?.pageBounds ?? previous?.pageBounds ?? null;
+    if (
+      previous &&
+      previous.source === source &&
+      previous.text === text &&
+      previous.pageBounds === pageBounds
+    ) {
+      return;
+    }
+
+    const next: DesktopTextSelectionEntry = { source, text, pageBounds };
+    entry.set(next);
+    void source
+      .selectedText({ format: 'markdown' })
+      .then(md => {
+        if (untracked(entry) === next && md.trim()) next.markdown = md.trim();
+      })
+      .catch(() => {});
+
+    if (previous && previous.source !== source) {
+      try {
+        previous.source.node.clearSelection();
+      } catch {
+        // Ignore clear errors on replaced selection owners.
+      }
+    }
+
+    registerDesktopSelection(owner, {
+      canAddToChat: deps.canAddToChat,
+      canAddToSideChat: deps.canAddToSideChat,
+      addToChat: () => runAction(false),
+      addToSideChat: () => runAction(true),
+      dismiss: () => dismiss(false),
+    });
+  }
+
+  effect(() => {
+    if (!deps.allowed()) {
+      untracked(() => dismiss(false));
+    }
+  });
+
+  cleanup(() => {
+    cancelTimers();
+    unregisterDesktopSelection(owner);
+  });
+
+  const open = computed(() => deps.allowed() && entry() !== null);
+  const anchor = computed<Bounds | ViewRef | null>(() => {
+    const current = entry();
+    if (!current) return null;
+    return current.pageBounds ?? deps.fallbackAnchor?.() ?? current.source.node;
+  });
+
+  return Object.freeze({
+    entry,
+    open,
+    anchor,
+    onQuoteSelection,
+    holdMenuPress,
+    releaseMenuPress,
+    addToChat: () => runAction(false),
+    addToSideChat: () => runAction(true),
+    dismiss: () => dismiss(false),
+    clearSelection: () => dismiss(true),
+  });
+}

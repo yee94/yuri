@@ -1,17 +1,37 @@
-import { cleanup, computed, createMotion, effect, platform, reduceMotion, Scroll, signal, Text, untracked, View, type InputRef } from 'nsh';
+import { cleanup, computed, createMotion, effect, keymap, platform, reduceMotion, Scroll, signal, Text, untracked, View, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
+import {
+  DESKTOP_PASTE_MAX_BYTES,
+  discardStagedResults,
+  hasPastedFiles,
+  hasTooLargePastedFiles,
+  resolvePastedSelection,
+  stagePastedAttachments,
+  type PasteSelectionRange,
+} from './desktop-paste';
 import { Button, Input, Popover } from 'nsh/base';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
 import { isWorkspaceId } from '../ui/src/lib/workspacePaths';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
+import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import {
   DEFAULT_BRANCH_RENDER_LIMIT,
   rankBranchesForQuery,
   type BranchRecencySource,
+  type RankedBranchItem,
 } from '../ui/src/lib/worktrees/branchSearch';
 import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
+import { NativeAttachmentCard } from './attachment-card';
 import { localAttachmentURI } from './attachments';
+import { deliverAttachmentCitations } from './composer-attachments';
+import { NativeConversationQuoteChips } from './chat-btw';
 import { planGoalSubmission } from './chat-goal-model';
+import {
+  desktopClearAdmittedConversationQuotes,
+  desktopConversationQuotes,
+  desktopRemoveConversationQuote,
+} from './desktop-selection';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
 import { compactVariantLabel, variantLabel } from './chat-models-helpers';
 import { createLazyComponent } from './lazy-component';
@@ -46,7 +66,12 @@ import {
 import { NativeProjectIcon } from './projects-icon';
 import { requestWorktree } from './projects-worktree-form';
 import { native, query, sessionPath } from './runtime';
+import { deviceChatPreferences } from './settings-preferences-device';
 import { app, createSession, refresh, run, sessionIndexCheckouts } from './state';
+import {
+  createDesktopNewSessionDraft,
+  resolveDesktopNewSessionDraftScope,
+} from './desktop-new-session-draft';
 import {
   primaryWorktreeRootFrom,
   resolveDesktopDraftTarget,
@@ -69,6 +94,8 @@ import {
   DESKTOP_SOLID_ACTIVE_STYLE,
   DesktopSpinner,
   DesktopToastHost,
+  type DesktopToastAction,
+  type DesktopToastMessage,
   desktopSendButtonHoverStyle,
   desktopSpringTransition,
   desktopStarterHoverStyle,
@@ -78,6 +105,7 @@ import {
   desktopCurrentDirectory,
   desktopHasOpenModal,
   desktopOpenSession,
+  desktopOpenSettings,
   desktopSetLastDraftTarget,
   desktopState,
 } from './desktop-state';
@@ -92,8 +120,10 @@ import {
 } from './desktop-theme';
 import {
   createDesktopDictation,
+  DESKTOP_COMPOSER_LEFT_GAP,
+  DesktopComposerAttachButton,
   DesktopDictationButton,
-  desktopDictationAvailable,
+  DesktopDictationCaret,
   desktopVoiceInputPlaceholder,
 } from './desktop-voice';
 
@@ -168,9 +198,8 @@ function PopoverSearchBar(props: {
   testID: string;
   value: () => string;
   placeholder: string;
-  captureKeys?: string[];
   onChange: (value: string) => void;
-  onKeyDown?: Parameters<typeof Input>[0]['onKeyDown'];
+  onSubmit?: () => void;
 }) {
   const p = () => desktopPalette();
   return (
@@ -190,9 +219,8 @@ function PopoverSearchBar(props: {
         testID={props.testID}
         autoFocus
         value={props.value()}
-        captureKeys={props.captureKeys}
         onChange={e => props.onChange(e.value)}
-        onKeyDown={props.onKeyDown}
+        onSubmit={props.onSubmit}
         placeholder={props.placeholder}
         style={{
           flex: 1,
@@ -218,6 +246,17 @@ function InlineGitCreateRow(props: {
 }) {
   const p = () => desktopPalette();
   const empty = () => !sanitizeBranchNameInput(props.value()).trim();
+  effect(() => {
+    cleanup(
+      keymap.bind(
+        'escape',
+        () => {
+          props.onCancel();
+        },
+        { when: 'always', overFocused: true },
+      ),
+    );
+  });
   return (
     <View
       style={{
@@ -237,10 +276,6 @@ function InlineGitCreateRow(props: {
         value={props.value()}
         onChange={e => props.onChange(e.value)}
         onSubmit={props.onSubmit}
-        captureKeys={['escape']}
-        onKeyDown={e => {
-          if (e.key === 'Escape') props.onCancel();
-        }}
         placeholder={props.placeholder}
         style={{
           flex: 1,
@@ -358,9 +393,69 @@ const popoverRowStyle = (backgroundColor: string, between = false) => ({
   ...DESKTOP_BTN_TRANSITION,
 });
 
-const draftChipTriggerStyle = (open: boolean) => ({
+const MAX_RECENT_BRANCH_DIRS = 64;
+const MAX_RECENT_BRANCHES_PER_DIR = 50;
+const recentBranchUsageByDir = new Map<string, Map<string, number>>();
+const recentBranchUsageRevision = signal(0);
+
+function normalizeBranchRecencyKey(branch: string): string {
+  return branch.trim().replace(/^remotes\//, '');
+}
+
+function recordDesktopBranchUsage(directory: string | null | undefined, branch: string | null | undefined, at = Date.now()) {
+  const dir = normalizePath(directory ?? null);
+  const key = typeof branch === 'string' ? normalizeBranchRecencyKey(branch) : '';
+  if (!dir || !key || !Number.isFinite(at) || at <= 0) return;
+
+  const existing = recentBranchUsageByDir.get(dir) ?? new Map<string, number>();
+  existing.set(key, Math.max(existing.get(key) ?? 0, Math.trunc(at)));
+  if (existing.size > MAX_RECENT_BRANCHES_PER_DIR) {
+    const trimmed = [...existing.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_RECENT_BRANCHES_PER_DIR);
+    recentBranchUsageByDir.set(dir, new Map(trimmed));
+  } else {
+    recentBranchUsageByDir.delete(dir);
+    recentBranchUsageByDir.set(dir, existing);
+  }
+  while (recentBranchUsageByDir.size > MAX_RECENT_BRANCH_DIRS) {
+    const oldest = recentBranchUsageByDir.keys().next().value;
+    if (oldest !== undefined) recentBranchUsageByDir.delete(oldest);
+    else break;
+  }
+  recentBranchUsageRevision.set(recentBranchUsageRevision() + 1);
+}
+
+function mergeDesktopBranchRecency(
+  directory: string | null | undefined,
+  serverRecency: Record<string, BranchRecencySource>,
+): ReadonlyMap<string, number> {
+  const merged = new Map<string, number>();
+  for (const [rawName, info] of Object.entries(serverRecency)) {
+    const ts = info?.lastUsedAt;
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue;
+    const normalized = normalizeBranchRecencyKey(rawName);
+    if (rawName) merged.set(rawName, Math.max(merged.get(rawName) ?? 0, ts));
+    if (normalized) merged.set(normalized, Math.max(merged.get(normalized) ?? 0, ts));
+  }
+  const dir = normalizePath(directory ?? null);
+  const clientUsage = dir ? recentBranchUsageByDir.get(dir) : undefined;
+  if (clientUsage) {
+    for (const [rawName, ts] of clientUsage) {
+      if (!Number.isFinite(ts) || ts <= 0) continue;
+      const normalized = normalizeBranchRecencyKey(rawName);
+      if (rawName) merged.set(rawName, Math.max(merged.get(rawName) ?? 0, ts));
+      if (normalized) merged.set(normalized, Math.max(merged.get(normalized) ?? 0, ts));
+    }
+  }
+  return merged;
+}
+
+const draftChipTriggerStyle = (expanded: boolean, open: boolean) => ({
+  position: 'relative' as const,
   height: 24,
-  paddingHorizontal: 6,
+  paddingLeft: 6,
+  paddingRight: expanded ? 20 : 6,
   borderRadius: 8,
   borderWidth: 0,
   flexDirection: 'row' as const,
@@ -368,6 +463,21 @@ const draftChipTriggerStyle = (open: boolean) => ({
   gap: 6,
   backgroundColor: open ? desktopPalette().hover : 'transparent',
   ...DESKTOP_BTN_TRANSITION,
+});
+
+const draftChipChevronStyle = (visible: boolean) => ({
+  position: 'absolute' as const,
+  right: 4,
+  top: 0,
+  bottom: 0,
+  alignItems: 'center' as const,
+  justifyContent: 'center' as const,
+  pointerEvents: 'none' as const,
+  opacity: visible ? 1 : 0,
+  transform: [{ translateX: visible || reduceMotion() ? 0 : -3 }],
+  transitionProperty: 'opacity, transform' as const,
+  transitionDuration: reduceMotion() ? ('0ms' as const) : ('150ms' as const),
+  transitionTimingFunction: 'ease-out' as const,
 });
 
 const draftChipTextColor = (emphasized: boolean) => {
@@ -426,7 +536,6 @@ export function DesktopNewSessionWelcome() {
 
 function DesktopNewSessionWelcomeBody() {
   const p = () => desktopPalette();
-  const asrSupported = () => desktopDictationAvailable();
   const lane = createScopeLane({ requireLifecycleActive: false });
   const alive = createActive(undefined, false);
   const actionToastTimer = createTimeout();
@@ -434,13 +543,11 @@ function DesktopNewSessionWelcomeBody() {
   const draftFocusTimer = createTimeout();
 
   const [draft, setDraft] = createStore({
-    text: '',
     submitting: false,
-    attachments: [] as Attachment[],
     selection: {} as NativeNewSessionSelection,
     userManuallyPickedModel: false,
     userManuallyPickedAgent: false,
-    actionToast: null as { title: string; kind?: 'error' | 'info' | 'success' } | null,
+    actionToast: null as DesktopToastMessage | null,
   });
 
   const [pickers, setPickers] = createStore({
@@ -455,6 +562,31 @@ function DesktopNewSessionWelcomeBody() {
     branchHovered: false,
     starterOpen: false,
     starterSearch: '',
+    starterActiveIndex: 0,
+  });
+
+  // Scoped layout animation for project/branch chip hover & open padding expansion (1:1 with Electron `transition-[padding]`).
+  const projectChipExpanded = signal(false);
+  const branchChipExpanded = signal(false);
+  let draftChipRowRef: ViewRef | null = null;
+  let prevProjectChipExpanded = false;
+  let prevBranchChipExpanded = false;
+  effect(() => {
+    const nextProject = pickers.projectHovered() || pickers.projectOpen();
+    const nextBranch = pickers.branchHovered() || pickers.branchOpen();
+    if (nextProject === prevProjectChipExpanded && nextBranch === prevBranchChipExpanded) return;
+    prevProjectChipExpanded = nextProject;
+    prevBranchChipExpanded = nextBranch;
+    untracked(() => {
+      if (!reduceMotion()) {
+        draftChipRowRef?.animateLayout({ type: 'easeOut', duration: 150 });
+      }
+      projectChipExpanded.set(nextProject);
+      branchChipExpanded.set(nextBranch);
+    });
+  });
+  cleanup(() => {
+    draftChipRowRef = null;
   });
 
   const [git, setGit] = createStore({
@@ -485,6 +617,10 @@ function DesktopNewSessionWelcomeBody() {
   });
 
   let draftInputRef: InputRef | null = null;
+  let draftInputBoxRef: ViewRef | null = null;
+  let draftSelectionNonEmpty = false;
+  let draftSelection: PasteSelectionRange | undefined;
+  const draftSelectedRange = signal<{ start: number } | undefined>(undefined);
   let agentPickerFocusSearch: (() => void) | null = null;
   let modelPickerFocusSearch: (() => void) | null = null;
   let hydrateSerial = 0;
@@ -493,35 +629,17 @@ function DesktopNewSessionWelcomeBody() {
   let lastHydratedDir = '';
   let lastHydratedBranchScope = '';
 
-  function showActionToast(title: string, kind: 'info' | 'success' | 'error' = 'info') {
-    setDraft('actionToast', { title, kind });
+  function showActionToast(
+    title: string,
+    kind: 'info' | 'success' | 'error' = 'info',
+    options?: { action?: DesktopToastAction; durationMs?: number },
+  ) {
+    setDraft('actionToast', { title, kind, ...(options?.action ? { action: options.action } : {}) });
+    const ms = options?.durationMs ?? (options?.action ? 6000 : 2400);
     actionToastTimer.schedule(() => {
       if (alive()) setDraft('actionToast', null);
-    }, 2400);
+    }, ms);
   }
-
-  const dictation = createDesktopDictation({
-    getText: () => draft.text(),
-    setText: next => setDraft('text', next),
-    disabled: () => draft.submitting(),
-    onError: msg => showActionToast(msg, 'error'),
-  });
-
-  // Consume initialPrompt handoff from Setup Tour Ready starter suggestions
-  effect(() => {
-    const incoming = desktopState.draftInitialPrompt();
-    if (!incoming) return;
-    untracked(() => {
-      setDraft('text', incoming);
-      desktopState.draftInitialPrompt.set('');
-    });
-  });
-
-  cleanup(() => {
-    hydrateSerial++;
-    branchHydrateSerial++;
-    dictation.cancel();
-  });
 
   const hostScope = computed(() => {
     const conn = app.connection();
@@ -615,6 +733,92 @@ function DesktopNewSessionWelcomeBody() {
 
   const draftProjectLabel = computed(() => draftTarget().displayLabel);
   const hasDraftTarget = computed(() => Boolean(selectedProject() || directory()));
+  const draftAttachmentTarget = computed(() => ({
+    kind: 'session' as const,
+    id: 'draft',
+    title: '',
+    directory: directory(),
+  }));
+
+  const newSessionDraft = createDesktopNewSessionDraft({
+    scope: () =>
+      resolveDesktopNewSessionDraftScope({
+        connectionId: app.connection()?.id,
+        projectId: selectedProject()?.id ?? null,
+        directory: directory(),
+      }),
+    persistChatDraft: () => deviceChatPreferences()?.persistChatDraft ?? null,
+    discardLocalAttachment: async uri => {
+      const activeLane = untracked(lane.lane);
+      if (activeLane?.current() && activeLane.scope) {
+        await native('runtime.discardStagedAttachment', { uri, expectedHost: activeLane.scope });
+      }
+    },
+  });
+
+  effect(() => {
+    if (newSessionDraft.status() !== 'error' || !alive()) return;
+    const message = untracked(newSessionDraft.error) || t('chat.chatInput.toast.reloadFailed');
+    untracked(() => {
+      showActionToast(message, 'error', {
+        action: {
+          label: t('chat.questionDelegate.retry'),
+          onPress: () => {
+            void newSessionDraft.retry().catch(() => {});
+          },
+        },
+      });
+    });
+  });
+
+  const dictation = createDesktopDictation({
+    getText: () => newSessionDraft.text(),
+    setText: next => newSessionDraft.setText(next),
+    scope: () => lane.lane()?.scope,
+    disabled: () => draft.submitting(),
+    hasSelection: () => draftSelectionNonEmpty,
+    getInputBoxRef: () => draftInputBoxRef,
+    surfaceActive: () =>
+      desktopState.activeMainTab() === 'chat' &&
+      !desktopState.activeChat() &&
+      !desktopState.settingsOpen() &&
+      !desktopState.commandPaletteOpen(),
+    onError: (msg, meta) => {
+      if (meta?.needsConfig) {
+        showActionToast(msg, 'error', {
+          action: {
+            label: t('settings.providers.noModel.configure'),
+            onPress: () => desktopOpenSettings({ page: 'voice', target: 'voice.sttProvider' }),
+          },
+        });
+      } else {
+        showActionToast(msg, 'error');
+      }
+    },
+    blurInput: () => draftInputRef?.blur(),
+    focusInput: () => {
+      draftInputRef?.focus();
+      const len = untracked(newSessionDraft.text).length;
+      draftInputRef?.setSelection(len, len);
+    },
+  });
+  const asrSupported = () => dictation.enabled();
+
+  // Consume initialPrompt handoff from Setup Tour Ready starter suggestions
+  effect(() => {
+    const incoming = desktopState.draftInitialPrompt();
+    if (!incoming) return;
+    untracked(() => {
+      newSessionDraft.setText(incoming);
+      desktopState.draftInitialPrompt.set('');
+    });
+  });
+
+  cleanup(() => {
+    hydrateSerial++;
+    branchHydrateSerial++;
+    dictation.cancel();
+  });
 
   const checkoutBranchHint = computed(() => {
     const normDir = normalizePath(directory());
@@ -1104,55 +1308,105 @@ function DesktopNewSessionWelcomeBody() {
   }
 
   const filteredProjects = computed(() => {
-    const q = pickers.projectSearch().trim().toLowerCase();
+    const q = pickers.projectSearch().trim();
     const all = app.projects();
     if (!q) return all;
-    return all.filter(
-      proj =>
-        proj.name.toLowerCase().includes(q) ||
-        proj.path.toLowerCase().includes(q),
+    return scoreByFuzzyQuery(all, q, proj => [proj.name, proj.path, ...(proj.paths ?? [])]).map(
+      entry => entry.item,
     );
   });
 
   async function handlePickAttachment() {
     const currentLane = untracked(lane.lane);
     if (!currentLane?.scope || draft.submitting()) return;
+    const selection = draftSelection;
     try {
       const picked = await native('runtime.pickAttachment', {
         expectedHost: currentLane.scope,
         mode: 'file',
       });
-      if (!picked || !alive() || !currentLane.current()) return;
-      const items = Array.isArray(picked) ? picked : [picked];
-      const next: Attachment[] = [];
-      for (const raw of items) {
-        const row = record(raw);
-        const uri = text(row.uri);
-        const name = text(row.name);
-        const mime = text(row.mime) || 'application/octet-stream';
-        if (uri && name) {
-          next.push({ kind: 'session', uri, name, mime });
-        }
+      if (!picked) return;
+      if (!alive() || !currentLane.current()) {
+        discardStagedResults(picked, currentLane.scope);
+        return;
       }
-      if (next.length > 0) {
-        const existing = draft.attachments();
-        const existingUris = new Set(existing.map(a => (a.kind === 'contact' ? a.attachmentID : a.uri)));
-        const merged = [...existing, ...next.filter(a => a.kind !== 'contact' && !existingUris.has(a.uri))];
-        setDraft('attachments', merged);
-      }
+      addDraftAttachments(picked, selection);
     } catch {
-      // User cancelled or attachment pick failed.
+      if (alive() && currentLane.current()) {
+        showActionToast(t('chat.chatInput.toast.attachFileFailed'), 'error');
+      }
+    }
+  }
+
+  async function handlePasteAttachment(event: PasteEvent) {
+    const currentLane = untracked(lane.lane);
+    const tooLarge = hasTooLargePastedFiles(event);
+    if (!hasPastedFiles(event)) {
+      if (tooLarge && !draft.submitting()) {
+        showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'error');
+      }
+      return;
+    }
+    if (!currentLane?.scope || draft.submitting()) return;
+    const selectionBeforePaste = draftSelection;
+    try {
+      const staged = await stagePastedAttachments(event, currentLane.scope);
+      if (!staged) return;
+      if (!alive() || !currentLane.current()) {
+        discardStagedResults(staged, currentLane.scope);
+        return;
+      }
+      const selection = resolvePastedSelection(
+        untracked(newSessionDraft.text),
+        event,
+        selectionBeforePaste,
+      );
+      addDraftAttachments(staged, selection);
+      if (tooLarge) {
+        showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
+      }
+    } catch (failure) {
+      if (alive() && currentLane.current()) {
+        const msg = failure instanceof Error ? failure.message : String(failure);
+        showActionToast(
+          t(
+            msg.includes('attachment_too_large')
+              ? 'chat.chatInput.toast.attachmentsTooLarge'
+              : 'chat.chatInput.toast.clipboardAttachFailed',
+          ),
+          'error',
+        );
+      }
+    }
+  }
+
+  function addDraftAttachments(picked: unknown, selection?: PasteSelectionRange) {
+    const items = Array.isArray(picked) ? picked : [picked];
+    const next: Attachment[] = [];
+    for (const raw of items) {
+      const row = record(raw);
+      const uri = text(row.uri);
+      const name = text(row.name);
+      const mime = text(row.mime) || 'application/octet-stream';
+      if (uri && name) {
+        next.push({ kind: 'session', uri, name, mime });
+      }
+    }
+    if (next.length > 0) {
+      const caret = newSessionDraft.addPickedAttachments(next, selection);
+      if (caret !== undefined) {
+        draftSelection = { start: caret, end: caret };
+        draftSelectedRange.set({ start: caret });
+        draftInputRef?.focus();
+        draftInputRef?.setSelection(caret);
+      } else {
+        draftInputRef?.focus();
+      }
     }
   }
 
   function removeAttachment(target: Attachment) {
-    setDraft(
-      'attachments',
-      draft.attachments().filter(item => {
-        if (item.kind === 'contact' || target.kind === 'contact') return item !== target;
-        return item.uri !== target.uri;
-      }),
-    );
+    newSessionDraft.removeAttachment(target);
   }
 
   async function ensureLocalProjectRegistered(
@@ -1200,8 +1454,10 @@ function DesktopNewSessionWelcomeBody() {
   }
 
   async function submitPrompt(overrideText?: string) {
-    const prompt = (overrideText ?? draft.text()).trim();
-    const pendingFiles = draft.attachments();
+    const rawPrompt = (overrideText ?? newSessionDraft.text()).trim();
+    const pendingQuotes = untracked(() => desktopConversationQuotes('draft'));
+    const prompt = messageWithComposerQuotes(pendingQuotes, rawPrompt);
+    const pendingFiles = newSessionDraft.attachments();
     const project = selectedProject();
     const targetDir = directory() || project?.path || '';
     if ((!prompt && pendingFiles.length === 0) || draft.submitting()) return;
@@ -1262,6 +1518,7 @@ function DesktopNewSessionWelcomeBody() {
         }
 
         const uploadedFiles: Array<{ uri: string; name?: string }> = [];
+        const citationFiles: Attachment[] = [];
         const scope = currentLane.scope;
         for (const att of pendingFiles) {
           if (att.kind === 'contact') continue;
@@ -1276,14 +1533,23 @@ function DesktopNewSessionWelcomeBody() {
             );
             if (!isStillCurrent()) return;
             const remoteUri = text(uploaded.uri);
-            if (remoteUri) uploadedFiles.push({ uri: remoteUri, name: att.name });
+            if (remoteUri) {
+              uploadedFiles.push({ uri: remoteUri, name: att.name });
+              citationFiles.push({ ...att, uri: remoteUri });
+            }
           } else if (att.uri) {
             uploadedFiles.push({ uri: att.uri, name: att.name });
+            citationFiles.push(att);
           }
         }
 
+        const deliveredPrompt = messageWithComposerQuotes(
+          pendingQuotes,
+          deliverAttachmentCitations(rawPrompt, citationFiles),
+        );
+
         const goalPlan = planGoalSubmission({
-          text: prompt,
+          text: deliveredPrompt,
           armed: false,
           ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
         });
@@ -1297,25 +1563,27 @@ function DesktopNewSessionWelcomeBody() {
             goalPlan.command,
           );
         } else {
-          const promptId = `desktop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const promptId = `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
           await req(
             `${sessionPath(created.id, 'prompt')}?${query(created.directory)}`,
             'POST',
             {
               id: promptId,
-              text: prompt,
-              delivery: 'send',
+              text: deliveredPrompt,
+              delivery: 'steer',
               ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
             },
           );
         }
         if (!isStillCurrent()) return;
+        await newSessionDraft.clear();
         setDraft({
-          text: '',
-          attachments: [],
           userManuallyPickedModel: false,
           userManuallyPickedAgent: false,
         });
+        if (pendingQuotes.length > 0 && !rawPrompt.startsWith('/')) {
+          desktopClearAdmittedConversationQuotes('draft', pendingQuotes);
+        }
         desktopOpenSession(created);
         void refresh();
       });
@@ -1333,84 +1601,92 @@ function DesktopNewSessionWelcomeBody() {
     return map;
   });
 
+  const hasBranchSearch = computed(() => pickers.branchSearch().trim().length > 0);
+
   const rankedBranches = computed(() => {
+    recentBranchUsageRevision();
     const all = git.branches();
     const localBranches = all.filter(name => !name.startsWith('remotes/'));
     const remoteBranches = all
       .filter(name => name.startsWith('remotes/'))
       .map(name => name.slice(8));
+    const branchRecency = mergeDesktopBranchRecency(projectRootDirectory() || directory(), git.recency());
     return rankBranchesForQuery({
       localBranches,
       remoteBranches,
       currentBranch: displayBranch() || null,
       query: pickers.branchSearch(),
-      branchRecency: git.recency(),
+      branchRecency,
     });
   });
 
   const visibleWorktrees = computed(() => {
     const trees = git.worktrees();
     if (trees.length <= 1) return [];
-    const q = pickers.branchSearch().trim().toLowerCase();
+    const q = pickers.branchSearch().trim();
     if (!q) return trees;
-    return trees.filter(
-      wt =>
-        wt.branch.toLowerCase().includes(q) ||
-        wt.name.toLowerCase().includes(q) ||
-        wt.path.toLowerCase().includes(q),
-    );
+    return scoreByFuzzyQuery(trees, q, wt => [wt.branch, wt.name, wt.path], {
+      limit: DEFAULT_BRANCH_RENDER_LIMIT,
+    }).map(entry => entry.item);
   });
 
-  const localBranchItems = computed(() => {
-    const groups = rankedBranches();
-    if (pickers.branchSearch().trim().length > 0) {
-      return groups.matching
-        .filter(item => item.source === 'local')
-        .slice(0, DEFAULT_BRANCH_RENDER_LIMIT);
-    }
-    return groups.otherLocal
-      .slice(0, DEFAULT_BRANCH_RENDER_LIMIT)
+  const matchingBranchItems = computed<RankedBranchItem[]>(() =>
+    hasBranchSearch() ? rankedBranches().matching.slice(0, DEFAULT_BRANCH_RENDER_LIMIT) : [],
+  );
+
+  const localBranchItems = computed<RankedBranchItem[]>(() => {
+    if (hasBranchSearch()) return [];
+    return rankedBranches()
+      .otherLocal.slice(0, DEFAULT_BRANCH_RENDER_LIMIT)
       .map(label => ({ label, value: label, source: 'local' as const }));
   });
 
-  const remoteBranchItems = computed(() => {
-    const groups = rankedBranches();
-    if (pickers.branchSearch().trim().length > 0) {
-      return groups.matching
-        .filter(item => item.source === 'remote')
-        .slice(0, DEFAULT_BRANCH_RENDER_LIMIT);
-    }
-    return groups.otherRemote
-      .slice(0, DEFAULT_BRANCH_RENDER_LIMIT)
-      .map(label => ({ label, value: label, source: 'remote' as const }));
+  const remoteBranchItems = computed<RankedBranchItem[]>(() => {
+    if (hasBranchSearch()) return [];
+    return rankedBranches()
+      .otherRemote.slice(0, DEFAULT_BRANCH_RENDER_LIMIT)
+      .map(label => ({ label, value: `remotes/${label}`, source: 'remote' as const }));
   });
 
   type SelectableBranchAction =
     | { kind: 'worktree'; key: string; entry: BranchWorktreeEntry }
     | { kind: 'branch'; key: string; label: string; source: 'local' | 'remote' };
 
-  const selectableBranchActions = computed<SelectableBranchAction[]>(() => [
-    ...visibleWorktrees().map(entry => ({
-      kind: 'worktree' as const,
-      key: `wt:${entry.path}`,
-      entry,
-    })),
-    ...localBranchItems().map(item => ({
-      kind: 'branch' as const,
-      key: `local:${item.label}`,
-      label: item.label,
-      source: 'local' as const,
-    })),
-    ...remoteBranchItems().map(item => ({
-      kind: 'branch' as const,
-      key: `remote:${item.label}`,
-      label: item.label,
-      source: 'remote' as const,
-    })),
-  ]);
+  const selectableBranchActions = computed<SelectableBranchAction[]>(() => {
+    const branchActions: SelectableBranchAction[] = hasBranchSearch()
+      ? matchingBranchItems().map(item => ({
+          kind: 'branch' as const,
+          key: `match:${item.source}:${item.label}`,
+          label: item.label,
+          source: item.source,
+        }))
+      : [
+          ...localBranchItems().map(item => ({
+            kind: 'branch' as const,
+            key: `local:${item.label}`,
+            label: item.label,
+            source: 'local' as const,
+          })),
+          ...remoteBranchItems().map(item => ({
+            kind: 'branch' as const,
+            key: `remote:${item.label}`,
+            label: item.label,
+            source: 'remote' as const,
+          })),
+        ];
+    return [
+      ...branchActions,
+      ...visibleWorktrees().map(entry => ({
+        kind: 'worktree' as const,
+        key: `wt:${entry.path}`,
+        entry,
+      })),
+    ];
+  });
 
   function selectWorktreeDirectory(entry: BranchWorktreeEntry) {
     if (!entry.path || git.checkingOut()) return;
+    if (entry.branch) recordDesktopBranchUsage(projectRootDirectory() || entry.path, entry.branch);
     desktopState.draftDirectory.set(entry.path);
     desktopState.draftDirectoryExplicit.set(true);
     desktopState.draftSourceSessionId.set(null);
@@ -1483,6 +1759,7 @@ function DesktopNewSessionWelcomeBody() {
       );
       if (!alive() || !currentLane.current()) return;
       if (result.success === false) throw new Error('checkout-failed');
+      recordDesktopBranchUsage(projectRootDirectory() || dir, branchName);
       setGit({ currentBranch: branchName, pendingBranch: null });
       setPickers('branchOpen', false);
       hydrateGitBranches(dir, scopeKey, projectRootDirectory(), true);
@@ -1501,6 +1778,7 @@ function DesktopNewSessionWelcomeBody() {
         folder: slugifyWorktreeName(branchName) || 'worktree',
       });
       if (!alive() || !currentLane.current() || !createdPath) return;
+      recordDesktopBranchUsage(rootDir, branchName);
       desktopState.draftDirectory.set(createdPath);
       desktopState.draftDirectoryExplicit.set(true);
       desktopState.draftSourceSessionId.set(null);
@@ -1529,6 +1807,7 @@ function DesktopNewSessionWelcomeBody() {
       );
       if (!alive() || !currentLane.current()) return;
       if (result.success === false) throw new Error('branch-create-failed');
+      recordDesktopBranchUsage(projectRootDirectory() || dir, name);
       setGit({ creatingBranch: false, newBranchName: '', pendingBranch: name });
       hydrateGitBranches(dir, scopeKey, projectRootDirectory(), true);
       showActionToast(t('gitView.toast.createdBranch', { name }), 'success');
@@ -1547,6 +1826,7 @@ function DesktopNewSessionWelcomeBody() {
         ...(displayBranch() ? { startRef: displayBranch() } : {}),
       });
       if (!alive() || !currentLane.current() || !createdPath) return;
+      recordDesktopBranchUsage(rootDir, name);
       desktopState.draftDirectory.set(createdPath);
       desktopState.draftDirectoryExplicit.set(true);
       desktopState.draftSourceSessionId.set(null);
@@ -1568,7 +1848,7 @@ function DesktopNewSessionWelcomeBody() {
   const pinnedStarterKeys = computed(() => new Set(catalog.starterRefs().map(starterKey)));
 
   const starterPickerEntries = computed<StarterPickerEntry[]>(() => {
-    const q = pickers.starterSearch().trim().toLowerCase();
+    const q = pickers.starterSearch().trim();
     const entries: StarterPickerEntry[] = [];
     const seen = new Set<string>();
 
@@ -1620,9 +1900,226 @@ function DesktopNewSessionWelcomeBody() {
     }
 
     if (!q) return entries;
-    return entries.filter(
-      entry =>
-        entry.label.toLowerCase().includes(q) || entry.ref.name.toLowerCase().includes(q),
+    return scoreByFuzzyQuery(entries, q, entry => [entry.label, entry.ref.name]).map(
+      entry => entry.item,
+    );
+  });
+
+  const orderedStarterPickerEntries = computed<StarterPickerEntry[]>(() => {
+    const entries = starterPickerEntries();
+    return STARTER_PICKER_SECTIONS.flatMap(section =>
+      entries.filter(entry => entry.section === section.key),
+    );
+  });
+
+  const starterEntryIndexByKey = computed(() => {
+    const items = orderedStarterPickerEntries();
+    const map = new Map<string, number>();
+    for (let i = 0; i < items.length; i++) map.set(items[i]!.key, i);
+    return map;
+  });
+
+  const draftInputFocused = signal(false);
+  const projectRowRefs = new Map<string, ViewRef>();
+  const branchRowRefs = new Map<number, ViewRef>();
+  const starterRowRefs = new Map<string, ViewRef>();
+
+  const confirmActiveProject = () => {
+    const items = filteredProjects();
+    const idx = pickers.projectActiveIndex();
+    if (idx >= 0 && idx < items.length) {
+      selectProject(items[idx]!);
+    } else {
+      setPickers('projectOpen', false);
+      desktopState.addProjectDialogOpen.set(true);
+    }
+  };
+
+  const confirmActiveBranch = () => {
+    const items = selectableBranchActions();
+    const picked = items[pickers.branchActiveIndex()] ?? items[0];
+    if (picked?.kind === 'worktree') {
+      selectWorktreeDirectory(picked.entry);
+    } else if (picked?.kind === 'branch') {
+      selectBranch(picked.label);
+    }
+  };
+
+  const confirmActiveStarter = () => {
+    const items = orderedStarterPickerEntries();
+    const picked = items[pickers.starterActiveIndex()] ?? items[0];
+    if (picked) void togglePinnedStarter(picked);
+  };
+
+  // Project picker keyboard navigation via `keymap.bind` (NSH macOS `<Input>` ignores `captureKeys`/`onKeyDown`).
+  effect(() => {
+    if (!pickers.projectOpen()) return;
+    cleanup(
+      keymap.bind(
+        {
+          up: () => {
+            const total = filteredProjects().length + 1;
+            if (total > 0) setPickers('projectActiveIndex', (pickers.projectActiveIndex() - 1 + total) % total);
+          },
+          down: () => {
+            const total = filteredProjects().length + 1;
+            if (total > 0) setPickers('projectActiveIndex', (pickers.projectActiveIndex() + 1) % total);
+          },
+        },
+        { when: 'always', repeat: true, overFocused: true },
+      ),
+    );
+    cleanup(
+      keymap.bind(
+        {
+          enter: confirmActiveProject,
+          escape: () => setPickers('projectOpen', false),
+        },
+        { when: 'always', overFocused: true },
+      ),
+    );
+  });
+
+  effect(() => {
+    if (!pickers.projectOpen() || pickers.projectSearch().trim().length > 0 || git.isGitRepo() === false) return;
+    cleanup(keymap.bind('right', () => openBranchPicker(), { when: 'always', overFocused: true }));
+  });
+
+  effect(() => {
+    if (!pickers.projectOpen()) return;
+    const idx = pickers.projectActiveIndex();
+    const proj = filteredProjects()[idx];
+    if (!proj) return;
+    untracked(() => {
+      projectRowRefs.get(proj.id)?.reveal({ vertical: 'nearest', animated: false });
+    });
+  });
+
+  // Branch picker keyboard navigation via `keymap.bind`.
+  effect(() => {
+    if (!pickers.branchOpen() || !!git.pendingBranch() || git.creatingBranch() || git.creatingWorktree()) return;
+    cleanup(
+      keymap.bind(
+        {
+          up: () => {
+            const items = selectableBranchActions();
+            if (items.length > 0) {
+              setPickers('branchActiveIndex', (pickers.branchActiveIndex() - 1 + items.length) % items.length);
+            }
+          },
+          down: () => {
+            const items = selectableBranchActions();
+            if (items.length > 0) {
+              setPickers('branchActiveIndex', (pickers.branchActiveIndex() + 1) % items.length);
+            }
+          },
+        },
+        { when: 'always', repeat: true, overFocused: true },
+      ),
+    );
+    cleanup(
+      keymap.bind(
+        {
+          enter: confirmActiveBranch,
+          escape: () => setPickers('branchOpen', false),
+        },
+        { when: 'always', overFocused: true },
+      ),
+    );
+  });
+
+  effect(() => {
+    if (
+      !pickers.branchOpen() ||
+      !!git.pendingBranch() ||
+      git.creatingBranch() ||
+      git.creatingWorktree() ||
+      pickers.branchSearch().trim().length > 0
+    ) {
+      return;
+    }
+    cleanup(keymap.bind('left', () => openProjectPicker(), { when: 'always', overFocused: true }));
+  });
+
+  effect(() => {
+    if (!pickers.branchOpen() || !!git.pendingBranch()) return;
+    const idx = pickers.branchActiveIndex();
+    untracked(() => {
+      branchRowRefs.get(idx)?.reveal({ vertical: 'nearest', animated: false });
+    });
+  });
+
+  // Starter picker keyboard navigation via `keymap.bind`.
+  effect(() => {
+    const count = orderedStarterPickerEntries().length;
+    untracked(() => {
+      if (count === 0) setPickers('starterActiveIndex', 0);
+      else if (pickers.starterActiveIndex() >= count) setPickers('starterActiveIndex', count - 1);
+    });
+  });
+
+  effect(() => {
+    if (!pickers.starterOpen()) return;
+    cleanup(
+      keymap.bind(
+        {
+          up: () => {
+            const count = orderedStarterPickerEntries().length;
+            if (count > 0) setPickers('starterActiveIndex', (pickers.starterActiveIndex() - 1 + count) % count);
+          },
+          down: () => {
+            const count = orderedStarterPickerEntries().length;
+            if (count > 0) setPickers('starterActiveIndex', (pickers.starterActiveIndex() + 1) % count);
+          },
+        },
+        { when: 'always', repeat: true, overFocused: true },
+      ),
+    );
+    cleanup(
+      keymap.bind(
+        {
+          enter: confirmActiveStarter,
+          escape: () => setPickers('starterOpen', false),
+        },
+        { when: 'always', overFocused: true },
+      ),
+    );
+  });
+
+  effect(() => {
+    if (!pickers.starterOpen()) return;
+    const entry = orderedStarterPickerEntries()[pickers.starterActiveIndex()];
+    if (!entry) return;
+    untracked(() => {
+      starterRowRefs.get(entry.key)?.reveal({ vertical: 'nearest', animated: false });
+    });
+  });
+
+  // New-session composer `Tab` / `Shift+Tab` agent cycle & `Mod+Enter` submit.
+  effect(() => {
+    if (
+      !draftInputFocused() ||
+      draft.submitting() ||
+      dictation.active() ||
+      pickers.open() !== null ||
+      pickers.projectOpen() ||
+      pickers.branchOpen() ||
+      pickers.starterOpen() ||
+      desktopHasOpenModal()
+    ) {
+      return;
+    }
+    cleanup(
+      keymap.bind(
+        {
+          tab: () => cycleAgent(1),
+          'shift+tab': () => cycleAgent(-1),
+          'mod+enter': () => {
+            void submitPrompt();
+          },
+        },
+        { when: 'always', overFocused: true },
+      ),
     );
   });
 
@@ -1670,7 +2167,10 @@ function DesktopNewSessionWelcomeBody() {
     });
   }
 
-  const canSend = () => (draft.text().trim().length > 0 || draft.attachments().length > 0) && !draft.submitting();
+  const draftQuotes = () => desktopConversationQuotes('draft');
+  const canSend = () =>
+    (newSessionDraft.text().trim().length > 0 || newSessionDraft.attachments().length > 0 || draftQuotes().length > 0) &&
+    !draft.submitting();
   const sendHovered = signal(false);
   const sendWake = createMotion();
   let wasSendReady = false;
@@ -1724,6 +2224,9 @@ function DesktopNewSessionWelcomeBody() {
 
         {/* Top-left context row above composer: Project + Git Branch (1:1 with Electron) */}
         <View
+          ref={r => {
+            draftChipRowRef = r;
+          }}
           style={{
             flexDirection: 'row',
             alignItems: 'center',
@@ -1800,17 +2303,10 @@ function DesktopNewSessionWelcomeBody() {
                   testID="desktop-draft-project-chip"
                   role="button"
                   accessibilityLabel={t('chat.chatInput.draftPicker.projectTitle')}
-                  style={{
-                    height: 24,
-                    paddingHorizontal: 6,
-                    borderRadius: 8,
-                    borderWidth: 0,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    backgroundColor: pickers.projectOpen() ? p().hover : 'transparent',
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
+                  style={draftChipTriggerStyle(
+                    projectChipExpanded(),
+                    pickers.projectOpen(),
+                  )}
                   hoverStyle={{ backgroundColor: p().hover }}
                   activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   onMouseEnter={() => setPickers('projectHovered', true)}
@@ -1864,7 +2360,7 @@ function DesktopNewSessionWelcomeBody() {
                   >
                     {draftProjectLabel()}
                   </Text>
-                  <View style={{ opacity: pickers.projectHovered() || pickers.projectOpen() ? 1 : 0 }}>
+                  <View style={draftChipChevronStyle(projectChipExpanded())}>
                     <Icon name="arrow-down-s" size={13} color={p().mutedForeground} />
                   </View>
                 </View>
@@ -1878,29 +2374,8 @@ function DesktopNewSessionWelcomeBody() {
                   <PopoverSearchBar
                     testID="desktop-draft-project-search"
                     value={pickers.projectSearch}
-                    captureKeys={['arrowup', 'arrowdown', 'arrowright', 'enter', 'escape']}
                     onChange={value => setPickers({ projectSearch: value, projectActiveIndex: 0 })}
-                    onKeyDown={e => {
-                      const items = filteredProjects();
-                      const total = items.length + 1; // +1 for "New project"
-                      if (e.key === 'ArrowDown') {
-                        setPickers('projectActiveIndex', (pickers.projectActiveIndex() + 1) % total);
-                      } else if (e.key === 'ArrowUp') {
-                        setPickers('projectActiveIndex', (pickers.projectActiveIndex() - 1 + total) % total);
-                      } else if (e.key === 'ArrowRight' && !pickers.projectSearch().trim() && git.isGitRepo() !== false) {
-                        openBranchPicker();
-                      } else if (e.key === 'Enter') {
-                        const idx = pickers.projectActiveIndex();
-                        if (idx >= 0 && idx < items.length) {
-                          selectProject(items[idx]!);
-                        } else {
-                          setPickers('projectOpen', false);
-                          desktopState.addProjectDialogOpen.set(true);
-                        }
-                      } else if (e.key === 'Escape') {
-                        setPickers('projectOpen', false);
-                      }
-                    }}
+                    onSubmit={confirmActiveProject}
                     placeholder={t('chat.chatInput.draftPicker.searchProjects')}
                   />
                 </View>
@@ -1913,6 +2388,11 @@ function DesktopNewSessionWelcomeBody() {
                         const isFocused = () => pickers.projectActiveIndex() === idx();
                         return (
                           <Button
+                            ref={node => {
+                              const id = proj().id;
+                              if (node) projectRowRefs.set(id, node);
+                              else projectRowRefs.delete(id);
+                            }}
                             testID={`desktop-draft-project-item-${proj().id}`}
                             style={{
                               paddingHorizontal: 8,
@@ -2059,7 +2539,10 @@ function DesktopNewSessionWelcomeBody() {
                   testID="desktop-draft-branch-chip"
                   role="button"
                   accessibilityLabel={t('mobile.header.metadata.branch')}
-                  style={draftChipTriggerStyle(pickers.branchOpen())}
+                  style={draftChipTriggerStyle(
+                    branchChipExpanded(),
+                    pickers.branchOpen(),
+                  )}
                   hoverStyle={{ backgroundColor: p().hover }}
                   activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   onMouseEnter={() => setPickers('branchHovered', true)}
@@ -2087,7 +2570,7 @@ function DesktopNewSessionWelcomeBody() {
                     {displayBranch() ||
                       (git.loading() ? t('chat.chatInput.branch') : t('gitView.branch.detachedHead'))}
                   </Text>
-                  <View style={{ opacity: pickers.branchHovered() || pickers.branchOpen() ? 1 : 0 }}>
+                  <View style={draftChipChevronStyle(branchChipExpanded())}>
                     <Icon name="arrow-down-s" size={13} color={p().mutedForeground} />
                   </View>
                 </View>
@@ -2105,30 +2588,8 @@ function DesktopNewSessionWelcomeBody() {
                         <PopoverSearchBar
                           testID="desktop-draft-branch-search"
                           value={pickers.branchSearch}
-                          captureKeys={['arrowup', 'arrowdown', 'arrowleft', 'enter', 'escape']}
                           onChange={value => setPickers({ branchSearch: value, branchActiveIndex: 0 })}
-                          onKeyDown={e => {
-                            const items = selectableBranchActions();
-                            if (e.key === 'ArrowDown' && items.length > 0) {
-                              setPickers('branchActiveIndex', (pickers.branchActiveIndex() + 1) % items.length);
-                            } else if (e.key === 'ArrowUp' && items.length > 0) {
-                              setPickers(
-                                'branchActiveIndex',
-                                (pickers.branchActiveIndex() - 1 + items.length) % items.length,
-                              );
-                            } else if (e.key === 'ArrowLeft' && !pickers.branchSearch().trim()) {
-                              openProjectPicker();
-                            } else if (e.key === 'Enter') {
-                              const picked = items[pickers.branchActiveIndex()] ?? items[0];
-                              if (picked?.kind === 'worktree') {
-                                selectWorktreeDirectory(picked.entry);
-                              } else if (picked?.kind === 'branch') {
-                                selectBranch(picked.label);
-                              }
-                            } else if (e.key === 'Escape') {
-                              setPickers('branchOpen', false);
-                            }
-                          }}
+                          onSubmit={confirmActiveBranch}
                           placeholder={t('chat.chatInput.draftPicker.searchBranches')}
                         />
                       </View>
@@ -2151,15 +2612,222 @@ function DesktopNewSessionWelcomeBody() {
                             </Text>
                           </If>
 
+                          <If
+                            when={hasBranchSearch()}
+                            else={() => (
+                              <>
+                                <If when={localBranchItems().length > 0}>
+                                  <PopoverSectionLabel label={t('gitView.branch.localBranches')} topPadding={4} />
+                                  <Each of={localBranchItems()} key={item => item.label}>
+                                    {(item, idx) => {
+                                      const flatIndex = () => idx();
+                                      const isCurrent = () => item().label === displayBranch();
+                                      const hasWorktree = () =>
+                                        !isCurrent() && worktreeByBranch().has(item().label);
+                                      const isFocused = () => pickers.branchActiveIndex() === flatIndex();
+                                      return (
+                                        <Button
+                                          ref={node => {
+                                            const i = flatIndex();
+                                            if (node) branchRowRefs.set(i, node);
+                                            else branchRowRefs.delete(i);
+                                          }}
+                                          testID={`desktop-draft-branch-item-${item().label}`}
+                                          disabled={git.checkingOut()}
+                                          style={popoverRowStyle(
+                                            isFocused()
+                                              ? desktopGlassActiveFill()
+                                              : isCurrent()
+                                                ? desktopGlassHoverFill()
+                                                : 'transparent',
+                                            true,
+                                          )}
+                                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                          onMouseEnter={() => setPickers('branchActiveIndex', flatIndex())}
+                                          onPress={() => selectBranch(item().label)}
+                                        >
+                                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
+                                            <Icon
+                                              name="git-branch"
+                                              size={13}
+                                              color={isCurrent() ? p().foreground : p().mutedForeground}
+                                            />
+                                            <Text
+                                              style={{
+                                                flex: 1,
+                                                fontSize: 12,
+                                                color: p().foreground,
+                                                fontWeight: isCurrent() ? '500' : '400',
+                                                numberOfLines: 1,
+                                                textOverflow: 'ellipsis',
+                                              }}
+                                            >
+                                              {item().label}
+                                            </Text>
+                                          </View>
+                                          <If
+                                            when={isCurrent()}
+                                            else={
+                                              <If when={hasWorktree()}>
+                                                <Text style={{ fontSize: 10.5, color: p().mutedForeground }}>
+                                                  {t('gitView.branch.worktreeBadge')}
+                                                </Text>
+                                              </If>
+                                            }
+                                          >
+                                            <Icon name="check" size={13} color={p().primary} />
+                                          </If>
+                                        </Button>
+                                      );
+                                    }}
+                                  </Each>
+                                </If>
+
+                                <If when={remoteBranchItems().length > 0}>
+                                  <PopoverSectionLabel label={t('gitView.branch.remoteBranches')} />
+                                  <Each of={remoteBranchItems()} key={item => item.label}>
+                                    {(item, idx) => {
+                                      const flatIndex = () => localBranchItems().length + idx();
+                                      const isFocused = () => pickers.branchActiveIndex() === flatIndex();
+                                      return (
+                                        <Button
+                                          ref={node => {
+                                            const i = flatIndex();
+                                            if (node) branchRowRefs.set(i, node);
+                                            else branchRowRefs.delete(i);
+                                          }}
+                                          testID={`desktop-draft-branch-remote-${item().label}`}
+                                          disabled={git.checkingOut()}
+                                          style={popoverRowStyle(
+                                            isFocused() ? desktopGlassActiveFill() : 'transparent',
+                                            true,
+                                          )}
+                                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                          onMouseEnter={() => setPickers('branchActiveIndex', flatIndex())}
+                                          onPress={() => selectBranch(item().label)}
+                                        >
+                                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
+                                            <Icon name="git-branch" size={13} color={p().mutedForeground} />
+                                            <Text
+                                              style={{
+                                                flex: 1,
+                                                fontSize: 12,
+                                                color: p().mutedForeground,
+                                                numberOfLines: 1,
+                                                textOverflow: 'ellipsis',
+                                              }}
+                                            >
+                                              {item().label}
+                                            </Text>
+                                          </View>
+                                        </Button>
+                                      );
+                                    }}
+                                  </Each>
+                                </If>
+                              </>
+                            )}
+                          >
+                            <If when={matchingBranchItems().length > 0}>
+                              <PopoverSectionLabel label={t('session.newWorktree.matchingBranches')} topPadding={4} />
+                              <Each of={matchingBranchItems()} key={item => `${item.source}:${item.label}`}>
+                                {(item, idx) => {
+                                  const flatIndex = () => idx();
+                                  const isLocal = () => item().source === 'local';
+                                  const isCurrent = () => isLocal() && item().label === displayBranch();
+                                  const hasWorktree = () =>
+                                    isLocal() && !isCurrent() && worktreeByBranch().has(item().label);
+                                  const isFocused = () => pickers.branchActiveIndex() === flatIndex();
+                                  return (
+                                    <Button
+                                      ref={node => {
+                                        const i = flatIndex();
+                                        if (node) branchRowRefs.set(i, node);
+                                        else branchRowRefs.delete(i);
+                                      }}
+                                      testID={
+                                        isLocal()
+                                          ? `desktop-draft-branch-item-${item().label}`
+                                          : `desktop-draft-branch-remote-${item().label}`
+                                      }
+                                      disabled={git.checkingOut()}
+                                      style={popoverRowStyle(
+                                        isFocused()
+                                          ? desktopGlassActiveFill()
+                                          : isCurrent()
+                                            ? desktopGlassHoverFill()
+                                            : 'transparent',
+                                        true,
+                                      )}
+                                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                      onMouseEnter={() => setPickers('branchActiveIndex', flatIndex())}
+                                      onPress={() => selectBranch(item().label)}
+                                    >
+                                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
+                                        <Icon
+                                          name="git-branch"
+                                          size={13}
+                                          color={isCurrent() ? p().foreground : p().mutedForeground}
+                                        />
+                                        <Text
+                                          style={{
+                                            flex: 1,
+                                            fontSize: 12,
+                                            color: isLocal() ? p().foreground : p().mutedForeground,
+                                            fontWeight: isCurrent() ? '500' : '400',
+                                            numberOfLines: 1,
+                                            textOverflow: 'ellipsis',
+                                          }}
+                                        >
+                                          {item().label}
+                                        </Text>
+                                      </View>
+                                      <If
+                                        when={isCurrent()}
+                                        else={
+                                          <If when={hasWorktree()}>
+                                            <Text style={{ fontSize: 10.5, color: p().mutedForeground }}>
+                                              {t('gitView.branch.worktreeBadge')}
+                                            </Text>
+                                          </If>
+                                        }
+                                      >
+                                        <Icon name="check" size={13} color={p().primary} />
+                                      </If>
+                                    </Button>
+                                  );
+                                }}
+                              </Each>
+                            </If>
+                          </If>
+
                           <If when={visibleWorktrees().length > 0}>
-                            <PopoverSectionLabel label={t('gitView.branch.worktreeBadge')} topPadding={4} />
+                            <PopoverSectionLabel
+                              label={t('chat.chatInput.worktrees')}
+                              topPadding={
+                                (hasBranchSearch()
+                                  ? matchingBranchItems().length
+                                  : localBranchItems().length + remoteBranchItems().length) === 0
+                                  ? 4
+                                  : 6
+                              }
+                            />
                             <Each of={visibleWorktrees()} key={wt => wt.path}>
                               {(wt, idx) => {
+                                const flatIndex = () =>
+                                  (hasBranchSearch()
+                                    ? matchingBranchItems().length
+                                    : localBranchItems().length + remoteBranchItems().length) + idx();
                                 const isSelectedDir = () =>
                                   normalizePath(wt().path) === normalizePath(directory());
-                                const isFocused = () => pickers.branchActiveIndex() === idx();
+                                const isFocused = () => pickers.branchActiveIndex() === flatIndex();
                                 return (
                                   <Button
+                                    ref={node => {
+                                      const i = flatIndex();
+                                      if (node) branchRowRefs.set(i, node);
+                                      else branchRowRefs.delete(i);
+                                    }}
                                     testID={`desktop-draft-worktree-item-${wt().path}`}
                                     disabled={git.checkingOut()}
                                     style={popoverRowStyle(
@@ -2171,7 +2839,7 @@ function DesktopNewSessionWelcomeBody() {
                                       true,
                                     )}
                                     hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                                    onMouseEnter={() => setPickers('branchActiveIndex', idx())}
+                                    onMouseEnter={() => setPickers('branchActiveIndex', flatIndex())}
                                     onPress={() => selectWorktreeDirectory(wt())}
                                   >
                                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
@@ -2192,107 +2860,6 @@ function DesktopNewSessionWelcomeBody() {
                                     <If when={isSelectedDir()}>
                                       <Icon name="check" size={13} color={p().primary} />
                                     </If>
-                                  </Button>
-                                );
-                              }}
-                            </Each>
-                          </If>
-
-                          <If when={localBranchItems().length > 0}>
-                            <PopoverSectionLabel label={t('gitView.branch.localBranches')} />
-                            <Each of={localBranchItems()} key={item => item.label}>
-                              {(item, idx) => {
-                                const flatIndex = () => visibleWorktrees().length + idx();
-                                const isCurrent = () => item().label === displayBranch();
-                                const hasWorktree = () =>
-                                  !isCurrent() && worktreeByBranch().has(item().label);
-                                const isFocused = () => pickers.branchActiveIndex() === flatIndex();
-                                return (
-                                  <Button
-                                    testID={`desktop-draft-branch-item-${item().label}`}
-                                    disabled={git.checkingOut()}
-                                    style={popoverRowStyle(
-                                      isFocused()
-                                        ? desktopGlassActiveFill()
-                                        : isCurrent()
-                                          ? desktopGlassHoverFill()
-                                          : 'transparent',
-                                      true,
-                                    )}
-                                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                                    onMouseEnter={() => setPickers('branchActiveIndex', flatIndex())}
-                                    onPress={() => selectBranch(item().label)}
-                                  >
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
-                                      <Icon
-                                        name="git-branch"
-                                        size={13}
-                                        color={isCurrent() ? p().foreground : p().mutedForeground}
-                                      />
-                                      <Text
-                                        style={{
-                                          flex: 1,
-                                          fontSize: 12,
-                                          color: p().foreground,
-                                          fontWeight: isCurrent() ? '500' : '400',
-                                          numberOfLines: 1,
-                                          textOverflow: 'ellipsis',
-                                        }}
-                                      >
-                                        {item().label}
-                                      </Text>
-                                    </View>
-                                    <If
-                                      when={isCurrent()}
-                                      else={
-                                        <If when={hasWorktree()}>
-                                          <Text style={{ fontSize: 10.5, color: p().mutedForeground }}>
-                                            {t('gitView.branch.worktreeBadge')}
-                                          </Text>
-                                        </If>
-                                      }
-                                    >
-                                      <Icon name="check" size={13} color={p().primary} />
-                                    </If>
-                                  </Button>
-                                );
-                              }}
-                            </Each>
-                          </If>
-
-                          <If when={remoteBranchItems().length > 0}>
-                            <PopoverSectionLabel label={t('gitView.branch.remoteBranches')} />
-                            <Each of={remoteBranchItems()} key={item => item.label}>
-                              {(item, idx) => {
-                                const flatIndex = () =>
-                                  visibleWorktrees().length + localBranchItems().length + idx();
-                                const isFocused = () => pickers.branchActiveIndex() === flatIndex();
-                                return (
-                                  <Button
-                                    testID={`desktop-draft-branch-remote-${item().label}`}
-                                    disabled={git.checkingOut()}
-                                    style={popoverRowStyle(
-                                      isFocused() ? desktopGlassActiveFill() : 'transparent',
-                                      true,
-                                    )}
-                                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                                    onMouseEnter={() => setPickers('branchActiveIndex', flatIndex())}
-                                    onPress={() => selectBranch(item().label)}
-                                  >
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
-                                      <Icon name="git-branch" size={13} color={p().mutedForeground} />
-                                      <Text
-                                        style={{
-                                          flex: 1,
-                                          fontSize: 12,
-                                          color: p().mutedForeground,
-                                          numberOfLines: 1,
-                                          textOverflow: 'ellipsis',
-                                        }}
-                                      >
-                                        {item().label}
-                                      </Text>
-                                    </View>
                                   </Button>
                                 );
                               }}
@@ -2441,63 +3008,6 @@ function DesktopNewSessionWelcomeBody() {
           </If>
         </View>
 
-        <If when={draft.attachments().length > 0}>
-          <View
-            style={{
-              flexDirection: 'row',
-              flexWrap: 'wrap',
-              gap: 6,
-              paddingHorizontal: 2,
-              marginBottom: 8,
-            }}
-          >
-            <Each of={draft.attachments()} key={att => (att.kind === 'contact' ? att.attachmentID : att.uri)}>
-              {att => (
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: 10,
-                    borderWidth: 0,
-                    backgroundColor: desktopGlassInsetFill(),
-                  }}
-                >
-                  <Icon name="file-text" size={13} color={p().mutedForeground} />
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      color: p().foreground,
-                      maxWidth: 180,
-                      numberOfLines: 1,
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {att().name}
-                  </Text>
-                  <Button
-                    accessibilityLabel={t('chat.fileAttachment.actions.removeNamed', { name: att().name })}
-                    style={{
-                      width: 16,
-                      height: 16,
-                      borderRadius: 4,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      ...DESKTOP_BTN_TRANSITION,
-                    }}
-                    hoverStyle={{ backgroundColor: p().hover }}
-                    onPress={() => removeAttachment(att())}
-                  >
-                    <Icon name="close" size={11} color={p().mutedForeground} />
-                  </Button>
-                </View>
-              )}
-            </Each>
-          </View>
-        </If>
-
         <View style={{ position: 'relative', width: '100%' }}>
           <DesktopLeaderKeyHint showProjectAction showBranchAction />
 
@@ -2505,7 +3015,8 @@ function DesktopNewSessionWelcomeBody() {
             testID="desktop-new-session-composer"
             style={{
               borderRadius: 20,
-              borderWidth: 0,
+              borderWidth: 1,
+              borderColor: dictation.active() ? p().voiceActive : 'transparent',
               backgroundColor: p().composerSurface,
               paddingHorizontal: 16,
               paddingTop: 14,
@@ -2520,6 +3031,44 @@ function DesktopNewSessionWelcomeBody() {
                   }),
             }}
           >
+          <If when={newSessionDraft.attachments().length > 0}>
+            <View
+              testID="desktop-new-session-attachments"
+              style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
+            >
+              <Each
+                of={newSessionDraft.attachments()}
+                key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
+              >
+                {att => (
+                  <NativeAttachmentCard
+                    file={att()}
+                    target={draftAttachmentTarget()}
+                    compact
+                    current={alive}
+                    removeDisabled={draft.submitting()}
+                    removeTestID={`new-session-remove-attachment-${att().name}`}
+                    onRemove={() => removeAttachment(att())}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
+          <NativeConversationQuoteChips
+            quotes={draftQuotes()}
+            disabled={draft.submitting()}
+            onRemove={idx => {
+              if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx);
+            }}
+          />
+          <View
+            ref={r => { draftInputBoxRef = r; }}
+            style={{ position: 'relative' }}
+            onPressDown={dictation.onInputPressDown}
+            onMouseMove={dictation.onInputMouseMove}
+            onPressUp={dictation.onInputPressUp}
+            onMouseUp={dictation.onInputPressUp}
+          >
           <Input
             ref={r => {
               draftInputRef = r;
@@ -2528,21 +3077,44 @@ function DesktopNewSessionWelcomeBody() {
             autoFocus
             multiline
             submitBehavior="submit"
+            caret={!dictation.active()}
             disabled={draft.submitting()}
-            value={draft.text()}
-            captureKeys={['tab', 'shift+tab', 'mod+enter']}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && (e.modifiers.platform || e.modifiers.control)) {
-                void submitPrompt();
+            value={newSessionDraft.text()}
+            selectedRange={draftSelectedRange()}
+            onFocus={() => draftInputFocused.set(true)}
+            onBlur={() => draftInputFocused.set(false)}
+            onKeyPress={() => dictation.cancelPendingInputHold()}
+            onChange={e => {
+              dictation.cancelPendingInputHold();
+              const edited = newSessionDraft.editAttachmentCitations(e.value);
+              if (edited) {
+                if (edited.text !== e.value) {
+                  draftSelection = { start: edited.caret, end: edited.caret };
+                  draftSelectedRange.set({ start: edited.caret });
+                } else {
+                  draftSelectedRange.set(undefined);
+                }
                 return;
               }
-              if (e.key === 'Tab' && !e.modifiers.control && !e.modifiers.platform && !e.modifiers.alt) {
-                cycleAgent(e.modifiers.shift ? -1 : 1);
-              }
+              draftSelectedRange.set(undefined);
+              newSessionDraft.setText(e.value);
             }}
-            onChange={e => setDraft('text', e.value)}
-            onSubmit={() => { void submitPrompt(); }}
-            placeholder={desktopVoiceInputPlaceholder(asrSupported())}
+            pasteMaxSize={DESKTOP_PASTE_MAX_BYTES}
+            onPaste={e => { void handlePasteAttachment(e); }}
+            onSelectionChange={e => {
+              draftSelectionNonEmpty = e.start !== e.end;
+              draftSelection = { start: e.start, end: e.end };
+              draftSelectedRange.set(undefined);
+            }}
+            onCaretMove={dictation.onCaretMove}
+            onSubmit={() => {
+              if (dictation.active()) {
+                void dictation.finish({ restoreFocus: true });
+                return;
+              }
+              void submitPrompt();
+            }}
+            placeholder={desktopVoiceInputPlaceholder(asrSupported(), dictation.active())}
             style={{
               minHeight: 44,
               maxHeight: 192,
@@ -2552,28 +3124,18 @@ function DesktopNewSessionWelcomeBody() {
               paddingHorizontal: 2,
             }}
           />
+          <DesktopDictationCaret dictation={dictation} paddingLeft={2} paddingTop={0} lineHeight={22} />
+          </View>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
             {/* Left rail: paperclip attach + voice dictation mic (matching Electron ChatInput left rail) */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Button
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: DESKTOP_COMPOSER_LEFT_GAP }}>
+              <DesktopComposerAttachButton
                 testID="desktop-new-session-attach"
-                accessibilityLabel={t('chat.chatInput.actions.addAttachment')}
                 disabled={draft.submitting()}
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 7,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: p().hover }}
-                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                dimmed={dictation.active()}
                 onPress={() => { void handlePickAttachment(); }}
-              >
-                <Icon name="attachment-2" size={16} color={p().mutedForeground} />
-              </Button>
+              />
               <If when={asrSupported()}>
                 <DesktopDictationButton
                   testID="desktop-new-session-dictation"
@@ -2584,7 +3146,7 @@ function DesktopNewSessionWelcomeBody() {
             </View>
 
             {/* Right rail: Agent selector, Model selector + Circular Send button (matching Electron ChatInput) */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0, opacity: dictation.active() ? 0.4 : 1 }}>
               <Popover
                 open={pickers.open() === 'agent'}
                 placement="top"
@@ -2612,19 +3174,20 @@ function DesktopNewSessionWelcomeBody() {
                     accessibilityLabel={t('chat.modelControls.selectAgent')}
                     disabled={draft.submitting()}
                     style={{
-                      width: 26,
-                      height: 26,
+                      width: 28,
+                      height: 28,
                       borderRadius: 7,
                       borderWidth: 0,
                       alignItems: 'center',
                       justifyContent: 'center',
+                      flexShrink: 0,
                       backgroundColor: pickers.open() === 'agent' ? p().selection : 'transparent',
                       ...DESKTOP_BTN_TRANSITION,
                     }}
                     hoverStyle={{ backgroundColor: p().hover }}
                     activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   >
-                    <NativeAgentAvatar name={activeAgent()} size={18} />
+                    <NativeAgentAvatar name={activeAgent()} size={20} />
                   </View>
                 }
               >
@@ -2674,12 +3237,12 @@ function DesktopNewSessionWelcomeBody() {
                     disabled={draft.submitting()}
                     style={{
                       height: 28,
-                      paddingHorizontal: 8,
+                      paddingHorizontal: 10,
                       borderRadius: 8,
                       borderWidth: 0,
                       flexDirection: 'row',
                       alignItems: 'center',
-                      gap: 5,
+                      gap: 6,
                       backgroundColor: pickers.open() === 'model' ? p().selection : 'transparent',
                       flexShrink: 1,
                       minWidth: 0,
@@ -2692,14 +3255,17 @@ function DesktopNewSessionWelcomeBody() {
                       <NativeModelLogo
                         modelID={draft.selection().model?.id}
                         providerID={draft.selection().model?.providerID}
-                        size={14}
+                        size={16}
                       />
                     </If>
                     <Text
                       style={{
-                        fontSize: 12.5,
+                        fontSize: 14,
+                        fontWeight: '500',
                         color: draft.selection().model ? p().foreground : p().mutedForeground,
-                        maxWidth: 190,
+                        maxWidth: 260,
+                        flexShrink: 1,
+                        minWidth: 0,
                         numberOfLines: 1,
                         textOverflow: 'ellipsis',
                       }}
@@ -2707,7 +3273,7 @@ function DesktopNewSessionWelcomeBody() {
                       {selectedModelLabel()}
                     </Text>
                     <If when={!!compactVariantLabel(draft.selection().model?.variant)}>
-                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                      <Text style={{ fontSize: 13, fontWeight: '400', color: p().mutedForeground, flexShrink: 0 }}>
                         {compactVariantLabel(draft.selection().model?.variant)}
                       </Text>
                     </If>
@@ -2751,7 +3317,7 @@ function DesktopNewSessionWelcomeBody() {
                       canSend() || draft.submitting() ? p().foreground : emptySendFill(),
                     alignItems: 'center',
                     justifyContent: 'center',
-                    ...desktopSpringTransition(440, 26),
+                    ...desktopSpringTransition(),
                   }}
                   hoverStyle={canSend() ? desktopSendButtonHoverStyle() : undefined}
                   activeStyle={canSend() ? DESKTOP_SEND_ACTIVE_STYLE : undefined}
@@ -2763,8 +3329,8 @@ function DesktopNewSessionWelcomeBody() {
                       <View
                         style={{
                           pointerEvents: 'none',
-                          transform: [{ translateY: sendHovered() && canSend() && !reduceMotion() ? -1.5 : 0 }],
-                          ...desktopSpringTransition(460, 24),
+                          transform: [{ translateY: sendHovered() && canSend() && !reduceMotion() ? -1 : 0 }],
+                          ...desktopSpringTransition(),
                         }}
                       >
                         <Icon
@@ -2845,7 +3411,7 @@ function DesktopNewSessionWelcomeBody() {
             closeOnPressOutside
             onOpenChange={e => {
               if (e.open) {
-                setPickers({ starterOpen: true, starterSearch: '' });
+                setPickers({ starterOpen: true, starterSearch: '', starterActiveIndex: 0 });
                 refreshStarterCatalog();
               } else {
                 setPickers('starterOpen', false);
@@ -2884,7 +3450,8 @@ function DesktopNewSessionWelcomeBody() {
               <PopoverSearchBar
                 testID="desktop-new-session-starter-search"
                 value={pickers.starterSearch}
-                onChange={value => setPickers('starterSearch', value)}
+                onChange={value => setPickers({ starterSearch: value, starterActiveIndex: 0 })}
+                onSubmit={confirmActiveStarter}
                 placeholder={t('chat.draftStarters.searchPlaceholder')}
               />
               <GlassDivider />
@@ -2918,18 +3485,33 @@ function DesktopNewSessionWelcomeBody() {
                             <Each of={items()} key={entry => entry.key}>
                               {entry => {
                                 const pinned = () => pinnedStarterKeys().has(entry().key);
+                                const flatIndex = () => starterEntryIndexByKey().get(entry().key) ?? -1;
+                                const isFocused = () => pickers.starterActiveIndex() === flatIndex();
                                 return (
                                   <Button
+                                    ref={node => {
+                                      const key = entry().key;
+                                      if (node) starterRowRefs.set(key, node);
+                                      else starterRowRefs.delete(key);
+                                    }}
                                     testID={`desktop-starter-pick-${entry().key}`}
                                     disabled={catalog.savingStarters()}
                                     style={popoverRowStyle(
-                                      pinned() ? desktopGlassActiveFill() : 'transparent',
+                                      isFocused()
+                                        ? desktopGlassActiveFill()
+                                        : pinned()
+                                          ? desktopGlassHoverFill()
+                                          : 'transparent',
                                       true,
                                     )}
                                     hoverStyle={{
-                                      backgroundColor: pinned()
+                                      backgroundColor: isFocused()
                                         ? desktopGlassActiveFill()
                                         : desktopGlassHoverFill(),
+                                    }}
+                                    onMouseEnter={() => {
+                                      const i = flatIndex();
+                                      if (i >= 0) setPickers('starterActiveIndex', i);
                                     }}
                                     onPress={() => {
                                       void togglePinnedStarter(entry());

@@ -24,7 +24,7 @@ const native = {
   effect: (apply: () => void) => apply(),
   untracked: <T>(read: () => T) => read(),
   nativeComponent: () => () => null,
-  platform: { os: 'ios' },
+  platform: { os: 'ios', desktop: false } as { os: string; desktop?: boolean },
   reduceMotion: () => false,
   windowSize: () => ({ width: 390, height: 800 }),
   keyboardFrame: () => ({ x: 0, y: 800 - mockKeyboardHeight, width: 390, height: mockKeyboardHeight }),
@@ -36,6 +36,36 @@ const native = {
   Animated: { timing: () => ({ start: () => new Promise(() => {}), stop: () => {} }) },
 };
 
+const kit = {
+  createStore<T extends Record<string, unknown>>(initial: T) {
+    const keys = Object.keys(initial) as Array<keyof T>, defaults = { ...initial };
+    const signals = {} as Record<string, ReturnType<typeof native.signal>>;
+    for (const key of keys) signals[key as string] = native.signal(initial[key]);
+    const setSingle = (key: string, next: unknown) => {
+      const entry = signals[key];
+      if (!entry) return;
+      const prev = entry(), value = typeof next === 'function' ? (next as (p: unknown) => unknown)(prev) : next;
+      if (!Object.is(prev, value)) entry.set(value);
+    };
+    const setState = Object.assign((keyOrPartial: string | Record<string, unknown> | ((p: T) => Partial<T>), value?: unknown) => {
+      if (typeof keyOrPartial === 'string') { setSingle(keyOrPartial, value); return; }
+      const patch = typeof keyOrPartial === 'function' ? keyOrPartial(setState.peek()) : keyOrPartial;
+      if (!patch || typeof patch !== 'object') return;
+      for (const k of Object.keys(patch)) setSingle(k, (patch as Record<string, unknown>)[k]);
+    }, {
+      reset(next?: Partial<T>) { const merged = next ? { ...defaults, ...next } : defaults; for (const k of keys) setSingle(k as string, merged[k]); },
+      peek() { const snap = {} as Record<string, unknown>; for (const k of keys) snap[k as string] = signals[k as string](); return snap as T; },
+    });
+    return [signals, setState] as const;
+  },
+  createTimeout() {
+    let handle: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => { if (handle !== undefined) { clearTimeout(handle); handle = undefined; } };
+    const schedule = (fn: () => void, delayMs: number) => { clear(); handle = setTimeout(() => { handle = undefined; fn(); }, Math.max(0, delayMs)); };
+    return { schedule, clear };
+  },
+};
+
 const source = readFileSync(new URL('./assistants-send-flight.tsx', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,
@@ -43,6 +73,7 @@ const compiled = ts.transpileModule(source, { compilerOptions: {
 const { createNativeSendFlight, NativeSendFlightRow }: typeof import('./assistants-send-flight') = new Function('require', 'exports', 'React', 'If', `${compiled}\nreturn exports;`)(
   (id: string) => {
     if (id === 'nsh') return native;
+    if (id === './kit') return kit;
     if (id === './send-flight-plan') return plan;
     if (id === './appearance') return { nativeChatTextStyle: () => ({ fontSize: 15, lineHeight: 22 }) };
     throw new Error(`Unexpected import ${id}`);
@@ -258,5 +289,38 @@ describe('attachment flight row', () => {
       expect(flight.moving()).toBe(false);
       expect(transform).toBeUndefined();
     }
+  });
+});
+
+describe('desktop send flight', () => {
+  afterEach(() => {
+    native.platform.os = 'ios';
+    native.platform.desktop = false;
+  });
+
+  it.each([false, true])('launches wide desktop text bubbles from composer start X and flies media without mobile snapshot capture (contact=%s)', async (contact) => {
+    native.platform.os = 'macos';
+    native.platform.desktop = true;
+    const flight = createNativeSendFlight(contact, () => 124, undefined, () => ({ contentHeight: 188, viewportHeight: 800 }), () => 0);
+    flight.transcriptRef(view(async () => rect(240, 48, 1040, 752)));
+    flight.begin(id, Promise.resolve(rect(376, 690, 768, 44)), { sourceInset: contact ? 5 : 0, reserveRow: true, followToEnd: true });
+    const target = rect(1080, 260, 56, 34);
+    flight.measureRow(id, 62);
+    flight.destination(id, view(async () => target));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flight.moving()).toBe(true);
+    const transforms = flight.textTranslation(id) as Array<{ translateX?: ReturnType<typeof animated>; translateY?: ReturnType<typeof animated> }> | undefined;
+    const startX = transforms?.find(item => item.translateX)?.translateX?.value(0);
+    const startY = transforms?.find(item => item.translateY)?.translateY?.value(0);
+    expect(startX).toBe(376 - (1080 + 12));
+    expect(startY).toBe(690 + (contact ? 5 : 0) - 260 - 6);
+
+    // Media sends on desktop skip mobile native snapshot capture and animate directly once stable.
+    flight.begin('media-desktop', Promise.resolve(rect(376, 640, 200, 32)), { reserveRow: true, media: true, followToEnd: true });
+    flight.measureRow('media-desktop', 160);
+    flight.destination('media-desktop', view(async () => rect(820, 200, 280, 140)));
+    await vi.advanceTimersByTimeAsync(32);
+    expect(flight.capture()).toBeNull();
+    expect(flight.moving()).toBe(true);
   });
 });
