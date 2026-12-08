@@ -79,3 +79,23 @@ test('the Git sidebar can write right after the composer cached the same directo
     'await app.waitUntil(() => app.shows("id:changes-stage-same.ts") && app.enabled("id:changes-stage-same.ts"));',
   ]);
 }, 75_000);
+
+test('desktop composer status insets horizontally while the docked queue tray is open', () => {
+  run([
+    'await app.waitFor("id:desktop-composer-changes");',
+    'await app.waitFor("id:desktop-composer-tasks");',
+    'const rowBefore = app.layout("id:desktop-composer-status-row");',
+    'const changesBefore = app.layout("id:desktop-composer-changes");',
+    'const tasksBefore = app.layout("id:desktop-composer-tasks");',
+    'expect(changesBefore.x - rowBefore.x).toBe(8);',
+    'expect((rowBefore.x + rowBefore.width) - (tasksBefore.x + tasksBefore.width)).toBe(8);',
+    'await app.press("id:fixture-tray");',
+    'await app.waitUntil(() => app.layout("id:desktop-composer-changes").x - app.layout("id:desktop-composer-status-row").x === 20);',
+    'const rowOpen = app.layout("id:desktop-composer-status-row");',
+    'const tasksOpen = app.layout("id:desktop-composer-tasks");',
+    'expect(rowOpen.width).toBe(rowBefore.width);',
+    'expect((rowOpen.x + rowOpen.width) - (tasksOpen.x + tasksOpen.width)).toBe(20);',
+    'await app.press("id:fixture-tray");',
+    'await app.waitUntil(() => app.layout("id:desktop-composer-changes").x - app.layout("id:desktop-composer-status-row").x === 8);',
+  ]);
+}, 75_000);

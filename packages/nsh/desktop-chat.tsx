@@ -2674,6 +2674,12 @@ export function DesktopChat(props: DesktopChatProps) {
     session && !assistantSurface() && abortPromptActive() && statusBelowRows() && !scroll.showJumpToBottom();
   const showComposerAbortPrompt = () =>
     abortPromptActive() && !showTranscriptAbortPrompt();
+  const composerTrayOpen = () =>
+    chat.inbox().length > 0 ||
+    !!chat.pendingInboxAdmission() ||
+    !!heldQueueSource() ||
+    !!chat.queueError() ||
+    (goalEnabled() && !!chat.goal.state().goal);
 
   const btwModelBadge = computed(() => {
     const info = meta.modelInfo();
@@ -4444,6 +4450,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     todos={chat.tasks()}
                     liveWorking={chat.busy()}
                     popovers={statusPopovers}
+                    trayOpen={composerTrayOpen()}
                     miniChat={props.miniChat}
                     generationContext={{
                       sessionID: props.target.id,
@@ -4458,15 +4465,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     }
                   />
                 </If>
-                <DesktopTraySlide
-                  open={() =>
-                    chat.inbox().length > 0 ||
-                    !!chat.pendingInboxAdmission() ||
-                    !!heldQueueSource() ||
-                    !!chat.queueError() ||
-                    (goalEnabled() && !!chat.goal.state().goal)
-                  }
-                >
+                <DesktopTraySlide open={composerTrayOpen}>
                   <NativeChatQueue
                     chat={chat}
                     visible={chat.active()}

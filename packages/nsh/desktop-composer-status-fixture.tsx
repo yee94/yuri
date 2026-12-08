@@ -19,7 +19,7 @@ const plan: NativeTask[] = [
 function Fixture() {
   language.set('en');
   const popovers = createNativeChatStatusPopovers();
-  const todos = signal<readonly NativeTask[]>(plan), repos = signal(true), working = signal(false), sidebar = signal(false);
+  const todos = signal<readonly NativeTask[]>(plan), repos = signal(true), working = signal(false), sidebar = signal(false), trayOpen = signal(false);
   const request = captureHostRequest(), addFile = () => request('/api/fixture/add-file', 'POST', {});
   const target = () => ({ kind: 'session' as const, id: 's', title: 'Fixture', directory: repos() ? directories[0] : '/clean' });
   const opened = () => desktopState.contextTabs().map(tab => tab.id).join(',');
@@ -30,11 +30,12 @@ function Fixture() {
     <Button testID="fixture-turn" onPress={() => working.set(!working())}><Text>{working() ? 'Settle turn' : 'Start turn'}</Text></Button>
     <Button testID="fixture-bump" onPress={desktopBumpGitStatus}><Text>Diff tab write</Text></Button>
     <Button testID="fixture-git-sidebar" onPress={() => sidebar.set(true)}><Text>Git sidebar</Text></Button>
+    <Button testID="fixture-tray" onPress={() => trayOpen.set(!trayOpen())}><Text>{trayOpen() ? 'Close tray' : 'Open tray'}</Text></Button>
     <If when={sidebar()}><View style={{ height: 320 }}><DesktopGitDirectoryChanges directory="/root/two" /></View></If>
     <Text testID="fixture-popover">{`popover:${popovers.opened() ?? 'none'}`}</Text>
     <Text testID="fixture-tabs">{`tabs:${opened()}`}</Text>
     <Each of={[target()]} key={t => t.directory}>{t => (
-      <DesktopComposerStatus target={t()} workspaceDirectories={repos() ? directories : []} active todos={todos()} liveWorking={working()} popovers={popovers} />
+      <DesktopComposerStatus target={t()} workspaceDirectories={repos() ? directories : []} active todos={todos()} liveWorking={working()} popovers={popovers} trayOpen={trayOpen()} />
     )}</Each>
   </View>;
 }

@@ -22,6 +22,8 @@ import { NativeShimmerText } from './text-motion';
 
 const FILE_ROW_HEIGHT = 28;
 const FILE_LIST_MAX_HEIGHT = 320;
+const STATUS_ROW_PADDING_HORIZONTAL = 8;
+const STATUS_ROW_TRAY_PADDING_HORIZONTAL = 20;
 
 type Props = {
   target: ChatTarget;
@@ -31,6 +33,8 @@ type Props = {
   liveWorking: boolean;
   /** The one owner of both composer popovers. */
   popovers: ReturnType<typeof createNativeChatStatusPopovers>;
+  /** Whether the docked queue/goal tray is shown directly below this row. */
+  trayOpen?: boolean;
   /** A mini chat window has no workbench, so diffs stay in the Changes sheet. */
   miniChat?: boolean;
   generationContext?: ChangesGenerationContext;
@@ -180,7 +184,16 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
       <If when={changes.summary().count > 0 || tasks().show}>
         <View
           testID="desktop-composer-status-row"
-          style={{ width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 8, paddingBottom: 6, pointerEvents: 'box-none' }}
+          style={{
+            width: '100%',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            paddingHorizontal: props.trayOpen ? STATUS_ROW_TRAY_PADDING_HORIZONTAL : STATUS_ROW_PADDING_HORIZONTAL,
+            paddingBottom: 6,
+            pointerEvents: 'box-none',
+          }}
         >
           <View style={{ minWidth: 0, flexShrink: 1, flexDirection: 'row' }}>
             <If when={changes.summary().count > 0}>
