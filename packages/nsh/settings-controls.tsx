@@ -315,22 +315,43 @@ export const SETTINGS_ICON_TONES: Readonly<Record<string, readonly [string, stri
   voice: ['#F43F5E', '#DC2626'], about: ['#64748B', '#475569'],
 };
 
-export function SettingsIconTile(props: { icon: IconName; imageSource?: string; gradient: readonly [string, string]; size?: number; iconSize?: number; radius?: number; statusDotColor?: string }) {
+export function SettingsIconTile(props: { icon: IconName; gradient: readonly [string, string]; size?: number; iconSize?: number; radius?: number; statusDotColor?: string }) {
   const dark = () => readDark();
-  const failedImage = signal<string | undefined>(undefined);
-  const image = () => props.imageSource && props.imageSource !== failedImage() ? props.imageSource : undefined;
   const tileStyle = (): ViewStyle => ({
     width: props.size ?? 30, height: props.size ?? 30, borderRadius: props.radius ?? 8.5,
     backgroundColor: props.gradient[1], backgroundImage: `linear-gradient(180deg, ${props.gradient[0]} 0%, ${props.gradient[1]} 100%)`,
     ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const, boxShadow: dark() ? 'inset 0 0.75px 0.5px rgba(255, 255, 255, 0.34), 0 1px 2px rgba(0, 0, 0, 0.35)' : 'inset 0 0.75px 0.5px rgba(255, 255, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.10)' }),
   });
   return <View accessible={false} class="shrink-0 items-center justify-center relative" style={tileStyle()}>
+    <Icon name={props.icon} size={props.iconSize ?? 16} color="#FFFFFF" strokeWidth={2.05} />
+    <If when={!!props.statusDotColor}>{() => <View accessible={false} style={{ position: 'absolute', right: -2, bottom: -2, width: 14, height: 14, borderRadius: 7, backgroundColor: props.statusDotColor, borderWidth: 2.5, borderColor: settingsPalette(dark()).card }} />}</If>
+  </View>;
+}
+
+const isSvgPluginImage = (src: string) =>
+  /^data:image\/svg\+xml[;,]/i.test(src) || /^https:\/\/[^?#]+\.svg(?:[?#]|$)/i.test(src);
+
+/** Plugin artwork matching Web PluginIcon: transparent for package artwork (SVG tinted to foreground), quiet neutral placeholder on fallback. */
+export function SettingsPluginIcon(props: { icon: IconName; imageSource?: string; size?: number; statusDotColor?: string }) {
+  const dark = () => readDark();
+  const failedImage = signal<string | undefined>(undefined);
+  const image = () => props.imageSource && props.imageSource !== failedImage() ? props.imageSource : undefined;
+  const size = () => props.size ?? (isDesktop() ? 20 : 28);
+  const radius = () => Math.round(size() * 0.3);
+  const dotSize = () => (size() >= 28 ? 9 : 7);
+  const palette = () => settingsPalette(dark());
+  const containerStyle = (): ViewStyle => ({
+    width: size(), height: size(), borderRadius: radius(),
+    ...(image() ? {} : { backgroundColor: withAlpha(palette().label, dark() ? 0.08 : 0.06) }),
+    ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const }),
+  });
+  return <View accessible={false} class="shrink-0 items-center justify-center relative" style={containerStyle()}>
     <Each of={image() ? [image()!] : []} key={src => src}>
       {src => <Image src={src()} accessible={false} fadeDuration={0} onError={() => failedImage.set(src())}
-        style={{ width: '100%', height: '100%', borderRadius: props.radius ?? 8.5, objectFit: 'contain' }} />}
+        style={{ width: size(), height: size(), borderRadius: radius(), objectFit: 'contain', ...(isSvgPluginImage(src()) ? { tintColor: palette().label } : {}) }} />}
     </Each>
-    <If when={!image()}><Icon name={props.icon} size={props.iconSize ?? 16} color="#FFFFFF" strokeWidth={2.05} /></If>
-    <If when={!!props.statusDotColor}>{() => <View accessible={false} style={{ position: 'absolute', right: -2, bottom: -2, width: 14, height: 14, borderRadius: 7, backgroundColor: props.statusDotColor, borderWidth: 2.5, borderColor: settingsPalette(dark()).card }} />}</If>
+    <If when={!image()}><Icon name={props.icon} size={Math.round(size() * 0.6)} color={palette().secondaryLabel} strokeWidth={1.8} /></If>
+    <If when={!!props.statusDotColor}>{() => <View accessible={false} style={{ position: 'absolute', right: -2, bottom: -2, width: dotSize(), height: dotSize(), borderRadius: dotSize() / 2, backgroundColor: props.statusDotColor, borderWidth: 1.5, borderColor: palette().card }} />}</If>
   </View>;
 }
 
@@ -344,6 +365,47 @@ export function SettingsPageActions(props: { register?: SettingsHeaderRegistrati
   if (!props.register) return <SettingsActionHeader actions={props.children} />;
   cleanup(props.register(() => props.children));
   return <></>;
+}
+
+/** Circular Liquid Glass icon action button for desktop Settings headers; delegates to native navigation bar glass on mobile. */
+export function SettingsHeaderIconButton(props: {
+  testID?: string;
+  accessibilityLabel: string;
+  disabled?: boolean;
+  active?: boolean;
+  placement?: 'navigation' | 'group' | 'sheet';
+  onPress: () => void;
+  children: JSX.Element;
+}) {
+  if (isDesktop()) {
+    return (
+      <Button
+        testID={props.testID}
+        accessibilityLabel={props.accessibilityLabel}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        style={{
+          ...desktopIconButtonStyle('glass', 'md', { active: props.active }),
+          opacity: props.disabled ? 0.4 : 1,
+        }}
+        hoverStyle={props.disabled ? undefined : desktopIconButtonHoverStyle('glass', { active: props.active })}
+        activeStyle={props.disabled ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+      >
+        {props.children}
+      </Button>
+    );
+  }
+  return (
+    <Button
+      testID={props.testID}
+      class={navigationIconActionClass(props.placement ?? 'navigation')}
+      accessibilityLabel={props.accessibilityLabel}
+      disabled={props.disabled}
+      onPress={props.onPress}
+    >
+      {props.children}
+    </Button>
+  );
 }
 
 export function settingsPageContent(bottomInset = 0) {

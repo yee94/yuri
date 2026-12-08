@@ -1000,14 +1000,66 @@ export const DESKTOP_BUTTON_ACTIVE_STYLE: ViewStyle = Object.freeze({
   transform: [{ scale: 0.98 }],
 });
 
-/** Unified desktop square icon button (28x28 md / 26x26 sm, 8px continuous radius). */
+/** Unified desktop icon button (square 8px radius for ghost/secondary/solid, or circular Liquid Glass for `glass`). */
 export function desktopIconButtonStyle(
-  variant: 'ghost' | 'secondary' | 'solid' = 'ghost',
+  variant: 'ghost' | 'secondary' | 'solid' | 'glass' = 'ghost',
   size: DesktopButtonSize = 'md',
+  options?: { active?: boolean },
 ): ViewStyle {
   const p = desktopPalette();
   const dark = p.dark;
   const dim = size === 'sm' ? 26 : 28;
+  const active = options?.active === true;
+  if (variant === 'glass') {
+    const circleBase: ViewStyle = {
+      width: dim,
+      height: dim,
+      borderRadius: 999,
+      flexShrink: 0,
+      alignItems: 'center',
+      justifyContent: 'center',
+    };
+    if (isMacDesktop()) {
+      return {
+        ...circleBase,
+        borderWidth: 0,
+        backgroundColor: 'transparent',
+        glassEffect: dark || active ? 'regular' : 'clear',
+        glassTintColor: dark
+          ? active
+            ? 'rgba(255, 255, 255, 0.16)'
+            : 'rgba(255, 255, 255, 0.06)'
+          : active
+            ? 'rgba(255, 255, 255, 0.68)'
+            : 'rgba(255, 255, 255, 0.86)',
+        backdropFilter: 'blur(24px) saturate(1.5)',
+        boxShadow: dark
+          ? '0 2px 8px rgba(0, 0, 0, 0.24), 0 0.5px 2px rgba(0, 0, 0, 0.14)'
+          : active
+            ? '0 2px 10px rgba(0, 0, 0, 0.09), 0 0.5px 2px rgba(0, 0, 0, 0.05)'
+            : '0 2px 8px rgba(0, 0, 0, 0.06), 0 0.5px 2px rgba(0, 0, 0, 0.04)',
+      };
+    }
+    return {
+      ...circleBase,
+      ...DESKTOP_CONTROL_TRANSITION,
+      borderWidth: 0.5,
+      borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.09)',
+      backgroundColor: active
+        ? desktopGlassActiveFill()
+        : dark
+          ? 'rgba(255, 255, 255, 0.08)'
+          : 'rgba(255, 255, 255, 0.88)',
+      backdropFilter: 'blur(20px)',
+      ...(platform.os === 'android'
+        ? {}
+        : {
+            boxShadow: dark
+              ? '0 2px 8px rgba(0, 0, 0, 0.26)'
+              : '0 2px 8px rgba(15, 23, 42, 0.07)',
+          }),
+    };
+  }
   const curve =
     platform.os === 'android'
       ? {}
@@ -1048,9 +1100,27 @@ export function desktopIconButtonStyle(
 
 /** Matching hover surface for `desktopIconButtonStyle`. */
 export function desktopIconButtonHoverStyle(
-  variant: 'ghost' | 'secondary' | 'solid' = 'ghost',
+  variant: 'ghost' | 'secondary' | 'solid' | 'glass' = 'ghost',
+  options?: { active?: boolean },
 ): ViewStyle {
   const dark = colorScheme() === 'dark';
+  const active = options?.active === true;
+  if (variant === 'glass') {
+    if (isMacDesktop()) {
+      return {
+        glassTintColor: dark
+          ? active
+            ? 'rgba(255, 255, 255, 0.20)'
+            : 'rgba(255, 255, 255, 0.12)'
+          : active
+            ? 'rgba(255, 255, 255, 0.58)'
+            : 'rgba(255, 255, 255, 0.72)',
+      };
+    }
+    return {
+      backgroundColor: active ? desktopGlassActiveFill() : desktopGlassHoverFill(),
+    };
+  }
   if (variant === 'solid') {
     return {
       backgroundColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.13)',

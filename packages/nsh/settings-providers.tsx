@@ -606,11 +606,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
           testID="settings-provider-add"
           accessibilityLabel={t('settings.providers.sidebar.actions.connectProviderAria')}
           onPress={() => props.onOpen({ page: 'providers', entity: ADD_PROVIDER_ENTITY, directory: props.directory })}
-          style={desktopIconButtonStyle('ghost', 'sm')}
-          hoverStyle={desktopIconButtonHoverStyle('ghost')}
+          style={desktopIconButtonStyle('glass', 'md')}
+          hoverStyle={desktopIconButtonHoverStyle('glass')}
           activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
         >
-          <Icon name="add" size={16} color={p().foreground} />
+          <Icon name="add" size={15} color={p().foreground} />
         </Button>
       </SettingsPageActions>
     </If>

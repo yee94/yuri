@@ -4,7 +4,6 @@ import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
 import { nativeEditorTextStyle } from './native-editor-style';
 import { Icon } from './Icon';
-import { navigationIconActionClass } from './navigation-actions';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { record, text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
@@ -25,7 +24,7 @@ import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation, prepareCollectionSearchTarget } from './settings-search-core';
-import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsSegmentedOption, settingsSegmentedText, settingsSegmentedTrack, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
+import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsHeaderIconButton, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsSegmentedOption, settingsSegmentedText, settingsSegmentedTrack, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsSkillReadOnly, type SettingsDomain } from './settings-protocol';
 
 export type SettingsCollectionDraft = { editor: Row; config: Row; jsonc?: CollectionJSONCSource };
@@ -290,7 +289,7 @@ export function SettingsCollection(props: Props) {
     </>;
     if (creating && !reload) return confirm;
     return <View class="flex-row items-center gap-1">
-      <If when={!creating && !s.committed() && !readOnly()}><Button testID="settings-entity-delete" class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : navigationIconActionClass(props.registerHeader ? 'group' : 'sheet')} accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" size={isDesktop() ? 15 : 18} color={token('destructive')} /></Button></If>
+      <If when={!creating && !s.committed() && !readOnly()}><SettingsHeaderIconButton testID="settings-entity-delete" placement={props.registerHeader ? 'group' : 'sheet'} accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" size={isDesktop() ? 15 : 18} color={token('destructive')} /></SettingsHeaderIconButton></If>
       {reload}{confirm}
     </View>;
   };
@@ -315,8 +314,8 @@ export function SettingsCollection(props: Props) {
     <If when={supportsProjectScope && !isDesktop()}><SettingsCollectionDirectory directory={directory} disabled={s.writePending()} selectingDisabled={state.busy() || s.writePending()} current={current} onChange={next => { void changeDirectory(next); }} /></If>
     <If when={!editing}>
       <If when={domain === 'agents'}><SettingsSavedPermissions directory={directory} /></If>
-      <SettingsPageActions register={props.registerHeader}><Button testID="settings-collection-new" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')} accessibilityLabel={t(NEW_LABELS[domain] ?? 'settings.plugins.dialog.add.action.submit')} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Icon name="add" size={20} /></Button></SettingsPageActions>
-      <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={s.rows()} ready={state.ready()} directory={directory} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
+      <SettingsPageActions register={props.registerHeader}><SettingsHeaderIconButton testID="settings-collection-new" placement={props.registerHeader ? 'navigation' : 'sheet'} accessibilityLabel={t(NEW_LABELS[domain] ?? 'settings.plugins.dialog.add.action.submit')} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Icon name="add" size={isDesktop() ? 15 : 20} /></SettingsHeaderIconButton></SettingsPageActions>
+      <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={s.rows()} ready={state.ready()} directory={directory} selectedEntity={props.selectedEntity} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
       <If when={domain !== 'plugins'}>
         <Each of={collectionGroups()} key={g => g.label || ''}>{g => <SettingsGroup label={g().label}>
           <Each of={g().items} key={i => text(i.id) || text(i.name)}>{(item, index) => <SettingsRow separated={index() > 0} label={text(item().name) || text(item().spec) || text(item().filename) || text(item().id)} description={text(item().description) || text(item().scope)} labelPressed={isDesktop() && props.selectedEntity === (text(item().id) || text(item().name))} onLabelPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>

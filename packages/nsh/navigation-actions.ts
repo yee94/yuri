@@ -1,6 +1,9 @@
 import { platform } from 'nsh';
 
 export function navigationIconActionClass(placement: 'navigation' | 'group' | 'sheet' = 'navigation') {
+  if (platform?.desktop) {
+    return 'size-7 shrink-0 items-center justify-center rounded-full p-0 hover:bg-accent active:bg-accent disabled:opacity-40';
+  }
   // UIKit 26 adds 8 pt to custom bar items, with a 44 pt minimum glass diameter.
   const systemGlass = placement !== 'sheet' && platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   const androidBar = placement !== 'sheet' && platform.os === 'android';

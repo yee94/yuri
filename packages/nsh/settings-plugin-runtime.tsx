@@ -1,14 +1,14 @@
-import { cleanup, Clipboard, effect, Text, token, untracked, View, type JSX } from 'nsh';
-import { Button, TextView } from 'nsh/base';
+import { cleanup, Clipboard, effect, platform, Text, token, untracked, View, type JSX } from 'nsh';
+import { TextView } from 'nsh/base';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles, nativeDensity } from './appearance';
 import { Icon } from './Icon';
-import { navigationIconActionClass } from './navigation-actions';
 import { text, type Row } from './model';
-import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsIconTile, SettingsPageActions, SettingsRow, SettingsSpinner, SETTINGS_ICON_TONES, settingsPageLifetime, settingsPalette, settingsType, type SettingsHeaderRegistration, type SettingsOperation } from './settings-controls';
+import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsHeaderIconButton, SettingsPageActions, SettingsPluginIcon, SettingsRow, SettingsSpinner, settingsPageLifetime, settingsPalette, settingsType, type SettingsHeaderRegistration, type SettingsOperation } from './settings-controls';
 import { PLUGIN_WARNING_KEYS, pluginItemInfo, readNativePluginInventory, readNativePluginRegistry, reloadNativePlugins, updateNativePlugin, type PluginRuntimeInfo } from './settings-plugin-runtime-core';
 
 export function SettingsPluginRuntime(props: { item: Row; directory?: string; active?: boolean; disabled: boolean; registerHeader?: SettingsHeaderRegistration; headerActions: (reload: JSX.Element) => JSX.Element; onUpdated: (spec?: string) => void; onBusy: (value: boolean) => void }) {
+  const isDesktop = () => platform?.desktop === true;
   const state = settingsPageLifetime(), registryState = settingsPageLifetime(), directory = props.directory;
   const current = () => state.current() && props.directory === directory;
   const [s, setS] = createStore({ inventory: null as PluginRuntimeInfo[] | null, registry: null as Row | null, expanded: false, reloading: false, checking: false, updating: false });
@@ -55,14 +55,14 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; ac
 
   return <>
     <SettingsPageActions register={props.registerHeader}>{props.headerActions(
-      <Button testID="plugin-reload" class={navigationIconActionClass(props.registerHeader ? 'group' : 'sheet')} accessibilityLabel={t('settings.plugins.page.action.reload')} disabled={!current() || props.disabled || state.busy()} onPress={() => { void reload(); }}>
-        <If when={s.reloading()} else={<Icon name="refresh" size={18} />}><SettingsSpinner active={props.active} size={18} /></If>
-      </Button>
+      <SettingsHeaderIconButton testID="plugin-reload" placement={props.registerHeader ? 'group' : 'sheet'} accessibilityLabel={t('settings.plugins.page.action.reload')} disabled={!current() || props.disabled || state.busy()} onPress={() => { void reload(); }}>
+        <If when={s.reloading()} else={<Icon name="refresh" size={isDesktop() ? 15 : 18} />}><SettingsSpinner active={props.active} size={isDesktop() ? 15 : 18} /></If>
+      </SettingsHeaderIconButton>
     )}</SettingsPageActions>
     <SettingsFeedback state={state} /><SettingsFeedback state={registryState} />
     <SettingsGroup label={t(info().isFile ? 'settings.plugins.page.header.file' : 'settings.plugins.page.header.entry')}>
       <SettingsRow layout="stacked"><View class="flex-row items-center min-w-0" style={nativeDensity().settings.rowColumns}>
-        <SettingsIconTile icon={info().icon} imageSource={info().imageSource} gradient={SETTINGS_ICON_TONES.plugins} size={40} iconSize={20} radius={11} />
+        <SettingsPluginIcon icon={info().icon} imageSource={info().imageSource} size={isDesktop() ? 28 : 36} />
         <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
           <Text class="font-semibold" style={{ ...settingsType('label'), fontWeight: '600', color: settingsPalette().label, numberOfLines: 1 }}>{info().spec.name}</Text>
           <View class="flex-row flex-wrap items-center gap-2">

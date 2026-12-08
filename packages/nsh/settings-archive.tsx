@@ -5,8 +5,7 @@ import { Icon } from './Icon';
 import { nativeCodeTextViewStyles } from './appearance';
 import { messagesFrom, record, text, type Message, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsPageActions, SettingsRow, SettingsValue, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
-import { navigationIconActionClass } from './navigation-actions';
+import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsHeaderIconButton, SettingsPageActions, SettingsRow, SettingsValue, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { createSettingsArchiveRestore, settingsObject, settingsRows, visibleArchivedSettingsSession } from './settings-protocol';
 
 export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
@@ -53,7 +52,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
 
   return <Scroll class="flex-1" contentStyle={settingsPageContent()}>
     <If when={!!props.entity}>
-      <SettingsPageActions register={props.registerHeader}><Button testID="archived-session-restore" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')} accessibilityLabel={t('settings.yuri.archivedSessions.actions.restore')} disabled={state.busy() || !state.ready()} onPress={() => { void restore(s.selected()); }}><Icon name="inbox-unarchive" size={20} /></Button></SettingsPageActions>
+      <SettingsPageActions register={props.registerHeader}><SettingsHeaderIconButton testID="archived-session-restore" placement={props.registerHeader ? 'navigation' : 'sheet'} accessibilityLabel={t('settings.yuri.archivedSessions.actions.restore')} disabled={state.busy() || !state.ready()} onPress={() => { void restore(s.selected()); }}><Icon name="inbox-unarchive" size={platform?.desktop ? 15 : 20} /></SettingsHeaderIconButton></SettingsPageActions>
       <Text class="text-foreground">{text(s.selected().title)}</Text>
     </If>
     <SettingsFeedback state={state} />

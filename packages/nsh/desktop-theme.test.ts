@@ -227,6 +227,23 @@ describe('desktop-theme Electron theme projection', () => {
       height: 28,
       backgroundColor: 'transparent',
     });
+    expect(macDark.desktopIconButtonStyle('glass', 'md')).toMatchObject({
+      width: 28,
+      height: 28,
+      borderRadius: 999,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+    });
+    expect(macDark.desktopIconButtonHoverStyle('glass')).toMatchObject({
+      glassTintColor: 'rgba(255, 255, 255, 0.12)',
+    });
+    expect(winLight.desktopIconButtonStyle('glass', 'md')).toMatchObject({
+      width: 28,
+      height: 28,
+      borderRadius: 999,
+      borderWidth: 0.5,
+    });
     expect(macDark.desktopHeaderBarStyle(44)).toMatchObject({
       height: 44,
       borderBottomWidth: 0.5,

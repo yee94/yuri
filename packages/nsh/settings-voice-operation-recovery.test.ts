@@ -99,8 +99,9 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     return { type, props: observed, children };
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, computed: (work: () => unknown) => work, platform: { os: 'ios', desktop: false }, colorScheme: () => 'light', token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    nsh: { signal: source, computed: (work: () => unknown) => work, platform: { os: 'ios', desktop: false }, colorScheme: () => 'light', token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, Picker: { pickFiles: async () => [] }, safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/updater': { runningPackage: () => null, shellInfo: () => null },
+    './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' },
     './desktop-theme': { DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}), desktopColorWithAlpha: (c: string) => c, desktopGlassDividerColor: () => '#0000001a', desktopGlassSegmentThumbStyle: () => ({}), desktopGlassSegmentTrackStyle: () => ({}), desktopIconButtonHoverStyle: () => ({}), desktopIconButtonStyle: () => ({}), desktopPalette: () => ({ dark: false, foreground: '#000', muted: '#666', error: '#f00', success: '#0f0', primary: '#00f', accent: '#eee', background: '#fff' }) },
     './model-picker': { ModelPicker: 'ModelPicker' },
     '../ui/src/lib/modelIdentifier': { parseModelIdentifier: (value: string) => { const i = value.indexOf('/'); return i > 0 ? { providerId: value.slice(0, i), modelId: value.slice(i + 1) } : null; } },

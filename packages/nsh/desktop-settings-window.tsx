@@ -1587,12 +1587,12 @@ function DesktopAssistantsSettingsPane(props: {
           <Button
             testID="desktop-settings-assistant-add"
             accessibilityLabel={t('assistants.settings.create')}
-            style={desktopIconButtonStyle(state.creating() ? 'solid' : 'secondary', 'sm')}
-            hoverStyle={desktopIconButtonHoverStyle(state.creating() ? 'solid' : 'secondary')}
+            style={desktopIconButtonStyle('glass', 'md', { active: state.creating() })}
+            hoverStyle={desktopIconButtonHoverStyle('glass', { active: state.creating() })}
             activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
             onPress={requestCreate}
           >
-            <Icon name="add" size={14} color={p().foreground} />
+            <Icon name="add" size={15} color={p().foreground} />
           </Button>
         </View>
 
