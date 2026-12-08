@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, createAnimatedValue, effect, Image, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, createAnimatedValue, effect, Image, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ViewStyle, type WheelEvent } from 'nsh';
 import { Button } from 'nsh/base';
 import { feedbackGeometry } from './error-feedback';
 import { androidMenuSurface } from './glass-surface';
@@ -65,34 +65,89 @@ export function UndoCountdown(props: { deadline: number; duration: number }) {
   </View>;
 }
 
-const SWIPE_CLAIM_DY = -8, SWIPE_DISMISS_DY = -28, SWIPE_DISMISS_VY = -450, SWIPE_EXIT_Y = -110, SWIPE_DOWN_RESISTANCE = 0.18;
-function createSwipeNotice(options: { canStart: () => boolean; onDragChange?: (dragging: boolean) => void; onDismiss: () => void }) {
-  const opacity = createAnimatedValue(1), translateY = createAnimatedValue(0);
-  let dragging = false, dismissing = false, generation = 0;
+type SwipeNoticeDirection = 'left' | 'up';
+
+const SWIPE_CLAIM_PX = 8, SWIPE_DISMISS_DY = -28, SWIPE_DISMISS_DX = -48, SWIPE_DISMISS_V = -450, SWIPE_EXIT_Y = -110, SWIPE_EXIT_X = -220, SWIPE_RESISTANCE = 0.18, WHEEL_SETTLE_MS = 140;
+export function createSwipeNotice(options: { canStart: () => boolean; directions?: readonly SwipeNoticeDirection[]; onDragChange?: (dragging: boolean) => void; onDismiss: () => void }) {
+  const dirs = options.directions ?? (['left', 'up'] as const);
+  const allowLeft = dirs.includes('left'), allowUp = dirs.includes('up');
+  const opacity = createAnimatedValue(1), translateY = createAnimatedValue(0), translateX = createAnimatedValue(0);
+  let dragging = false, dismissing = false, generation = 0, axis: 'x' | 'y' | null = null;
+  let wheelX = 0, wheelActive = false, wheelTimer: ReturnType<typeof setTimeout> | undefined;
   const setDragging = (next: boolean) => { if (dragging !== next) { dragging = next; options.onDragChange?.(next); } };
-  const stopMotion = () => { void opacity.stop(); void translateY.stop(); };
-  const snapBack = () => { if (reduceMotion()) { translateY.set(0); opacity.set(1); return; } void translateY.timing(0, { duration: 200, easing: 'easeOut' }); void opacity.timing(1, { duration: 180, easing: 'easeOut' }); };
-  const reset = () => { generation++; dismissing = false; setDragging(false); };
+  const clearWheelTimer = () => { if (wheelTimer !== undefined) { clearTimeout(wheelTimer); wheelTimer = undefined; } };
+  const clearWheel = () => { clearWheelTimer(); wheelX = 0; if (wheelActive) { wheelActive = false; options.onDragChange?.(false); } };
+  const stopMotion = () => { void opacity.stop(); void translateX.stop(); void translateY.stop(); };
+  const snapBack = () => {
+    axis = null;
+    if (reduceMotion()) { translateX.set(0); translateY.set(0); opacity.set(1); return; }
+    if (allowLeft) void translateX.timing(0, { duration: 200, easing: 'easeOut' });
+    if (allowUp) void translateY.timing(0, { duration: 200, easing: 'easeOut' });
+    void opacity.timing(1, { duration: 180, easing: 'easeOut' });
+  };
+  const reset = () => { generation++; dismissing = false; axis = null; clearWheel(); setDragging(false); };
+  const resolveAxis = (g: { dx: number; dy: number }): 'x' | 'y' | null =>
+    allowLeft && allowUp ? (g.dx < 0 && Math.abs(g.dx) >= Math.abs(g.dy) ? 'x' : 'y') : allowLeft ? 'x' : allowUp ? 'y' : null;
+  const commitDismiss = (dir: 'x' | 'y', offset: number) => {
+    dismissing = true; axis = null; const cap = ++generation;
+    if (reduceMotion()) { dismissing = false; options.onDismiss(); return; }
+    void opacity.timing(0, { duration: 150, easing: 'easeIn' });
+    const exit = dir === 'x'
+      ? translateX.timing(Math.min(SWIPE_EXIT_X, offset - 120), { duration: 170, easing: 'easeIn' })
+      : translateY.timing(Math.min(SWIPE_EXIT_Y, offset - 64), { duration: 170, easing: 'easeIn' });
+    void exit.then(() => { if (generation === cap) { dismissing = false; options.onDismiss(); } });
+  };
   const pan = PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, g) => !dismissing && options.canStart() && g.numberActiveTouches <= 1 && g.dy <= SWIPE_CLAIM_DY && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
-    onPanResponderGrant: () => { setDragging(true); stopMotion(); },
-    onPanResponderMove: (_, g) => { if (!dragging || dismissing) return; const y = g.dy <= 0 ? g.dy : Math.min(12, g.dy * SWIPE_DOWN_RESISTANCE); translateY.set(y); opacity.set(1 - Math.min(1, Math.max(0, -y / 96)) * 0.45); },
+    onMoveShouldSetPanResponderCapture: (_, g) => {
+      if (dismissing || !options.canStart() || g.numberActiveTouches > 1) return false;
+      if (allowLeft && g.dx <= -SWIPE_CLAIM_PX && Math.abs(g.dx) > Math.abs(g.dy) * 1.2) { axis = 'x'; return true; }
+      if (allowUp && g.dy <= -SWIPE_CLAIM_PX && Math.abs(g.dy) > Math.abs(g.dx) * 1.2) { axis = 'y'; return true; }
+      return false;
+    },
+    onPanResponderGrant: () => { clearWheel(); setDragging(true); stopMotion(); },
+    onPanResponderMove: (_, g) => {
+      if (!dragging || dismissing) return;
+      const cur = axis ?? (axis = resolveAxis(g));
+      if (cur === 'x') {
+        const x = g.dx <= 0 ? g.dx : Math.min(12, g.dx * SWIPE_RESISTANCE);
+        translateX.set(x); opacity.set(1 - Math.min(1, Math.max(0, -x / 140)) * 0.65);
+        return;
+      }
+      if (cur === 'y') {
+        const y = g.dy <= 0 ? g.dy : Math.min(12, g.dy * SWIPE_RESISTANCE);
+        translateY.set(y); opacity.set(1 - Math.min(1, Math.max(0, -y / 96)) * 0.45);
+      }
+    },
     onPanResponderRelease: (_, g) => {
       if (!dragging) return;
       setDragging(false);
-      if (g.dy <= SWIPE_DISMISS_DY || (g.vy <= SWIPE_DISMISS_VY && g.dy < SWIPE_CLAIM_DY)) {
-        dismissing = true; const cap = ++generation;
-        if (reduceMotion()) { dismissing = false; options.onDismiss(); return; }
-        void opacity.timing(0, { duration: 150, easing: 'easeIn' });
-        void translateY.timing(Math.min(SWIPE_EXIT_Y, g.dy - 64), { duration: 170, easing: 'easeIn' }).then(() => { if (generation === cap) { dismissing = false; options.onDismiss(); } });
-        return;
-      }
+      const cur = axis ?? resolveAxis(g);
+      if (cur === 'x' && (g.dx <= SWIPE_DISMISS_DX || (g.vx <= SWIPE_DISMISS_V && g.dx < -SWIPE_CLAIM_PX))) { commitDismiss('x', g.dx); return; }
+      if (cur === 'y' && (g.dy <= SWIPE_DISMISS_DY || (g.vy <= SWIPE_DISMISS_V && g.dy < -SWIPE_CLAIM_PX))) { commitDismiss('y', g.dy); return; }
       snapBack();
     },
     onPanResponderTerminate: () => { if (!dragging) return; setDragging(false); if (!dismissing) snapBack(); },
   });
+  const onWheel = allowLeft ? (e: WheelEvent) => {
+    if (dismissing || dragging || !options.canStart() || e.deltaMode !== 'points') return;
+    const dx = Number.isFinite(e.delta.x) ? e.delta.x : 0, dy = Number.isFinite(e.delta.y) ? e.delta.y : 0;
+    if (dx === 0 || Math.abs(dx) < Math.abs(dy) * (wheelActive ? 1 : 1.2)) return;
+    const nextX = wheelX - dx;
+    if (!wheelActive && nextX >= 0) return;
+    wheelX = nextX;
+    if (!wheelActive) { wheelActive = true; stopMotion(); options.onDragChange?.(true); }
+    const x = wheelX <= 0 ? wheelX : Math.min(12, wheelX * SWIPE_RESISTANCE);
+    translateX.set(x); opacity.set(1 - Math.min(1, Math.max(0, -x / 140)) * 0.65);
+    if (wheelX <= SWIPE_DISMISS_DX) { clearWheel(); commitDismiss('x', x); return; }
+    clearWheelTimer();
+    wheelTimer = setTimeout(() => { wheelTimer = undefined; clearWheel(); if (!dismissing && !dragging) snapBack(); }, WHEEL_SETTLE_MS);
+  } : undefined;
   cleanup(reset);
-  return { panHandlers: pan.panHandlers, opacity, translateY, reset, stopMotion, style: { opacity, transform: [{ translateY }] } as ViewStyle };
+  const transform: NonNullable<ViewStyle['transform']> = [
+    ...(allowLeft ? [{ translateX }] : []),
+    ...(allowUp ? [{ translateY }] : []),
+  ];
+  return { panHandlers: pan.panHandlers, onWheel, opacity, translateX, translateY, reset, stopMotion, style: { opacity, transform } as ViewStyle };
 }
 
 const pillBtn = 'shrink-0 h-8 rounded-full flex-row items-center justify-center', noticeBtn = 'min-h-10 px-4 py-2 rounded-full items-center justify-center';
@@ -109,9 +164,10 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
     return () => clearTimeout(timer);
   });
   const visible = () => props.active !== false && props.message && props.message !== expired() ? props.message : null;
-  const swipe = createSwipeNotice({ canStart: () => !!visible(), onDragChange: next => dragging.set(next), onDismiss: () => { const cur = visible(); if (cur) expired.set(cur); } });
+  const swipe = createSwipeNotice({ canStart: () => !!visible(), onDragChange: next => dragging.set(next), onDismiss: () => { const cur = visible(); if (!cur) return; expired.set(cur); if ('kind' in cur) cur.dismiss?.onPress(); } });
   effect(() => {
     swipe.reset(); if (!visible()) return;
+    swipe.translateX.set(0);
     if (reduceMotion()) { swipe.opacity.set(1); swipe.translateY.set(0); return; }
     swipe.opacity.set(0); swipe.translateY.set(-10);
     void swipe.opacity.timing(1, { duration: 200, easing: 'easeOut' }); void swipe.translateY.timing(0, { duration: 240, easing: 'easeOut' });
@@ -127,7 +183,7 @@ export function NativeToast(props: { testID: string; message: ToastMessage | Act
   const invoke = (msg: NonNullable<typeof props.message>, fn: () => void) => () => { expired.set(msg); fn(); };
 
   return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), alignItems: 'center', pointerEvents: 'box-none' }}>
-    <View {...swipe.panHandlers} style={{ alignSelf: compact() ? 'center' : 'stretch', maxWidth: '100%', ...swipe.style }}>
+    <View {...swipe.panHandlers} onWheel={swipe.onWheel} style={{ alignSelf: compact() ? 'center' : 'stretch', maxWidth: '100%', ...swipe.style }}>
       <View testID={props.testID} role={toast()?.kind === 'error' ? 'alert' : toast()?.kind ? 'summary' : undefined} class={compact() || actionable() ? 'flex-row items-center' : undefined} style={surface()}>
         <If when={compact()}><If when={toast()}>{info => <NoticeBadge kind={info().kind} icon={info().icon} compact />}</If><Text class="shrink text-sm font-semibold text-foreground">{message().title}</Text></If>
         <If when={actionable()}>{actions => <>
@@ -177,8 +233,8 @@ export function NativeFeedbackLayer(props: { children?: JSX.Element; layoutKey?:
 /** Safe, localized copy only. A notice has no access to exceptions, URLs or credentials. */
 export function NativeErrorNotice(props: { testID: string; message: string; severity?: 'error' | 'warning'; busy?: boolean; onRetry?: () => void; onClose: () => void }) {
   const swipe = createSwipeNotice({ canStart: () => true, onDismiss: () => props.onClose() });
-  effect(() => { props.message; swipe.reset(); swipe.opacity.set(1); swipe.translateY.set(0); return swipe.stopMotion; });
-  return <View {...swipe.panHandlers} style={swipe.style}>
+  effect(() => { props.message; swipe.reset(); swipe.opacity.set(1); swipe.translateX.set(0); swipe.translateY.set(0); return swipe.stopMotion; });
+  return <View {...swipe.panHandlers} onWheel={swipe.onWheel} style={swipe.style}>
     <View testID={props.testID} style={{ ...noticeSurfaceStyle(24), paddingHorizontal: 14, paddingVertical: 13, gap: 11 }}>
       <View class="flex-row items-start min-w-0" style={{ gap: 11 }}>
         <NoticeBadge kind={props.severity === 'warning' ? 'warning' : 'error'} />

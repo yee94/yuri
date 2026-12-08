@@ -45,10 +45,32 @@ function loadDesktopMotion(reduced: () => boolean) {
     stop: ReturnType<typeof vi.fn>;
     reset: ReturnType<typeof vi.fn>;
   }> = [];
+  const animatedValues: Array<{ value: number; set: (v: number) => void }> = [];
+  const createAnimatedValue = (initial: number) => {
+    const state = {
+      value: initial,
+      set(next: number) { state.value = next; },
+      timing(to: number) { state.value = to; return Promise.resolve(); },
+      stop() { return Promise.resolve(); },
+      interpolate() { return `${state.value}deg`; },
+    };
+    animatedValues.push(state);
+    return state;
+  };
   const nsh = {
     ...rt,
     View: 'View',
     Text: 'Text',
+    Image: 'Image',
+    Overlay: 'Overlay',
+    Scroll: 'Scroll',
+    colorScheme: () => 'light',
+    platform: { os: 'macos', version: '15.0', desktop: true },
+    safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    windowSize: () => ({ width: 1280, height: 800 }),
+    token: (name: string) => `token:${name}`,
+    createAnimatedValue,
+    PanResponder: { create: (handlers: Record<string, unknown>) => ({ panHandlers: handlers }) },
     reduceMotion: reduced,
     lifecycle: rt.signal('active'),
     keymap: { bind: () => () => {} },
@@ -67,6 +89,31 @@ function loadDesktopMotion(reduced: () => boolean) {
       create: (duration: number, type?: string, property?: string) => ({ duration, type, property }),
     },
   };
+  const errorNoticeExports: Record<string, unknown> = {};
+  vm.runInNewContext(transpile('error-notice.tsx'), {
+    exports: errorNoticeExports,
+    h: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+      type,
+      props: props ?? {},
+      children,
+    }),
+    Fragment: 'Fragment',
+    If: 'If',
+    require: (id: string) => {
+      if (id === 'nsh') return nsh;
+      if (id === 'nsh/base') return { Button: 'Button' };
+      if (id === './error-feedback') return { feedbackGeometry: () => ({ top: 0, left: 0, right: 0, maxHeight: 400 }) };
+      if (id === './glass-surface') return { androidMenuSurface: () => ({}) };
+      if (id === './desktop-theme') return { desktopGlassPillStyle: () => ({}) };
+      if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './i18n') return { t: (k: string) => k };
+      if (id === './runtime') return { native: async () => ({ top: 0 }) };
+      if (id === './theme.json') return { cssVars: { light: { 'toast-shadow': '' }, dark: { 'toast-shadow': '' } } };
+      throw new Error(`Unexpected require in error-notice: ${id}`);
+    },
+    setTimeout,
+    clearTimeout,
+  });
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(transpile('desktop-motion.tsx'), {
     exports,
@@ -81,13 +128,16 @@ function loadDesktopMotion(reduced: () => boolean) {
       if (id === 'nsh') return nsh;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './Icon') return { Icon: 'Icon' };
-      if (id === './error-notice') return { UndoCountdown: 'UndoCountdown' };
+      if (id === './error-notice') return {
+        UndoCountdown: 'UndoCountdown',
+        createSwipeNotice: errorNoticeExports.createSwipeNotice,
+      };
       if (id === './i18n') return { t: (k: string) => k };
       if (id === './desktop-theme') {
         return {
           desktopGlassHoverFill: () => 'transparent',
           desktopGlassPillStyle: () => ({}),
-          desktopPalette: () => ({ dark: false, foreground: '#111', mutedForeground: '#666', primary: '#00f', error: '#f00', success: '#0f0', info: '#0af' }),
+          desktopPalette: () => ({ dark: false, foreground: '#111', mutedForeground: '#666', primary: '#00f', primaryForeground: '#fff', error: '#f00', success: '#0f0', info: '#0af' }),
         };
       }
       throw new Error(`Unexpected require: ${id}`);
@@ -101,6 +151,7 @@ function loadDesktopMotion(reduced: () => boolean) {
     exports,
     configureNext,
     motions,
+    animatedValues,
     createDesktopPanelMotion: exports.createDesktopPanelMotion as (options: {
       axis: 'horizontal' | 'vertical';
       open: () => boolean;
@@ -481,5 +532,90 @@ describe('createDesktopPanelMotion', () => {
 
     streamingCount.set(1);
     expect(slideMotion.play).toHaveBeenCalledTimes(3);
+  });
+
+  it('omits the close icon on DesktopToastHost and dismisses on left swipe without replaying downward exit', async () => {
+    type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+    const collect = (value: unknown): Node[] => {
+      if (Array.isArray(value)) return value.flatMap(collect);
+      if (!value || typeof value !== 'object' || !('props' in value)) return [];
+      const node = value as Node;
+      if (node.type === 'If') {
+        if (!node.props.when) return [];
+        const whenValue = node.props.when;
+        return node.children.flatMap(child => collect(typeof child === 'function' ? child(() => whenValue) : child));
+      }
+      if (node.type === 'Fragment') return node.children.flatMap(collect);
+      return [node, ...node.children.flatMap(collect)];
+    };
+
+    const { rt, exports, motions, animatedValues } = loadDesktopMotion(() => false);
+    const DesktopToastHost = exports.DesktopToastHost as (props: {
+      testID?: string;
+      message: { title: string; kind?: 'info' | 'success' | 'error' } | null;
+      onDismiss?: () => void;
+    }) => unknown;
+
+    const msg = rt.signal<{ title: string; kind?: 'info' | 'success' | 'error' } | null>({
+      title: 'Session archived',
+      kind: 'success',
+    });
+    const onDismiss = vi.fn(() => msg.set(null));
+    const toastProps = {
+      testID: 'desktop-error-toast',
+      get message() { return msg(); },
+      onDismiss,
+    };
+
+    const tree = collect(DesktopToastHost(toastProps));
+    const toastMotion = motions.at(-1)!;
+    expect(toastMotion.play).toHaveBeenCalledTimes(1);
+
+    // No close icon button is rendered on the toast.
+    const closeIcons = tree.filter(n => n.type === 'Icon' && n.props.name === 'close');
+    expect(closeIcons).toHaveLength(0);
+
+    type Pan = {
+      onMoveShouldSetPanResponderCapture: (e: null, g: { dx: number; dy: number; numberActiveTouches: number }) => boolean;
+      onPanResponderGrant: () => void;
+      onPanResponderMove: (e: null, g: { dx: number; dy: number; vx: number; vy: number }) => void;
+      onPanResponderRelease: (e: null, g: { dx: number; dy: number; vx: number; vy: number }) => void;
+      onWheel?: (e: { delta: { x: number; y: number }; deltaMode: 'points' | 'lines' }) => void;
+    };
+    const swipeNode = tree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!;
+    const pan = swipeNode.props as unknown as Pan;
+
+    // Only horizontal leftward drag claims; vertical upward or rightward drags do not.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: -20, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -16, dy: 2, numberActiveTouches: 1 })).toBe(true);
+
+    // Small leftward drag snaps back to 0 without dismissing.
+    pan.onPanResponderGrant();
+    pan.onPanResponderMove(null, { dx: -20, dy: 0, vx: -40, vy: 0 });
+    expect(animatedValues[2].value).toBe(-20);
+    pan.onPanResponderRelease(null, { dx: -20, dy: 0, vx: -40, vy: 0 });
+    expect(animatedValues[2].value).toBe(0);
+    expect(animatedValues[0].value).toBe(1);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    // Past threshold slides out to the left, calls onDismiss, and skips redundant downward exit motion.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -14, dy: 0, numberActiveTouches: 1 })).toBe(true);
+    pan.onPanResponderGrant();
+    pan.onPanResponderMove(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
+    pan.onPanResponderRelease(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
+    await Promise.resolve();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(toastMotion.play).toHaveBeenCalledTimes(1);
+
+    // Next toast resets translateX/opacity and can also be dismissed with a trackpad left-scroll.
+    msg.set({ title: 'Copied', kind: 'info' });
+    expect(animatedValues[0].value).toBe(1);
+    expect(animatedValues[2].value).toBe(0);
+    expect(toastMotion.play).toHaveBeenCalledTimes(2);
+    pan.onWheel?.({ delta: { x: 56, y: 0 }, deltaMode: 'points' });
+    await Promise.resolve();
+    expect(onDismiss).toHaveBeenCalledTimes(2);
+    expect(toastMotion.play).toHaveBeenCalledTimes(2);
   });
 });

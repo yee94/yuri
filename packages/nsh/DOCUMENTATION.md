@@ -11,7 +11,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | 模块 | 职责 |
 | --- | --- |
 | `App.tsx` | 挂载原生应用 |
-| `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。会话目标与朗读的读取、操作失败统一按移动 WebView 样式显示为安全区顶部居中的玻璃 Toast，3.5 秒后收起，浮层不改变页面布局 |
+| `error-feedback.ts` / `error-notice.tsx` | 保留原 owner 的诊断与恢复状态。会话目标与朗读的读取、操作失败统一按移动 WebView 样式显示为安全区顶部居中的玻璃 Toast，3.5 秒后收起，浮层不改变页面布局；共用 `createSwipeNotice` 支持手势向左滑（含桌面触控板双指左滑）与顶部 Toast 向上滑丢弃，`DesktopToastHost` 与 `desktop-ssh-notice` 去除关闭图标并复用左滑手势丢弃 |
 | `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；桌面宿主（`host.params.desktop === true` 或 `nsh/desktop` 可用的 macOS/Windows/Linux）挂载 `YuriDesktopApp`，移动端继续挂载 `YuriNativeApp`；后续失败保持页面并提供显式重试 |
 | `desktop-application.tsx` / `desktop-state.ts` / `desktop-host-pool.ts` / `desktop-window-manager.ts` / `desktop-theme.ts` | PC 桌面端多主窗口与多活实例 Composition Root、窗口级隔离状态（`DesktopWindowStateProvider`）、引用计数多活连接池（`HostRuntimeProvider` / `desktopHostPool`，同 Host 多窗复用 SSE 与 SWR、跨 Host 并发互不干扰）、启动加载设备级聊天偏好（含 `persistChatDraft`）、Quit 冻结快照与失焦/关窗/退出统一刷盘活跃草稿、冷启动多窗口连接恢复（含自动重建 SSH 隧道）、Electron 主题/几何常量（`carbonfox-light` / `cursor-dark`）、原生应用菜单（含 `Mod+Shift+N` 新建窗口）与窗口作用域快捷键映射。主窗口无可用绑定时启动托管本机服务，远程连接失败页也可主动切换本机。原生连接列表在本机注册或 SSH 恢复后重新包含原绑定时，窗口自动获取新的运行时。 |
 | `desktop-ssh-core.ts` / `desktop-ssh-panel.tsx` | PC 桌面端 SSH 远端主机管理与直连隧道 UI（`~/.ssh/config` 导入、主机增删改、当前窗/新窗口连接、远端版本检查与自动升级进度/重试、脱敏日志；强制直连本地端口转发，严禁未配对走 relay） |

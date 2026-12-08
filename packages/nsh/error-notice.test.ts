@@ -15,8 +15,8 @@ const transpiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
 }).outputText;
 
-function loadNotice(options: { os?: string; version?: string; scheme?: 'light' | 'dark'; reduced?: boolean } = {}) {
-  const platform = { os: options.os ?? 'ios', version: options.version ?? '26.0' };
+function loadNotice(options: { os?: string; version?: string; scheme?: 'light' | 'dark'; reduced?: boolean; desktop?: boolean } = {}) {
+  const platform = { os: options.os ?? 'ios', version: options.version ?? '26.0', desktop: options.desktop ?? options.os === 'macos' };
   const scheme = options.scheme ?? 'light';
   const reduced = options.reduced ?? false;
   const animations: Array<{ to: number; duration: number }> = [];
@@ -61,10 +61,11 @@ function loadNotice(options: { os?: string; version?: string; scheme?: 'light' |
           ? { backgroundColor: '#1e1e1e', borderWidth: 0.5, glassEffect: 'none', backdropFilter: 'none' }
           : {},
       };
+      if (id === './desktop-theme') return { desktopGlassPillStyle: () => ({}) };
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './i18n') return { t: (key: string) => key };
       if (id === './runtime') return { native: async () => ({ top: 59 }) };
-      if (id === './theme.json') return theme;
+      if (id === './theme.json') return { default: theme, ...theme };
       throw new Error(`Unexpected import: ${id}`);
     },
   });
@@ -235,5 +236,72 @@ describe('error-notice Liquid Glass redesign', () => {
     errorPan.onPanResponderGrant();
     errorPan.onPanResponderRelease(null, { dx: 0, dy: -12, vy: -600 });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports swipe-left and trackpad left-scroll to dismiss NativeToast, persistent notices, and NativeErrorNotice', async () => {
+    type Pan = {
+      onMoveShouldSetPanResponderCapture: (e: null, g: { dx: number; dy: number; numberActiveTouches: number }) => boolean;
+      onPanResponderGrant: () => void;
+      onPanResponderMove: (e: null, g: { dx: number; dy: number; vx: number; vy: number }) => void;
+      onPanResponderRelease: (e: null, g: { dx: number; dy: number; vx: number; vy: number }) => void;
+      onWheel?: (e: { delta: { x: number; y: number }; deltaMode: 'points' | 'lines' }) => void;
+    };
+
+    const mod = loadNotice({ os: 'ios', version: '26.0', scheme: 'dark' });
+    const onDismiss = vi.fn();
+    const toastTree = nodes(mod.NativeToast({
+      testID: 'persistent-left-swipe',
+      message: {
+        kind: 'info',
+        title: 'Update available',
+        dismiss: { label: 'Dismiss', onPress: onDismiss },
+      },
+    }));
+    const gestureView = toastTree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!;
+    const pan = gestureView.props as unknown as Pan;
+
+    // Rightward drag does not claim; leftward horizontal drag does.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -14, dy: 2, numberActiveTouches: 1 })).toBe(true);
+
+    // Below threshold snaps translateX back to 0 without calling dismiss.
+    pan.onPanResponderGrant();
+    pan.onPanResponderMove(null, { dx: -24, dy: 0, vx: -50, vy: 0 });
+    expect(mod.animatedValues[2].current()).toBe(-24);
+    pan.onPanResponderRelease(null, { dx: -24, dy: 0, vx: -50, vy: 0 });
+    expect(mod.animatedValues[2].current()).toBe(0);
+    expect(mod.animatedValues[0].current()).toBe(1);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    // Past threshold animates out to the left and invokes the persistent dismiss callback.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -12, dy: 0, numberActiveTouches: 1 })).toBe(true);
+    pan.onPanResponderGrant();
+    pan.onPanResponderMove(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
+    pan.onPanResponderRelease(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
+    await Promise.resolve();
+    expect(mod.animatedValues[0].current()).toBe(0);
+    expect(mod.animatedValues[2].current()).toBeLessThanOrEqual(-184);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    // NativeErrorNotice dismisses on fast left flick and on precise trackpad horizontal swipe.
+    const reduced = loadNotice({ os: 'macos', version: '15.0', reduced: true });
+    const onClose = vi.fn();
+    const errorTree = nodes(reduced.NativeErrorNotice({ testID: 'error-left-swipe', message: 'Failed', onClose }));
+    const errorPan = errorTree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!.props as unknown as Pan;
+    expect(errorPan.onMoveShouldSetPanResponderCapture(null, { dx: -12, dy: 0, numberActiveTouches: 1 })).toBe(true);
+    errorPan.onPanResponderGrant();
+    errorPan.onPanResponderRelease(null, { dx: -12, dy: 0, vx: -600, vy: 0 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Trackpad wheel swipe left (positive delta.x in points) also dismisses; mouse lines are ignored.
+    const onWheelClose = vi.fn();
+    const wheelTree = nodes(reduced.NativeErrorNotice({ testID: 'error-wheel-swipe', message: 'Failed', onClose: onWheelClose }));
+    const wheelPan = wheelTree.find(n => typeof n.props.onWheel === 'function')!.props as unknown as Pan;
+    wheelPan.onWheel?.({ delta: { x: 80, y: 0 }, deltaMode: 'lines' });
+    expect(onWheelClose).not.toHaveBeenCalled();
+    wheelPan.onWheel?.({ delta: { x: 24, y: 0 }, deltaMode: 'points' });
+    expect(onWheelClose).not.toHaveBeenCalled();
+    wheelPan.onWheel?.({ delta: { x: 30, y: 0 }, deltaMode: 'points' });
+    expect(onWheelClose).toHaveBeenCalledTimes(1);
   });
 });

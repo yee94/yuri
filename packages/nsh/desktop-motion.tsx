@@ -17,7 +17,7 @@ import {
   type ViewStyle,
 } from 'nsh';
 import { Button } from 'nsh/base';
-import { UndoCountdown } from './error-notice';
+import { createSwipeNotice, UndoCountdown } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import {
@@ -895,7 +895,7 @@ export type DesktopToastMessage = {
   countdown?: { deadline: number; duration: number };
 };
 
-/** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit. */
+/** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit and left-swipe dismiss. */
 export function DesktopToastHost(props: {
   testID?: string;
   message: DesktopToastMessage | null;
@@ -905,13 +905,30 @@ export function DesktopToastHost(props: {
   const shown = signal<DesktopToastMessage | null>(null);
   const motion = createMotion({ initial: { opacity: 0, translateY: 10 } });
   const isOpen = () => Boolean(props.message && props.message.title.trim());
+  let dismissedBySwipe = false;
+
+  const swipe = createSwipeNotice({
+    directions: ['left'],
+    canStart: () => isOpen() && Boolean(props.onDismiss),
+    onDismiss: () => {
+      dismissedBySwipe = true;
+      props.onDismiss?.();
+    },
+  });
 
   const visible = createPresenceMotion({
     open: isOpen,
     trigger: () => props.message,
     initialOpen: false,
     exitFallbackMs: 210,
-    onBeforeEnter: () => shown.set(props.message),
+    onBeforeEnter: () => {
+      dismissedBySwipe = false;
+      swipe.reset();
+      swipe.opacity.set(1);
+      swipe.translateX.set(0);
+      swipe.translateY.set(0);
+      shown.set(props.message);
+    },
     onReset: () => motion.reset(),
     onEnter: () => {
       void motion.play(
@@ -919,133 +936,133 @@ export function DesktopToastHost(props: {
         { duration: 180, easing: 'easeOut' },
       );
     },
-    onExit: () =>
-      motion.play(
+    onExit: () => {
+      if (dismissedBySwipe) return Promise.resolve();
+      return motion.play(
         { keyframes: [{ opacity: 1, translateY: 0 }, { opacity: 0, translateY: 8 }] },
         { duration: 150, easing: 'easeIn' },
-      ),
-    onCleanup: () => motion.stop(),
+      );
+    },
+    onCleanup: () => {
+      motion.stop();
+      swipe.stopMotion();
+    },
   });
 
   return (
     <If when={visible() && !!shown()}>
       <View
-        testID={props.testID}
         style={{
-          ...desktopGlassPillStyle(14),
           ...motion.style,
           position: 'absolute',
           right: 16,
           bottom: 16,
           zIndex: 120,
-          maxWidth: shown()?.secondaryAction ? 560 : shown()?.action ? 460 : 380,
-          paddingHorizontal: 14,
-          paddingVertical: 10,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 10,
-          pointerEvents: isOpen() ? 'auto' : 'none',
+          pointerEvents: isOpen() ? 'box-none' : 'none',
         }}
       >
-        <Icon
-          name={
-            shown()?.kind === 'error'
-              ? 'error-warning'
-              : shown()?.kind === 'success'
-                ? 'check'
-                : 'information'
-          }
-          size={16}
-          color={
-            shown()?.kind === 'error'
-              ? p().error
-              : shown()?.kind === 'success'
-                ? p().success
-                : p().info
-          }
-        />
-        <Text
-          style={{
-            flex: 1,
-            fontSize: 13,
-            color: p().foreground,
-            lineHeight: 18,
-          }}
+        <View
+          {...swipe.panHandlers}
+          onWheel={swipe.onWheel}
+          style={swipe.style}
         >
-          {shown()?.title ?? ''}
-        </Text>
-        <If when={!!shown()?.secondaryAction}>
-          <Button
-            testID={props.testID ? `${props.testID}-secondary` : undefined}
-            accessibilityLabel={shown()?.secondaryAction?.label}
+          <View
+            testID={props.testID}
             style={{
-              height: 26,
-              paddingHorizontal: 8,
-              borderRadius: 7,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-            onPress={() => {
-              const act = shown()?.secondaryAction;
-              props.onDismiss?.();
-              act?.onPress();
-            }}
-          >
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground }}>
-              {shown()?.secondaryAction?.label ?? ''}
-            </Text>
-          </Button>
-        </If>
-        <If when={!!shown()?.action}>
-          <Button
-            testID={props.testID ? `${props.testID}-action` : undefined}
-            accessibilityLabel={shown()?.action?.label}
-            style={{
-              height: 26,
-              paddingHorizontal: 10,
-              borderRadius: 7,
-              backgroundColor: p().primary,
+              ...desktopGlassPillStyle(14),
+              maxWidth: shown()?.secondaryAction ? 560 : shown()?.action ? 460 : 380,
+              paddingHorizontal: 14,
+              paddingVertical: 10,
               flexDirection: 'row',
               alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ opacity: 0.9 }}
-            activeStyle={{ opacity: 0.8 }}
-            onPress={() => {
-              const act = shown()?.action;
-              props.onDismiss?.();
-              act?.onPress();
+              gap: 10,
+              pointerEvents: isOpen() ? 'auto' : 'none',
             }}
           >
-            <Text style={{ fontSize: 12, fontWeight: '600', color: p().primaryForeground }}>
-              {shown()?.action?.label ?? ''}
+            <Icon
+              name={
+                shown()?.kind === 'error'
+                  ? 'error-warning'
+                  : shown()?.kind === 'success'
+                    ? 'check'
+                    : 'information'
+              }
+              size={16}
+              color={
+                shown()?.kind === 'error'
+                  ? p().error
+                  : shown()?.kind === 'success'
+                    ? p().success
+                    : p().info
+              }
+            />
+            <Text
+              style={{
+                flex: 1,
+                fontSize: 13,
+                color: p().foreground,
+                lineHeight: 18,
+              }}
+            >
+              {shown()?.title ?? ''}
             </Text>
-            <If when={shown()?.countdown}>
-              {countdown => <UndoCountdown deadline={countdown().deadline} duration={countdown().duration} />}
+            <If when={!!shown()?.secondaryAction}>
+              <Button
+                testID={props.testID ? `${props.testID}-secondary` : undefined}
+                accessibilityLabel={shown()?.secondaryAction?.label}
+                style={{
+                  height: 26,
+                  paddingHorizontal: 8,
+                  borderRadius: 7,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                onPress={() => {
+                  const act = shown()?.secondaryAction;
+                  props.onDismiss?.();
+                  act?.onPress();
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground }}>
+                  {shown()?.secondaryAction?.label ?? ''}
+                </Text>
+              </Button>
             </If>
-          </Button>
-        </If>
-        <If when={!!props.onDismiss}>
-          <Button
-            accessibilityLabel={t('mobile.surface.closeAria')}
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: 5,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-            onPress={() => props.onDismiss?.()}
-          >
-            <Icon name="close" size={13} color={p().mutedForeground} />
-          </Button>
-        </If>
+            <If when={!!shown()?.action}>
+              <Button
+                testID={props.testID ? `${props.testID}-action` : undefined}
+                accessibilityLabel={shown()?.action?.label}
+                style={{
+                  height: 26,
+                  paddingHorizontal: 10,
+                  borderRadius: 7,
+                  backgroundColor: p().primary,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ opacity: 0.9 }}
+                activeStyle={{ opacity: 0.8 }}
+                onPress={() => {
+                  const act = shown()?.action;
+                  props.onDismiss?.();
+                  act?.onPress();
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '600', color: p().primaryForeground }}>
+                  {shown()?.action?.label ?? ''}
+                </Text>
+                <If when={shown()?.countdown}>
+                  {countdown => <UndoCountdown deadline={countdown().deadline} duration={countdown().duration} />}
+                </If>
+              </Button>
+            </If>
+          </View>
+        </View>
       </View>
     </If>
   );

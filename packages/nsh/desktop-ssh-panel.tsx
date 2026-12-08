@@ -1,6 +1,7 @@
-import { cleanup, Scroll, Text, View } from 'nsh';
+import { cleanup, effect, Scroll, Text, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
+import { createSwipeNotice } from './error-notice';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { createActive, createStore } from './kit';
@@ -213,6 +214,18 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
     if (!alive()) return;
     setState({ notice: message, noticeKind: kind });
   };
+  const noticeSwipe = createSwipeNotice({
+    directions: ['left'],
+    canStart: () => state.notice().length > 0,
+    onDismiss: () => setState('notice', ''),
+  });
+  effect(() => {
+    state.notice();
+    noticeSwipe.reset();
+    noticeSwipe.opacity.set(1);
+    noticeSwipe.translateX.set(0);
+    return noticeSwipe.stopMotion;
+  });
 
   const clearOneTimePassword = () => {
     setState({ passwordHostId: null, oneTimePassword: '' });
@@ -624,49 +637,48 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
 
       {/* Inline feedback notice for explicit user actions */}
       <If when={state.notice().length > 0}>
-        <View
-          testID="desktop-ssh-notice"
-          style={{
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            borderRadius: 8,
-            borderWidth: 0.5,
-            borderColor: desktopGlassDividerColor(),
-            backgroundColor: desktopGlassInsetFill(),
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 8,
-          }}
-        >
-          <Icon
-            name={
-              state.noticeKind() === 'error'
-                ? 'error-warning'
-                : state.noticeKind() === 'success'
-                  ? 'check'
-                  : 'shield-check'
-            }
-            size={13}
-            color={
-              state.noticeKind() === 'error'
-                ? p().error
-                : state.noticeKind() === 'success'
-                  ? p().success
-                  : p().info
-            }
-          />
-          <Text style={{ flex: 1, fontSize: 12, color: p().foreground }}>
-            {state.notice()}
-          </Text>
-          <Button
-            accessibilityLabel={t('dialog.common.actions.close')}
-            style={{ ...desktopIconButtonStyle('ghost', 'sm'), width: 22, height: 22, borderRadius: 6 }}
-            hoverStyle={desktopIconButtonHoverStyle('ghost')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={() => setState('notice', '')}
+        <View style={{ overflow: 'hidden' }}>
+          <View
+            {...noticeSwipe.panHandlers}
+            onWheel={noticeSwipe.onWheel}
+            style={noticeSwipe.style}
           >
-            <Icon name="close" size={12} color={p().mutedForeground} />
-          </Button>
+            <View
+              testID="desktop-ssh-notice"
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                borderRadius: 8,
+                borderWidth: 0.5,
+                borderColor: desktopGlassDividerColor(),
+                backgroundColor: desktopGlassInsetFill(),
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <Icon
+                name={
+                  state.noticeKind() === 'error'
+                    ? 'error-warning'
+                    : state.noticeKind() === 'success'
+                      ? 'check'
+                      : 'shield-check'
+                }
+                size={13}
+                color={
+                  state.noticeKind() === 'error'
+                    ? p().error
+                    : state.noticeKind() === 'success'
+                      ? p().success
+                      : p().info
+                }
+              />
+              <Text style={{ flex: 1, fontSize: 12, color: p().foreground }}>
+                {state.notice()}
+              </Text>
+            </View>
+          </View>
         </View>
       </If>
 
