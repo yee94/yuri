@@ -99,7 +99,8 @@ for (const [name, [weight, style]] of Object.entries(fonts)) {
   await writeFile(path.join(output, 'assets/fonts', name), bytes);
   fontCSS += `@font-face{font-family:"JetBrains Mono";font-weight:${weight};font-style:${style};font-display:swap;src:url("/assets/fonts/${name}") format("truetype")}\n`;
 }
-const license = await readFile(path.join(fontRoot, 'OFL.txt'));
+const rawLicense = await readFile(path.join(fontRoot, 'OFL.txt'));
+const license = Buffer.from(rawLicense.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
 if (createHash('sha256').update(license).digest('hex') !== fontManifest.sha256['OFL.txt']) throw new Error('Font license mismatch');
 await writeFile(path.join(output, 'assets/fonts/OFL.txt'), license);
 const fullSurfaceCSS = fontCSS + css;

@@ -67,6 +67,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     config,
     db: remoteHostsDb,
     fetchImpl,
+    version: options.config?.version,
     authorize: options.authorizeRemoteHosts,
     publishEvent: options.publishRemoteHostEvent,
   });

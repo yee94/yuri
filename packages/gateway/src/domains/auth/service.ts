@@ -447,6 +447,7 @@ export function createAuthMiddleware(
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 export interface RegisterAuthRouteHooks {
+  readonly version?: string;
   readonly onClientRevoked?: (clientId: string) => void;
 }
 
@@ -472,7 +473,7 @@ export function registerAuthRoutes(
     return Response.json({
       status: 'ok',
       timestamp: new Date().toISOString(),
-      yuriVersion: options.version,
+      yuriVersion: hooks?.version ?? options.version,
       runtime: service.config.runtime,
       ...(id ? { serverId: id } : {}),
       ...options.getHealthSnapshot?.(),

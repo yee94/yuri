@@ -4,6 +4,7 @@ import http from 'node:http';
 import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { OpenCode } from '@opencode/client';
 import { Effect, Exit, Layer, Scope } from 'effect';
 import {
@@ -2017,8 +2018,32 @@ export async function startGatewayServer(
     },
   });
 
+  const resolveYuriVersion = (): string => {
+    const envVersion = process.env.YURI_VERSION?.trim();
+    if (envVersion) return envVersion;
+    try {
+      const dir = path.dirname(fileURLToPath(import.meta.url));
+      const candidates = [
+        path.resolve(dir, '../package.json'),
+        path.resolve(dir, '../../web/package.json'),
+        path.resolve(dir, '../../../package.json'),
+      ];
+      for (const candidate of candidates) {
+        if (!fs.existsSync(candidate)) continue;
+        const pkg = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { name?: unknown; version?: unknown };
+        if (pkg.name === '@yuriai/gateway') continue;
+        if (typeof pkg.version === 'string' && pkg.version.trim()) return pkg.version.trim();
+      }
+    } catch {
+      // Fall back to default version below.
+    }
+    return '0.4.0';
+  };
+  const yuriVersion = options.workspaceOptions?.config?.version ?? resolveYuriVersion();
+
   // Register ALL routes across strict RouteTier precedence (Yuri routes ALWAYS before RUNTIME_FALLBACK)
   registerAuthRoutes(router, services.auth, {
+    version: yuriVersion,
     onClientRevoked: (clientId) => {
       workspaceRegRef?.ops.remoteDesktop.disconnectClient(clientId);
       workspaceRegRef?.remoteHosts.disconnectClient(clientId);
@@ -2074,6 +2099,7 @@ export async function startGatewayServer(
     },
     config: {
       ...options.workspaceOptions?.config,
+      version: yuriVersion,
       onRetryOpenCode: async () => {
         const probe = await Effect.runPromise(
           services.supervisor.restartInstance(services.supervisor.defaultInstanceId()),

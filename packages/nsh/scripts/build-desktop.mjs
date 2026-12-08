@@ -168,7 +168,7 @@ if (!skipGateway) {
 const stageGatewayServer = async dst => {
   if (skipGateway) return;
   mkdirSync(dst, { recursive: true });
-  writeFileSync(path.join(dst, 'package.json'), '{\n  "type": "module"\n}\n');
+  writeFileSync(path.join(dst, 'package.json'), `${JSON.stringify({ type: 'module', version: releaseVersion }, null, 2)}\n`);
   cpSync(path.join(desktopDir, 'local-server.mjs'), path.join(dst, 'local-server.mjs'));
   if (existsSync(gatewayDistDir)) {
     cpSync(gatewayDistDir, path.join(dst, 'dist-gateway'), {
