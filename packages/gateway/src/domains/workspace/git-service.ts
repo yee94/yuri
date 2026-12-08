@@ -13,7 +13,35 @@ import { body, fail, isRecord, json, required, route, text, type Body } from './
 
 const MAX_OUTPUT = 64 * 1024 * 1024;
 const DIFF_STATS_MAX_FILES = 500;
+const UNTRACKED_STATS_MAX_BYTES = 1024 * 1024;
+const UNTRACKED_STATS_CONCURRENCY = 16;
 const HASH = /^[0-9a-fA-F]{7,40}$/;
+
+function countTextLines(buffer: Buffer): number {
+  if (!buffer.length || buffer.subarray(0, 8000).includes(0)) return 0;
+  let lines = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    if (buffer[i] === 0x0a) lines += 1;
+  }
+  return buffer[buffer.length - 1] === 0x0a ? lines : lines + 1;
+}
+
+async function countUntrackedLines(root: string, relativePath: string): Promise<number> {
+  const mime = mimeFor(relativePath);
+  if (mime.startsWith('image/') && mime !== 'image/svg+xml') return 0;
+  const absolute = path.resolve(root, relativePath);
+  if (!isWithin(root, absolute) || absolute === root) return 0;
+  try {
+    const parent = await canonicalize(path.dirname(absolute));
+    const resolved = path.join(parent, path.basename(absolute));
+    if (!isWithin(root, resolved) || resolved === root) return 0;
+    const stats = await fsp.lstat(resolved);
+    if (!stats.isFile() || stats.size === 0 || stats.size > UNTRACKED_STATS_MAX_BYTES) return 0;
+    return countTextLines(await fsp.readFile(resolved));
+  } catch {
+    return 0;
+  }
+}
 
 /** Optional message-queue coupling for worktree activation; absent until the queue domain is wired. */
 export interface WorktreeQueueHooks {
@@ -167,6 +195,15 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
           if (!inScope(name)) continue;
           const previous = diffStats[name] ?? { insertions: 0, deletions: 0 };
           diffStats[name] = { insertions: previous.insertions + entry.additions, deletions: previous.deletions + entry.deletions };
+        }
+      }
+      const untracked = scoped.filter((file) => file.index === '?' && file.working_dir === '?' && !diffStats![file.path]);
+      for (let i = 0; i < untracked.length; i += UNTRACKED_STATS_CONCURRENCY) {
+        const batch = untracked.slice(i, i + UNTRACKED_STATS_CONCURRENCY);
+        const counts = await Promise.all(batch.map((file) => countUntrackedLines(root, file.path)));
+        for (let j = 0; j < batch.length; j += 1) {
+          const insertions = counts[j] ?? 0;
+          if (insertions > 0) diffStats[batch[j]!.path] = { insertions, deletions: 0 };
         }
       }
     }

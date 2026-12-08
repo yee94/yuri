@@ -26,12 +26,30 @@ const opencodeDb = path.join(root, 'opencode.db');
 let remoteInstance = 'instance-a';
 let hostRevision = 1;
 const upstreamCalls: string[] = [];
+const publishedRemoteEvents: Array<{ type: string; targetHostId: string; properties: Record<string, unknown> }> = [];
+let upstreamSseAborted = false;
 
-const fakeFetch = (async (input: string | URL | Request) => {
+const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   upstreamCalls.push(`${url.host}${url.pathname}`);
   if (url.pathname === '/api/hosts/capabilities') {
     return Response.json({ protocol: 1, remoteProjects: true, instanceId: remoteInstance });
+  }
+  if (url.pathname === '/api/event') {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          directory: '/remote/repo',
+          payload: { type: 'session.text.delta', properties: { delta: 'OK' } },
+        })}\n\n`));
+        init?.signal?.addEventListener('abort', () => {
+          upstreamSseAborted = true;
+          try { controller.close(); } catch {}
+        }, { once: true });
+      },
+    });
+    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
   }
   if (url.host === 'localhost:5999') return new Response('<h1>preview</h1>', { headers: { 'Content-Type': 'text/html', 'Cache-Control': 'max-age=3600' } });
   if (url.host === 'ollama.com') return new Response('Session usage 10% Weekly usage 20%');
@@ -105,6 +123,9 @@ beforeAll(async () => {
       const domain = yield* WorkspaceConfigOps;
       return domain.register(router, {
         fetchImpl: fakeFetch,
+        publishRemoteHostEvent: (event) => {
+          publishedRemoteEvents.push(event);
+        },
         config: { homeDir: home, opencodeConfigDir: path.join(home, '.config', 'opencode') },
         ops: {
           home,
@@ -306,6 +327,7 @@ describe('workspace git', () => {
     expect(status.status).toBe(200);
     expect(status.text).toContain('tracked.txt');
     expect(status.text).toContain('new file.txt');
+    expect(status.data.diffStats?.['new file.txt']).toEqual({ insertions: 1, deletions: 0 });
     expect((await call('GET', `/api/git/diff-summary?${query(project)}`)).text).toContain('tracked.txt');
     const worktrees = await call('GET', `/api/git/worktrees?${query(project)}`);
     expect(worktrees.status).toBe(200);
@@ -317,6 +339,38 @@ describe('workspace git', () => {
     expect(committed.status).toBe(200);
     expect(git('log', '-1', '--format=%s').trim()).toBe('second; echo injected');
     expect(git('status', '--porcelain').trim()).toBe('');
+  });
+
+  it('counts untracked text file insertions in diffStats while skipping binary, empty, and symlink entries', async () => {
+    const textPath = path.join(project, 'untracked-lines.txt');
+    const noTrailPath = path.join(project, 'untracked-notrail.txt');
+    const emptyPath = path.join(project, 'untracked-empty.txt');
+    const binaryPath = path.join(project, 'untracked-bin.dat');
+    const outsidePath = path.join(path.dirname(project), 'outside-untracked.txt');
+    const symlinkPath = path.join(project, 'untracked-link.txt');
+    fs.writeFileSync(textPath, 'alpha\nbeta\ngamma\n');
+    fs.writeFileSync(noTrailPath, 'one\ntwo');
+    fs.writeFileSync(emptyPath, '');
+    fs.writeFileSync(binaryPath, Buffer.from([0x61, 0x00, 0x0a, 0x62]));
+    fs.writeFileSync(outsidePath, 'secret1\nsecret2\n');
+    fs.symlinkSync(outsidePath, symlinkPath);
+    try {
+      const status = await call('GET', `/api/git/status?${query(project)}`);
+      expect(status.status).toBe(200);
+      expect(status.data.diffStats?.['untracked-lines.txt']).toEqual({ insertions: 3, deletions: 0 });
+      expect(status.data.diffStats?.['untracked-notrail.txt']).toEqual({ insertions: 2, deletions: 0 });
+      expect(status.data.diffStats?.['untracked-empty.txt']).toBeUndefined();
+      expect(status.data.diffStats?.['untracked-bin.dat']).toBeUndefined();
+      expect(status.data.diffStats?.['untracked-link.txt']).toBeUndefined();
+
+      const light = await call('GET', `/api/git/status?${query(project)}&mode=light`);
+      expect(light.status).toBe(200);
+      expect(light.data.diffStats).toBeUndefined();
+    } finally {
+      for (const file of [textPath, noTrailPath, emptyPath, binaryPath, symlinkPath, outsidePath]) {
+        fs.rmSync(file, { force: true });
+      }
+    }
   });
 });
 
@@ -405,6 +459,15 @@ describe('config', () => {
 describe('remote hosts', () => {
   const proxy = (headers: Record<string, string> = {}) => call('GET', '/api/hosts/h1/api/session', undefined, headers);
 
+  it('lists idle saved hosts as available so clients can select and connect them', async () => {
+    const before = await call('GET', '/api/hosts');
+    expect(before.status).toBe(200);
+    expect(before.data.supported).toBe(true);
+    expect(before.data.hosts).toEqual([
+      expect.objectContaining({ id: 'h1', name: 'Remote', source: 'direct', state: 'idle', available: true }),
+    ]);
+  });
+
   it('rejects unauthenticated callers', async () => {
     expect((await proxy()).status).toBe(401);
   });
@@ -412,6 +475,39 @@ describe('remote hosts', () => {
   it('pins the instance and never forwards or falls back on a mismatch', async () => {
     const client = { 'x-test-client': 'client-1' };
     expect((await proxy({ ...client, 'x-yuri-target-instance': 'instance-a' })).data).toEqual({ remote: true });
+
+    const afterConnect = await call('GET', '/api/hosts');
+    expect(afterConnect.data.hosts).toEqual([
+      expect.objectContaining({
+        id: 'h1',
+        state: 'connected',
+        available: true,
+        instanceId: 'instance-a',
+        scopeGeneration: expect.any(String),
+        generation: expect.any(String),
+      }),
+    ]);
+
+    // Verify content lease returns channelId + readyGeneration, forwards upstream SSE events, and cleans up on DELETE.
+    publishedRemoteEvents.length = 0;
+    upstreamSseAborted = false;
+    const sub = await call('POST', '/api/hosts/h1/subscriptions', { directory: '/remote/repo', sessionId: 'ses_1' }, {
+      ...client,
+      'x-yuri-target-instance': 'instance-a',
+    });
+    expect(sub.status).toBe(200);
+    expect(sub.data).toEqual({
+      id: expect.any(String),
+      channelId: expect.any(String),
+      readyGeneration: expect.any(String),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    const hostEvents = publishedRemoteEvents.filter((e) => e.type === 'yuri:host-event');
+    expect(hostEvents.some((e) => (e.properties.payload as { type?: string })?.type === 'yuri:content-ready')).toBe(true);
+    expect(hostEvents.some((e) => (e.properties.payload as { type?: string })?.type === 'session.text.delta')).toBe(true);
+    const delSub = await call('DELETE', `/api/hosts/h1/subscriptions/${encodeURIComponent(sub.data.id)}`, undefined, client);
+    expect(delSub.status).toBe(200);
+    expect(upstreamSseAborted).toBe(true);
 
     upstreamCalls.length = 0;
     const wrongTarget = await proxy({ ...client, 'x-yuri-target-instance': 'instance-b' });
@@ -424,6 +520,16 @@ describe('remote hosts', () => {
     const replaced = await proxy(client);
     expect(replaced.status).toBe(409);
     expect(upstreamCalls).toEqual(['remote.test/api/hosts/capabilities']);
+
+    const afterMismatch = await call('GET', '/api/hosts');
+    expect(afterMismatch.data.hosts).toEqual([
+      expect.objectContaining({
+        id: 'h1',
+        state: 'incompatible',
+        available: true,
+        lastError: { code: 'remote_instance_mismatch', message: 'remote_instance_mismatch' },
+      }),
+    ]);
   });
 });
 

@@ -24,6 +24,7 @@ export interface WorkspaceConfigOpsOptions {
   readonly terminal?: Omit<TerminalServiceDeps, 'config'>;
   readonly githubFactory?: ProjectsDeps['githubFactory'];
   readonly authorizeRemoteHosts?: RemoteHostsDeps['authorize'];
+  readonly publishRemoteHostEvent?: RemoteHostsDeps['publishEvent'];
   readonly ops?: Omit<OpsServiceDeps, 'config' | 'settings' | 'fetchImpl'>;
 }
 
@@ -64,6 +65,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     db: remoteHostsDb,
     fetchImpl,
     authorize: options.authorizeRemoteHosts,
+    publishEvent: options.publishRemoteHostEvent,
   });
   const ops = createOpsService({ ...options.ops, config, settings, fetchImpl });
 
@@ -76,6 +78,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
   ops.register(router);
 
   const close = async () => {
+    remoteHosts.close();
     await Promise.all([ops.close(), terminal ? terminal.close() : Promise.resolve()]);
   };
 
