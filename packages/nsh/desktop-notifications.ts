@@ -104,12 +104,16 @@ function openDesktopNotificationRoute(route: DesktopNotificationRoute): void {
   });
 }
 
+function attentionScopeKeyFor(runtime: HostRuntimeInstance): string {
+  return JSON.stringify([untracked(runtime.epoch), untracked(runtime.connection)?.id ?? runtime.connectionId]);
+}
+
 function recomputeDesktopBadge(): void {
   const controller = activeDesktopController;
   if (!controller) return;
   let totalUnread = 0;
   for (const entry of observedHosts.values()) {
-    const scopeKey = `${untracked(entry.runtime.epoch)}:${entry.runtime.connectionId}`;
+    const scopeKey = attentionScopeKeyFor(entry.runtime);
     const snapshot = entry.runtime.attention.snapshot(scopeKey);
     for (const count of Object.values(snapshot.unseenBySession)) {
       if (count > 0) totalUnread += 1;
@@ -119,7 +123,7 @@ function recomputeDesktopBadge(): void {
 }
 
 function ensureAttentionSubscription(entry: ObservedHostEntry): void {
-  const nextScopeKey = `${untracked(entry.runtime.epoch)}:${entry.runtime.connectionId}`;
+  const nextScopeKey = attentionScopeKeyFor(entry.runtime);
   if (entry.attentionScopeKey === nextScopeKey && entry.stopAttention) return;
   entry.stopAttention?.();
   entry.attentionScopeKey = nextScopeKey;
@@ -281,6 +285,7 @@ export function installDesktopNotifications(): () => void {
     observedHostsVersion();
     for (const entry of observedHosts.values()) {
       entry.runtime.epoch();
+      entry.runtime.connection();
       const online = entry.runtime.online();
       untracked(() => {
         ensureAttentionSubscription(entry);

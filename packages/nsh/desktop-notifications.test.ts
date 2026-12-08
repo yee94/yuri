@@ -1,0 +1,196 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createProjectsAttention } from './projects-attention';
+import type { HostRuntimeInstance } from './desktop-host-pool';
+
+const hoisted = vi.hoisted(() => {
+  type Computation = {
+    run: () => void;
+    deps: Set<Set<Computation>>;
+    cleanups: Array<() => void>;
+    disposed: boolean;
+  };
+
+  let currentComp: Computation | null = null;
+  let currentCleanups: Array<() => void> | null = null;
+  const rootCleanups: Array<() => void> = [];
+  const badges: number[] = [];
+
+  function signal<T>(initial: T) {
+    let value = initial;
+    const subs = new Set<Computation>();
+    const read = (() => {
+      if (currentComp) {
+        subs.add(currentComp);
+        currentComp.deps.add(subs);
+      }
+      return value;
+    }) as { (): T; set: (next: T) => void };
+    read.set = (next: T) => {
+      if (Object.is(value, next)) return;
+      value = next;
+      for (const sub of [...subs]) {
+        if (!sub.disposed) sub.run();
+      }
+    };
+    return read;
+  }
+
+  function untracked<T>(fn: () => T): T {
+    const prev = currentComp;
+    currentComp = null;
+    try {
+      return fn();
+    } finally {
+      currentComp = prev;
+    }
+  }
+
+  function cleanup(fn: () => void) {
+    if (currentCleanups) currentCleanups.push(fn);
+    else rootCleanups.push(fn);
+  }
+
+  function effect(fn: () => void) {
+    const comp: Computation = {
+      deps: new Set(),
+      cleanups: [],
+      disposed: false,
+      run() {
+        for (const dep of comp.deps) dep.delete(comp);
+        comp.deps.clear();
+        for (const fn of comp.cleanups.splice(0)) fn();
+        const prevComp = currentComp;
+        const prevCleanups = currentCleanups;
+        currentComp = comp;
+        currentCleanups = comp.cleanups;
+        try {
+          fn();
+        } finally {
+          currentComp = prevComp;
+          currentCleanups = prevCleanups;
+        }
+      },
+    };
+    comp.run();
+    cleanup(() => {
+      comp.disposed = true;
+      for (const dep of comp.deps) dep.delete(comp);
+      comp.deps.clear();
+      for (const fn of comp.cleanups.splice(0)) fn();
+    });
+  }
+
+  function reset() {
+    for (const fn of rootCleanups.splice(0)) fn();
+    badges.length = 0;
+  }
+
+  return { signal, untracked, cleanup, effect, badges, reset };
+});
+
+vi.mock('nsh', () => ({
+  cleanup: hoisted.cleanup,
+  effect: hoisted.effect,
+  signal: hoisted.signal,
+  untracked: hoisted.untracked,
+  host: { on: () => () => {} },
+  Notifications: {
+    permission: async () => 'granted',
+    requestPermission: async () => 'granted',
+    show: async () => true,
+    setBadge: (count: number) => {
+      hoisted.badges.push(count);
+    },
+    on: () => () => {},
+  },
+}));
+
+vi.mock('nsh/desktop', () => ({
+  focusedWindow: () => null,
+  isAvailable: true,
+}));
+
+vi.mock('./desktop-host-pool', () => ({
+  desktopHostPool: { selectedConnectionId: () => 'local', get: () => null },
+  runWithHostRuntime: (_rt: unknown, fn: () => unknown) => fn(),
+}));
+
+vi.mock('./desktop-state', () => ({
+  desktopOpenMainTab: () => {},
+  desktopOpenSession: () => {},
+  desktopRequestComposerFocus: () => {},
+  getDesktopWindowState: () => null,
+  listDesktopWindowIds: () => [],
+  runWithDesktopWindowState: (_state: unknown, fn: () => unknown) => fn(),
+}));
+
+vi.mock('./desktop-window-manager', () => ({
+  getDesktopWindowRef: () => null,
+}));
+
+vi.mock('./notification-runtime', () => ({
+  registerNotificationCallOverride: () => {},
+}));
+
+vi.mock('./runtime', () => ({
+  native: async () => ({}),
+}));
+
+import { installDesktopNotifications, observeDesktopNotificationHost } from './desktop-notifications';
+
+describe('desktop-notifications unread badge scope key', () => {
+  beforeEach(() => {
+    hoisted.reset();
+  });
+
+  afterEach(() => {
+    hoisted.reset();
+  });
+
+  it('observes runtime.attention using JSON.stringify([epoch, connectionId]) and updates badge across epoch rotation', () => {
+    const attention = createProjectsAttention();
+    const epochSig = hoisted.signal(1);
+    const connSig = hoisted.signal({ id: 'local', url: 'http://127.0.0.1:3456', label: 'Local' });
+    const onlineSig = hoisted.signal(false);
+
+    const runtime = {
+      connectionId: 'local',
+      connection: connSig,
+      epoch: epochSig,
+      online: onlineSig,
+      attention,
+      subscribeEvents: () => () => {},
+      captureHostRequest: () => async () => ({}),
+    } as unknown as HostRuntimeInstance;
+
+    const key1 = JSON.stringify([1, 'local']);
+    attention.activate(key1);
+    attention.markSessionUnread(key1, 'ses_1');
+
+    const disposeNotifications = installDesktopNotifications();
+    const stopHost = observeDesktopNotificationHost(runtime);
+
+    // Initial observation sees existing unread session under JSON.stringify([1, 'local'])
+    // (installDesktopNotifications emits 0 before any host is attached, then 1 on attach)
+    expect(hoisted.badges).toEqual([0, 1]);
+
+    // Live unread changes propagate to Dock/Taskbar badge
+    attention.markSessionUnread(key1, 'ses_2');
+    expect(hoisted.badges).toEqual([0, 1, 2]);
+
+    attention.markSessionViewed(key1, 'ses_1');
+    expect(hoisted.badges).toEqual([0, 1, 2, 1]);
+
+    // Epoch rotation re-subscribes under JSON.stringify([2, 'local'])
+    const key2 = JSON.stringify([2, 'local']);
+    attention.activate(key2);
+    epochSig.set(2);
+    expect(hoisted.badges).toEqual([0, 1, 2, 1, 0]);
+
+    attention.markSessionUnread(key2, 'ses_3');
+    expect(hoisted.badges).toEqual([0, 1, 2, 1, 0, 1]);
+
+    stopHost();
+    disposeNotifications();
+  });
+});
