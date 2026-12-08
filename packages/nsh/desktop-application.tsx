@@ -2,6 +2,7 @@ import {
   cleanup,
   computed,
   effect,
+  host,
   keymap,
   lifecycle,
   platform,
@@ -738,8 +739,9 @@ function YuriDesktopShell(props: {
       const z = desktopState.zoomFactor();
       const headerHeight = Math.max(28, Math.round(DESKTOP_GEOMETRY.headerHeight * z));
       const conn = app.connection();
+      const brandTitle = host.params.devMode === true ? 'Yuri Dev' : 'Yuri';
       const windowTitle =
-        conn && conn.id !== 'local' && conn.label ? `Yuri — ${conn.label}` : 'Yuri';
+        conn && conn.id !== 'local' && conn.label ? `${brandTitle} — ${conn.label}` : brandTitle;
       win.set({
         title: windowTitle,
         ...(platform.os === 'macos' ? { backdrop: 'sidebar' as const } : {}),
@@ -2269,7 +2271,7 @@ export function YuriDesktopApp() {
               <Window
                 id={id}
                 open
-                title="Yuri"
+                title={host.params.devMode === true ? 'Yuri Dev' : 'Yuri'}
                 defaultSize={{ width: 1280, height: 800 }}
                 minSize={{ width: 900, height: 600 }}
                 defaultPosition="center"

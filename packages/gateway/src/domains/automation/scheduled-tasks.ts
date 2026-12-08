@@ -269,6 +269,11 @@ export function ensureScheduledTaskSchema(db: SqliteDb): void {
   `);
 }
 
+export function isSchedulerEnabled(devMode: boolean, configured = process.env.YURI_SCHEDULER_ENABLED): boolean {
+  const value = (configured ?? '').trim().toLowerCase();
+  return value ? ['1', 'true'].includes(value) : !devMode;
+}
+
 export function makeScheduledTasksService(options: {
   config: GatewayConfigData;
   db: SqliteDb;
@@ -280,8 +285,8 @@ export function makeScheduledTasksService(options: {
   const { config, db, bus, ports = {}, assistants, clock = Date.now } = options;
   const settings = createSettingsStore(config);
   const inFlight = new Set<string>();
-  /** Dev hosts share data with the installed app, so they never fire schedules on their own. */
-  const schedulerEnabled = !config.devMode;
+  /** Dev hosts keep scheduled execution off by default unless explicitly opted in via YURI_SCHEDULER_ENABLED=1. */
+  const schedulerEnabled = isSchedulerEnabled(config.devMode);
   ensureScheduledTaskSchema(db);
 
   const projects = async () =>

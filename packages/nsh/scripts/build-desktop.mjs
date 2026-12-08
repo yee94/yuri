@@ -200,6 +200,11 @@ if (process.platform === 'darwin') {
   mkdirSync(resourcesNsh, { recursive: true });
 
   cpSync(builtBin, path.join(macosDir, 'YuriNative'));
+  const appIconSrc = path.join(repoRoot, 'packages', 'electron', 'resources', 'icons', 'icon.icns');
+  const hasAppIcon = existsSync(appIconSrc);
+  if (hasAppIcon) {
+    cpSync(appIconSrc, path.join(contents, 'Resources', 'icon.icns'));
+  }
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, resourcesNsh);
   }
@@ -233,7 +238,7 @@ if (process.platform === 'darwin') {
   </array>
   <key>CFBundleExecutable</key>
   <string>YuriNative</string>
-  <key>CFBundleIdentifier</key>
+${hasAppIcon ? '  <key>CFBundleIconFile</key>\n  <string>icon.icns</string>\n' : ''}  <key>CFBundleIdentifier</key>
   <string>com.yee94.yuri.nsh</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>

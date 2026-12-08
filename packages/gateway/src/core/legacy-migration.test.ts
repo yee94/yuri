@@ -287,9 +287,11 @@ async function seedLegacySources(root: string) {
 }
 
 describe('seamless Electron legacy migration and local OpenCode state', () => {
-  it('migrates projects, assistants, scheduled tasks, session settle state, and sessions while isolating dev Relay/channels', async () => {
+  it('migrates projects, session settle state, and sessions in devMode while strictly isolating assistants, scheduled tasks, Relay, and IM channels', async () => {
     const root = mkTmpDir('yuri-mig-');
     const sources = await seedLegacySources(root);
+    fs.mkdirSync(path.join(sources.yuriConfigDir, 'assistant-workspaces', 'asst_migrated_1'), { recursive: true });
+    fs.writeFileSync(path.join(sources.yuriConfigDir, 'assistant-workspaces', 'asst_migrated_1', 'notes.txt'), 'prod-only');
     const dataDir = path.join(root, 'target-dev-data');
 
     const config = buildGatewayConfig({ dataDir, devMode: true, runtime: 'desktop', opencodeMode: 'builtin' });
@@ -302,15 +304,15 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
     expect(first.ran).toBe(true);
     expect(first.settingsMigrated).toBe(true);
     expect(first.projectsMigrated).toBe(1); // dead tmp fixture filtered out
-    expect(first.assistantsMigrated).toBe(1);
-    expect(first.scheduledTasksMigrated).toBe(1);
+    expect(first.assistantsMigrated).toBe(0);
+    expect(first.scheduledTasksMigrated).toBe(0);
     expect(first.sessionIndexMigrated).toBe(true);
     expect(first.sessionsMigrated).toBe(2);
     expect(first.contentSearchMigrated).toBe(true);
     expect(first.contentSearchSessionsMigrated).toBe(1);
     expect(first.contentSearchMessagesMigrated).toBe(1);
 
-    // Dev isolation: production Relay & live IM channels & passkeys are NEVER migrated in devMode
+    // Dev isolation: production Relay, live IM channels, passkeys, assistants, and scheduled tasks are NEVER migrated in devMode
     const migratedSettings = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8'));
     expect(migratedSettings.sidebarBrandName).toBe('Yuri Pro');
     expect(migratedSettings.privateRelay).toBeUndefined();
@@ -320,6 +322,9 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
     expect(fs.existsSync(path.join(dataDir, 'channels'))).toBe(false);
     expect(fs.existsSync(path.join(dataDir, 'weixin'))).toBe(false);
     expect(fs.existsSync(path.join(dataDir, 'ui-passkeys.json'))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, 'assistant-workspaces'))).toBe(false);
+    expect(fs.existsSync(config.assistantsDbPath)).toBe(false);
+    expect(fs.existsSync(config.scheduledTasksDbPath)).toBe(false);
     expect(fs.existsSync(path.join(dataDir, 'magic-prompts.json'))).toBe(true);
     expect(first.auxFilesCopied).toContain('speech/');
     expect(fs.existsSync(path.join(dataDir, 'speech', 'settings.json'))).toBe(true);
@@ -338,6 +343,32 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
     });
     expect(second.ran).toBe(false);
     expect(second.skippedReason).toBe('already-migrated');
+  });
+
+  it('migrates full production state including assistants, workspaces, scheduled tasks, and IM channels when devMode is false', async () => {
+    const root = mkTmpDir('yuri-mig-prod-');
+    const sources = await seedLegacySources(root);
+    fs.mkdirSync(path.join(sources.yuriConfigDir, 'assistant-workspaces', 'asst_migrated_1'), { recursive: true });
+    fs.writeFileSync(path.join(sources.yuriConfigDir, 'assistant-workspaces', 'asst_migrated_1', 'notes.txt'), 'prod-only');
+    const dataDir = path.join(root, 'target-prod-data');
+
+    const config = buildGatewayConfig({ dataDir, devMode: false, runtime: 'desktop', opencodeMode: 'builtin' });
+    const first = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: sources.electronAppDataDir,
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+
+    expect(first.ran).toBe(true);
+    expect(first.projectsMigrated).toBe(1);
+    expect(first.assistantsMigrated).toBe(1);
+    expect(first.scheduledTasksMigrated).toBe(1);
+    expect(fs.existsSync(path.join(dataDir, 'assistant-workspaces', 'asst_migrated_1', 'notes.txt'))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, 'channels', 'wecom.json'))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, 'weixin', 'state.json'))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, 'ui-passkeys.json'))).toBe(true);
+    const migratedSettings = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8'));
+    expect(migratedSettings.relayHostId).toBe('prod-host-id');
   });
 
   it('boots gateway end-to-end with populated session-index, active vs settled parity, catalog schemaVersion, and lazy message hydration', async () => {
@@ -362,7 +393,7 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
       listen: false,
       dataDir,
       runtime: 'test',
-      devMode: true,
+      devMode: false,
       messageQueueDispatchIntervalMs: 0,
       legacyMigrationSources: {
         yuriConfigDir: sources.yuriConfigDir,

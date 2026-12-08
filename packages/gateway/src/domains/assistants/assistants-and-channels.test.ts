@@ -44,6 +44,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-assistants-'));
   vi.stubEnv('YURI_CHANNELS_ENABLED', '');
   vi.stubEnv('YURI_WEIXIN_ENABLED', '');
+  vi.stubEnv('YURI_SCHEDULER_ENABLED', '');
 });
 
 afterEach(async () => {
@@ -557,6 +558,10 @@ describe('scheduled tasks', () => {
     };
     expect(await run(false)).toEqual({ starts: 1, before: ['running'], after: ['success'], tasks: 1, enabled: true });
     expect(await run(true)).toEqual({ starts: 0, before: [], after: [], tasks: 1, enabled: false });
+    vi.stubEnv('YURI_SCHEDULER_ENABLED', '1');
+    expect(await run(true)).toEqual({ starts: 1, before: ['running'], after: ['success'], tasks: 1, enabled: true });
+    vi.stubEnv('YURI_SCHEDULER_ENABLED', '0');
+    expect(await run(false)).toEqual({ starts: 0, before: [], after: [], tasks: 1, enabled: false });
   });
 
   it('does not fire a slot another process advanced first', async () => {

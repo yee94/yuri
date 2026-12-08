@@ -97,7 +97,14 @@ export function createFsService({ config, native, settings, now = () => Date.now
   const fingerprints = new Map<string, string>();
 
   const projectDirectories = async () => localProjects(await settings.read()).flatMap(projectRoots);
-  const dataDirectories = (names: string[]) => names.map((name) => path.join(config.dataDir, name));
+  const dataDirectories = (names: string[]) => {
+    const dirs = names.map((name) => path.join(config.dataDir, name));
+    if (names.includes('projects')) {
+      const legacyProjectsDir = path.join(os.homedir(), '.config', 'yuri', 'projects');
+      if (!dirs.includes(legacyProjectsDir)) dirs.push(legacyProjectsDir);
+    }
+    return dirs;
+  };
 
   const mintOutsideFileGrant = async (targetPath: string, scopes: GrantScope[] = ['stat', 'read', 'raw']) => {
     const canonicalPath = await fsp.realpath(required(targetPath, 'Path'));

@@ -99,9 +99,12 @@ fn main() -> ExitCode {
 
     platform::set_ui_sets(vec![nsh_base::registry()]);
 
+    let is_dev = os::is_dev_mode();
+    let app_id = os::active_app_id();
     let host = HostChannel::new();
     let mut params = serde_json::Map::new();
     params.insert("desktop".into(), JsonValue::Bool(true));
+    params.insert("devMode".into(), JsonValue::Bool(is_dev));
     params.insert("draftStorage".into(), JsonValue::Bool(true));
     params.insert(
         "platform".into(),
@@ -133,8 +136,8 @@ fn main() -> ExitCode {
     });
 
     let mut options = platform::AppOptions {
-        app_id: os::APP_ID.to_owned(),
-        title: "Yuri".to_owned(),
+        app_id: app_id.clone(),
+        title: if is_dev { "Yuri Dev" } else { "Yuri" }.to_owned(),
         size: (1280, 800),
         limits: platform::Limits::standalone(),
         notifications: true,
@@ -168,7 +171,7 @@ fn main() -> ExitCode {
     let bundle_path = bundle_dir.join("bundle.nshc");
     // Load trusted bytecode WITHOUT pinning the 20+ MB `bundle.js.map` in RAM:
     // `Bundle::read_trusted` eagerly reads `bundle.js.map` into an Arc<str> that lives forever.
-    let bundle = match load_trusted_desktop_bundle(&bundle_path) {
+    let mut bundle = match load_trusted_desktop_bundle(&bundle_path) {
         Ok(b) => b,
         Err(err) => {
             eprintln!(
@@ -180,6 +183,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if is_dev {
+        bundle.app_id = Some(app_id);
+    }
     options.asset_base = Some(platform::AssetBase::Directory(bundle_dir.join("assets")));
     #[cfg(target_os = "macos")]
     {

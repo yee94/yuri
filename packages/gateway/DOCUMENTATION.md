@@ -37,8 +37,8 @@
 | `relay/` | Host-side E2EE Private Relay client (`host-client.ts`, `tunnel-host.ts`, `e2ee.ts`, `batch.ts`, `identity.ts`), backed by Rust `gateway-native` |
 | `remote-hosts/` | Hub gateway `/api/hosts/*`, `instanceId` pinning, scope generation fencing, fail-closed no-local-fallback routing |
 | `assistants/` | Contact assistant runtime (`service.ts`), progressive tools, remote `execution-target`, WeCom / Lark / DingTalk adapters (`channels.ts`, `channel-adapters.ts`), and personal WeChat (`weixin.ts`) |
-| `automation/` | Effect `Schedule` cron tasks (`scheduled-tasks.ts`, disabled in dev mode) and auto-accept/auto-delegate policies (`auto-policies.ts`) |
-| `notifications/` | Web Push, APNs/Live Activity token store, Android native stream, unread store, and family completion gate |
+| `automation/` | Effect `Schedule` cron tasks (`scheduled-tasks.ts`, disabled in dev mode unless `YURI_SCHEDULER_ENABLED=1`) and auto-accept/auto-delegate policies (`auto-policies.ts`) |
+| `notifications/` | Web Push, APNs/Live Activity token store, Android native stream, unread store, session status/delivery projection (`/api/sessions/:id/delivery`), and family completion gate |
 | `workspace/` | Rust-accelerated FS list/find/fingerprint (`fs-service.ts`), read-only & mutating Git (`git-service.ts`), projects, preview proxy, and remote terminal delegation (`terminal-service.ts`) |
 | `config/` | Settings store, providers/agents/commands/MCP/skills/themes entities |
 | `ops/` | 20+ provider quota probes (`quota.ts`, `magpie-quota.ts`), usage analytics, config-sync, host self-update (`host-update.ts`), and cloud TTS/STT endpoints (`voice.ts`) |

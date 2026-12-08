@@ -49,13 +49,15 @@ function pickUnusedPort(host) {
 function resolveAppDataDir() {
   const fromEnv = (process.env.YURI_NSH_DESKTOP_APP_DATA || '').trim();
   if (fromEnv) return fromEnv;
+  const isDev = ['1', 'true', 'yes'].includes((process.env.YURI_DEV || '').trim().toLowerCase());
+  const appId = (process.env.YURI_NSH_APP_ID || '').trim() || (isDev ? 'com.yee94.yuri.nsh.dev' : 'com.yee94.yuri.nsh');
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'com.yee94.yuri.nsh');
+    return path.join(os.homedir(), 'Library', 'Application Support', appId);
   }
   if (process.platform === 'win32') {
-    return path.join(process.env.APPDATA || os.homedir(), 'com.yee94.yuri.nsh');
+    return path.join(process.env.APPDATA || os.homedir(), appId);
   }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'com.yee94.yuri.nsh');
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), appId);
 }
 
 function resolveGatewayDataDir(appDataDir) {

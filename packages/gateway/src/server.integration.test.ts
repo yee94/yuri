@@ -1093,4 +1093,189 @@ describe('Yuri Gateway full-stack composition integration', () => {
       await new Promise<void>((resolve) => opencodeServer.close(() => resolve()));
     }
   });
+
+  it('shares OpenCode sessions between prod and dev gateways while isolating assistants/scheduled-tasks DBs and tagging scheduled run sessions', async () => {
+    const prodDataDir = makeTempDir('yuri-gw-prod-data-');
+    const devDataDir = makeTempDir('yuri-gw-dev-data-');
+    const workspaceDir = makeTempDir('yuri-gw-shared-ws-');
+    const stateDir = makeTempDir('yuri-gw-shared-oc2-');
+    tempDirs.push(prodDataDir, devDataDir, workspaceDir, stateDir);
+    const serviceFile = path.join(stateDir, 'service.json');
+    const password = 'shared-prod-dev-secret';
+    const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
+
+    const sessions: Array<Record<string, unknown>> = [];
+    const sseClients = new Set<http.ServerResponse>();
+
+    const opencodeServer = http.createServer((req, res) => {
+      if (req.headers.authorization !== expectedAuth) {
+        res.statusCode = 401;
+        res.end('unauthorized');
+        return;
+      }
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (reqUrl.pathname === '/api/info') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ version: '2.4.5', pid: process.pid }));
+        return;
+      }
+      if (reqUrl.pathname === '/api/event') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write(`data: ${JSON.stringify({ type: 'server.connected', data: {} })}\n\n`);
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+      if (reqUrl.pathname === '/api/session' && req.method === 'GET') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: sessions, cursor: { next: null } }));
+        return;
+      }
+      if (reqUrl.pathname === '/api/session' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => { body += c.toString(); });
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}') as Record<string, unknown>;
+          const created = {
+            id: `ses_shared_${sessions.length + 1}`,
+            title: parsed.title ?? 'Untitled',
+            directory: (parsed.location as { directory?: string } | undefined)?.directory ?? parsed.directory ?? workspaceDir,
+            ...(parsed.metadata ? { metadata: parsed.metadata } : {}),
+            time: { created: Date.now(), updated: Date.now() },
+          };
+          sessions.push(created);
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ data: created }));
+        });
+        return;
+      }
+      if (reqUrl.pathname.endsWith('/prompt') && req.method === 'POST') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ data: [] }));
+    });
+
+    await new Promise<void>((resolve) => opencodeServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = opencodeServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('expected TCP port');
+    fs.writeFileSync(
+      serviceFile,
+      JSON.stringify({
+        id: 'svc_test_shared_2',
+        version: '2.4.5',
+        url: `http://127.0.0.1:${addr.port}`,
+        pid: process.pid,
+        password,
+      }),
+      { mode: 0o600 },
+    );
+
+    try {
+      const prodGw = await startGatewayServer({
+        port: 0,
+        host: '127.0.0.1',
+        dataDir: prodDataDir,
+        runtime: 'desktop',
+        devMode: false,
+        opencodeServiceFile: serviceFile,
+        messageQueueDispatchIntervalMs: 0,
+        listen: true,
+      });
+      controllers.push(prodGw);
+      const devGw = await startGatewayServer({
+        port: 0,
+        host: '127.0.0.1',
+        dataDir: devDataDir,
+        runtime: 'desktop',
+        devMode: true,
+        opencodeServiceFile: serviceFile,
+        messageQueueDispatchIntervalMs: 0,
+        listen: true,
+      });
+      controllers.push(devGw);
+
+      const prodBase = `http://127.0.0.1:${prodGw.getPort()}`;
+      const devBase = `http://127.0.0.1:${devGw.getPort()}`;
+      const prodHeaders = { Authorization: `Bearer ${await prodGw.ensureDesktopLocalClientToken()}`, 'content-type': 'application/json' };
+      const devHeaders = { Authorization: `Bearer ${await devGw.ensureDesktopLocalClientToken()}`, 'content-type': 'application/json' };
+
+      // 1. Register the same project in both prod and dev
+      const projectId = 'proj_shared';
+      await fetch(`${prodBase}/api/config/settings`, {
+        method: 'PUT',
+        headers: prodHeaders,
+        body: JSON.stringify({ projects: [{ id: projectId, path: workspaceDir, label: 'shared' }] }),
+      });
+      await fetch(`${devBase}/api/config/settings`, {
+        method: 'PUT',
+        headers: devHeaders,
+        body: JSON.stringify({ projects: [{ id: projectId, path: workspaceDir, label: 'shared' }] }),
+      });
+
+      // 2. OpenCode sessions are shared across prod and dev
+      const createdChatRes = await fetch(`${prodBase}/api/session`, {
+        method: 'POST',
+        headers: prodHeaders,
+        body: JSON.stringify({ location: { directory: workspaceDir }, title: 'Shared Prod Chat' }),
+      });
+      expect(createdChatRes.status).toBe(200);
+      const devListRes = await fetch(`${devBase}/api/session`, { headers: devHeaders });
+      const devList = (await devListRes.json()) as { data: Array<{ title: string }> };
+      expect(devList.data.some((s) => s.title === 'Shared Prod Chat')).toBe(true);
+
+      // 3. Assistants DB is strictly isolated
+      const prodAsstRes = await fetch(`${prodBase}/api/yuri/assistants`, {
+        method: 'POST',
+        headers: prodHeaders,
+        body: JSON.stringify({ name: 'Prod Only Bot', providerID: 'openai', modelID: 'gpt-5' }),
+      });
+      expect(prodAsstRes.status).toBe(201);
+      const devAssts = (await (await fetch(`${devBase}/api/yuri/assistants`, { headers: devHeaders })).json()) as {
+        assistants: Array<{ name: string }>;
+      };
+      expect(devAssts.assistants.some((a) => a.name === 'Prod Only Bot')).toBe(false);
+
+      // 4. Scheduled tasks DB is strictly isolated, and manual dev run tags session metadata so prod sidebar hides it
+      const devTaskRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks`, {
+        method: 'POST',
+        headers: devHeaders,
+        body: JSON.stringify({
+          task: {
+            name: 'Dev Only Cron',
+            enabled: true,
+            schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
+            execution: { prompt: 'Run check', providerID: 'openai', modelID: 'gpt-5' },
+          },
+        }),
+      });
+      expect(devTaskRes.status).toBe(201);
+      const devTaskId = ((await devTaskRes.json()) as { task: { id: string } }).task.id;
+
+      const prodTasks = (await (await fetch(`${prodBase}/api/yuri/scheduled-tasks`, { headers: prodHeaders })).json()) as {
+        tasks: Array<{ task: { id: string } }>;
+      };
+      expect(prodTasks.tasks.some((t) => t.task.id === devTaskId)).toBe(false);
+
+      const runRes = await fetch(`${devBase}/api/yuri/scheduled-tasks/${devTaskId}/run`, {
+        method: 'POST',
+        headers: devHeaders,
+      });
+      expect(runRes.status).toBe(200);
+      const scheduledSession = sessions.find((s) => s.title === 'Dev Only Cron') as
+        | { metadata?: { yuri?: { scheduledTask?: { taskID?: string } } } }
+        | undefined;
+      expect(scheduledSession?.metadata?.yuri?.scheduledTask?.taskID).toBe(devTaskId);
+    } finally {
+      while (controllers.length > 0) {
+        await controllers.pop()!.stop();
+      }
+      for (const client of sseClients) client.end();
+      sseClients.clear();
+      opencodeServer.closeAllConnections();
+      await new Promise<void>((resolve) => opencodeServer.close(() => resolve()));
+    }
+  });
 });

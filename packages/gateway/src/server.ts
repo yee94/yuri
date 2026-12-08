@@ -1195,6 +1195,13 @@ export async function startGatewayServer(
             location: { directory: input.directory },
             directory: input.directory,
             title: `Assistant ${input.assistantId}`,
+            metadata: {
+              yuri: {
+                assistant: {
+                  assistantID: input.assistantId,
+                },
+              },
+            },
             ...(input.agent ? { agent: input.agent } : {}),
             model: {
               providerID: input.providerID,
@@ -1312,6 +1319,15 @@ export async function startGatewayServer(
             location: { directory: input.directory },
             directory: input.directory,
             title: input.task.name,
+            metadata: {
+              yuri: {
+                scheduledTask: {
+                  taskID: input.task.id,
+                  projectId: input.projectId,
+                  runId: input.runId,
+                },
+              },
+            },
             ...(exec?.agent ? { agent: exec.agent } : {}),
             ...(exec?.providerID && exec?.modelID
               ? {

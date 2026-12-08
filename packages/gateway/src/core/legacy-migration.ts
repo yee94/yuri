@@ -966,7 +966,7 @@ async function migrateSessionUnread(srcUnreadDbPath: string, dstUnreadDbPath: st
  * data directory on first startup. All legacy sources are strictly read-only.
  *
  * Dev mode (`config.devMode`) is strictly isolated from production Relay identity, live IM channel
- * credentials, passkeys, and remote-client auth state.
+ * credentials, passkeys, remote-client auth state, assistants DB/workspaces, and scheduled tasks.
  */
 export async function runLegacyMigration(
   config: GatewayConfigData,
@@ -1146,16 +1146,17 @@ export async function runLegacyMigration(
   if (copyDirIfMissing(path.join(sources.yuriConfigDir, 'project-icons'), path.join(config.dataDir, 'project-icons'))) {
     auxFilesCopied.push('project-icons/');
   }
-  if (
-    copyDirIfMissing(
-      path.join(sources.yuriConfigDir, 'assistant-workspaces'),
-      path.join(config.dataDir, 'assistant-workspaces'),
-    )
-  ) {
-    auxFilesCopied.push('assistant-workspaces/');
-  }
-  // Live IM channel credentials & auth artifacts are ONLY migrated in production mode, never dev.
+  // Live IM channel credentials, auth artifacts, assistants, and scheduled tasks are ONLY migrated
+  // in production mode so dev mode keeps isolated assistant & scheduled-task DBs while sharing OpenCode sessions.
   if (!config.devMode) {
+    if (
+      copyDirIfMissing(
+        path.join(sources.yuriConfigDir, 'assistant-workspaces'),
+        path.join(config.dataDir, 'assistant-workspaces'),
+      )
+    ) {
+      auxFilesCopied.push('assistant-workspaces/');
+    }
     for (const dirName of ['channels', 'weixin']) {
       if (copyDirIfMissing(path.join(sources.yuriConfigDir, dirName), path.join(config.dataDir, dirName))) {
         auxFilesCopied.push(`${dirName}/`);
@@ -1173,18 +1174,19 @@ export async function runLegacyMigration(
     auxFilesCopied.push('session-unread.sqlite');
   }
 
-  // 4. Assistants DB
-  const assistantsMigrated = await migrateAssistants(
-    path.join(sources.yuriConfigDir, 'assistants.sqlite'),
-    config.assistantsDbPath,
-  );
+  // 4. Assistants DB (production only; dev mode keeps an isolated assistants.sqlite)
+  const assistantsMigrated = !config.devMode
+    ? await migrateAssistants(path.join(sources.yuriConfigDir, 'assistants.sqlite'), config.assistantsDbPath)
+    : 0;
 
-  // 5. Scheduled tasks
-  const scheduledTasksMigrated = await migrateScheduledTasks(
-    path.join(sources.yuriConfigDir, 'projects'),
-    config.scheduledTasksDbPath,
-    settingsResult.projects,
-  );
+  // 5. Scheduled tasks (production only; dev mode keeps an isolated scheduled-tasks.sqlite)
+  const scheduledTasksMigrated = !config.devMode
+    ? await migrateScheduledTasks(
+        path.join(sources.yuriConfigDir, 'projects'),
+        config.scheduledTasksDbPath,
+        settingsResult.projects,
+      )
+    : 0;
 
   // 6. Session-index settle baseline, pins, and explicit settle/active overrides
   const sessionIndexResult = await migrateSessionIndexState(

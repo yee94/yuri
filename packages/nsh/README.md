@@ -98,7 +98,7 @@ bun run --cwd packages/nsh desktop:build
 bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts packages/nsh/desktop-app.test.ts
 ```
 
-`desktop:dev` 可与已打开的 Yuri 并存：数据写入单独的 `com.yee94.yuri.nsh.dev` 目录（`YURI_NSH_DATA_DIR` 可改），其下 `yuri/` 作为本地服务的 `YURI_DATA_DIR`，所以首次启动没有项目和设置。OpenCode 服务已在运行时只挂接，不启动、重启或停止它，会话数据与其他客户端共享；该服务重启后需重新运行 `desktop:dev`。
+`desktop:dev` 可与已安装的正式版 `YuriNative.app` 双开并存：宿主使用独立的 `com.yee94.yuri.nsh.dev` 应用标识与「Yuri Dev」窗口标题，数据写入单独的 `com.yee94.yuri.nsh.dev` 目录（`YURI_NSH_DATA_DIR` 可改），其下 `yuri/` 作为本地服务的 `YURI_DATA_DIR`。dev 模式下 `assistants.sqlite`、`assistant-workspaces/` 与 `scheduled-tasks.sqlite` 与正式版严格隔离（不从旧版迁移助手与定时任务，且默认关闭定时任务调度与 IM 通道，可通过 `YURI_SCHEDULER_ENABLED=1` / `YURI_CHANNELS_ENABLED=1` / `YURI_WEIXIN_ENABLED=1` 按需开启）；OpenCode 仍通过共享服务（`opencode serve --service`）挂接同一套对话数据，退出或重启任一端都不会停止 OpenCode 服务。
 
 验证边界：macOS ARM64 Rust 宿主构建、`YuriNative.app` 打包（含 `validateNativeApplicationBundle` 资源与路径中立性校验）及 headless NSH 引擎集成测试已在本地通过；Windows Win32 原生编译/开窗、真机多显示器/IME/实窗视觉像素对比需在对应目标平台完成。
 

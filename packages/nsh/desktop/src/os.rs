@@ -7,6 +7,52 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 pub const APP_ID: &str = "com.yee94.yuri.nsh";
+pub const DEV_APP_ID: &str = "com.yee94.yuri.nsh.dev";
+
+fn resolve_is_dev_mode(
+    yuri_dev: Option<&str>,
+    dev_server_env: Option<&str>,
+    args: &[String],
+) -> bool {
+    if let Some(raw) = yuri_dev
+        && matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    {
+        return true;
+    }
+    if dev_server_env.is_some_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    args.iter()
+        .any(|arg| arg == "--dev-server" || arg.starts_with("--dev-server="))
+}
+
+fn resolve_app_id(custom_app_id: Option<&str>, is_dev: bool) -> String {
+    if let Some(custom) = custom_app_id
+        && !custom.trim().is_empty()
+    {
+        return custom.trim().to_owned();
+    }
+    if is_dev {
+        DEV_APP_ID.to_owned()
+    } else {
+        APP_ID.to_owned()
+    }
+}
+
+pub fn is_dev_mode() -> bool {
+    let yuri_dev = std::env::var("YURI_DEV").ok();
+    let dev_server_env = std::env::var("YURI_NSH_DEV_SERVER").ok();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    resolve_is_dev_mode(yuri_dev.as_deref(), dev_server_env.as_deref(), &args)
+}
+
+pub fn active_app_id() -> String {
+    let custom = std::env::var("YURI_NSH_APP_ID").ok();
+    resolve_app_id(custom.as_deref(), is_dev_mode())
+}
 
 pub fn platform_name() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -30,37 +76,39 @@ pub fn app_data_dir() -> PathBuf {
         return PathBuf::from(custom);
     }
 
+    let app_id = active_app_id();
+
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join(APP_ID);
+                .join(&app_id);
         }
     }
 
     #[cfg(target_os = "windows")]
     {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            return PathBuf::from(appdata).join(APP_ID);
+            return PathBuf::from(appdata).join(&app_id);
         }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            return PathBuf::from(xdg).join(APP_ID);
+            return PathBuf::from(xdg).join(&app_id);
         }
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join(APP_ID);
+                .join(&app_id);
         }
     }
 
-    std::env::temp_dir().join(APP_ID)
+    std::env::temp_dir().join(&app_id)
 }
 
 pub fn random_uuid() -> String {
@@ -1020,7 +1068,32 @@ pub fn local_timezone_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{offset_seconds_to_etc_iana, windows_tz_id_to_iana};
+    use super::{
+        APP_ID, DEV_APP_ID, offset_seconds_to_etc_iana, resolve_app_id, resolve_is_dev_mode,
+        windows_tz_id_to_iana,
+    };
+
+    #[test]
+    fn resolves_dev_mode_and_distinct_app_id() {
+        assert!(!resolve_is_dev_mode(None, None, &[]));
+        assert!(resolve_is_dev_mode(Some("1"), None, &[]));
+        assert!(resolve_is_dev_mode(Some("true"), None, &[]));
+        assert!(resolve_is_dev_mode(None, Some("ws://127.0.0.1:8791/ws"), &[]));
+        assert!(resolve_is_dev_mode(
+            None,
+            None,
+            &["--dev-server".to_owned(), "ws://127.0.0.1:8791/ws".to_owned()]
+        ));
+        assert!(resolve_is_dev_mode(
+            None,
+            None,
+            &["--dev-server=ws://127.0.0.1:8791/ws".to_owned()]
+        ));
+
+        assert_eq!(resolve_app_id(None, false), APP_ID);
+        assert_eq!(resolve_app_id(None, true), DEV_APP_ID);
+        assert_eq!(resolve_app_id(Some("com.example.custom"), true), "com.example.custom");
+    }
 
     #[test]
     fn maps_common_windows_timezone_ids_to_iana() {
