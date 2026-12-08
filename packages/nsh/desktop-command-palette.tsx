@@ -5,6 +5,7 @@ import { t } from './i18n';
 import { createActive, createScopeLane, createStore } from './kit';
 import { native, bindRemoteRequest } from './runtime';
 import { SETTINGS_ENTRIES } from './settings-entries';
+import { settingsSearchItems } from './settings-search-core';
 import { app, loadConnections, refresh } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
 import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
@@ -87,6 +88,7 @@ type PaletteItem = {
   category: PaletteGroup;
   title: string;
   detail?: string;
+  keywords?: string;
   snippet?: string;
   speaker?: string;
   updated?: number;
@@ -107,7 +109,8 @@ const PALETTE_CATEGORIES: readonly PaletteCategory[] = [
   'settings',
 ];
 
-const SEARCH_PREVIEW_LIMIT = 5;
+const SEARCH_PREVIEW_LIMIT = 6;
+const SINGLE_CATEGORY_PREVIEW_LIMIT = 15;
 const SEARCH_DEBOUNCE_MS = 160;
 
 function shortDirName(directory: string): string {
@@ -164,13 +167,45 @@ function renderHighlightedText(value: string, pattern: RegExp | null, highlightB
   );
 }
 
+function splitQueryTerms(query: string): string[] {
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function matchesAllQueryTerms(textValue: string, terms: readonly string[]): boolean {
+  if (terms.length === 0) return false;
+  const lower = textValue.toLowerCase();
+  return terms.every(term => lower.includes(term));
+}
+
+function filterDesktopPaletteItems<T>(
+  items: readonly T[],
+  rawQuery: string,
+  getText: (item: T) => string,
+  options: { limit: number; threshold?: number; noFuzzy?: boolean },
+): T[] {
+  const terms = splitQueryTerms(rawQuery);
+  if (terms.length === 0) return [];
+  const scored = scoreByFuzzyQuery([...items], rawQuery, getText, options).map(entry => entry.item);
+  if (terms.length <= 1) return scored;
+  const seen = new Set<T>(scored);
+  const multiTerm: T[] = [];
+  for (const item of items) {
+    if (seen.has(item)) continue;
+    if (matchesAllQueryTerms(getText(item), terms)) {
+      seen.add(item);
+      multiTerm.push(item);
+    }
+  }
+  return [...scored, ...multiTerm].slice(0, options.limit);
+}
+
 /** Merges authoritative server session title hits with locally cached sessions matching the query. */
 export function mergeDesktopSessionHits(
   serverSessions: readonly SearchSession[],
   localSessions: readonly Session[],
   query: string,
 ): SearchSession[] {
-  const norm = query.trim().toLowerCase();
+  const terms = splitQueryTerms(query);
   const seen = new Set<string>();
   const merged: SearchSession[] = [];
   for (const row of serverSessions) {
@@ -179,10 +214,24 @@ export function mergeDesktopSessionHits(
       merged.push(row);
     }
   }
-  if (norm) {
+  if (terms.length > 0) {
+    const remaining: Session[] = [];
     for (const ses of localSessions) {
       if (seen.has(ses.id)) continue;
-      if ((ses.title ?? '').toLowerCase().includes(norm)) {
+      if (matchesAllQueryTerms(ses.title ?? '', terms)) {
+        seen.add(ses.id);
+        merged.push({ id: ses.id, title: ses.title, directory: ses.directory, updated: ses.updated });
+      } else {
+        remaining.push(ses);
+      }
+    }
+    if (remaining.length > 0) {
+      const fuzzyLocal = scoreByFuzzyQuery(remaining, query, ses => ses.title ?? '', {
+        limit: 20,
+        threshold: 0.45,
+      });
+      for (const { item: ses } of fuzzyLocal) {
+        if (seen.has(ses.id)) continue;
         seen.add(ses.id);
         merged.push({ id: ses.id, title: ses.title, directory: ses.directory, updated: ses.updated });
       }
@@ -211,10 +260,41 @@ function formatCompactDateTime(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+const desktopCommandPaletteConnectionKey = () => {
+  const conn = app.connection();
+  return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
+};
+
 export function DesktopCommandPalette() {
+  return (
+    <DesktopModalOverlay
+      testID="desktop-command-palette"
+      open={() => desktopState.commandPaletteOpen()}
+      onClose={() => desktopState.commandPaletteOpen.set(false)}
+      zIndex={90}
+      alignTop
+      padding={24}
+    >
+      {() => (
+        <Each of={[desktopCommandPaletteConnectionKey()]} key={k => k}>
+          {() => <DesktopCommandPaletteBody />}
+        </Each>
+      )}
+    </DesktopModalOverlay>
+  );
+}
+
+function DesktopCommandPaletteBody() {
   const p = () => desktopPalette();
-  const lane = createScopeLane({ active: () => desktopState.commandPaletteOpen() });
-  const remote = createRemoteProjectsList(() => desktopState.commandPaletteOpen());
+  const lane = createScopeLane({
+    active: () => desktopState.commandPaletteOpen(),
+    requireLifecycleActive: false,
+  });
+  const remote = createRemoteProjectsList(
+    () => desktopState.commandPaletteOpen(),
+    () => false,
+    { requireLifecycleActive: false },
+  );
   const [palette, setPalette] = createStore({
     queryText: '',
     category: 'all' as PaletteCategory,
@@ -376,6 +456,21 @@ export function DesktopCommandPalette() {
     resetRemoteSearchState();
   });
 
+  // If the scope lane or focus directory becomes ready while a query is already entered,
+  // re-dispatch backend search so cold-start or host-switch queries never stall silently.
+  effect(() => {
+    const open = desktopState.commandPaletteOpen();
+    const ready = lane.current();
+    focusDirectory();
+    if (!open || !ready) return;
+    untracked(() => {
+      const q = palette.queryText().trim();
+      if (q && settledTerm() !== q && searchTimer === undefined) {
+        void runBackendSearch(q);
+      }
+    });
+  });
+
   const categoryLabels = (): Record<PaletteCategory, string> => ({
     all: t('commandPalette.filter.all'),
     sessions: t('layout.mainTab.chat'),
@@ -385,8 +480,12 @@ export function DesktopCommandPalette() {
     settings: t('settings.view.home.title'),
   });
 
-  const staticCommandsAndSettings = computed<{ commands: PaletteItem[]; settings: PaletteItem[] }>(() => {
-    if (!desktopState.commandPaletteOpen()) return { commands: [], settings: [] };
+  const staticCommandsAndSettings = computed<{
+    commands: PaletteItem[];
+    settings: PaletteItem[];
+    subSettings: PaletteItem[];
+  }>(() => {
+    if (!desktopState.commandPaletteOpen()) return { commands: [], settings: [], subSettings: [] };
     const overrides = desktopShortcutOverrides();
     const shortcutLabelFor = (actionId: string) =>
       formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo(actionId, overrides)) || undefined;
@@ -397,6 +496,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('commandPalette.item.newSession'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'new session chat conversation create 新建 对话 会话 聊天',
         shortcut: shortcutLabelFor('new_chat'),
         icon: 'chat-new',
         run: () => desktopOpenNewSession(),
@@ -406,6 +506,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('desktopHostSwitcher.actions.openInNewWindow'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'new window open 新窗口 窗口',
         shortcut: shortcutLabelFor('new_window'),
         icon: 'external-link',
         run: () => openNewDesktopWindow(),
@@ -415,6 +516,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('commandPalette.item.toggleSidebar'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'toggle sidebar left panel navigation 切换 侧边栏 左侧栏',
         shortcut: shortcutLabelFor('toggle_sidebar'),
         icon: 'layout-left',
         run: () => desktopToggleSidebar(),
@@ -424,6 +526,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('commandPalette.item.toggleRightSidebar'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'toggle workbench right sidebar panel context 切换 工作台 右侧栏',
         shortcut: shortcutLabelFor('toggle_right_sidebar'),
         icon: 'folder-3',
         run: () => desktopToggleContextPanel(),
@@ -433,6 +536,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('helpDialog.item.openRightSidebarFilesTab'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'files explorer tree workbench 文件 文件树 工作台',
         shortcut: shortcutLabelFor('open_right_sidebar_files'),
         icon: 'list-unordered',
         run: () => desktopOpenRightSidebar('files'),
@@ -442,6 +546,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('helpDialog.item.openRightSidebarGitTab'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'git diff status branch changes commit 版本 变更 分支 提交',
         shortcut: shortcutLabelFor('open_right_sidebar_git'),
         icon: 'git-branch',
         run: () => desktopOpenRightSidebar('git'),
@@ -451,6 +556,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('commandPalette.item.toggleTerminal'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'terminal shell bash zsh console pty 终端 命令行 控制台',
         shortcut: shortcutLabelFor('toggle_terminal'),
         icon: 'terminal-box',
         run: () => desktopToggleBottomTerminal(),
@@ -460,6 +566,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('assistants.title'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'assistants bots agents 助理 助手 机器人',
         icon: 'robot-2',
         run: () => desktopOpenMainTab('assistant'),
       },
@@ -468,6 +575,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('sessions.sidebar.header.actions.scheduledTasks'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'schedules cron tasks timer automation 计划 定时 任务',
         icon: 'time',
         run: () => desktopOpenMainTab('schedule'),
       },
@@ -476,6 +584,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('usageInsights.title'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'usage limits quota tokens spend analytics cost 用量 额度 统计 套餐 消耗',
         shortcut: shortcutLabelFor('open_usage'),
         icon: 'bar-chart-2',
         run: () => desktopOpenMainTab('usage'),
@@ -485,6 +594,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('helpDialog.item.cycleTheme'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'theme dark light appearance color mode cycle 主题 深色 浅色 外观 配色',
         shortcut: shortcutLabelFor('cycle_theme'),
         icon: 'palette',
         run: () => cycleDesktopTheme(),
@@ -494,6 +604,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('tour.open'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'setup tour guide onboarding welcome 引导 教程 向导',
         icon: 'sparkling',
         run: () => desktopOpenSetupTour(true),
       },
@@ -502,6 +613,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('helpDialog.item.zoomIn'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'zoom in scale larger font 放大 缩放',
         shortcut: shortcutLabelFor('zoom_in'),
         icon: 'add',
         run: () => desktopZoomIn(),
@@ -511,6 +623,7 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('helpDialog.item.zoomOut'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'zoom out scale smaller font 缩小 缩放',
         shortcut: shortcutLabelFor('zoom_out'),
         icon: 'subtract',
         run: () => desktopZoomOut(),
@@ -520,13 +633,23 @@ export function DesktopCommandPalette() {
         category: 'commands',
         title: t('helpDialog.item.zoomReset'),
         subtitle: t('settings.page.commands.title'),
+        keywords: 'zoom reset default scale 重置 缩放',
         shortcut: shortcutLabelFor('zoom_reset'),
         icon: 'restart',
         run: () => desktopResetZoom(),
       },
     ];
 
+    const pageKeywords = new Map<string, string[]>();
+    const pageMeta = new Map<string, { title: string; icon: Parameters<typeof Icon>[0]['name'] }>();
+    for (const item of settingsSearchItems) {
+      const bucket = pageKeywords.get(item.page) ?? [];
+      bucket.push(item.keywords);
+      pageKeywords.set(item.page, bucket);
+    }
+
     const settings: PaletteItem[] = [];
+    const seenSettingTitles = new Set<string>();
     for (const entry of SETTINGS_ENTRIES) {
       if (
         entry.page === 'usage-insights' ||
@@ -535,38 +658,66 @@ export function DesktopCommandPalette() {
       ) {
         continue;
       }
+      const title = t(entry.title);
+      seenSettingTitles.add(title.toLowerCase());
+      pageMeta.set(entry.page, { title, icon: entry.icon });
+      const extraKeywords = pageKeywords.get(entry.page)?.join(' ') ?? '';
       settings.push({
         id: `settings:${entry.page}`,
         category: 'settings',
-        title: t(entry.title),
+        title,
         subtitle: t('settings.view.home.title'),
+        keywords: `${entry.page} ${extraKeywords}`.trim(),
         icon: entry.icon,
         run: () => desktopOpenSettings({ page: entry.page }),
       });
       if (entry.page === 'summary-ai') {
+        const shortcutsTitle = t('settings.page.shortcuts.title');
+        seenSettingTitles.add(shortcutsTitle.toLowerCase());
         settings.push({
           id: 'settings:shortcuts',
           category: 'settings',
-          title: t('settings.page.shortcuts.title'),
+          title: shortcutsTitle,
           subtitle: t('settings.view.home.title'),
+          keywords: 'shortcuts keybindings hotkeys keyboard 快捷键 热键 键盘',
           shortcut: shortcutLabelFor('open_help'),
           icon: 'keyboard',
           run: () => desktopOpenShortcutsHelp(true),
         });
       }
       if (entry.page === 'git') {
+        const remoteTitle = t('settings.page.remoteInstances.title');
+        seenSettingTitles.add(remoteTitle.toLowerCase());
         settings.push({
           id: 'settings:instances',
           category: 'settings',
-          title: t('settings.page.remoteInstances.title'),
+          title: remoteTitle,
           subtitle: t('settings.view.home.title'),
+          keywords: 'remote instances hosts ssh server connection 远程 实例 主机 服务器 连接',
           icon: 'server',
           run: () => desktopOpenSettings({ page: 'instances' }),
         });
       }
     }
 
-    return { commands, settings };
+    const subSettings: PaletteItem[] = [];
+    for (const item of settingsSearchItems) {
+      const meta = pageMeta.get(item.page);
+      if (!meta) continue;
+      const title = t(item.title);
+      if (!title || seenSettingTitles.has(title.toLowerCase())) continue;
+      subSettings.push({
+        id: `settings-field:${item.id}`,
+        category: 'settings',
+        title,
+        subtitle: meta.title,
+        keywords: `${item.page} ${meta.title} ${item.keywords}`.trim(),
+        icon: meta.icon,
+        run: () => desktopOpenSettings({ page: item.page, target: item.id }),
+      });
+    }
+
+    return { commands, settings, subSettings };
   });
 
   const projectLookup = computed(() => {
@@ -575,40 +726,34 @@ export function DesktopCommandPalette() {
     const byPath = projects
       .flatMap(project => getWorkspacePaths(project).map(path => ({ project, path })))
       .sort((a, b) => b.path.length - a.path.length);
-    const resolveLabel = (directory: string, projectID?: string): string => {
+    const resolveProject = (directory: string, projectID?: string): Project | undefined => {
       if (projectID) {
         const hit = byId.get(projectID);
-        if (hit) return hit.name;
+        if (hit) return hit;
       }
       const norm = normalizePath(directory) || directory.replace(/\\/g, '/').replace(/\/+$/, '');
-      const matched = byPath.find(
+      return byPath.find(
         entry => norm === entry.path || norm.startsWith(entry.path.endsWith('/') ? entry.path : `${entry.path}/`),
-      );
-      return matched?.project.name || shortDirName(directory) || directory;
+      )?.project;
     };
-    return { projects, resolveLabel };
+    const resolveLabel = (directory: string, projectID?: string): string => {
+      const matched = resolveProject(directory, projectID);
+      return matched?.name || shortDirName(directory) || directory;
+    };
+    return { projects, resolveProject, resolveLabel };
   });
 
   const rankedAll = computed<PaletteItem[]>(() => {
     if (!desktopState.commandPaletteOpen()) return [];
     const rawQuery = palette.queryText().trim();
-    const { commands, settings } = staticCommandsAndSettings();
-    const { projects, resolveLabel } = projectLookup();
+    const { commands, settings, subSettings } = staticCommandsAndSettings();
+    const { projects, resolveProject, resolveLabel } = projectLookup();
     const localSessions = app.sessions();
 
     if (!rawQuery) {
-      const items: PaletteItem[] = [...commands, ...settings];
-      for (const proj of projects) {
-        items.push({
-          id: `proj:${proj.id}`,
-          category: 'projects',
-          title: proj.name,
-          subtitle: proj.path,
-          icon: 'folder',
-          run: () => desktopOpenNewSession(proj, proj.path),
-        });
-      }
-      for (const ses of localSessions) {
+      const sortedSessions = [...localSessions].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
+      const items: PaletteItem[] = [];
+      for (const ses of sortedSessions) {
         items.push({
           id: `ses:${ses.id}`,
           category: 'sessions',
@@ -619,6 +764,18 @@ export function DesktopCommandPalette() {
           run: () => desktopOpenSession(ses),
         });
       }
+      items.push(...commands);
+      for (const proj of projects) {
+        items.push({
+          id: `proj:${proj.id}`,
+          category: 'projects',
+          title: proj.name,
+          subtitle: proj.path,
+          icon: 'folder',
+          run: () => desktopOpenNewSession(proj, proj.path),
+        });
+      }
+      items.push(...settings);
       return items;
     }
 
@@ -634,7 +791,7 @@ export function DesktopCommandPalette() {
     const sessionItems: Array<PaletteItem & { time?: number }> = conversations.map(({ session, hit }) => {
       const dir = hit?.directory || session.directory;
       const title = hit?.title || session.title || t('commandPalette.session.untitled');
-      const timestamp = hit?.createdAt ?? session.updated;
+      const timestamp = Math.max(hit?.createdAt ?? 0, session.updated ?? 0);
       const snippet = hit?.snippet ? hit.snippet.replace(/\s+/g, ' ').trim() : undefined;
       const speaker = hit
         ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant')
@@ -661,12 +818,15 @@ export function DesktopCommandPalette() {
 
     if (queryMatchedBackend) {
       for (const { target, draft } of remoteHits()) {
+        const remoteTime = target.updated && target.updated > 0 ? target.updated : undefined;
         sessionItems.push({
           id: `remote:${target.hostId}:${target.sessionId}`,
           category: 'sessions',
           title: target.title || t('commandPalette.session.untitled'),
           detail: `${draft.project.name} · ${draft.hostLabel}`,
           subtitle: `${draft.project.name} · ${draft.hostLabel}`,
+          updated: remoteTime,
+          time: remoteTime,
           icon: 'chat-3',
           run: () =>
             desktopOpenSession({
@@ -681,38 +841,60 @@ export function DesktopCommandPalette() {
       }
     }
 
-    const matchedCommands = scoreByFuzzyQuery(commands, rawQuery, item => `${item.title} ${item.subtitle ?? ''}`, {
-      limit: 7,
-      noFuzzy: true,
-    }).map(({ item }) => ({ ...item, detail: item.subtitle }));
+    const matchedCommands = filterDesktopPaletteItems(
+      commands,
+      rawQuery,
+      item => `${item.title} ${item.keywords ?? ''} ${item.subtitle ?? ''}`,
+      { limit: 7, threshold: 0.45 },
+    ).map(item => ({ ...item, detail: item.keywords || item.subtitle }));
 
-    const matchedSettings = scoreByFuzzyQuery(settings, rawQuery, item => `${item.title} ${item.subtitle ?? ''}`, {
-      limit: 7,
-      noFuzzy: true,
-    }).map(({ item }) => ({ ...item, detail: item.subtitle }));
+    const matchedSettings = filterDesktopPaletteItems(
+      [...settings, ...subSettings],
+      rawQuery,
+      item => `${item.title} ${item.keywords ?? ''} ${item.subtitle ?? ''}`,
+      { limit: 8, threshold: 0.45 },
+    ).map(item => ({ ...item, detail: item.keywords || item.subtitle }));
 
-    const matchedProjects = scoreByFuzzyQuery(projects, rawQuery, proj => `${proj.name} ${proj.path}`, {
-      limit: 7,
-      threshold: 0.4,
-    }).map(({ item: proj }): PaletteItem => ({
-      id: `proj:${proj.id}`,
-      category: 'projects',
-      title: proj.name,
-      detail: proj.path,
-      subtitle: proj.path,
-      icon: 'folder',
-      run: () => desktopOpenNewSession(proj, proj.path),
-    }));
+    const projectActivity = new Map<string, number>();
+    for (const ses of localSessions) {
+      if (!ses.updated || ses.updated <= 0) continue;
+      const proj = resolveProject(ses.directory, ses.projectID);
+      if (!proj) continue;
+      const prev = projectActivity.get(proj.id) ?? 0;
+      if (ses.updated > prev) projectActivity.set(proj.id, ses.updated);
+    }
+
+    const matchedProjects = filterDesktopPaletteItems(
+      projects,
+      rawQuery,
+      proj => [proj.name, proj.label ?? '', proj.path, ...(proj.paths ?? [])].join(' '),
+      { limit: 7, threshold: 0.4 },
+    ).map((proj): PaletteItem & { time?: number } => {
+      const activity = projectActivity.get(proj.id);
+      return {
+        id: `proj:${proj.id}`,
+        category: 'projects',
+        title: proj.name,
+        detail: [proj.label, proj.path].filter(Boolean).join(' '),
+        subtitle: proj.path,
+        updated: activity,
+        time: activity,
+        icon: 'folder',
+        run: () => desktopOpenNewSession(proj, proj.path),
+      };
+    });
 
     const focusDir = focusDirectory();
     const scopedFiles =
       queryMatchedBackend && focusDir
         ? fileHits().filter(file => file.directory === focusDir)
         : [];
-    const matchedFiles = scoreByFuzzyQuery(scopedFiles, rawQuery, file => nameOf(file.path), {
-      limit: 10,
-      threshold: 0.4,
-    }).map(({ item: file }): PaletteItem => {
+    const matchedFiles = filterDesktopPaletteItems(
+      scopedFiles,
+      rawQuery,
+      file => `${nameOf(file.path)} ${file.path}`,
+      { limit: 15, threshold: 0.35 },
+    ).map((file): PaletteItem => {
       const fullPath = resolveDesktopFileTabPath(file.directory, file.path);
       const displayName = nameOf(file.path);
       return {
@@ -760,8 +942,17 @@ export function DesktopCommandPalette() {
     const list = rankedAll();
     const hasQuery = palette.queryText().trim().length > 0;
     const scoped = cat === 'all' ? list : list.filter(item => item.category === cat);
-    if (!hasQuery) return scoped.slice(0, 24);
+    if (!hasQuery) {
+      if (cat === 'all') {
+        const recentSessions = scoped.filter(item => item.category === 'sessions').slice(0, 9);
+        const defaultCommands = scoped.filter(item => item.category === 'commands');
+        return [...recentSessions, ...defaultCommands].slice(0, 24);
+      }
+      return scoped.slice(0, 24);
+    }
 
+    const activeGroupCount = new Set(scoped.map(item => item.category)).size;
+    const previewLimit = activeGroupCount <= 1 ? SINGLE_CATEGORY_PREVIEW_LIMIT : SEARCH_PREVIEW_LIMIT;
     const expanded = expandedGroups();
     const shownByGroup = new Map<PaletteGroup, number>();
     const totalByGroup = new Map<PaletteGroup, number>();
@@ -770,7 +961,7 @@ export function DesktopCommandPalette() {
       const total = (totalByGroup.get(item.category) ?? 0) + 1;
       totalByGroup.set(item.category, total);
       const shown = shownByGroup.get(item.category) ?? 0;
-      if (cat === 'all' && !expanded.includes(item.category) && shown >= SEARCH_PREVIEW_LIMIT) {
+      if (cat === 'all' && !expanded.includes(item.category) && shown >= previewLimit) {
         continue;
       }
       shownByGroup.set(item.category, shown + 1);
@@ -950,14 +1141,6 @@ export function DesktopCommandPalette() {
   });
 
   return (
-    <DesktopModalOverlay
-      testID="desktop-command-palette"
-      open={() => desktopState.commandPaletteOpen()}
-      onClose={() => desktopState.commandPaletteOpen.set(false)}
-      zIndex={90}
-      alignTop
-      padding={24}
-    >
       <View
         style={{
           ...desktopGlassModalStyle(20),
@@ -1141,10 +1324,17 @@ export function DesktopCommandPalette() {
             when={visibleItems().length > 0}
             else={() => (
               <View style={{ padding: 28, alignItems: 'center' }}>
-                <If when={!isSearching() && visibleErrors().length === 0}>
-                  <Text style={{ fontSize: 13, color: p().mutedForeground }}>
-                    {t('commandPalette.empty.noResults')}
-                  </Text>
+                <If
+                  when={isSearching()}
+                  else={
+                    <If when={visibleErrors().length === 0}>
+                      <Text style={{ fontSize: 13, color: p().mutedForeground }}>
+                        {t('commandPalette.empty.noResults')}
+                      </Text>
+                    </If>
+                  }
+                >
+                  <DesktopSpinner size={16} color={p().mutedForeground} />
                 </If>
               </View>
             )}
@@ -1319,7 +1509,6 @@ export function DesktopCommandPalette() {
           </Text>
         </View>
       </View>
-    </DesktopModalOverlay>
   );
 }
 
@@ -1421,6 +1610,11 @@ export function DesktopShortcutsHelpDialog() {
             icon: 'text',
             label: t('helpDialog.item.focusChatInput'),
             combos: actionCombos('focus_input'),
+          },
+          {
+            icon: 'list-unordered',
+            label: t('helpDialog.item.togglePromptNavigator'),
+            combos: actionCombos('toggle_prompt_navigator'),
           },
           {
             icon: 'inbox-archive',

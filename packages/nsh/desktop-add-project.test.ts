@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as model from './model';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import * as workspacePaths from '../ui/src/lib/workspacePaths';
 
 type PaletteExports = Pick<
@@ -123,7 +124,7 @@ beforeAll(() => {
     },
     '../ui/src/lib/pathNormalization': { normalizePath },
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults: (items: unknown[]) => items },
-    '../ui/src/lib/search/fuzzySearch': { scoreByFuzzyQuery: () => [] },
+    '../ui/src/lib/search/fuzzySearch': { scoreByFuzzyQuery },
     '../ui/src/lib/workspacePaths': workspacePaths,
     './desktop-state': {
       desktopOpenContextTab: noop,
@@ -177,6 +178,9 @@ beforeAll(() => {
     },
     './settings-entries': {
       SETTINGS_ENTRIES: [],
+    },
+    './settings-search-core': {
+      settingsSearchItems: [],
     },
   };
 
@@ -425,5 +429,26 @@ describe('DesktopCommandPalette global search helpers', () => {
       'vps',
     );
     expect(merged.map(s => s.id)).toEqual(['s1', 's2']);
+
+    const multi = mod.mergeDesktopSessionHits(
+      [],
+      [
+        { id: 's4', title: 'nsh 双端大搜字号与信息密度', directory: '/w', updated: 400 },
+        { id: 's5', title: 'CommandPalette refactor', directory: '/w', updated: 300 },
+        { id: 's6', title: 'unrelated thread', directory: '/w', updated: 500 },
+      ],
+      'nsh 大搜',
+    );
+    expect(multi.map(s => s.id)).toEqual(['s4']);
+
+    const fuzzy = mod.mergeDesktopSessionHits(
+      [],
+      [
+        { id: 's5', title: 'CommandPalette refactor', directory: '/w', updated: 300 },
+        { id: 's6', title: 'unrelated thread', directory: '/w', updated: 500 },
+      ],
+      'ComandPalete',
+    );
+    expect(fuzzy.map(s => s.id)).toEqual(['s5']);
   });
 });
