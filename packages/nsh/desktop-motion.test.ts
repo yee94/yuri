@@ -453,4 +453,32 @@ describe('createDesktopPanelMotion', () => {
     active.set(true);
     expect(record.play).toHaveBeenCalledTimes(1);
   });
+
+  it('does not replay DesktopFadeSlide entrance when upstream signals update while open stays true', async () => {
+    const { rt, exports, motions } = loadDesktopMotion(() => false);
+    const DesktopFadeSlide = exports.DesktopFadeSlide as (props: {
+      open: () => boolean;
+      offsetY?: number;
+      children: unknown;
+    }) => unknown;
+
+    const streamingCount = rt.signal(1);
+    DesktopFadeSlide({ open: () => streamingCount() > 0, offsetY: 6, children: 'pill' });
+    const slideMotion = motions.at(-1)!;
+    expect(slideMotion.play).toHaveBeenCalledTimes(1);
+
+    // Repeated upstream updates while open() remains true must never replay the enter animation.
+    streamingCount.set(2);
+    streamingCount.set(3);
+    streamingCount.set(1);
+    expect(slideMotion.play).toHaveBeenCalledTimes(1);
+
+    // Closing plays exit, and reopening replays entrance once.
+    streamingCount.set(0);
+    await Promise.resolve();
+    expect(slideMotion.play).toHaveBeenCalledTimes(2);
+
+    streamingCount.set(1);
+    expect(slideMotion.play).toHaveBeenCalledTimes(3);
+  });
 });

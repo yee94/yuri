@@ -327,10 +327,19 @@ function createPresenceMotion(options: {
   const mounted = signal(options.initialOpen ?? options.open());
   const fallbackTimer = createAutoTimeout();
   let seq = 0;
+  let hasInitialized = false;
+  let wasOpen = false;
+  let prevTrigger = options.trigger ? untracked(options.trigger) : undefined;
 
   effect(() => {
-    options.trigger?.();
+    const nextTrigger = options.trigger?.();
     const isOpen = options.open();
+    const triggerChanged = options.trigger !== undefined && hasInitialized && !Object.is(nextTrigger, prevTrigger);
+    const openChanged = !hasInitialized || isOpen !== wasOpen;
+    hasInitialized = true;
+    wasOpen = isOpen;
+    prevTrigger = nextTrigger;
+    if (!openChanged && !triggerChanged) return;
     const mySeq = ++seq;
     fallbackTimer.clear();
     if (isOpen) {
@@ -713,6 +722,7 @@ export function DesktopModalOverlay(props: {
 export function DesktopFadeSlide(props: {
   open: () => boolean;
   offsetY?: number;
+  style?: ViewStyle;
   children: JSX.Element | (() => JSX.Element);
 }) {
   const offset = props.offsetY ?? 6;
@@ -747,7 +757,7 @@ export function DesktopFadeSlide(props: {
 
   return (
     <If when={mounted()}>
-      <View style={{ ...motion.style, pointerEvents: props.open() ? 'auto' : 'none' }}>
+      <View style={{ ...motion.style, pointerEvents: props.open() ? 'auto' : 'none', ...props.style }}>
         {typeof props.children === 'function' ? props.children() : props.children}
       </View>
     </If>

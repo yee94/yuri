@@ -1399,7 +1399,11 @@ export function desktopOpenContextTab(tab: DesktopContextTab) {
       ? existing.map((item, i) => (i === index ? tab : item))
       : [...(existing.length >= 12 ? existing.slice(existing.length - 11) : existing), tab];
   const suppressRightSidebar =
-    !prev.contextPanelOpen || tab.kind === 'context' || tab.kind === 'browser' || tab.kind === 'btw';
+    !prev.contextPanelOpen ||
+    tab.kind === 'context' ||
+    tab.kind === 'browser' ||
+    tab.kind === 'btw' ||
+    tab.kind === 'chat';
   setDesktopState({
     contextTabs,
     activeContextTabId: tab.id,
@@ -1408,6 +1412,27 @@ export function desktopOpenContextTab(tab: DesktopContextTab) {
     ...(suppressRightSidebar ? { rightSidebarOpen: false } : {}),
   });
   schedulePersistDesktopLayout();
+}
+
+export function desktopOpenSubagentTab(target: ChatTarget) {
+  if (target.kind !== 'session' || !target.id) return;
+  desktopOpenContextTab({
+    id: `session:${target.id}`,
+    kind: 'chat',
+    title: target.title || target.id,
+    target,
+  });
+}
+
+export function desktopUpdateContextTabTitle(tabId: string, title: string) {
+  const trimmed = title.trim();
+  if (!trimmed) return;
+  const existing = untracked(desktopState.contextTabs);
+  const idx = existing.findIndex(item => item.id === tabId);
+  if (idx < 0 || existing[idx].title === trimmed) return;
+  const next = [...existing];
+  next[idx] = { ...existing[idx], title: trimmed };
+  setDesktopState('contextTabs', next);
 }
 
 export function desktopCloseContextTab(tabId: string) {

@@ -8,8 +8,8 @@ import { createTasksProjection, summarizeTasks } from './chat-tasks-model';
 import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
 import {
   desktopOpenRightSidebar,
-  desktopOpenSession,
   desktopOpenShellLogTab,
+  desktopOpenSubagentTab,
   desktopState,
   desktopWorkStatusFits,
 } from './desktop-state';
@@ -157,7 +157,7 @@ export function DesktopWorkStatusPanel(props: {
       const encodedDir = encodeURIComponent(dir);
       const encodedParent = encodeURIComponent(sessionId);
       const [gitRes, wtRes, childRes] = await Promise.allSettled([
-        request(`/api/git/status?directory=${encodedDir}&mode=light`),
+        request(`/api/git/status?directory=${encodedDir}`),
         request(`/api/git/worktrees?directory=${encodedDir}`),
         request(`/api/session?directory=${encodedDir}&parentID=${encodedParent}&limit=50`),
       ]);
@@ -168,6 +168,26 @@ export function DesktopWorkStatusPanel(props: {
         children: parsedChildren ?? prev.children,
       };
     },
+  });
+
+  // Refresh Git diff stats when Git status bumps or a busy session turn finishes.
+  let lastGitRev = untracked(desktopState.gitStatusRevision);
+  effect(() => {
+    const rev = desktopState.gitStatusRevision();
+    if (rev !== lastGitRev) {
+      lastGitRev = rev;
+      if (untracked(visible) && props.target.directory) {
+        void statusQuery.refetch(true);
+      }
+    }
+  });
+  let wasBusy = untracked(props.busy);
+  effect(() => {
+    const busyNow = props.busy();
+    if (wasBusy && !busyNow && untracked(visible) && props.target.directory) {
+      void statusQuery.refetch(true);
+    }
+    wasBusy = busyNow;
   });
 
   const snapshot = () => statusQuery.data() ?? EMPTY_SNAPSHOT;
@@ -431,11 +451,41 @@ export function DesktopWorkStatusPanel(props: {
                   <Text style={labelStyle()}>{t('chat.workStatus.compact.changes')}</Text>
                   <If
                     when={gitInfo().additions > 0 || gitInfo().deletions > 0}
-                    else={() => <Text style={{ fontSize: 12, color: p().mutedForeground }}>{String(gitInfo().changed)}</Text>}
+                    else={() => (
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          color: p().mutedForeground,
+                          flexShrink: 0,
+                          fontVariant: ['tabular-nums'],
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {String(gitInfo().changed)}
+                      </Text>
+                    )}
                   >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={{ fontSize: 12, color: p().success }}>{`+${gitInfo().additions}`}</Text>
-                      <Text style={{ fontSize: 12, color: p().error }}>{`−${gitInfo().deletions}`}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          color: p().success,
+                          fontVariant: ['tabular-nums'],
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {`+${gitInfo().additions}`}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          color: p().error,
+                          fontVariant: ['tabular-nums'],
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {`−${gitInfo().deletions}`}
+                      </Text>
                     </View>
                   </If>
                 </Button>
@@ -636,7 +686,7 @@ export function DesktopWorkStatusPanel(props: {
                               if (!sid) return;
                               closeOverlay();
                               const child = childByID().get(sid);
-                              desktopOpenSession({
+                              desktopOpenSubagentTab({
                                 kind: 'session',
                                 id: sid,
                                 title: agent().label || child?.title || sid,

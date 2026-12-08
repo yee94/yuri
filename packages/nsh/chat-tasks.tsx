@@ -83,7 +83,7 @@ export function NativeComposerTasks(props: { todos: readonly NativeTask[]; liveW
   </View></If>;
 }
 
-function NativeTaskList(props: { summary: TasksSummary; maximumHeight: number }) {
+export function NativeTaskList(props: { summary: TasksSummary; maximumHeight: number }) {
   const rows = computed(() => props.summary.rows()), heights = signal<Record<string, number>>({});
   const keys = computed(() => rows().map(r => r.key)), byKey = computed(() => new Map(rows().map(r => [r.key, r])));
   const height = computed(() => Math.min(rows().reduce((sum, r) => sum + (heights()[r.key] ?? 48), 0), props.maximumHeight));
