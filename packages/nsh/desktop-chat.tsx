@@ -2870,7 +2870,7 @@ export function DesktopChat(props: DesktopChatProps) {
       return;
     }
     if (props.onOpenDiff) props.onOpenDiff(directory);
-    else desktopOpenRightSidebar('git');
+    else desktopOpenRightSidebar('git', { toggle: false });
   }
 
   // Keep the latest settled/diff-bearing turn of the active session available for

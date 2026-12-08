@@ -175,8 +175,7 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
       openSheet(context.directory);
       return;
     }
-    const shown = desktopState.contextPanelOpen() && desktopState.rightSidebarOpen() && desktopState.rightSidebarTab() === 'git';
-    if (!shown) desktopOpenRightSidebar('git');
+    desktopOpenRightSidebar('git', { toggle: false });
   };
 
   return (

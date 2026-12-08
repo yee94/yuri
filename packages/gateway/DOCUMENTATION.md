@@ -41,7 +41,7 @@
 | `gui-customization/` | Shipped `yuri-customization` progressive skill (`skill/SKILL.md` + `references/*`), bundled into `packages/web/dist-gateway/skill/` |
 | `automation/` | Effect `Schedule` cron tasks (`scheduled-tasks.ts`, disabled in dev mode unless `YURI_SCHEDULER_ENABLED=1`) and auto-accept/auto-delegate policies (`auto-policies.ts`) |
 | `notifications/` | Web Push, APNs/Live Activity token store, Android native stream, unread store, session status/delivery projection (`/api/sessions/:id/delivery`), and family completion gate |
-| `workspace/` | Rust-accelerated FS list/find/fingerprint (`fs-service.ts`), read-only & mutating Git (`git-service.ts`), projects, preview proxy, and remote terminal delegation (`terminal-service.ts`) |
+| `workspace/` | Rust-accelerated FS list/find/fingerprint (`fs-service.ts`), dual-track code definition navigation (`code-navigation.ts`: lazy-started bounded LRU LSP + embedded TS service + static import/Rust declaration fallback via `/api/code/definition`), read-only & mutating Git (`git-service.ts`), projects, preview proxy, and remote terminal delegation (`terminal-service.ts`) |
 | `config/` | Settings store, providers/agents/commands/MCP/skills/themes entities |
 | `ops/` | Smart Summary / Small Model service (`small-model.ts`: `/api/small-model*`, `summaryCommitPrompt`/`summarySessionTitlePrompt`, OpenCode default & catalog fallback, custom API & saved-token test/discovery, 64k prompt clamping), 20+ provider quota probes (`quota.ts`, `magpie-quota.ts`), usage analytics, config-sync, host self-update (`host-update.ts`), and cloud TTS/STT endpoints (`voice.ts`) |
 

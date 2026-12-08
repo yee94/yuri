@@ -1851,11 +1851,11 @@ function YuriDesktopShell(props: {
                   <DesktopSidebar
                     onOpenFiles={dir => {
                       desktopState.draftDirectory.set(dir);
-                      desktopOpenRightSidebar('files');
+                      desktopOpenRightSidebar('files', { toggle: false });
                     }}
                     onOpenChanges={dir => {
                       desktopState.draftDirectory.set(dir);
-                      desktopOpenRightSidebar('git');
+                      desktopOpenRightSidebar('git', { toggle: false });
                     }}
                     onOpenMiniChat={openMiniChatWindow}
                   />
@@ -2062,7 +2062,7 @@ function YuriDesktopShell(props: {
                                         onOpenDiff={(dir, path) =>
                                           path
                                             ? desktopOpenFileDiff(dir, path)
-                                            : desktopOpenRightSidebar('git')
+                                            : desktopOpenRightSidebar('git', { toggle: false })
                                         }
                                       />
                                     </View>
@@ -2381,10 +2381,10 @@ export function YuriDesktopApp() {
           case 'settings': desktopOpenSettings({ page: deepLinkSettingsPage(link.section) ?? 'appearance' }); break;
           case 'changes':
             if (link.path) desktopOpenFileDiff(directory, link.path, link.staged, desktopState.activeChat()?.remote);
-            else desktopOpenRightSidebar('git');
+            else desktopOpenRightSidebar('git', { toggle: false });
             break;
           case 'view':
-            if (link.target === 'files') desktopOpenRightSidebar('files');
+            if (link.target === 'files') desktopOpenRightSidebar('files', { toggle: false });
             else if (link.target === 'update') desktopOpenSettings({ page: 'about', target: 'about.check-updates' });
             else desktopOpenSettings({ page: link.target });
             break;

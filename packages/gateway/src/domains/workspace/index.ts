@@ -7,6 +7,7 @@ import { createConfigService, type ConfigServiceDeps } from '../config/service.t
 import { createSettingsStore } from '../config/settings-store.ts';
 import { createOpsService, type OpsServiceDeps } from '../ops/service.ts';
 import { createRemoteHostsService, type RemoteHostsDeps } from '../remote-hosts/service.ts';
+import { createCodeNavigationService, type CodeNavigationServiceDeps } from './code-navigation.ts';
 import { createFsService } from './fs-service.ts';
 import { createGitService, type GitServiceDeps } from './git-service.ts';
 import { createProjectsPreviewTerminal, type ProjectsDeps } from './projects-preview-terminal.ts';
@@ -22,6 +23,7 @@ export interface WorkspaceConfigOpsOptions {
   readonly onProjectsChanged?: ProjectsDeps['onProjectsChanged'];
   readonly terminalDelegate?: ProjectsDeps['terminalDelegate'];
   readonly terminal?: Omit<TerminalServiceDeps, 'config'>;
+  readonly codeNavigation?: Omit<CodeNavigationServiceDeps, 'config' | 'native' | 'fs'>;
   readonly githubFactory?: ProjectsDeps['githubFactory'];
   readonly authorizeRemoteHosts?: RemoteHostsDeps['authorize'];
   readonly publishRemoteHostEvent?: RemoteHostsDeps['publishEvent'];
@@ -41,6 +43,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
   const settings = createSettingsStore(config);
   const git = createGitService({ config, native, queue: options.queue, onTopologyChanged: options.onTopologyChanged });
   const fs = createFsService({ config, native, settings });
+  const codeNavigation = createCodeNavigationService({ ...options.codeNavigation, config, native, fs });
   const projects = createProjectsPreviewTerminal({
     config,
     settings,
@@ -71,6 +74,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
 
   remoteHosts.register(router, RouteTier.YURI_REMOTE_HOSTS);
   fs.register(router, { resolveIdentity: git.resolveIdentity });
+  codeNavigation.register(router);
   git.register(router);
   projects.register(router);
   terminal?.register(router);
@@ -79,10 +83,10 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
 
   const close = async () => {
     remoteHosts.close();
-    await Promise.all([ops.close(), terminal ? terminal.close() : Promise.resolve()]);
+    await Promise.all([ops.close(), codeNavigation.close(), terminal ? terminal.close() : Promise.resolve()]);
   };
 
-  return { settings, fs, git, projects, terminal, configService, remoteHosts, ops, close };
+  return { settings, fs, codeNavigation, git, projects, terminal, configService, remoteHosts, ops, close };
 }
 
 export type WorkspaceConfigOpsRegistration = ReturnType<typeof registerWorkspaceConfigOpsRoutes>;

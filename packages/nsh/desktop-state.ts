@@ -16,6 +16,7 @@ import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime
 import type { SettingsRoute } from './settings';
 import type { UsageInsightsSegment } from './usage-insights-core';
 import { desktopConfigureDisclosureLayout, type DesktopToastAction, type DesktopToastMessage } from './desktop-motion';
+import { pushCodeNavEntry, type DesktopCodeNavEntry } from './desktop-code-navigation';
 import type { DesktopLastDraftTarget } from './desktop-draft-target';
 import { DESKTOP_GEOMETRY } from './desktop-theme';
 
@@ -76,8 +77,19 @@ export type DesktopDiffContextTab = {
   navigationKey?: number;
 };
 
+export type DesktopFileContextTab = {
+  id: string;
+  kind: 'file';
+  title: string;
+  directory: string;
+  path: string;
+  targetLine?: number;
+  targetColumn?: number;
+  navigationKey?: number;
+};
+
 export type DesktopContextTab =
-  | { id: string; kind: 'file'; title: string; directory: string; path: string }
+  | DesktopFileContextTab
   | DesktopDiffContextTab
   | { id: string; kind: 'context'; title: string; sessionId: string; directory: string }
   | { id: string; kind: 'browser'; title: string; directory: string; url?: string }
@@ -293,6 +305,8 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     sessionSyncRevision: {} as Record<string, number>,
     pendingFocusMessage: null as { sessionId: string; directory: string; messageID: string; nonce: number } | null,
     pendingComposerFocus: null as { targetKey: string | null; nonce: number } | null,
+    codeNavBackStack: [] as DesktopCodeNavEntry[],
+    codeNavForwardStack: [] as DesktopCodeNavEntry[],
   };
 }
 
@@ -1446,13 +1460,22 @@ export function desktopUpdateDiffTabScope(tabId: string, scope: DesktopDiffScope
   const idx = existing.findIndex(item => item.id === tabId && item.kind === 'diff');
   if (idx < 0) return;
   const current = existing[idx] as DesktopDiffContextTab;
-  const next = [...existing];
-  next[idx] = {
+  const latest = untracked(desktopState.latestTurnChanges);
+  const dropPinnedTurnSource =
+    scope !== 'turn' &&
+    Boolean(current.turnSource) &&
+    latest?.directory === current.directory;
+  const nextTab: DesktopDiffContextTab = {
     ...current,
     scope,
     staged: scope === 'staged',
     navigationKey: ++diffNavigationSeq,
   };
+  if (dropPinnedTurnSource) {
+    delete nextTab.turnSource;
+  }
+  const next = [...existing];
+  next[idx] = nextTab;
   setDesktopState('contextTabs', next);
 }
 
@@ -1478,6 +1501,94 @@ export function desktopOpenContextTab(tab: DesktopContextTab) {
     ...(suppressRightSidebar ? { rightSidebarOpen: false } : {}),
   });
   schedulePersistDesktopLayout();
+}
+
+let fileNavigationSeq = 0;
+
+function fileBaseTitle(filePath: string): string {
+  const norm = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+export function desktopOpenFileAtLocation(options: {
+  directory: string;
+  path: string;
+  line?: number;
+  column?: number;
+  title?: string;
+  from?: DesktopCodeNavEntry;
+}) {
+  if (!options.path) return;
+  if (options.from) {
+    const cur = setDesktopState.peek();
+    setDesktopState({
+      codeNavBackStack: pushCodeNavEntry(cur.codeNavBackStack, options.from),
+      codeNavForwardStack: [],
+    });
+  }
+  const hasPos = typeof options.line === 'number' && Number.isFinite(options.line) && options.line >= 0;
+  const line = hasPos ? Math.floor(options.line!) : undefined;
+  const column =
+    hasPos && typeof options.column === 'number' && Number.isFinite(options.column) && options.column >= 0
+      ? Math.floor(options.column)
+      : hasPos
+        ? 0
+        : undefined;
+  desktopOpenContextTab({
+    id: `file:${options.path}`,
+    kind: 'file',
+    title: options.title || fileBaseTitle(options.path) || options.path,
+    directory: options.directory,
+    path: options.path,
+    ...(line !== undefined ? { targetLine: line, targetColumn: column, navigationKey: ++fileNavigationSeq } : {}),
+  });
+}
+
+export function desktopCanNavigateCodeBack(): boolean {
+  return desktopState.codeNavBackStack().length > 0;
+}
+
+export function desktopCanNavigateCodeForward(): boolean {
+  return desktopState.codeNavForwardStack().length > 0;
+}
+
+export function desktopNavigateCodeBack(current?: DesktopCodeNavEntry): boolean {
+  const s = setDesktopState.peek();
+  const prev = s.codeNavBackStack.at(-1);
+  if (!prev) return false;
+  const nextBack = s.codeNavBackStack.slice(0, -1);
+  const nextForward = current ? pushCodeNavEntry(s.codeNavForwardStack, current) : s.codeNavForwardStack;
+  setDesktopState({
+    codeNavBackStack: nextBack,
+    codeNavForwardStack: nextForward,
+  });
+  desktopOpenFileAtLocation({
+    directory: prev.directory,
+    path: prev.path,
+    line: prev.line,
+    column: prev.column,
+  });
+  return true;
+}
+
+export function desktopNavigateCodeForward(current?: DesktopCodeNavEntry): boolean {
+  const s = setDesktopState.peek();
+  const next = s.codeNavForwardStack.at(-1);
+  if (!next) return false;
+  const remainingForward = s.codeNavForwardStack.slice(0, -1);
+  const nextBack = current ? pushCodeNavEntry(s.codeNavBackStack, current) : s.codeNavBackStack;
+  setDesktopState({
+    codeNavBackStack: nextBack,
+    codeNavForwardStack: remainingForward,
+  });
+  desktopOpenFileAtLocation({
+    directory: next.directory,
+    path: next.path,
+    line: next.line,
+    column: next.column,
+  });
+  return true;
 }
 
 export function desktopOpenSubagentTab(target: ChatTarget) {
@@ -1537,15 +1648,18 @@ export function desktopCloseActiveContextPanelTab(): boolean {
   return true;
 }
 
-export function desktopOpenRightSidebar(tab: DesktopRightSidebarTab) {
+export function desktopOpenRightSidebar(
+  tab: DesktopRightSidebarTab,
+  options?: { toggle?: boolean },
+) {
   const s = setDesktopState.peek();
   const alreadyOpen = s.contextPanelOpen && s.rightSidebarOpen && s.rightSidebarTab === tab;
-  if (alreadyOpen) {
+  if (alreadyOpen && options?.toggle !== false) {
     setDesktopState({
       rightSidebarOpen: false,
       ...(s.contextTabs.length === 0 ? { contextPanelOpen: false, contextPanelExpanded: false } : {}),
     });
-  } else {
+  } else if (!alreadyOpen || s.activeMainTab !== 'chat') {
     setDesktopState({
       rightSidebarTab: tab,
       rightSidebarOpen: true,
@@ -1835,6 +1949,8 @@ export function desktopResetForHostSwitch() {
     contextPanelExpanded: false,
     contextTabs: [],
     activeContextTabId: null,
+    codeNavBackStack: [],
+    codeNavForwardStack: [],
     latestTurnChanges: null,
     bottomTerminalOpen: false,
     bottomTerminalExpanded: false,

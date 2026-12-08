@@ -1011,7 +1011,19 @@ describe('desktop zoom shortcuts & state persistence', () => {
     )(stateExports, requireFn, { exports: stateExports }, setTimeout, clearTimeout);
 
     const mod = stateExports as {
-      desktopOpenRightSidebar: (tab: 'files' | 'git') => void;
+      desktopOpenRightSidebar: (tab: 'files' | 'git', options?: { toggle?: boolean }) => void;
+      desktopOpenTurnDiff: (
+        turnSource: {
+          kind: 'turn';
+          directory: string;
+          sessionID: string;
+          messageID: string;
+          files: Array<{ path: string; patch?: string }>;
+          path?: string;
+        },
+        title: string,
+      ) => void;
+      desktopUpdateDiffTabScope: (tabId: string, scope: 'working' | 'staged' | 'turn') => void;
       desktopOpenContextTab: (tab: {
         id: string;
         kind: 'file' | 'context' | 'browser' | 'btw' | 'diff';
@@ -1026,7 +1038,22 @@ describe('desktop zoom shortcuts & state persistence', () => {
         contextPanelOpen: SignalBox<boolean>;
         contextPanelExpanded: SignalBox<boolean>;
         rightSidebarOpen: SignalBox<boolean>;
-        contextTabs: SignalBox<Array<{ id: string }>>;
+        rightSidebarTab: SignalBox<'files' | 'git'>;
+        latestTurnChanges: SignalBox<{
+          kind: 'turn';
+          directory: string;
+          sessionID: string;
+          messageID: string;
+          files: Array<{ path: string; patch?: string }>;
+        } | null>;
+        contextTabs: SignalBox<
+          Array<{
+            id: string;
+            scope?: 'working' | 'staged' | 'turn';
+            path?: string;
+            turnSource?: { files: Array<{ path: string; patch?: string }> };
+          }>
+        >;
         activeContextTabId: SignalBox<string | null>;
       };
     };
@@ -1103,6 +1130,42 @@ describe('desktop zoom shortcuts & state persistence', () => {
     mod.desktopOpenContextTab({ id: 'file:/repo/c.ts', kind: 'file', title: 'c.ts', path: '/repo/c.ts' });
     expect(mod.desktopState.contextPanelOpen()).toBe(true);
     expect(mod.desktopState.rightSidebarOpen()).toBe(false);
+
+    // Explicit non-toggling open ensures the target right sidebar stays open on repeat clicks.
+    mod.desktopOpenRightSidebar('git', { toggle: false });
+    expect(mod.desktopState.contextPanelOpen()).toBe(true);
+    expect(mod.desktopState.rightSidebarOpen()).toBe(true);
+    expect(mod.desktopState.rightSidebarTab()).toBe('git');
+    mod.desktopOpenRightSidebar('git', { toggle: false });
+    expect(mod.desktopState.contextPanelOpen()).toBe(true);
+    expect(mod.desktopState.rightSidebarOpen()).toBe(true);
+    expect(mod.desktopState.rightSidebarTab()).toBe('git');
+
+    // Switching scope away from a pinned tool turn diff clears the single-tool pin when latestTurnChanges exists.
+    mod.desktopState.latestTurnChanges.set({
+      kind: 'turn',
+      directory: '/repo',
+      sessionID: 'ses_1',
+      messageID: 'msg_1',
+      files: [{ path: 'a.ts' }, { path: 'b.ts' }],
+    });
+    mod.desktopOpenTurnDiff(
+      {
+        kind: 'turn',
+        directory: '/repo',
+        sessionID: 'ses_1',
+        messageID: 'msg_1',
+        path: 'a.ts',
+        files: [{ path: 'a.ts', patch: '@@ -1 +1 @@\n-old\n+new' }],
+      },
+      'Changes',
+    );
+    expect(mod.desktopState.activeContextTabId()).toBe('diff:/repo');
+    expect(mod.desktopState.contextTabs().find(tab => tab.id === 'diff:/repo')?.turnSource?.files).toHaveLength(1);
+    mod.desktopUpdateDiffTabScope('diff:/repo', 'working');
+    const updatedDiffTab = mod.desktopState.contextTabs().find(tab => tab.id === 'diff:/repo');
+    expect(updatedDiffTab?.scope).toBe('working');
+    expect(updatedDiffTab?.turnSource).toBeUndefined();
   });
 
   it('closes terminal tabs on close-terminal-tab and hides the entire dock on the last tab', async () => {

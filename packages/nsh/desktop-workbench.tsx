@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, Image, keymap, openUrl, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, effect, Image, keymap, openUrl, Overlay, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
 import {
   Button,
   DiffView,
@@ -9,11 +9,21 @@ import {
   ResizablePanelGroup,
   type DiffHunk,
   type DiffViewRef,
+  type EditorDecoration,
+  type EditorDefinitionRequest,
   type EditorPosition,
   type EditorRef,
 } from 'nsh/base';
-import { isImageFile } from '../ui/src/lib/toolHelpers';
+import { getLanguageFromExtension, isImageFile } from '../ui/src/lib/toolHelpers';
 import { DesktopContextUsagePane } from './desktop-context-usage';
+import {
+  computeDesktopTurnSourceKey,
+  findMatchingDiffFile,
+  hasUsableDiffBody,
+  isCompleteTurnSource,
+  matchesDiffFilePath,
+  relativeDiffPath,
+} from './desktop-diff-core';
 import { DesktopFilesTreePane } from './desktop-files-tree';
 import { nativeAgentPaletteTokens, nativeAppearance, nativeChatTextStyle } from './appearance';
 import { nativeDiffLayout } from './chat-changes-layout';
@@ -54,9 +64,14 @@ import { createLazyComponent } from './lazy-component';
 import type { DesktopChatProps } from './desktop-chat';
 import {
   desktopBumpGitStatus,
+  desktopCanNavigateCodeBack,
+  desktopCanNavigateCodeForward,
   desktopCloseContextTab,
   desktopCurrentDirectory,
+  desktopNavigateCodeBack,
+  desktopNavigateCodeForward,
   desktopOpenContextTab,
+  desktopOpenFileAtLocation,
   desktopOpenFileDiff,
   desktopOpenRightSidebar,
   desktopOpenSettings,
@@ -70,6 +85,16 @@ import {
   type DesktopDiffContextTab,
   type DesktopDiffScope,
 } from './desktop-state';
+import {
+  buildDefinitionRequestPayload,
+  createCodeDefinitionCache,
+  definitionCacheKey,
+  DESKTOP_CODE_NAV_HOVER_DEBOUNCE_MS,
+  parseDefinitionResponse,
+  type DesktopCodeDefinitionLocation,
+  type DesktopCodeDefinitionResponse,
+  type DesktopCodeNavEntry,
+} from './desktop-code-navigation';
 import { setDesktopTerminalFocused } from './desktop-shortcuts';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -86,8 +111,11 @@ import {
 } from './desktop-motion';
 import {
   DESKTOP_GEOMETRY,
+  desktopColorWithAlpha,
   desktopElevatedPaneStyle,
+  desktopGlassActiveFill,
   desktopGlassDividerColor,
+  desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassPopoverStyle,
   desktopPalette,
@@ -155,45 +183,9 @@ function basename(filePath: string): string {
 }
 
 function guessLanguage(filePath: string): string | undefined {
-  const ext = filePath.split('.').pop()?.toLowerCase();
-  switch (ext) {
-    case 'ts':
-    case 'tsx':
-      return 'tsx';
-    case 'js':
-    case 'jsx':
-    case 'mjs':
-    case 'cjs':
-      return 'javascript';
-    case 'rs':
-      return 'rust';
-    case 'swift':
-      return 'swift';
-    case 'py':
-      return 'python';
-    case 'go':
-      return 'go';
-    case 'json':
-      return 'json';
-    case 'md':
-    case 'markdown':
-      return 'markdown';
-    case 'css':
-      return 'css';
-    case 'html':
-      return 'html';
-    case 'yaml':
-    case 'yml':
-      return 'yaml';
-    case 'toml':
-      return 'toml';
-    case 'sh':
-    case 'zsh':
-    case 'bash':
-      return 'bash';
-    default:
-      return undefined;
-  }
+  const name = basename(filePath);
+  if (!name) return undefined;
+  return getLanguageFromExtension(name) ?? undefined;
 }
 
 function desktopConnKey(): string {
@@ -335,6 +327,8 @@ function DesktopGitSidebarPane(props: { directory: string }) {
   );
 }
 
+const codeDefinitionCache = createCodeDefinitionCache();
+
 function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'file' }>; active: () => boolean }) {
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false });
@@ -431,12 +425,14 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   });
 
   let lastSyncedBaseline: string | undefined;
+  let contentRevision = 0;
   effect(() => {
     const path = props.tab.path;
     props.tab.directory;
     const mediaMode = isMediaImage() || isMediaVideo();
     lane.lane();
     lastSyncedBaseline = undefined;
+    contentRevision += 1;
     untracked(() => {
       setSt({ pluginPhase: 'idle', pluginViewMode: 'preview', videoModalOpen: false });
       clearImagePreview();
@@ -450,6 +446,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     if (loaded === undefined || loaded === lastSyncedBaseline) return;
     const isInitial = lastSyncedBaseline === undefined;
     lastSyncedBaseline = loaded;
+    contentRevision += 1;
     untracked(() => {
       const isClean = untracked(st.content) === untracked(st.original);
       setSt(isInitial || isClean ? { original: loaded, content: loaded } : { original: loaded });
@@ -572,6 +569,21 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     anchor: Bounds | ViewRef;
   };
   let editorRef: EditorRef | null = null;
+  let lastCaretPosition: EditorPosition = { line: 0, column: 0 };
+  let appliedNavigationKey = 0;
+  let highlightLineTimer: ReturnType<typeof setTimeout> | undefined;
+  let definitionHoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let definitionHoverSeq = 0;
+  let definitionJumpSeq = 0;
+  const highlightLine = signal<number | null>(null);
+  type DefinitionPickerState = {
+    symbol: string;
+    from: DesktopCodeNavEntry;
+    locations: readonly DesktopCodeDefinitionLocation[];
+    anchor: Bounds | ViewRef;
+    activeIndex: number;
+  };
+  const definitionPicker = signal<DefinitionPickerState | null>(null);
   let editorSelectionSeq = 0;
   let editorSelectionClearTimer: ReturnType<typeof setTimeout> | undefined;
   let editorSelectionReleaseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -653,7 +665,11 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   };
 
   const handleEditorSelectionChange = (selections: readonly { anchor: EditorPosition; head: EditorPosition }[]) => {
-    const normalized = normalizeEditorSelectionRange(selections.at(-1));
+    const primary = selections.at(-1);
+    if (primary) {
+      lastCaretPosition = { line: primary.head.line, column: primary.head.column };
+    }
+    const normalized = normalizeEditorSelectionRange(primary);
     if (!normalized) {
       editorSelectionSeq++;
       if (!untracked(editorSelection)) return;
@@ -758,13 +774,305 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     },
   });
 
+  const clearCodeNavigationTimers = () => {
+    clearTimeout(definitionHoverTimer);
+    definitionHoverTimer = undefined;
+    clearTimeout(highlightLineTimer);
+    highlightLineTimer = undefined;
+  };
+
+  const dismissDefinitionPicker = () => {
+    definitionPicker.set(null);
+  };
+
+  const currentNavEntry = (): DesktopCodeNavEntry => ({
+    directory: props.tab.directory,
+    path: props.tab.path,
+    line: lastCaretPosition.line,
+    column: lastCaretPosition.column,
+  });
+
+  const flashTargetLine = (line: number) => {
+    highlightLine.set(line);
+    clearTimeout(highlightLineTimer);
+    highlightLineTimer = setTimeout(() => {
+      highlightLineTimer = undefined;
+      highlightLine.set(null);
+    }, 1200);
+  };
+
+  const applyPendingNavigation = () => {
+    const navKey = props.tab.navigationKey ?? 0;
+    const targetLine = props.tab.targetLine;
+    if (!navKey || navKey === appliedNavigationKey || targetLine === undefined) return;
+    if (!editorRef || untracked(loading) || !fileQuery.isReady() || untracked(fileQuery.error)) return;
+    appliedNavigationKey = navKey;
+    const pos: EditorPosition = {
+      line: Math.max(0, targetLine),
+      column: Math.max(0, props.tab.targetColumn ?? 0),
+    };
+    lastCaretPosition = pos;
+    const targetRef = editorRef;
+    try {
+      targetRef.setSelections([{ anchor: pos, head: pos }]);
+      targetRef.revealPosition(pos, true);
+      targetRef.focus();
+      flashTargetLine(pos.line);
+    } catch {
+      // Ignore editor position errors when unmounted or not yet laid out.
+    }
+  };
+
+  effect(() => {
+    props.tab.navigationKey;
+    props.tab.targetLine;
+    props.tab.targetColumn;
+    const ready =
+      isVisibleActive() &&
+      !(st.previewMarkdown() && isMarkdown()) &&
+      !loading() &&
+      fileQuery.isReady() &&
+      !fileQuery.error();
+    if (!ready) return;
+    untracked(() => applyPendingNavigation());
+  });
+
+  const definitionHighlightDecorations = computed<EditorDecoration[]>(() => {
+    const line = highlightLine();
+    if (line === null) return [];
+    const pal = p();
+    return [
+      {
+        range: { start: { line, column: 0 }, end: { line, column: 0 } },
+        lineStyle: {
+          backgroundColor: desktopColorWithAlpha(pal.primary, pal.dark ? 0.18 : 0.13),
+        },
+      },
+    ];
+  });
+
+  const requestDefinition = async (
+    position: EditorPosition,
+    mode: 'hover' | 'jump',
+  ): Promise<DesktopCodeDefinitionResponse | null> => {
+    const activeLane = lane.lane();
+    if (!activeLane || !activeLane.current() || !props.tab.path) return null;
+    const isDirty = untracked(dirty);
+    const key = definitionCacheKey({
+      connKey: desktopConnKey(),
+      directory: props.tab.directory,
+      path: props.tab.path,
+      contentRevision,
+      line: position.line,
+      column: position.column,
+    });
+    const cached = codeDefinitionCache.get(key);
+    if (cached && (mode === 'hover' || !cached.lspWarming)) {
+      return cached;
+    }
+    const payload = buildDefinitionRequestPayload({
+      directory: props.tab.directory,
+      path: props.tab.path,
+      line: position.line,
+      column: position.column,
+      mode,
+      dirty: isDirty,
+      content: isDirty ? untracked(st.content) : undefined,
+    });
+    try {
+      const raw = await activeLane.request('/api/code/definition', 'POST', payload);
+      if (!activeLane.current()) return null;
+      const parsed = parseDefinitionResponse(raw);
+      if (parsed) codeDefinitionCache.set(key, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  const jumpToDefinitionLocation = (loc: DesktopCodeDefinitionLocation, from: DesktopCodeNavEntry) => {
+    dismissDefinitionPicker();
+    try {
+      editorRef?.hideDefinitionLink();
+    } catch {
+      // Ignore unmounted editor errors.
+    }
+    desktopOpenFileAtLocation({
+      directory: props.tab.directory,
+      path: loc.path,
+      line: loc.range.start.line,
+      column: loc.range.start.column,
+      from,
+    });
+  };
+
+  const handleEditorDefinitionRequest = (req: EditorDefinitionRequest) => {
+    if (!isVisibleActive() || !editorRef) return;
+    const currentRef = editorRef;
+
+    if (req.trigger === 'hover') {
+      const seq = ++definitionHoverSeq;
+      clearTimeout(definitionHoverTimer);
+      definitionHoverTimer = undefined;
+
+      const runHover = () => {
+        void requestDefinition(req.position, 'hover').then(res => {
+          if (seq !== definitionHoverSeq || editorRef !== currentRef || !untracked(isVisibleActive)) return;
+          if (res && res.locations.length > 0) {
+            try {
+              currentRef.presentDefinitionLink(req.id, res.originRange ?? req.range);
+            } catch {
+              // Ignore unmounted editor errors.
+            }
+          } else {
+            try {
+              currentRef.hideDefinitionLink();
+            } catch {
+              // Ignore unmounted editor errors.
+            }
+          }
+        });
+      };
+
+      // Cache hits underline immediately; uncached hovers debounce to stay light over Relay.
+      const key = definitionCacheKey({
+        connKey: desktopConnKey(),
+        directory: props.tab.directory,
+        path: props.tab.path,
+        contentRevision,
+        line: req.position.line,
+        column: req.position.column,
+      });
+      if (codeDefinitionCache.get(key)) {
+        runHover();
+      } else {
+        definitionHoverTimer = setTimeout(() => {
+          definitionHoverTimer = undefined;
+          runHover();
+        }, DESKTOP_CODE_NAV_HOVER_DEBOUNCE_MS);
+      }
+      return;
+    }
+
+    // trigger === 'press' (Cmd+Click) or 'key' (F12)
+    clearTimeout(definitionHoverTimer);
+    definitionHoverTimer = undefined;
+    dismissEditorSelection(false);
+    dismissDefinitionPicker();
+
+    const seq = ++definitionJumpSeq;
+    const from: DesktopCodeNavEntry = {
+      directory: props.tab.directory,
+      path: props.tab.path,
+      line: req.position.line,
+      column: req.position.column,
+    };
+
+    void requestDefinition(req.position, 'jump').then(async res => {
+      if (seq !== definitionJumpSeq || editorRef !== currentRef || !untracked(isVisibleActive)) return;
+      if (!res || res.locations.length === 0) return;
+      if (res.locations.length === 1) {
+        jumpToDefinitionLocation(res.locations[0]!, from);
+        return;
+      }
+      const bounds = await currentRef.rangeBounds(res.originRange ?? req.range).catch(() => []);
+      if (seq !== definitionJumpSeq || editorRef !== currentRef || !untracked(isVisibleActive)) return;
+      const anchor = anchorBoundsFromEditorRange(bounds) ?? currentRef.node;
+      definitionPicker.set({
+        symbol: res.symbol,
+        from,
+        locations: res.locations,
+        anchor,
+        activeIndex: 0,
+      });
+    });
+  };
+
+  // Keyboard navigation while multi-definition Overlay is open.
+  effect(() => {
+    if (!isVisibleActive() || !definitionPicker()) return;
+    const unbinds = [
+      keymap.bind(
+        'up',
+        () => {
+          const cur = untracked(definitionPicker);
+          if (!cur || cur.locations.length === 0) return;
+          const next = (cur.activeIndex - 1 + cur.locations.length) % cur.locations.length;
+          definitionPicker.set({ ...cur, activeIndex: next });
+        },
+        { when: 'always', overFocused: true },
+      ),
+      keymap.bind(
+        'down',
+        () => {
+          const cur = untracked(definitionPicker);
+          if (!cur || cur.locations.length === 0) return;
+          const next = (cur.activeIndex + 1) % cur.locations.length;
+          definitionPicker.set({ ...cur, activeIndex: next });
+        },
+        { when: 'always', overFocused: true },
+      ),
+      keymap.bind(
+        'enter',
+        () => {
+          const cur = untracked(definitionPicker);
+          const item = cur?.locations[cur.activeIndex];
+          if (cur && item) jumpToDefinitionLocation(item, cur.from);
+        },
+        { when: 'always', overFocused: true },
+      ),
+      keymap.bind(
+        'escape',
+        () => {
+          dismissDefinitionPicker();
+        },
+        { when: 'always', overFocused: true },
+      ),
+    ];
+    cleanup(() => {
+      for (const fn of unbinds) fn();
+    });
+  });
+
+  // Back / Forward code navigation shortcuts (Ctrl+- / Ctrl+Shift+-) while file editor is active.
+  effect(() => {
+    if (!isVisibleActive() || (st.previewMarkdown() && isMarkdown())) return;
+    const unbinds = [
+      keymap.bind(
+        'ctrl+minus',
+        () => {
+          desktopNavigateCodeBack(currentNavEntry());
+        },
+        { when: 'always', overFocused: true },
+      ),
+      keymap.bind(
+        'ctrl+shift+minus',
+        () => {
+          desktopNavigateCodeForward(currentNavEntry());
+        },
+        { when: 'always', overFocused: true },
+      ),
+    ];
+    cleanup(() => {
+      for (const fn of unbinds) fn();
+    });
+  });
+
   effect(() => {
     const visible = isVisibleActive() && !(st.previewMarkdown() && isMarkdown()) && !loading() && !fileQuery.error();
-    if (!visible) untracked(() => dismissEditorSelection(false));
+    if (!visible) {
+      untracked(() => {
+        dismissEditorSelection(false);
+        dismissDefinitionPicker();
+        clearTimeout(definitionHoverTimer);
+        definitionHoverTimer = undefined;
+      });
+    }
   });
 
   cleanup(() => {
     cancelEditorSelectionTimers();
+    clearCodeNavigationTimers();
     unregisterDesktopSelection(editorSelectionOwner);
   });
 
@@ -783,10 +1091,38 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             gap: 8,
           }}
         >
-          <Text style={{ fontSize: 12, color: p().mutedForeground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-            {props.tab.path}
-            {dirty() ? ' •' : ''}
-          </Text>
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <If when={desktopCanNavigateCodeBack() || desktopCanNavigateCodeForward()}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                <WorkbenchIconButton
+                  testID="desktop-code-nav-back"
+                  disabled={!desktopCanNavigateCodeBack()}
+                  opacity={desktopCanNavigateCodeBack() ? 1 : 0.35}
+                  accessibilityLabel={t('filesView.editor.back')}
+                  onPress={() => {
+                    desktopNavigateCodeBack(currentNavEntry());
+                  }}
+                >
+                  <Icon name="arrow-left-s" size={14} color={p().mutedForeground} />
+                </WorkbenchIconButton>
+                <WorkbenchIconButton
+                  testID="desktop-code-nav-forward"
+                  disabled={!desktopCanNavigateCodeForward()}
+                  opacity={desktopCanNavigateCodeForward() ? 1 : 0.35}
+                  accessibilityLabel="Forward"
+                  onPress={() => {
+                    desktopNavigateCodeForward(currentNavEntry());
+                  }}
+                >
+                  <Icon name="arrow-right-s" size={14} color={p().mutedForeground} />
+                </WorkbenchIconButton>
+              </View>
+            </If>
+            <Text style={{ fontSize: 12, color: p().mutedForeground, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+              {props.tab.path}
+              {dirty() ? ' •' : ''}
+            </Text>
+          </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             <If when={pluginMatched() && !showingGuiPreview()}>
               <WorkbenchIconButton
@@ -1119,15 +1455,23 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               <Editor
                 ref={r => {
                   editorRef = r;
+                  applyPendingNavigation();
                 }}
                 value={st.content()}
-                onChange={e => setSt('content', e.value)}
+                onChange={e => {
+                  contentRevision += 1;
+                  setSt('content', e.value);
+                }}
                 onSelectionChange={e => handleEditorSelectionChange(e.selections)}
+                onDefinitionRequest={handleEditorDefinitionRequest}
                 onBlur={handleEditorBlur}
                 onScroll={() => {
                   if (untracked(editorSelection)) dismissEditorSelection(false);
+                  if (untracked(definitionPicker)) dismissDefinitionPicker();
                 }}
-                language={guessLanguage(props.tab.path)}
+                decorations={definitionHighlightDecorations()}
+                styles={{ definitionLink: { color: p().primary } }}
+                language={basename(props.tab.path) || undefined}
                 fontSize={desktopEditorFontSize()}
                 lineNumbers
                 style={{ flex: 1 }}
@@ -1186,6 +1530,104 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         onPressOutside={markdownSelection.handlePressOutside}
         onDismiss={markdownSelection.dismiss}
       />
+
+      <If when={isVisibleActive() && !!definitionPicker()}>
+        <Overlay
+          testID="desktop-definition-picker"
+          anchor={definitionPicker()!.anchor}
+          placement="bottom"
+          align="start"
+          offset={6}
+          margin={8}
+          onCancel={dismissDefinitionPicker}
+          onPressOutside={dismissDefinitionPicker}
+        >
+          <View
+            style={{
+              ...desktopGlassPopoverStyle(10),
+              width: 360,
+              maxHeight: 280,
+              paddingVertical: 4,
+              paddingHorizontal: 4,
+              flexDirection: 'column',
+              gap: 2,
+            }}
+          >
+            <Scroll style={{ maxHeight: 272 }}>
+              <Each of={definitionPicker()!.locations} key={item => `${item.path}:${item.range.start.line}:${item.range.start.column}`}>
+                {(loc, index) => {
+                  const isActive = () => definitionPicker()?.activeIndex === index();
+                  return (
+                    <Button
+                      testID={`desktop-definition-item-${index()}`}
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        borderRadius: 7,
+                        flexDirection: 'column',
+                        gap: 2,
+                        backgroundColor: isActive() ? desktopGlassActiveFill() : 'transparent',
+                        ...DESKTOP_BTN_TRANSITION,
+                      }}
+                      hoverStyle={{ backgroundColor: isActive() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+                      activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                      onMouseEnter={() => {
+                        const cur = untracked(definitionPicker);
+                        if (cur && cur.activeIndex !== index()) {
+                          definitionPicker.set({ ...cur, activeIndex: index() });
+                        }
+                      }}
+                      onPress={() => {
+                        const cur = untracked(definitionPicker);
+                        if (cur) jumpToDefinitionLocation(loc(), cur.from);
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <NativeFileTypeIcon path={loc().path} size={13} />
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '600',
+                            color: p().foreground,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {basename(loc().path)}:{loc().range.start.line + 1}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: p().mutedForeground,
+                            flex: 1,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {loc().relativePath}
+                        </Text>
+                      </View>
+                      <If when={!!loc().preview}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: p().mutedForeground,
+                            paddingLeft: 19,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {loc().preview}
+                        </Text>
+                      </If>
+                    </Button>
+                  );
+                }}
+              </Each>
+            </Scroll>
+          </View>
+        </Overlay>
+      </If>
     </View>
   );
 }
@@ -1221,15 +1663,8 @@ async function fetchHydratedTurnFiles(
   req: ScopeLaneRequest,
   current: () => boolean,
 ): Promise<HistoricalChange[]> {
-  // If every entry already carries inline historical body (e.g. tool call patches) and stats, no extra list read is needed.
-  const alreadyComplete =
-    src.files.length > 0 &&
-    src.files.every(
-      f =>
-        hasUsableDiffBody(f) &&
-        (f.additions !== undefined || f.deletions !== undefined || f.status !== undefined),
-    );
-  if (alreadyComplete) return [...src.files];
+  // If every entry already carries inline historical body (e.g. tool call patches), no extra list read is needed.
+  if (isCompleteTurnSource(src)) return [...src.files];
 
   const dirQ = query(src.directory);
   let rows: unknown[] | null = null;
@@ -1278,7 +1713,7 @@ async function fetchHydratedTurnFiles(
   const merged: HistoricalChange[] = [];
   const seen = new Set<string>();
   for (const existing of src.files) {
-    const rel = existing.repoRelativePath ?? existing.path;
+    const rel = existing.repoRelativePath ?? relativeDiffPath(existing.path, src.directory);
     const fetched = fetchedByRelPath.get(rel) ?? fetchedByRelPath.get(existing.path);
     seen.add(rel);
     seen.add(existing.path);
@@ -1319,7 +1754,7 @@ async function fetchDiffBody(
     }
     try {
       if (!turnSource) throw new HistoricalDiffUnavailable('Turn snapshot unavailable');
-      const relPath = item.repoRelativePath ?? item.path;
+      const relPath = item.repoRelativePath ?? relativeDiffPath(item.path, turnSource.directory);
       let resolved: HistoricalChange | undefined;
 
       if (turnSource.loadFile) {
@@ -1453,14 +1888,6 @@ function statusFromGitFile(file: { index: string; working_dir: string }, staged:
   if (staged && idx && idx !== '?') return idx.charAt(0).toUpperCase();
   if (work) return work.charAt(0).toUpperCase();
   return (idx || 'M').charAt(0).toUpperCase();
-}
-
-function hasUsableDiffBody(file?: HistoricalChange | null): file is HistoricalChange {
-  if (!file) return false;
-  if (file.isBinary === true) return true;
-  if (typeof file.patch === 'string' && file.patch.trim().length > 0) return true;
-  if (typeof file.before === 'string' && typeof file.after === 'string') return true;
-  return false;
 }
 
 function isBinaryUnifiedPatch(patch: string): boolean {
@@ -1835,11 +2262,8 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
     return null;
   });
 
-  const turnSourceKey = computed(() => {
-    const src = effectiveTurnSource();
-    if (!src) return '';
-    return JSON.stringify([src.directory, src.sessionID, src.messageID, src.revision ?? '', src.files.length]);
-  });
+  const turnSourceKey = computed(() => computeDesktopTurnSourceKey(effectiveTurnSource()));
+  const turnSourceComplete = computed(() => isCompleteTurnSource(effectiveTurnSource()));
 
   const statusQuery = createQuery<ChangesSnapshot | null>({
     lane,
@@ -1854,7 +2278,9 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
   const turnQuery = createQuery<HistoricalChange[]>({
     lane,
     key: () =>
-      activeScope() === 'turn' && turnSourceKey() ? ['desktop-turn-files', turnSourceKey()] : null,
+      activeScope() === 'turn' && turnSourceKey() && !turnSourceComplete()
+        ? ['desktop-turn-files', turnSourceKey()]
+        : null,
     keepPreviousData: false,
     staleTime: 30_000,
     queryFn: async ({ request, current }) => {
@@ -1886,7 +2312,9 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
 
   const turnFiles = computed<DesktopDiffFileItem[]>(() => {
     const src = effectiveTurnSource();
-    const listFiles = (turnQuery.isReady() ? turnQuery.data() : undefined) ?? src?.files ?? [];
+    const listFiles = turnSourceComplete()
+      ? (src?.files ?? [])
+      : ((turnQuery.isReady() ? turnQuery.data() : undefined) ?? src?.files ?? []);
     return [...listFiles]
       .filter(f => Boolean(f.path))
       .sort((a, b) => a.path.localeCompare(b.path))
@@ -1908,7 +2336,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
       const target = props.tab.path ?? '';
       if (!target) return [];
       const sourceList = scope === 'staged' ? stagedFiles() : workingFiles();
-      const matched = sourceList.find(f => f.path === target);
+      const matched = findMatchingDiffFile(sourceList, target, props.tab.directory);
       if (matched) return [matched];
       return [{ path: target, statusCode: 'M', insertions: 0, deletions: 0, isNew: false }];
     }
@@ -1924,16 +2352,17 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
     const target = props.tab.path ?? '';
     const navKey = props.tab.navigationKey ?? 0;
     const files = scopedFiles();
-    const syncKey = `${scope}:${target}:${navKey}:${files.length > 0 ? files[0].path : ''}`;
+    const matchedTarget = target ? findMatchingDiffFile(files, target, props.tab.directory) : undefined;
+    const syncKey = `${scope}:${turnSourceKey()}:${target}:${navKey}:${files.length}:${matchedTarget?.path ?? ''}:${files[0]?.path ?? ''}`;
     if (syncKey === lastNavSyncKey) return;
     lastNavSyncKey = syncKey;
     untracked(() => {
       if (isSingleFileView()) {
-        setUi('expandedPath', target || files[0]?.path || null);
+        setUi('expandedPath', matchedTarget?.path || target || files[0]?.path || null);
         return;
       }
-      if (target && files.some(f => f.path === target)) {
-        setUi('expandedPath', target);
+      if (matchedTarget) {
+        setUi('expandedPath', matchedTarget.path);
         return;
       }
       const cur = ui.expandedPath();
@@ -2147,7 +2576,11 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
                     layout={ui.layout()}
                     wrap={ui.wrapLines()}
                     expandAll={scope() !== 'turn' && ui.loadFullFiles()}
-                    targetLine={props.tab.path === itemAccessor().path ? props.tab.targetLine : undefined}
+                    targetLine={
+                      props.tab.path && matchesDiffFilePath(itemAccessor().path, props.tab.path, props.tab.directory)
+                        ? props.tab.targetLine
+                        : undefined
+                    }
                     isTurn={scope() === 'turn'}
                   />
                 </If>

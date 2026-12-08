@@ -600,5 +600,14 @@ export function createFsService({ config, native, settings, now = () => Date.now
     }
   };
 
-  return { mintOutsideFileGrant, authorizeMutation, assertPreviewFileAllowed, fingerprint, fingerprintMemoSize: () => fingerprints.size, register };
+  return {
+    mintOutsideFileGrant,
+    authorizeMutation,
+    authorizeRead,
+    isReadable,
+    assertPreviewFileAllowed,
+    fingerprint,
+    fingerprintMemoSize: () => fingerprints.size,
+    register,
+  };
 }
