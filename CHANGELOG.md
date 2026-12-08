@@ -4,6 +4,12 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.35] - 2026-12-09
+
+- 🖥️ **Yuri Native 桌面端正式替代 Electron（macOS Apple Silicon & Windows x64）**：macOS 与 Windows 桌面安装包全面切换为基于 NSH 原生渲染 + 内置 Effect v4 Gateway & Rust Native 引擎的 Yuri Native 桌面应用，内置独立 Bun 运行时与完整工作台、远程主机、终端、语音听写、GUI 插件与远程桌面支持；Linux 端同步提供自包含便携式 CLI 安装包（`x64` / `arm64`）。
+- ⚡ **全栈新后端与原生 Relay 发布管线**：`@yuriai/web` 全面切换为全新的 `packages/gateway`（Effect v4 + Rust FFI `@yuriai/gateway-native-*`），并同步发布 Rust 原生 Relay（`@yuriai/relay-native`、各平台原生二进制子包及多架构 Docker 镜像）；补齐 `/api/gui-network/ws`、`/api/dictation/ws`、`/api/preview/proxy/*` 与远端主机 WS 桥接、低延迟即时 flush 及客户端撤销强制断开等完整能力。
+- 🚀 **升级 NSH 运行时至 `2026-12-08` nightly（`c8a0a34`）**：覆盖桌面端与移动端，引入 Windows Direct2D 缓存与无边框窗口优化、macOS Liquid Glass 圆角裁剪修复及 Android `StackBox` / `Decor` 上游渲染优化，并同步升级 Yuri Native Beta 原生壳代际（Epoch `16` → `17`）。
+
 ## [0.4.0-beta.34] - 2026-12-08
 
 - 🐛 修复 Yuri Native 发送中用户消息（含新会话首发预览）底部操作栏交互：Host 回显前将撤回、编辑、分叉统一置为禁用态，同时允许落地后直接点击复制消息正文。

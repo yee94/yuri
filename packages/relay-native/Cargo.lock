@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "yuri-relay-core"
-version = "0.4.0-beta.27"
+version = "0.4.0-beta.35"
 dependencies = [
  "base64 0.22.1",
  "p256",
@@ -1899,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "yuri-relay-server"
-version = "0.4.0-beta.27"
+version = "0.4.0-beta.35"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "yuri-relay-wasm"
-version = "0.4.0-beta.27"
+version = "0.4.0-beta.35"
 dependencies = [
  "serde",
  "serde_json",
