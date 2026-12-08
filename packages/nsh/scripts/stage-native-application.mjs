@@ -183,6 +183,8 @@ export async function validateNativeApplicationBundle(bundle, manifest) {
     }
     // Source-map source text includes neutral path examples/comments. Executable
     // literals are checked in bundle.js; map filenames/URLs must still be neutral.
+    // A split release build can emit an empty map for the generated runtime chunk.
+    if (file === 'rolldown-runtime.js.map' && bytes.length === 0) continue;
     const metadata = file.endsWith('.map') ? (() => { const { sourcesContent, ...rest } = JSON.parse(text); return JSON.stringify(rest); })() : text;
     if (machinePath.test(metadata)) throw new Error(`Non-neutral machine path in native bundle ${file}`);
   }

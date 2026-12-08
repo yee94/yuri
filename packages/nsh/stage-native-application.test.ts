@@ -66,11 +66,14 @@ it('does not mistake minified ternary/RegExp syntax for a Windows drive path', a
 it('checks source-map file identities without treating neutral source comments as build-machine paths', async () => {
   const root = await sandbox(), manifest = { sourceFiles: {}, assets: [] };
   await put(root, 'bundle.nshc', 'synthetic'); await put(root, 'bundle.js', 'const n=1;');
+  await put(root, 'rolldown-runtime.js.map', '');
   const map = { version: 3, sources: ['source.ts'], sourcesContent: ['// OS example: /' + ['private', 'tmp'].join('/')], mappings: '' };
   await put(root, 'bundle.js.map', JSON.stringify(map));
   await expect(validateNativeApplicationBundle(root, manifest)).resolves.toMatchObject({ assetReferences: 0 });
   await put(root, 'bundle.js.map', JSON.stringify({ ...map, sources: ['/' + ['home', 'builder', 'source.ts'].join('/')] }));
   await expect(validateNativeApplicationBundle(root, manifest)).rejects.toThrow('Non-neutral machine path');
+  await put(root, 'bundle.js.map', '');
+  await expect(validateNativeApplicationBundle(root, manifest)).rejects.toThrow(SyntaxError);
 });
 
 it('preserves unused runtime imports, exact relative sources/config, and refuses existing output', async () => {
