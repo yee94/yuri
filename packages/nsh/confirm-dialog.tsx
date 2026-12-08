@@ -11,6 +11,8 @@ type ConfirmRequest = { id: number; options: NativeConfirmOptions; resolve: (res
 const activeHosts = signal<symbol[]>([]), confirmQueue = signal<ConfirmRequest[]>([]), fill = { position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0 };
 let nextConfirmId = 0;
 
+export const hasNativeConfirmation = () => confirmQueue().length > 0;
+
 /**
  * Always place Cancel on the left and the Confirm / Destructive action on the right
  * for 1–2 action confirmations. Multi-option dialogs stack choices with Cancel last.

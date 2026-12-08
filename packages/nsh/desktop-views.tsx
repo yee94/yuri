@@ -56,15 +56,21 @@ const desktopConnectionScopeKey = () => {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
 };
 
-export function DesktopAssistantsView(props?: { active?: () => boolean }) {
+export function DesktopAssistantsView(props?: {
+  active?: () => boolean;
+  onOpenMiniChat?: (assistantId: string) => void;
+}) {
   return (
     <Each of={[desktopConnectionScopeKey()]} key={k => k}>
-      {() => <DesktopAssistantsViewBody active={props?.active} />}
+      {() => <DesktopAssistantsViewBody active={props?.active} onOpenMiniChat={props?.onOpenMiniChat} />}
     </Each>
   );
 }
 
-function DesktopAssistantsViewBody(props: { active?: () => boolean }) {
+function DesktopAssistantsViewBody(props: {
+  active?: () => boolean;
+  onOpenMiniChat?: (assistantId: string) => void;
+}) {
   const viewActive = () => props.active?.() ?? true;
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
@@ -208,6 +214,14 @@ function DesktopAssistantsViewBody(props: { active?: () => boolean }) {
         label: t(bot.pinnedAt == null ? 'assistants.menu.pin' : 'assistants.menu.unpin'),
         onSelect: () => { void handleTogglePin(bot); },
       },
+      ...(props.onOpenMiniChat
+        ? [
+            {
+              label: t('sessions.sidebar.session.menu.openMiniChatWindow'),
+              onSelect: () => props.onOpenMiniChat?.(text(bot.id)),
+            },
+          ]
+        : []),
       {
         label: t('assistants.menu.edit'),
         onSelect: () => openEditAssistant(bot),

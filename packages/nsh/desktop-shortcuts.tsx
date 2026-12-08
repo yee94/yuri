@@ -1,7 +1,8 @@
 import { host, lifecycle, platform, signal, Text, untracked, View, type ViewStyle } from 'nsh';
+import type { ModelRef } from './chat-models-helpers';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import type { Session } from './model';
+import type { ChatTarget, Session } from './model';
 import {
   formatDesktopShortcutDisplay,
   getEffectiveDesktopShortcutCombo,
@@ -9,6 +10,7 @@ import {
 import {
   desktopPalette,
 } from './desktop-theme';
+import type { DesktopFirstSendHandoff } from './desktop-state';
 
 export const DESKTOP_MOD_HINT_DELAY_MS = 500;
 export const DESKTOP_LEADER_TIMEOUT_MS = 2000;
@@ -17,6 +19,8 @@ export type DesktopShortcutCommand =
   | 'toggle-model-picker'
   | 'toggle-agent-picker'
   | 'cycle-thinking-variant'
+  | 'cycle-favorite-model-forward'
+  | 'cycle-favorite-model-backward'
   | 'compact-session'
   | 'open-draft-project-picker'
   | 'open-draft-branch-picker'
@@ -50,6 +54,42 @@ export function subscribeDesktopShortcutCommand(listener: ShortcutListener): () 
   return () => {
     commandListeners.delete(listener);
   };
+}
+
+/** The favorite after (or before) the current model, wrapping; null when nothing would change. */
+export function nextDesktopFavoriteModel(
+  refs: readonly ModelRef[],
+  current: { providerID?: string; modelID?: string },
+  delta: 1 | -1,
+): ModelRef | null {
+  if (!refs.length) return null;
+  const index = refs.findIndex(ref => ref.providerID === current.providerID && ref.modelID === current.modelID);
+  const next = refs[index < 0 ? (delta > 0 ? 0 : refs.length - 1) : (index + delta + refs.length) % refs.length]!;
+  return next.providerID === current.providerID && next.modelID === current.modelID ? null : next;
+}
+
+// First-send handoff for a window that swaps its draft for the new session itself (MiniChat),
+// so it never goes through `desktopOpenSession` and never touches a main window's navigation.
+const windowFirstSends = new Map<string, DesktopFirstSendHandoff>();
+const windowFirstSendKey = (windowId: string, target: Pick<ChatTarget, 'id' | 'directory'>) =>
+  JSON.stringify([windowId, target.id, target.directory]);
+
+export function stageDesktopWindowFirstSend(
+  windowId: string,
+  target: Pick<ChatTarget, 'id' | 'directory'>,
+  handoff: DesktopFirstSendHandoff,
+): void {
+  windowFirstSends.set(windowFirstSendKey(windowId, target), handoff);
+}
+
+export function consumeDesktopWindowFirstSend(
+  windowId: string,
+  target: Pick<ChatTarget, 'id' | 'directory'>,
+): DesktopFirstSendHandoff | null {
+  const key = windowFirstSendKey(windowId, target);
+  const handoff = windowFirstSends.get(key) ?? null;
+  windowFirstSends.delete(key);
+  return handoff;
 }
 
 /** Ordered first 9 logically visible sidebar session rows (for global Mod+1..9 & Cmd-hold badges). */
