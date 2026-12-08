@@ -7,7 +7,7 @@ agent: build
 
 You are releasing Yuri from this repository. Follow @docs/RELEASING.md. Treat @.github/workflows/release.yml as the native-release contract and @.github/workflows/mobile-beta-ota.yml as the shared desktop/mobile OTA contract. Beta / prerelease rules in @docs/RELEASING.md section `Beta / prerelease` are mandatory.
 
-Arguments: `$ARGUMENTS.opencode/commands/release.md`
+Arguments: `$ARGUMENTS`
 
 When the user asks to ship, update, or push a **beta** or new version, classify the artifact first (`docs/RELEASING.md` § 先选产物). **Default to a `v*` tag** so macOS, Windows, Linux, and Android APK artifacts exist. Do not switch to `mobile-beta/v*` just because `mobile-release-plan` is `ota`.
 

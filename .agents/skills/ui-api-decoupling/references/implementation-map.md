@@ -10,16 +10,18 @@
 - `packages/ui/src/contexts/RuntimeAPIProvider.tsx`: React provider and runtime API wrappers.
 - `packages/ui/src/hooks/useRuntimeAPIs.ts`: React consumption path.
 
-## Web And Server
+## Web And Gateway Server
 
 - `packages/web/src/runtimeConfig.ts`: initializes runtime URL/auth and web APIs.
 - `packages/web/src/api/index.ts`: composes web `RuntimeAPIs`.
-- `packages/web/server/lib/opencode/core-routes.js`: installs Yuri route families.
-- `packages/web/server/lib/opencode/feature-routes-runtime.js`: explicit feature route registration.
-- `packages/web/server/lib/opencode/proxy.js`: generic OpenCode proxy fallback.
-- `packages/web/server/lib/ui-auth/ui-auth.js`: session and URL-token route gates.
+- `packages/gateway/src/server.ts`: gateway composition root registering domain routes and runtime fallback.
+- `packages/gateway/src/core/router.ts`: `RouteTier` precedence and `SSE_PATH_PREFIXES` / `ALLOWED_WS_PATHS`.
+- `packages/gateway/src/domains/auth/{service,security}.ts`: session, bearer, pairing, origin, and URL-token route gates.
+- `packages/gateway/src/runtime/supervisor.ts`: multi-runtime dispatch and generic OpenCode pass-through fallback.
 
-Explicit Yuri routes must register before the generic `/api/*` OpenCode proxy.
+Explicit Yuri routes (`RouteTier.YURI_*`) must register before generic `/api/*` runtime pass-through (`RouteTier.RUNTIME_FALLBACK`).
+
+> NSH native clients (`packages/nsh`) do not use React `RuntimeAPIs`; they talk directly to Gateway HTTP/SSE/WS endpoints via Swift/Java/Rust `RuntimeBridge`. See `packages/nsh/DOCUMENTATION.md`.
 
 ## VS Code
 
@@ -40,10 +42,10 @@ Review every cache keyed only by session ID, directory, URL, or entity ID. Add r
 
 - HTTP/request fidelity: `packages/ui/src/lib/runtime-fetch.test.ts`
 - URL/auth: `packages/ui/src/lib/runtime-url.test.ts`, `runtime-auth.test.ts`
-- Server auth: `packages/web/server/lib/ui-auth/ui-auth.test.js`
-- Generic proxy: `packages/web/server/opencode-proxy.test.js`
-- Preview proxy: `packages/web/server/lib/preview/proxy-runtime.test.js`
+- Gateway server & auth/realtime/relay: `packages/gateway/src/server.integration.test.ts`, `packages/gateway/src/domains/auth/auth-realtime-relay.test.ts`
+- Gateway workspace/preview/config: `packages/gateway/src/domains/workspace/workspace-config-ops.test.ts`
+- Gateway runtime & plugins: `packages/gateway/src/runtime/runtime-and-plugins.test.ts`
 - VS Code bridge: `packages/vscode/webview/api/bridge.test.ts`
 - VS Code proxy: `packages/vscode/src/bridge-proxy-runtime.test.js`
 
-Run those files with `bunx vitest run --project @yuriai/ui <file>` or `--project @yuriai/web` / `--project yuri-vscode` as appropriate. Also run focused tests beside new runtime implementations and validation required by each affected workspace.
+Run those files with `bunx vitest run --project @yuriai/ui <file>`, `--project @yuriai/gateway <file>`, `--project @yuriai/web <file>`, or `--project yuri-vscode <file>` as appropriate. Also run focused tests beside new runtime implementations and validation required by each affected workspace.

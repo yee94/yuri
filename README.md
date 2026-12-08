@@ -45,7 +45,7 @@ Files and execution stay on the host. Remote access and scheduled work require i
 
 ## Development
 
-Requires Node.js 24, Bun 1.3.14 and an installed OpenCode runtime.
+Requires Bun 1.3.14, Node.js 24, Rust (for native gateway, relay, and NSH desktop crates), and an OpenCode 2 runtime.
 
 ```bash
 git clone https://github.com/yee94/yuri.git
@@ -54,9 +54,9 @@ bun install
 bun run dev
 ```
 
-For desktop development, use `bun run electron:dev`. For VS Code, use `bun run vscode:dev`.
+For NSH native development, use `bun run --cwd packages/nsh desktop:dev` or `bun run --cwd packages/nsh ios:dev`. For Electron, use `bun run electron:dev`. For VS Code, use `bun run vscode:dev`.
 
-Shared UI lives in `packages/ui`, host services in `packages/web`, and platform integrations in `packages/electron`, `packages/mobile` and `packages/vscode`. `site/` builds the website and the handbook from `packages/docs`.
+The native client lives in `packages/nsh` (iOS, Android, and Rust desktop host in `packages/nsh/desktop`), the Effect v4 + Bun backend gateway in `packages/gateway` (backed by Rust data-plane `packages/gateway-native`), the Rust relay in `packages/relay-native`, shared React UI in `packages/ui`, web/CLI distribution in `packages/web`, and legacy/IDE shells in `packages/electron`, `packages/mobile`, and `packages/vscode`. `site/` builds the website and the handbook from `packages/docs`.
 
 [Contributing](CONTRIBUTING.md) · [Report an issue](https://github.com/yee94/yuri/issues) · [Releases](https://github.com/yee94/yuri/releases)
 

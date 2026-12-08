@@ -106,9 +106,11 @@ Pay extra attention to:
 
 ## Yuri repository rules
 
-- Desktop shell behavior belongs in `packages/electron/` only when the capability is inherently native.
-- Shared UI data access should use RuntimeAPIs, runtimeFetch, runtime-url helpers, or the OpenCode SDK wrapper as appropriate.
-- Web, Electron, and VS Code behavior must stay consistent when they share a contract.
+- Backend gateway domain logic belongs in `packages/gateway/` (Effect v4 + Bun) with high-ROI native data-plane in `packages/gateway-native/` (Rust); Rust Relay lives in `packages/relay-native/`.
+- NSH native client code lives in `packages/nsh/` (iOS, Android, and Rust desktop host `packages/nsh/desktop/`) and uses NSH signals, not React Hooks/stores.
+- Legacy Electron desktop shell behavior belongs in `packages/electron/` only when the capability is inherently native.
+- Shared React UI data access should use RuntimeAPIs, runtimeFetch, runtime-url helpers, or the OpenCode SDK wrapper as appropriate.
+- Web, Electron, VS Code, and NSH contracts must stay consistent where they share gateway wire protocols.
 - UI colors should use theme tokens, and icons should use the shared Icon component.
 - Do not recommend backward-compatibility code unless persisted data, shipped behavior, external consumers, or an explicit requirement makes it necessary.
 

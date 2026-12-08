@@ -45,7 +45,7 @@ Yuri 是基于 OpenCode 的 AI 工作台，支持编程、个人助理和计划�
 
 ## 参与开发
 
-需要 Node.js 24、Bun 1.3.14，以及已安装的 OpenCode 运行时。
+需要 Bun 1.3.14、Node.js 24、Rust（用于原生网关、中继与 NSH 桌面宿主）以及 OpenCode 2 运行时。
 
 ```bash
 git clone https://github.com/yee94/yuri.git
@@ -54,9 +54,9 @@ bun install
 bun run dev
 ```
 
-开发桌面端使用 `bun run electron:dev`，开发 VS Code 扩展使用 `bun run vscode:dev`。
+开发 NSH 原生端使用 `bun run --cwd packages/nsh desktop:dev` 或 `bun run --cwd packages/nsh ios:dev`；Electron 端使用 `bun run electron:dev`；VS Code 扩展使用 `bun run vscode:dev`。
 
-`packages/ui` 提供共享界面，`packages/web` 提供主机服务，`packages/electron`、`packages/mobile` 和 `packages/vscode` 负责平台集成。`site/` 将官网与 `packages/docs` 中的手册一起构建。
+`packages/nsh` 提供跨平台原生客户端（iOS、Android 及 `packages/nsh/desktop` Rust 桌面宿主），`packages/gateway` 与 `packages/gateway-native` 提供 Effect v4 + Bun + Rust 后端网关，`packages/relay-native` 提供 Rust 原生中继，`packages/ui` 提供共享 React 界面，`packages/web` 提供 Web 入口与 CLI 分发，`packages/electron`、`packages/mobile` 和 `packages/vscode` 负责对应宿主集成。`site/` 将官网与 `packages/docs` 中的手册一起构建。
 
 [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/yee94/yuri/issues) · [版本发布](https://github.com/yee94/yuri/releases)
 

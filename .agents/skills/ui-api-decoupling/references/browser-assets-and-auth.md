@@ -25,7 +25,7 @@ Browser-owned URLs cannot attach the normal `Authorization` header. Use short-li
 - Never manually append `yuri_url_token`.
 - Never place a long-lived client bearer token in a URL.
 - Treat `oc_client_token` query use as legacy stripping/rejection only.
-- Add browser-readable GET or realtime paths to the narrow allowlist in `packages/web/server/lib/ui-auth/ui-auth.js`.
+- Add browser-readable GET or realtime paths to the narrow allowlist in `packages/gateway/src/core/router.ts` (`SSE_PATH_PREFIXES` / `ALLOWED_WS_PATHS`) and `packages/gateway/src/domains/auth/service.ts`.
 - Add allowlist tests; never allow arbitrary `/api/*` URL-token access.
 
 ## Preview Iframes And Rewritten Resources
@@ -42,5 +42,6 @@ Prefer focused coverage in:
 
 - `packages/ui/src/lib/runtime-url.test.ts`
 - `packages/ui/src/lib/runtime-auth.test.ts`
-- `packages/web/server/lib/ui-auth/ui-auth.test.js`
-- `packages/web/server/lib/preview/proxy-runtime.test.js`
+- `packages/gateway/src/domains/auth/auth-realtime-relay.test.ts`
+- `packages/gateway/src/server.integration.test.ts`
+- `packages/gateway/src/domains/workspace/workspace-config-ops.test.ts`

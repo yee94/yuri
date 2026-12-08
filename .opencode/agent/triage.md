@@ -59,7 +59,7 @@ Apply at most 1 type label, 1-2 area labels, 1 platform label, and 1 provider la
 | `area:sync` | State sync, cross-runtime consistency |
 | `area:auth` | Authentication, passwords, OAuth, tunnels |
 | `area:installation` | Install, Docker, Nix, deployment |
-| `area:desktop` | Desktop shell (Electron), window management |
+| `area:desktop` | Desktop shells (NSH Rust Desktop / Electron), window management |
 | `area:keyboard` | Keyboard shortcuts, keybinds, input handling |
 | `area:permissions` | Permission prompts, allow/deny flows |
 | `area:compact` | Context compaction, /compact command |
@@ -72,11 +72,11 @@ Apply at most 1 type label, 1-2 area labels, 1 platform label, and 1 provider la
 
 | Label | Covers |
 |---|---|
-| `platform:web` | Desktop web browser (incl. CLI serve) |
-| `platform:macos` | macOS desktop (Electron) |
-| `platform:linux` | Linux desktop |
-| `platform:windows` | Windows desktop / WSL |
-| `platform:mobile` | Mobile web/PWA (iOS/Android) |
+| `platform:web` | Desktop web browser (incl. CLI serve & gateway) |
+| `platform:macos` | macOS desktop (NSH Native / Electron) |
+| `platform:linux` | Linux desktop / headless gateway |
+| `platform:windows` | Windows desktop (NSH Native / Electron) / WSL |
+| `platform:mobile` | Mobile native (NSH iOS/Android) & mobile web/PWA |
 | `platform:vscode` | VS Code extension |
 
 ### Category 4: Provider label (if clearly provider-specific)

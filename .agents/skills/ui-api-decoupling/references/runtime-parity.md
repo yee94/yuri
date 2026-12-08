@@ -35,4 +35,4 @@ Electron normally reuses the web runtime/server implementation. Keep privileged 
 
 ## Shared Contract Rule
 
-For every shared capability, decide web, Electron, VS Code, hosted-mobile, and Capacitor behavior explicitly. A stable unsupported response is acceptable; accidental fallthrough is not.
+For every shared React UI capability, decide web, Electron, VS Code, hosted-mobile, and Capacitor behavior explicitly. A stable unsupported response is acceptable; accidental fallthrough is not. When the capability also affects the Gateway HTTP/SSE/WS contract, check whether the NSH native client (`packages/nsh`, documented in `packages/nsh/DOCUMENTATION.md`) needs a matching change or explicit capability gate.

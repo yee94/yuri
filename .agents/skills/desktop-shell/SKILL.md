@@ -7,15 +7,17 @@ description: Use when changing Electron main/preload code, desktop IPC, native w
 
 ## Read First
 
+This skill covers the **Electron** desktop shell (`packages/electron/`). For the **NSH Rust desktop host** (`packages/nsh/desktop/`, macOS AppKit / Windows Win32), read `packages/nsh/DOCUMENTATION.md` and `packages/nsh/README.md` instead.
+
 Read `packages/electron/README.md` and nearby `packages/electron` code before editing.
 
 ## Runtime Boundary
 
-- Electron boots `@yuriai/web` in the same Node process and loads the UI over loopback. Do not introduce a sidecar server process.
-- Keep OpenCode feature backends and shared domain logic in web/server or runtime APIs.
+- Electron boots the compiled gateway bundle (`@yuriai/web` `dist-gateway/index.mjs`, built from `packages/gateway`) in the same Node process and loads the UI over loopback. Do not introduce a sidecar server process in Electron.
+- Keep OpenCode feature backends and shared domain logic in `packages/gateway` or runtime APIs.
 - Keep Electron focused on inherently native behavior: windows, menus, dialogs, notifications, updater, deep links, runtime host switching, privileged IPC, and SSH.
-- Shared renderer-facing contracts belong in `packages/ui`; shared server behavior belongs in `packages/web`.
-- Electron is the desktop release target.
+- Shared renderer-facing contracts belong in `packages/ui`; backend gateway behavior belongs in `packages/gateway` (bundled via `packages/web/dist-gateway/`).
+- Electron remains the legacy desktop release target alongside the NSH Rust desktop app (`packages/nsh/desktop`).
 
 ## IPC And Security
 

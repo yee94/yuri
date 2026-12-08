@@ -19,31 +19,37 @@ If these sources materially conflict, stop and resolve the conflict instead of s
 
 ## Runtime Boundaries
 
-- `packages/ui`: shared React UI, state, sync, and runtime contracts.
-- `packages/gateway`: vNext Effect v4 + Bun TypeScript backend gateway (built-in OpenCode 2, multi-runtime tenant orchestration, full capability parity including WeCom/WeChat/Lark/DingTalk assistant channels, Yuri/OpenCode plugin host); replaces the legacy Node.js Express server. See `docs/adr/0002-effect-v4-rust-gateway.md` and `docs/specs/yuri-backend-gateway.md`.
-- `packages/gateway-native`: Rust high-ROI native engine (byte-compatible Relay E2EE & tunnel codec, fast filesystem/content scanner & fingerprinting, fast Git status/diff/worktree snapshot) exposed via C-ABI FFI (`bun:ffi`) and standalone binary.
-- `packages/web`: web surfaces, CLI, and legacy server transition boundary (legacy Node.js `.js` server is deprecated and targeted for full replacement by `packages/gateway` on this branch).
-- `packages/electron`: native desktop shell and privileged Electron boundary.
+- `packages/nsh`: native client (iOS, Android, and Rust desktop host `packages/nsh/desktop` on macOS AppKit / Windows Win32). Native signals own its UI/sync state; Swift/Java/Rust hosts own credentials, transport, local PTY, and native voice. Read `packages/nsh/DOCUMENTATION.md` and `packages/nsh/README.md` before changes; shared React Hook/store rules apply to `packages/ui`, not NSH.
+- `packages/gateway`: Effect v4 + Bun TypeScript backend gateway (shared-service or built-in OpenCode 2, multi-runtime tenant orchestration, full 8-domain parity including WeCom/WeChat/Lark/DingTalk assistant channels, Yuri/OpenCode plugin host). Replaces the removed Node.js Express `packages/web/server/`. See `packages/gateway/DOCUMENTATION.md`, `docs/adr/0002-effect-v4-rust-gateway.md`, and `docs/specs/yuri-backend-gateway.md`.
+- `packages/gateway-native`: Rust native data-plane engine (byte-compatible Relay E2EE & tunnel codec, fast filesystem/content scanner & fingerprinting, fast read-only Git status/diff/worktree snapshot) exposed via C-ABI FFI (`bun:ffi`) and standalone NDJSON sidecar binary (`yuri-gateway-native`). See `packages/gateway-native/DOCUMENTATION.md`.
+- `packages/relay-native`: Rust native Layer 1 Private Relay & APNs Push Relay (`crates/relay-core` Sans-I/O + native binaries `yuri-relay`/`yuri-push-relay` + Cloudflare Workers WASM `worker/`). Drop-in replacement for `packages/relay-server`. See `packages/relay-native/DOCUMENTATION.md` and `docs/adr/0003-rust-native-relay.md`.
+- `packages/web`: browser/PWA frontend (`src/`), `yuri` CLI (`bin/`), and the compiled dual-runtime gateway distribution boundary (`dist-gateway/`, built from `packages/gateway`). No longer contains legacy `server/` source.
+- `packages/ui`: shared React UI, state, sync, and runtime contracts for browser, Electron, VS Code, and Capacitor surfaces.
+- `packages/electron`: legacy Electron desktop shell and privileged IPC boundary; loads `@yuriai/web` (`dist-gateway/index.mjs`) in-process via `startWebUiServer`.
 - `packages/vscode`: extension host, webview, and runtime bridge.
-- `packages/mobile`: Capacitor iOS/Android shell; bundles the mobile web surface and connects to an existing Yuri server.
-- `packages/nsh`: experimental NSH native client, iOS first; native signals own its UI/sync state and Swift owns credentials and transport. Read `packages/nsh/DOCUMENTATION.md` before changes; shared React Hook/store rules apply to `packages/ui`, not this client.
+- `packages/mobile`: Capacitor iOS/Android shell bundling the mobile web surface.
+- `packages/relay-server`: legacy Node.js Relay & Workers implementation retained for contract/benchmark parity.
 - `packages/docs`: product documentation; not a Bun workspace.
 
-Shared UI calls official OpenCode APIs through `@opencode-ai/sdk/v2`. Yuri-owned capabilities use `RuntimeAPIs`, `runtimeFetch`, and shared browser/realtime transport helpers. Server-side upstream integrations may use their owning runtime modules.
+Shared UI calls official OpenCode APIs through `@opencode-ai/sdk/v2` / `@opencode/client`. Yuri-owned capabilities use `RuntimeAPIs`, `runtimeFetch`, and shared browser/realtime transport helpers. Server-side upstream integrations belong in `packages/gateway`.
 
-Electron starts the Yuri backend in-process, never as a sidecar. Development may load loopback/HMR UI; packaged builds load staged assets through `yuri-ui://` while the loopback server remains the API backend. Keep domain backends in web/runtime modules unless behavior is inherently native.
+Electron starts the Yuri gateway in-process, never as a sidecar. Development may load loopback/HMR UI; packaged builds load staged assets through `yuri-ui://` while the loopback server remains the API backend. Keep domain backends in `packages/gateway` unless behavior is inherently native.
 
-Shared contracts must define intentional behavior for every applicable runtime: web, desktop, VS Code, hosted mobile, and Capacitor mobile.
+Shared React UI contracts must define intentional behavior for every applicable runtime: web, Electron, VS Code, hosted mobile, and Capacitor mobile.
 
-Desktop release work belongs in `packages/electron/`. Electron owns windows, menus, dialogs, notifications, updater, deep links, runtime host switching, local IPC gates, and SSH management. The desktop runtime imports `@yuriai/web/server/index.js` and starts the web server in-process through `startWebUiServer`; notifications flow through the injected `onDesktopNotification` callback.
+Desktop Electron release work belongs in `packages/electron/`. Release artifacts and repository links use `yee94/yuri`. Ship or update a version: default `v*` (desktop + APK + same-version OTA) so first-time downloaders have installers. TestFlight follows the mobile plan mode, not the tag: native-mode betas and stable upload iOS (beta internal-only, stable external group); web-only (`mode: ota`) betas skip iOS. The in-app minNativeBuild floor (one-tap OTA vs reinstall) rises only on native mode. `mobile-beta/v*` is only for explicit mobile-web-only OTA; `nsh-beta/v*` for NSH Beta OTA-only; `relay-native/v*` for standalone Rust Relay releases. See `docs/RELEASING.md` § 先选产物 and `.opencode/commands/release.md`. Semver prereleases (`X.Y.Z-beta.N` / any version with `-`) must publish as GitHub prereleases and never enter stable auto-update feeds (`/releases/latest` or `deploy/update-service/release-manifest.json`). Every OTA publish must pass `scripts/mobile-ota/verify-detectability.mjs` on both Vercel and EdgeOne.
 
-Release artifacts and repository links use `yee94/yuri`. Electron is the desktop release target; use `bun run electron:build` for the current platform and `bun run release:test` for the release smoke build. Ship or update a version: default `v*` (desktop + APK + same-version OTA) so first-time downloaders have installers. TestFlight follows the mobile plan mode, not the tag: native-mode betas and stable upload iOS (beta internal-only, stable external group); web-only (`mode: ota`) betas skip iOS. The in-app minNativeBuild floor (one-tap OTA vs reinstall) rises only on native mode. `mobile-beta/v*` only for explicit mobile-web-only OTA with no installers and no iOS. See `docs/RELEASING.md` § 先选产物. Agent GitHub releases follow `docs/RELEASING.md` and `.opencode/commands/release.md`. Semver prereleases (`X.Y.Z-beta.N` / any version with `-`) must publish as GitHub prereleases and must never enter the stable auto-update feed (`/releases/latest`, Vercel `/desktop/latest*.yml`, or `deploy/update-service/release-manifest.json`). Every OTA publish must pass `scripts/mobile-ota/verify-detectability.mjs` on both Vercel and EdgeOne, including the iOS Capgo builtin marketing-version profile (`currentBundleId` = stripped `1.18.2`); beta-channel checks use the running web bundle version, never the store/TestFlight marketing version.
+## Native, Rust & Debug Toolchains
 
-## Native Module Runtime
-
-- The Web API development server runs with Node.js 24. `better-sqlite3` must use the matching Node ABI before Node starts the server.
-- `packages/web` development server scripts run `scripts/ensure-node-better-sqlite3.mjs`, which probes SQLite and rebuilds `better-sqlite3` with npm when its native binding targets another runtime ABI.
-- Electron packages rebuild native modules against Electron through `packages/electron/scripts/rebuild-native.mjs`. A later Web API development launch restores the Node-compatible `better-sqlite3` binding automatically.
+- **SQLite (zero C++ ABI):** `packages/gateway` uses built-in `bun:sqlite` (primary) and `node:sqlite` (Node >= 22.13 / Vitest fallback). `better-sqlite3` is removed; do not run `ensure-node-better-sqlite3.mjs` for new gateway/NSH work.
+- **Rust crates:**
+  - `packages/gateway-native`: `cargo test --manifest-path packages/gateway-native/Cargo.toml`, `cargo clippy --manifest-path packages/gateway-native/Cargo.toml --all-targets -- -D warnings`, `cargo build --release --manifest-path packages/gateway-native/Cargo.toml`, and `bun packages/gateway-native/scripts/cross-compat.mjs`.
+  - `packages/relay-native`: `bun run --cwd packages/relay-native test` (runs `cargo test`, native + wasm builds, and Vitest) and `cargo clippy --manifest-path packages/relay-native/Cargo.toml --workspace --all-targets -- -D warnings`.
+  - `packages/nsh/desktop`: `cargo check --manifest-path packages/nsh/desktop/Cargo.toml` and `cargo clippy --manifest-path packages/nsh/desktop/Cargo.toml --all-targets -- -D warnings`.
+- **Local debugging:**
+  - NSH Desktop hot-reload: `bun run --cwd packages/nsh desktop:dev` (rebuilds `dist-gateway`, runs `nsh dev --server-only --release`, isolates data under `com.yee94.yuri.nsh.dev` with `YURI_DEV=1` so it never hijacks the production Relay lock).
+  - NSH iOS Simulator hot-reload: `bun run --cwd packages/nsh ios:dev` (requires macOS + Xcode 26+ + pinned `NSH_BIN`).
+  - Gateway standalone dev: `bun run --cwd packages/gateway dev` (or `bun run dev:web:hmr` for Vite HMR + Gateway API).
 
 ## Always-On Constraints
 
@@ -97,6 +103,10 @@ Before changing a module, search for the nearest `DOCUMENTATION.md`; before pack
 
 High-value anchors:
 
+- NSH native client (iOS / Android / Rust Desktop): `packages/nsh/DOCUMENTATION.md`, `packages/nsh/README.md`
+- Backend Gateway (Effect v4 + Bun): `packages/gateway/DOCUMENTATION.md`, `packages/gateway/README.md`
+- Rust Gateway Native Engine (FFI / sidecar): `packages/gateway-native/DOCUMENTATION.md`
+- Rust Native Relay (Docker / Workers WASM): `packages/relay-native/DOCUMENTATION.md`, `packages/relay-native/README.md`
 - App router (path mode): `packages/ui/src/router/DOCUMENTATION.md`
 - Sync: `packages/ui/src/sync/DOCUMENTATION.md`
 - Stores: `packages/ui/src/stores/DOCUMENTATION.md`
@@ -104,8 +114,8 @@ High-value anchors:
 - CLI: `packages/web/bin/lib/DOCUMENTATION.md`
 - VS Code runtime: `packages/vscode/src/DOCUMENTATION.md`
 - Electron: `packages/electron/README.md`
-- Mobile: `packages/mobile/README.md`
-- Releases (default `v*` for installers + OTA; stable + beta isolation): `docs/RELEASING.md`, agent command `.opencode/commands/release.md`
+- Mobile (Capacitor): `packages/mobile/README.md`
+- Releases (default `v*`, `nsh-beta/v*`, `relay-native/v*`): `docs/RELEASING.md`, `.opencode/commands/release.md`
 - Update feed: `deploy/update-service/README.md`
 - Tests (Vitest projects): `vitest.config.ts`
 
@@ -133,32 +143,32 @@ Pure code-reading or explanation does not require implementation skills unless n
 
 ## Tests
 
-Workspace tests run on Vitest 4 (`vitest.config.ts` `projects`). Do not use `bun test` or `node --test` as the runner.
+JS/TS workspace tests run on Vitest 4 (`vitest.config.ts` `projects`). Rust crates run on `cargo test`. Do not use `bun test` or `node --test` as the JS/TS runner.
 
 | Command | Scope |
 |---|---|
-| `bun run test` | Every workspace package `test` script |
-| `bun run test:vitest` | All Vitest projects (`ensure-node-better-sqlite3` first) |
+| `bunx vitest run --project <name> <file>` | One Vitest project, optional file (preferred for focused runs) |
+| `bun run --cwd packages/<pkg> test` | That package's full test suite (includes Rust for `relay-native`) |
 | `bun run test:ui` | `@yuriai/ui` |
-| `bunx vitest run --project <name> <file>` | One project, optional file |
-| `bun run --cwd packages/<pkg> test` | That package only |
+| `bun run test` | Every workspace package `test` script |
+| `cargo test --manifest-path packages/<crate>/Cargo.toml` | Rust crate tests (`gateway-native`, `relay-native`, `nsh/desktop`) |
 
-Project names: `@yuriai/ui`, `@yuriai/web`, `yuri-vscode`, `@yuriai/electron`, `@yuriai/mobile`, `@yuriai/relay-server`, `@yuriai/update-service`.
+Vitest project names (`vitest.config.ts`): `@yuriai/ui`, `@yuriai/gateway`, `@yuriai/web`, `yuri-vscode`, `@yuriai/electron`, `@yuriai/mobile`, `@yuriai/nsh`, `@yuriai/relay-server`, `@yuriai/relay-native`, `@yuriai/update-service`.
 
-- New tests import from `vitest`. `bun:test` still works through `scripts/test/bun-test-shim.ts`; module mocks that must beat static imports use `vi.hoisted` + `vi.mock`, not `mock.module`.
+- New JS/TS tests import from `vitest`. `bun:test` still works through `scripts/test/bun-test-shim.ts`; module mocks that must beat static imports use `vi.hoisted` + `vi.mock`, not `mock.module`.
 - `packages/ui` uses `happy-dom`. Do not read local files with `new URL(..., import.meta.url)` (not a `file:` URL); use `path.join(path.dirname(fileURLToPath(import.meta.url)), ...)`.
-- `packages/web` tests need the Node ABI `better-sqlite3` binding (`scripts/ensure-node-better-sqlite3.mjs`).
+- `packages/gateway` tests use built-in `bun:sqlite` / `node:sqlite` (no `better-sqlite3` ABI step). Note: root `bun run test:vitest` currently still runs legacy `ensure-node-better-sqlite3.mjs` first; prefer `bunx vitest run --project <name>` or `bun run --cwd packages/<pkg> test`.
 - Electron IndexedDB evidence tests spawn a real Electron window: `bun run --cwd packages/electron test:input-draft-indexeddb` / `test:transcript-durable-indexeddb`. Skip them unless that surface changed.
 
 ## Validation
 
 - Legacy identity changes must pass `bun run check:legacy-brand`. Maintain exact path, full-line and count entries in `docs/legacy-brand-exceptions.json`; normal product defaults and writes are not migration exceptions.
-
-- Use `package.json` scripts as the command source of truth.
-- Prefer focused Vitest files for the touched surface, then the owning package `test` script when the contract is broader.
-- Run `bun run dead-code` when source files are added/deleted/renamed or exports, types, entrypoints, or import shape change; inspect its report because it is non-blocking.
-- Run focused tests, syntax checks, builds, or runtime validation for the touched surface when relevant.
-- For docs-only or isolated config changes, run the narrowest relevant validation.
+- Repository neutrality: `bun run check:repository-neutrality` must stay green.
+- Use `package.json` scripts as the command source of truth, noting the current coverage boundaries:
+  - **Lint (`bun run lint`)**: runs `check:legacy-brand`, `check:repository-neutrality`, and ESLint/lint in workspaces that define a `lint` script (`ui`, `web` `src/`, `mobile`, `vscode`, `relay-native`). It does **not** cover `packages/gateway`, `packages/nsh`, `packages/gateway-native`, or `packages/nsh/desktop`. Validate those directly with `bun run --cwd packages/gateway type-check`, `bun run --cwd packages/nsh nsh:check`, and `cargo clippy --manifest-path <Cargo.toml> --all-targets -- -D warnings`.
+  - **Dead code (`bun run dead-code`)**: runs `knip` on legacy JS/TS workspaces (`ui`, `web`, `vscode`, `electron`, `relay-server`, and `nsh` TS only). It does **not** cover `packages/gateway`, `packages/gateway-native`, `packages/relay-native`, or Rust code (use `cargo clippy` / `rustc` `dead_code` lints for Rust). Treat `bun run dead-code` as an advisory check only when adding/removing/renaming files or exports in covered TS/JS workspaces.
+- Prefer focused Vitest / `cargo test` runs for the touched surface, then the owning package `test` script when the contract is broader.
+- For docs-only or isolated config changes, run the narrowest relevant validation (`bun run check:legacy-brand`, `bun run check:repository-neutrality`, and `bun run docs:validate` when `packages/docs/` changes).
 - Report exactly what was and was not validated. Static checks alone do not prove runtime, relay, performance, or platform correctness.
 
 ## Agent skills

@@ -76,18 +76,19 @@ Do not hide a required architectural migration behind a local heuristic. Do not 
 
 ## Validation Matrix
 
-Use `package.json` scripts as the command source of truth. Tests are Vitest projects (`vitest.config.ts`). Focused runs: `bunx vitest run --project <name> <file>`. Do not use `bun test` or `node --test` as the runner. See root `AGENTS.md` Tests.
+Use `package.json` scripts and Cargo manifests as the command source of truth. JS/TS tests are Vitest projects (`vitest.config.ts`); focused runs use `bunx vitest run --project <name> <file>`. Rust crates use `cargo test` and `cargo clippy -- -D warnings`. Do not use `bun test` or `node --test` as the JS/TS runner. See root `AGENTS.md` Tests & Validation.
 
 | Change | Minimum validation |
 |---|---|
-| Executable source | Focused tests and relevant package validation |
-| Cross-workspace/shared contract | Affected builds/tests and relevant workspace validation |
-| Added/deleted/renamed source file, export/type/entrypoint/import shape | `bun run dead-code` in addition to relevant checks |
+| Executable JS/TS source | Focused Vitest tests and owning package `type-check` / `lint` (`nsh:check` for `packages/nsh`; `type-check` for `packages/gateway`) |
+| Rust crate (`gateway-native`, `relay-native`, `nsh/desktop`) | `cargo clippy --manifest-path <Cargo.toml> --all-targets -- -D warnings` + `cargo test` (plus `cross-compat.mjs` for wire/crypto changes) |
+| Cross-workspace/shared contract | Affected builds/tests and relevant workspace validation (`build:gateway` when `packages/gateway` feeds `packages/web` or `packages/nsh/desktop`) |
+| Added/deleted/renamed source file, export/type/entrypoint/import shape | Advisory `bun run dead-code` for knip-covered legacy JS/TS workspaces (`ui`, `web`, `vscode`, `electron`, `relay-server`, `nsh` TS); `cargo clippy` / `rustc` `dead_code` lints for Rust |
 | Persisted or external contract | Compatibility and round-trip tests; conversion/malformed-old-data tests when old data needs migration; failed-write/migration rollback tests |
 | Dependency or lockfile | Workspace-wide checks and affected builds |
 | Generated asset | Regeneration check plus consumer build/test |
-| Docs-only or isolated config | Narrow syntax/schema/link validation; do not run unrelated full suites |
-| Platform/runtime behavior | Relevant runtime build or manual/integration check; static checks are insufficient |
+| Docs-only or isolated config | `bun run check:legacy-brand`, `bun run check:repository-neutrality`, and `bun run docs:validate` (when touching `packages/docs/`); do not run unrelated full suites |
+| Platform/runtime behavior | Relevant runtime build (`desktop:build`, `ios:build`, `android:build`, `electron:build`) or manual/integration check; static checks are insufficient |
 
 Use a sufficiently long timeout for broad checks. Report exactly what ran and what did not.
 

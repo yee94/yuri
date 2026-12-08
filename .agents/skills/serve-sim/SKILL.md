@@ -9,6 +9,18 @@ Use `serve-sim` to stream and control a booted Apple Simulator from the terminal
 
 ## Yuri Defaults
 
+Choose the target app before building:
+
+### NSH Native iOS (`packages/nsh`, primary native client)
+
+- iOS bundle id: `com.yee94.yuri.nsh`
+- Build & run scripts (see `packages/nsh/README.md` for `NSH_BIN` / Xcode 26+ setup):
+  - `bun run --cwd packages/nsh ios:dev` (builds dev host + starts `nsh dev` hot-reload server + installs & launches on Simulator)
+  - `bun run --cwd packages/nsh ios:build` (builds `.nsh/out/YuriNative.app`; install/launch with `xcrun simctl install booted` & `xcrun simctl launch booted com.yee94.yuri.nsh`)
+- Once booted, stream and drive the simulator with `bunx serve-sim` controls below.
+
+### Capacitor iOS (`packages/mobile`, legacy WebView shell)
+
 - Mobile package: `packages/mobile`
 - iOS bundle id: `com.yee94.yuri`
 - Headless env wrapper: `packages/mobile/scripts/with-mobile-env.mjs`
