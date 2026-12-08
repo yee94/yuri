@@ -269,7 +269,7 @@ export function DesktopSessionHoverCard(props: {
       align="start"
       offset={8}
       margin={8}
-      openDelay={100}
+      openDelay={600}
       closeDelay={200}
       trigger={props.trigger}
       onOpenChange={props.controller.onOpenChange}
