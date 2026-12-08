@@ -37,6 +37,7 @@ import { hasEnoughInitialContext, isAuthoredUser } from './history-context';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
 import { createGoalController, createGoalTransport, planGoalSubmission, type GoalArmSnapshot, type GoalCommandResult } from './chat-goal-model';
 import { createTasksProjection, type NativeTask } from './chat-tasks-model';
+import { buildSessionWorkspaceMetadataPatch } from '../ui/src/lib/workspacePaths';
 import { createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { createProjectsUnread } from './projects-unread';
 import { createSessionWork, emptySessionWork } from './session-work';
@@ -609,12 +610,14 @@ export async function createSession(project: Project): Promise<ChatTarget> {
   if (activeRuntime) {
     if (activeRuntime.createSession) return activeRuntime.createSession(project);
     const started = activeRuntime.epoch();
-    const value = record(unwrap(await activeRuntime.captureHostRequest()('/api/session', 'POST', { location: { directory: project.path } })));
+    const metadata = buildSessionWorkspaceMetadataPatch(project.id);
+    const value = record(unwrap(await activeRuntime.captureHostRequest()('/api/session', 'POST', { location: { directory: project.path }, ...(metadata ? { metadata } : {}) })));
     if (started !== activeRuntime.epoch()) throw new Error('Connection changed');
     if (!text(value.id)) throw new Error('Server returned no session ID');
     return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
   }
-  const started = generation, value = record(unwrap(await bindRequest(singletonApp.runtimeScope())('/api/session', 'POST', { location: { directory: project.path } })));
+  const started = generation, metadata = buildSessionWorkspaceMetadataPatch(project.id);
+  const value = record(unwrap(await bindRequest(singletonApp.runtimeScope())('/api/session', 'POST', { location: { directory: project.path }, ...(metadata ? { metadata } : {}) })));
   if (started !== generation) throw new Error('Connection changed');
   if (!text(value.id)) throw new Error('Server returned no session ID');
   return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };

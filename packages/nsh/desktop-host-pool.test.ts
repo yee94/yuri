@@ -472,11 +472,24 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     expect(runWithHostRuntime(sshRt, () => app.projects()[0]?.name)).toBe('Prod Service');
     expect(runWithHostRuntime(localRt, () => epoch())).toBe(localRt.epoch());
 
-    // Verify createSession routes to the bound HostRuntimeInstance.
+    // Verify createSession routes to the bound HostRuntimeInstance and carries workspaceId metadata.
     const createdSsh = await runWithHostRuntime(sshRt, () =>
-      createSession({ id: 'proj-prod', name: 'Prod Service', path: '/srv/prod-service' }),
+      createSession({ id: 'ws_prod_multi', name: 'Prod Combo', path: '/srv/prod-service', paths: ['/srv/prod-service', '/srv/prod-shared'] }),
     );
     expect(createdSsh.id).toBe('ses-prod-new');
+    const createSshCall = mock.calls.find(c => c.name === 'runtime.request' && c.body.path === '/api/session' && c.body.method === 'POST');
+    expect(createSshCall?.body.body).toEqual({
+      location: { directory: '/srv/prod-service' },
+      metadata: { yuri: { workspaceId: 'ws_prod_multi' } },
+    });
+
+    // Empty project ID omits metadata rather than sending an empty workspaceId.
+    const createdUnregistered = await runWithHostRuntime(localRt, () =>
+      createSession({ id: '', name: 'Loose Dir', path: '/tmp/loose' }),
+    );
+    expect(createdUnregistered.id).toBe('ses-local-new');
+    const createLocalCall = mock.calls.filter(c => c.name === 'runtime.request' && c.body.path === '/api/session' && c.body.method === 'POST').at(-1);
+    expect(createLocalCall?.body.body).toEqual({ location: { directory: '/tmp/loose' } });
 
     // Verify createScopeLane locks onto the HostRuntimeInstance captured at creation time,
     // even when later executed inside another host's context or after the other host is disposed.

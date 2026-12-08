@@ -37,7 +37,12 @@ import { collectTurnWorkspaceToolChanges } from '../ui/src/components/chat/lib/t
 import { isRestartNotice } from '../ui/src/components/chat/message/assistantErrorPresentation';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
-import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
+import {
+  buildSessionWorkspaceMetadataPatch,
+  buildWorkspacePromptContext,
+  getWorkspacePaths,
+} from '../ui/src/lib/workspacePaths';
+import { compileNativePrompt, magicCommand } from './composer';
 import {
   buildSessionContextUsage,
   scanContextTokenBaseline,
@@ -216,10 +221,12 @@ import {
   messageFrom,
   nameOf,
   record,
+  slashCommand,
   text,
   unwrap,
   type Attachment,
   type ChatTarget,
+  type CompiledSubmission,
   type ContactAttachmentDescriptor,
   type Message,
   type Row,
@@ -796,9 +803,22 @@ export function DesktopChat(props: DesktopChatProps) {
 
   const sessionProject = computed(() => {
     if (!session || remote) return undefined;
-    const item =
-      app.sessions().find(entry => entry.id === props.target.id && entry.directory === props.target.directory) ??
-      props.target;
+    const indexed = app.sessions().find(
+      entry => entry.id === props.target.id && entry.directory === props.target.directory,
+    );
+    const liveMetadata = meta.sessionRow().metadata;
+    const item = indexed
+      ? !indexed.metadata && liveMetadata
+        ? { ...indexed, metadata: record(liveMetadata) }
+        : indexed
+      : {
+          ...props.target,
+          ...(liveMetadata
+            ? { metadata: record(liveMetadata) }
+            : initialFirstSend?.workspaceId
+              ? { metadata: buildSessionWorkspaceMetadataPatch(initialFirstSend.workspaceId) }
+              : {}),
+        };
     const projects = app.projects();
     const registry = projects.map(project => ({
       id: project.id,
@@ -811,6 +831,24 @@ export function DesktopChat(props: DesktopChatProps) {
   const workspaceDirectories = computed(() =>
     getWorkspacePaths(props.target.remoteProject?.project ?? sessionProject()),
   );
+  const appendWorkspacePromptContext = (
+    compiled: CompiledSubmission,
+    workspaceContext: string | undefined,
+  ): CompiledSubmission => {
+    if (!workspaceContext || compiled.text.endsWith(workspaceContext)) return compiled;
+    return { ...compiled, text: [compiled.text, workspaceContext].filter(Boolean).join('\n\n') };
+  };
+  const resolveFirstTurnWorkspaceContext = (): string | undefined => {
+    if (!session) return undefined;
+    const project = props.target.remoteProject?.project ?? sessionProject();
+    if (!project) return undefined;
+    return (
+      buildWorkspacePromptContext(
+        { ...project, label: project.label ?? project.name },
+        props.target.directory,
+      ) ?? undefined
+    );
+  };
 
   const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory);
 
@@ -1579,7 +1617,15 @@ export function DesktopChat(props: DesktopChatProps) {
     if (!activeLane?.current()) return;
     initialFirstSendDispatched = true;
     untracked(() => {
-      void chat.retrySend().then(ok => {
+      const workspaceContext = !initialFirstSend.isCommand ? initialFirstSend.workspaceContext : undefined;
+      const prepare: SendOptions['prepare'] = workspaceContext
+        ? async input =>
+            appendWorkspacePromptContext(
+              await compileNativePrompt(input, activeLane.request),
+              workspaceContext,
+            )
+        : undefined;
+      void chat.retrySend(prepare ? { prepare } : undefined).then(ok => {
         firstSendPending.set(false);
         if (!activeLane.current()) return;
         if (sendDispatch()?.message.id !== initialFirstSend.messageID) return;
@@ -1603,7 +1649,20 @@ export function DesktopChat(props: DesktopChatProps) {
     const activeLane = lane.lane();
     if (!activeLane?.current()) return;
     clearTimeout(dispatchTimeout);
-    void chat.retrySend().then(ok => {
+    const workspaceContext =
+      !pending.compiled && !pending.command && pending.inputMode !== 'shell' && chat.messages().length === 0
+        ? ((!initialFirstSend?.isCommand && initialFirstSend?.messageID === pending.id
+            ? initialFirstSend.workspaceContext
+            : undefined) ?? resolveFirstTurnWorkspaceContext())
+        : undefined;
+    const prepare: SendOptions['prepare'] = workspaceContext
+      ? async input =>
+          appendWorkspacePromptContext(
+            await compileNativePrompt(input, activeLane.request),
+            workspaceContext,
+          )
+      : undefined;
+    void chat.retrySend(prepare ? { prepare } : undefined).then(ok => {
       if (!activeLane.current() || sendDispatch()?.message.id !== pending.id) return;
       if (ok) {
         keepDispatchUntilEcho();
@@ -3021,8 +3080,24 @@ export function DesktopChat(props: DesktopChatProps) {
 
     if (isShell) scroll.pinImmediately();
 
+    const normalizedFirstDraft = displayedDraft().replace(/^(\s*)\/\u2003/, '$1/');
+    const isNonMagicSlash = Boolean(slashCommand(normalizedFirstDraft) && !magicCommand(normalizedFirstDraft));
+    const firstTurnWorkspaceContext =
+      session && !isShell && !isNonMagicSlash && chat.messagesResolved() && chat.messages().length === 0
+        ? resolveFirstTurnWorkspaceContext()
+        : undefined;
+    const basePrepare = sendOpts?.prepare;
+    const prepare: SendOptions['prepare'] = firstTurnWorkspaceContext
+      ? async input =>
+          appendWorkspacePromptContext(
+            await (basePrepare ? basePrepare(input) : compileNativePrompt(input, activeLane.request)),
+            firstTurnWorkspaceContext,
+          )
+      : basePrepare;
+
     const ok = Boolean(await chat.send({
       ...sendOpts,
+      ...(prepare ? { prepare } : {}),
       ...(quotes.length > 0 ? { quotes } : {}),
       onDraftCaptured: (revision, value, queuing) => {
         capturedRevision = revision;

@@ -11,7 +11,7 @@ import {
 import { Button, Input, Popover } from 'nsh/base';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
-import { isWorkspaceId } from '../ui/src/lib/workspacePaths';
+import { buildWorkspacePromptContext, isWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import {
@@ -1805,7 +1805,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const messageID = generateId();
     const createdAt = Date.now();
     const activeQuotes = pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/') ? [...pendingQuotes] : [];
-    const handoff: DesktopFirstSendHandoff = {
+    let handoff: DesktopFirstSendHandoff = {
       messageID,
       text: sourceText,
       files: pendingFiles,
@@ -1858,6 +1858,21 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               draftState.activeProjectId.set(resolvedProject!.id);
             });
           }
+        }
+        const workspaceId = resolvedProject?.id.trim() || undefined;
+        const workspaceContext =
+          resolvedProject && !parsedCommand
+            ? (buildWorkspacePromptContext(
+                { ...resolvedProject, label: resolvedProject.label ?? resolvedProject.name },
+                targetDir,
+              ) ?? undefined)
+            : undefined;
+        if (workspaceId || workspaceContext) {
+          handoff = {
+            ...handoff,
+            ...(workspaceId ? { workspaceId } : {}),
+            ...(workspaceContext ? { workspaceContext } : {}),
+          };
         }
         const sessionTarget: Project = resolvedProject
           ? { ...resolvedProject, path: targetDir }

@@ -32,6 +32,8 @@ export type DesktopFirstSendHandoff = Readonly<{
   model?: { providerID: string; id: string; variant?: string };
   agent?: string;
   isCommand?: boolean;
+  workspaceId?: string;
+  workspaceContext?: string;
 }>;
 
 const pendingFirstSendHandoffs = new Map<string, DesktopFirstSendHandoff>();

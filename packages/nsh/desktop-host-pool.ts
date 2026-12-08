@@ -1,5 +1,6 @@
 import * as nshModule from 'nsh';
 import { batch, host, signal, untracked, type Accessor, type Context, type JSX, type Signal } from 'nsh';
+import { buildSessionWorkspaceMetadataPatch } from '../ui/src/lib/workspacePaths';
 import { indexSessionCheckouts, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { hydratePersistedCatalog } from './catalog-persistence';
 import {
@@ -780,7 +781,8 @@ function createDesktopHostPool() {
 
     async function createSession(project: Project): Promise<ChatTarget> {
       const started = untracked(epochSig);
-      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', { location: { directory: project.path } })));
+      const metadata = buildSessionWorkspaceMetadataPatch(project.id);
+      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', { location: { directory: project.path }, ...(metadata ? { metadata } : {}) })));
       if (disposed || started !== untracked(epochSig)) throw new Error('Connection changed');
       if (!text(value.id)) throw new Error('Server returned no session ID');
       return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
