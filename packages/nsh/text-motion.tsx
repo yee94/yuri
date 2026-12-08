@@ -1,6 +1,6 @@
 import { cleanup, computed, createAnimatedValue, createMotion, effect, lifecycle, platform, reduceMotion, ShaderEffect, signal, Text, token, untracked, View, type TextStyle } from 'nsh';
 import { androidMotionInFlight } from './glass-surface';
-import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFadeDelay, characterFadePlan, characterFadeTotal, flipPlan, FLIP_DURATION, numberCells } from './text-motion-model';
+import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFadeDelay, characterFadePlan, characterFadeTotal, flipPlan, FLIP_DURATION, numberCells, opaqueGlyphColor } from './text-motion-model';
 
 /** Motions only while the app is visible on screen and the user allows motion.
  * On desktop (macOS/Windows), an unfocused but visible window (`inactive`) still animates
@@ -178,8 +178,13 @@ export function NativeShimmerText(props: {
     return () => { void progress.stop(); };
   });
   cleanup(() => { void progress.stop(); });
+  const glyphStyle = () => {
+    if (!on() || typeof props.style?.color !== 'string') return props.style;
+    const opaque = opaqueGlyphColor(props.style.color);
+    return opaque === props.style.color ? props.style : { ...props.style, color: opaque };
+  };
   return <ShaderEffect source={on() ? SHIMMER_SOURCE : undefined} progress={progress} uniforms={{ base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'), highlight: props.highlightColor ?? token('foreground') }} style={{ minWidth: props.style?.minWidth, maxWidth: props.style?.maxWidth, flexShrink: props.style?.flexShrink ?? 1 }}>
-    <Text testID={props.testID} class={props.class} style={props.style}>{props.text}</Text>
+    <Text testID={props.testID} class={props.class} style={glyphStyle()}>{props.text}</Text>
   </ShaderEffect>;
 }
 

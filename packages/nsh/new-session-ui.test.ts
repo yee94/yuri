@@ -368,4 +368,63 @@ describe('production favorite closures (no native engine)', () => {
     expect(fixture.api.resolveVariant(entry, true)).toBe('high');
     expect(fixture.api.displayVariant({ ...entry, modelID: 'current', variant: 'low' }, true)).toBe('high');
   });
+  it('shares sessionSelection via onSaved and reloads on active reopen for embedded desktop session popovers', async () => {
+    let active = false;
+    const effects: Array<() => void> = [];
+    const load = vi.fn(async () => {});
+    const reload = vi.fn(async () => true);
+    const onSaved = vi.fn();
+    const onDone = vi.fn();
+    const request = vi.fn(async () => ({ ok: true }));
+    const selection = signal<model.Row>({ id: 'ses_1', agent: 'build', model: { providerID: 'agy-tui', id: 'gemini-4-neon' } });
+    const catalog = { load, dispose: () => {}, preferences: signal({}), preferencesReady: () => true, partial: () => false, persistPreference: vi.fn(async () => {}), agents: signal([]), providers: signal([]), busy: signal(false), error: signal('') };
+    const factory = componentClosures('chat-models.tsx', 'ChatModels', 'selectModel, selectedModel', {
+      ...pickerPorts,
+      effect: (work: () => void) => { effects.push(work); work(); },
+      createNewSessionCatalog: () => catalog,
+      captureHostRequest: () => request,
+      captureHostOperation: () => ({ current: () => true, request }),
+      sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}`,
+      query: (dir: string) => `directory=${encodeURIComponent(dir)}`,
+      chatPressFeedback: () => {},
+    });
+    const api = factory({
+      target: { kind: 'session', id: 'ses_1', title: 'S', directory: '/repo' },
+      initialTab: 'model',
+      embedded: true,
+      active: () => active,
+      sessionSelection: {
+        value: selection,
+        ready: () => true,
+        loading: () => false,
+        reload,
+        onSaved,
+      },
+      onDone,
+    });
+    await flush();
+    expect(load).not.toHaveBeenCalled();
+
+    active = true;
+    effects.forEach(work => work());
+    await flush();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(api.selectedModel()).toEqual({ providerID: 'agy-tui', modelID: 'gemini-4-neon' });
+
+    api.selectModel({ providerID: 'openai', modelID: 'gpt-6.2-astra', provider: {}, model: {} });
+    await flush();
+    expect(request).toHaveBeenCalledWith('/api/session/ses_1/model?directory=%2Frepo', 'POST', {
+      model: { providerID: 'openai', id: 'gpt-6.2-astra' },
+    });
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith({ model: { providerID: 'openai', id: 'gpt-6.2-astra' } });
+    expect(onDone).toHaveBeenCalledOnce();
+
+    // Closing and reopening triggers a fresh catalog load.
+    active = false;
+    effects.forEach(work => work());
+    active = true;
+    effects.forEach(work => work());
+    await flush();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
 });

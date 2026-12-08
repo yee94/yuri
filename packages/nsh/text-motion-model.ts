@@ -19,6 +19,15 @@ fn shade(uv: vec2f) -> vec4f {
   return vec4f(color.rgb, content.a * color.a);
 }`;
 
+/** Strips hex alpha from the glyph capture Text under ShaderEffect so SHIMMER_SOURCE does not square alpha. */
+export function opaqueGlyphColor(color: string | undefined): string | undefined {
+  if (typeof color !== 'string') return color;
+  const trimmed = color.trim();
+  if (/^#[\da-f]{8}$/i.test(trimmed)) return `${trimmed.slice(0, 7)}ff`;
+  if (/^#[\da-f]{4}$/i.test(trimmed)) return `${trimmed.slice(0, 4)}f`;
+  return color;
+}
+
 /** Within each unit, integer places count from the right and fractions from the left. */
 export function numberCells(text: string): Array<{ key: string; text: string; digit: boolean }> {
   const cells: Array<{ key: string; text: string; digit: boolean }> = [], parts = [...text.matchAll(/([0-9]+)(?:([.,])([0-9]+))?([^0-9]*)/gu)];

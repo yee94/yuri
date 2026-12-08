@@ -58,22 +58,39 @@ export function NativeDiffCounts(props: { added?: number | null; removed?: numbe
 export const NativeToolChevron = (props: { expanded: boolean; size?: number; testID?: string }) =>
   <View testID={props.testID} style={{ flexShrink: 0, opacity: 0.7 }}><Icon name={props.expanded ? 'arrow-down-s' : 'arrow-right-s'} size={props.size ?? 14} color={nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground')} /></View>;
 
-const isToolForeground = () => platform?.desktop === true ? lifecycle() !== 'background' : lifecycle() === 'active';
+const isToolDesktop = () => {
+  try {
+    return platform?.desktop === true;
+  } catch {
+    return false;
+  }
+};
+const isToolForeground = () => isToolDesktop() ? lifecycle() !== 'background' : lifecycle() === 'active';
 
-export function NativeToolOrb(props: { current: () => boolean; color?: string }) {
-  return <View style={{ width: 12, height: 12 }}><Each of={[0, 1, 2, 3, 4, 5, 6, 7, 8]}>{index => {
+export function NativeToolOrb(props: { current: () => boolean; color?: string; size?: number }) {
+  const size = () => props.size ?? (isToolDesktop() ? 14 : 12);
+  const scale = () => size() / 28;
+  const dot = () => 4 * scale();
+  const color = () => props.color ?? nativeToolPaletteTokens()?.icon ?? String(token('muted-foreground'));
+  return <View style={{ width: size(), height: size() }}><Each of={[0, 1, 2, 3, 4, 5, 6, 7, 8]}>{index => {
     const x = index() % 3, y = Math.floor(index() / 3), center = x === 1 && y === 1, motion = createMotion({ initial: { opacity: .16 } });
+    let playing = false;
     effect(() => {
-      if (!props.current() || !isToolForeground() || reduceMotion() || androidMotionInFlight()) { motion.stop(); motion.opacity.set(center ? 1 : .16); return; }
+      const running = props.current() && isToolForeground() && !reduceMotion() && !androidMotionInFlight();
+      if (running === playing) {
+        if (!running) motion.opacity.set(center ? 1 : .16);
+        return;
+      }
+      playing = running;
+      if (!running) { motion.stop(); motion.opacity.set(center ? 1 : .16); return; }
       void motion.play({ keyframes: [{ offset: 0, opacity: .16 }, { offset: .35, opacity: 1 }, { offset: 1, opacity: .16 }], duration: 2400, delay: Math.hypot(x - 1, y - 1) * 700 - (center ? 180 : 0), iterations: 'infinite', easing: 'easeInOut' });
-      return motion.stop;
     });
-    cleanup(motion.stop);
-    return <View style={{ position: 'absolute', left: (2 + x * 10) * 12 / 28, top: (2 + y * 10) * 12 / 28, width: 4 * 12 / 28, height: 4 * 12 / 28, borderRadius: 2, backgroundColor: props.color ?? String(token('muted-foreground')), opacity: motion.opacity }} />;
+    cleanup(() => { playing = false; motion.stop(); });
+    return <View style={{ position: 'absolute', left: (2 + x * 10) * scale(), top: (2 + y * 10) * scale(), width: dot(), height: dot(), borderRadius: dot() / 2, backgroundColor: color(), opacity: motion.opacity }} />;
   }}</Each></View>;
 }
 
-export const nativeToolLabelStyle = () => { const style = nativeChatTextStyle('meta'); return { ...style, lineHeight: Math.max(20, style.fontSize) }; };
+export const nativeToolLabelStyle = () => { const style = nativeChatTextStyle('meta'); return { ...style, lineHeight: Math.max(isToolDesktop() ? 24 : 20, style.fontSize) }; };
 
 export function NativeToolRow(props: NativeToolRowProps) {
   const desktop = platform?.desktop === true;
@@ -153,14 +170,14 @@ export function NativeToolRow(props: NativeToolRowProps) {
     <View class="gap-1">
       <View class="flex-row items-center gap-1">
         <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${toolID()}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-6 min-w-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
-          <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<If when={isTodo() && details().todos.length > 0} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeTaskProgress completed={todoDone()} total={details().todos.length} active={current()} size={14} color={palette()?.icon} /></If>}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
-          <If when={active() || taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : titleColor(), flexShrink: 0 }} text={title()} current={current} />}><NativeShimmerText testID={details().task && details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: titleColor(), flexShrink: 0 }} current={current} /></If>
-          <If when={shell() && !!durationText()}><NativeAnimatedNumber testID={`tool-duration-${toolID()}`} class="text-muted-foreground" style={{ ...rowStyle(), color: token('muted-foreground'), opacity: .8 }} text={durationText()} active={active()} current={current} /></If>
+          <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: desktop ? 24 : 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<If when={isTodo() && details().todos.length > 0} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeTaskProgress completed={todoDone()} total={details().todos.length} active={current()} size={14} color={palette()?.icon} /></If>}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
+          <If when={active() || taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : titleColor(), flexShrink: 0 }} text={title()} current={current} />}><NativeShimmerText testID={details().task && details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} shimmerBaseColor={titleColor()} highlightColor={palette()?.foreground} style={{ ...rowStyle(), color: titleColor(), flexShrink: 0 }} current={current} /></If>
+          <If when={shell() && !!durationText()}><NativeAnimatedNumber testID={`tool-duration-${toolID()}`} class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), opacity: .8 }} text={durationText()} active={active()} current={current} /></If>
           <If when={multi().length > 0} else={<><If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If><NativeFadeInText class="text-muted-foreground flex-1" style={{ ...rowStyle(), color: descriptionColor(), numberOfLines: 1 }} text={skillName() || nativeToolDescription(details(), props.target.directory)} current={current} /></>}>
             <Each of={multi()} key={entry => entry.path}>{entry => <View class="flex-row items-center gap-1" style={{ maxWidth: '100%', flexShrink: 1, minWidth: 0 }}><NativeFileTypeIcon path={entry().path} size={13} /><Text class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.description, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{entry().name}</Text><NativeDiffCounts added={entry().added} removed={entry().removed} showZero slashColor={palette()?.description} /></View>}</Each>
           </If>
           <If when={multi().length === 0 && !!totals()}><NativeDiffCounts added={totals()!.added} removed={totals()!.removed} showZero /></If>
-          <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={{ ...rowStyle(), fontVariant: ['tabular-nums'], flexShrink: 0 }}>{todoDone()}/{details().todos.length}</Text></If>
+          <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), fontVariant: ['tabular-nums'], flexShrink: 0 }}>{todoDone()}/{details().todos.length}</Text></If>
           <If when={!navigation()}><NativeToolChevron expanded={sheetInspector() ? false : expanded()} /></If>
         </Button>
         <If when={navigation() && details().task}><Button testID={`tool-details-${toolID()}`} class="min-h-0 h-6 w-6 items-end justify-center rounded-lg active:bg-foreground/6" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => setExpanded(!expanded())}><NativeToolChevron expanded={expanded()} /></Button></If>

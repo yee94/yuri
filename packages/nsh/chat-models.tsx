@@ -103,7 +103,7 @@ function DesktopGlassSearch(props: {
 }
 
 type ModelPickerSource =
-  | { target: ChatTarget; draft?: never; sessionSelection?: { value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose: (ref: ModelRef) => void; catalogScope?: string }; active?: () => boolean }
+  | { target: ChatTarget; draft?: never; sessionSelection?: { value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose?: (ref: ModelRef) => void; onSaved?: (body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) => void; catalogScope?: string }; active?: () => boolean }
   | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
 
 /** The picker renders the same controls for a draft, a session, and an assistant. */
@@ -227,6 +227,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       }
       if (!current()) return;
       if (body.model) rememberRecent(body.model);
+      sessionSelection?.onSaved?.(body);
       props.onDone();
     } catch (c) { if (current()) { error.set(c instanceof Error ? c.message : String(c)); await load(true); } }
     finally { if (current()) pending.set(false); }
@@ -235,10 +236,10 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const selectModel = (entry: PickerModel, variant?: string) => {
     if (!current() || busyOrLocked() || !(preferencesReady() || hasModels())) return;
     chatPressFeedback();
-    if (sessionSelection) sessionSelection.choose({ providerID: entry.providerID, modelID: entry.modelID, variant });
+    if (sessionSelection?.choose) sessionSelection.choose({ providerID: entry.providerID, modelID: entry.modelID, variant });
     else void save({ model: wireModelOf({ providerID: entry.providerID, modelID: entry.modelID, variant }) });
   };
-  if (draft) {
+  if (draft || props.active) {
     let wasActive = false;
     effect(() => { const a = current(); if (a !== wasActive) { wasActive = a; if (a) untracked(() => { void load(); }); } });
   } else void load();

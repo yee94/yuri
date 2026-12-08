@@ -1,0 +1,241 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
+import { defaultNativeToolThemeTokens, nativeTypographyStyle } from './appearance-core';
+
+type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+
+function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }) {
+  let listener: (() => void) | undefined;
+  const disposals: Array<() => void> = [];
+  const signal = <T,>(initial: T) => {
+    let value = initial;
+    const observers = new Set<() => void>();
+    const read = () => {
+      if (listener) observers.add(listener);
+      return value;
+    };
+    return Object.assign(read, {
+      set(next: T) {
+        if (Object.is(value, next)) return;
+        value = next;
+        for (const fn of [...observers]) fn();
+      },
+    });
+  };
+  const untracked = <T,>(fn: () => T) => {
+    const saved = listener;
+    listener = undefined;
+    try { return fn(); } finally { listener = saved; }
+  };
+  const lifecycle = signal<'active' | 'inactive' | 'background'>('active');
+  const reduceMotion = signal(false);
+  const navigating = signal(false);
+  const motions: Array<{ play: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; style: Record<string, unknown> }> = [];
+  const scheme = options.scheme ?? 'dark';
+  const palette = options.desktop ? defaultNativeToolThemeTokens(scheme) : undefined;
+
+  const Fragment = 'Fragment';
+  const If = (props: Record<string, unknown>) => (props.when ? props.children : props.else);
+  const Each = (props: Record<string, unknown>) => {
+    const items = (props.of as unknown[]) ?? [];
+    const render = props.children as (item: () => unknown, index: () => number) => unknown;
+    return { type: Fragment, props: {}, children: items.map((v, i) => render(() => v, () => i)) };
+  };
+  const h = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Node => {
+    const bag = props ?? {};
+    if (!Object.prototype.hasOwnProperty.call(bag, 'children')) {
+      bag.children = children.length === 1 ? children[0] : children;
+    }
+    return { type, props: bag, children };
+  };
+  const collect = (value: unknown): Node[] => {
+    if (!value || typeof value !== 'object') return [];
+    if (Array.isArray(value)) return value.flatMap(collect);
+    const node = value as Node;
+    if (typeof node.type === 'function') {
+      return collect((node.type as (p: Record<string, unknown>) => unknown)(node.props));
+    }
+    return [node, ...node.children.flatMap(collect)];
+  };
+
+  const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'transcript-tools-turn.tsx'), 'utf8');
+  const code = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'h',
+      jsxFragmentFactory: 'Fragment',
+      target: ts.ScriptTarget.ES2023,
+    },
+  }).outputText;
+
+  const exports: Record<string, unknown> = {};
+  vm.runInNewContext(code, {
+    exports,
+    h,
+    Fragment,
+    If,
+    Each,
+    require(id: string) {
+      if (id === 'nsh') {
+        return {
+          batch: (fn: () => void) => fn(),
+          cleanup: (fn: () => void) => disposals.push(fn),
+          computed: <T,>(fn: () => T) => fn,
+          createMotion: () => {
+            const m = { play: vi.fn(() => Promise.resolve({ finished: true })), reset: vi.fn(), stop: vi.fn(), style: {} };
+            motions.push(m);
+            return m;
+          },
+          effect: (fn: () => (() => void) | void) => {
+            let stop: (() => void) | void;
+            const run = () => {
+              stop?.();
+              const saved = listener;
+              listener = run;
+              try { stop = fn(); } finally { listener = saved; }
+            };
+            run();
+            disposals.push(() => stop?.());
+          },
+          lifecycle,
+          locale: () => 'zh-CN',
+          platform: { os: options.desktop ? 'macos' : 'ios', desktop: options.desktop },
+          reduceMotion,
+          signal,
+          Text: 'Text',
+          token: (name: string) => `token:${name}`,
+          untracked,
+          View: 'View',
+        };
+      }
+      if (id === 'nsh/base') return { Button: 'Button' };
+      if (id === './kit') return { createInterval: vi.fn(), createScopeLane: vi.fn(), createTimeout: vi.fn(() => ({ schedule: vi.fn(), clear: vi.fn() })) };
+      if (id === './model') return { record: (v: unknown) => v ?? {}, list: (v: unknown) => (Array.isArray(v) ? v : []) };
+      if (id === './runtime') return { query: () => '' };
+      if (id === './catalog-persistence') return { catalogHydrationRevision: () => 0 };
+      if (id === './chat-identity') return { NativeAgentAvatar: 'NativeAgentAvatar', NativeModelLogo: 'NativeModelLogo', nativeAgentAccent: () => '#83d6c5' };
+      if (id === '../ui/src/components/chat/mobileControlsUtils') return { formatEffortLabel: (v: string) => v };
+      if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './appearance') {
+        return {
+          nativeChatTextStyle: (role: 'uiHeader' | 'meta' | 'uiLabel' | 'markdown' | 'code' | 'micro') =>
+            nativeTypographyStyle(null, role, { desktop: options.desktop }),
+          nativeToolPaletteTokens: () => palette,
+        };
+      }
+      if (id === './transcript-tools-turn-model') return { nativeTurnError: () => null, nativeTurnInterruption: () => null, nativeTurnModelName: () => '' };
+      if (id === './i18n') return { language: () => 'zh-CN', t: (k: string) => k };
+      if (id === './glass-surface') return { androidMotionInFlight: navigating };
+      if (id === './text-motion') return { NativeShimmerText: 'NativeShimmerText' };
+      if (id === '../ui/src/components/chat/lib/assistantStatusLabel') {
+        return {
+          formatAssistantRetryLabel: () => '',
+          STATUS_CLEAR_LINGER_MS: 120,
+          STATUS_DISPLAY_TIME_MS: 800,
+          STATUS_FADE_IN_MS: 180,
+          STATUS_FADE_OUT_MS: 150,
+        };
+      }
+      if (id === '../ui/src/lib/formatDuration') return { formatDuration: () => '3m7s' };
+      if (id === './transcript-time-core') return { formatNativeTimeForLocale: () => '12:00' };
+      throw new Error(`Unexpected require: ${id}`);
+    },
+  });
+
+  return {
+    exports: exports as {
+      NativeSessionReplyStatus: (props: Record<string, unknown>) => Node;
+      NativeTurnHeader: (props: Record<string, unknown>) => Node;
+    },
+    collect,
+    lifecycle,
+    reduceMotion,
+    motions,
+    signal,
+    dispose: () => disposals.forEach(fn => fn()),
+  };
+}
+
+describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
+  it('renders desktop 14px MorphOrb, 15px uiHeader shimmer label with Cursor Dark tokens, 14px light elapsed clock, and gates orb on lifecycle', () => {
+    const h = loadTurnModule({ desktop: true, scheme: 'dark' });
+    const current = h.signal(true);
+    const presentation = {
+      displayed: () => ({ label: '正在准备', generic: true, turnStartedAt: Date.now() - 187_000 }),
+      paintedLabel: () => '正在准备',
+      opacity: 1,
+    };
+
+    const nodes = h.collect(h.exports.NativeSessionReplyStatus({ presentation, current }));
+    const orb = nodes.find(n => n.props.testID === 'session-reply-orb');
+    const label = nodes.find(n => n.props.testID === 'session-reply-status-label');
+    const elapsed = nodes.find(n => n.props.testID === 'session-reply-status-elapsed');
+
+    expect(orb?.props.style).toEqual({ width: 14, height: 14 });
+    expect(label?.props).toMatchObject({
+      shimmerBaseColor: '#848484',
+      highlightColor: '#DEDEDE',
+      style: expect.objectContaining({ fontSize: 15, lineHeight: 24, color: '#848484' }),
+    });
+    expect(elapsed?.props.style).toMatchObject({
+      fontSize: 14,
+      lineHeight: 24,
+      color: '#848484',
+      opacity: 0.7,
+      fontWeight: '300',
+    });
+
+    // Desktop animates while active or unfocused (inactive), and resets when backgrounded or reduced-motion.
+    expect(h.motions[0].play).toHaveBeenCalledTimes(1);
+    h.lifecycle.set('inactive');
+    expect(h.motions[0].reset).not.toHaveBeenCalled();
+    h.lifecycle.set('background');
+    expect(h.motions[0].reset).toHaveBeenCalledTimes(1);
+    h.lifecycle.set('active');
+    expect(h.motions[0].play).toHaveBeenCalledTimes(2);
+    h.reduceMotion.set(true);
+    expect(h.motions[0].reset).toHaveBeenCalledTimes(2);
+    h.dispose();
+  });
+
+  it('preserves mobile 12px orb, 13px meta label, and pauses when inactive on iOS', () => {
+    const h = loadTurnModule({ desktop: false, scheme: 'dark' });
+    const current = h.signal(true);
+    const presentation = {
+      displayed: () => ({ label: '正在准备', generic: true, turnStartedAt: Date.now() - 12_000 }),
+      paintedLabel: () => '正在准备',
+      opacity: 1,
+    };
+
+    const nodes = h.collect(h.exports.NativeSessionReplyStatus({ presentation, current }));
+    const orb = nodes.find(n => n.props.testID === 'session-reply-orb');
+    const label = nodes.find(n => n.props.testID === 'session-reply-status-label');
+
+    expect(orb?.props.style).toEqual({ width: 12, height: 12 });
+    expect(label?.props.style).toMatchObject({ fontSize: 13 });
+    expect(h.motions[0].play).toHaveBeenCalledTimes(1);
+    h.lifecycle.set('inactive');
+    expect(h.motions[0].reset).toHaveBeenCalledTimes(1);
+    h.dispose();
+  });
+
+  it('uses desktop 15px uiHeader and theme foreground in NativeTurnHeader', () => {
+    const h = loadTurnModule({ desktop: true, scheme: 'dark' });
+    const nodes = h.collect(h.exports.NativeTurnHeader({
+      message: { id: 'm1', modelID: 'gemini-4-neon', agent: 'build' },
+      modelName: 'Gemini 4 Neon',
+    }));
+    const titleNode = nodes.find(n => n.type === 'Text' && n.children.includes('Gemini 4 Neon'));
+    expect(titleNode?.props.style).toMatchObject({
+      fontSize: 15,
+      lineHeight: 18.75,
+      color: '#DEDEDE',
+    });
+    h.dispose();
+  });
+});

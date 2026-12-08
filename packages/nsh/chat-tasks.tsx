@@ -1,6 +1,7 @@
 import { cleanup, computed, createMotion, effect, Image, lifecycle, List, Overlay, platform, reduceMotion, signal, Text, token, View, windowSize, type ListRef, type TextStyle, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import type { TodoStatus } from '../ui/src/components/chat/todo/todoStatus';
+import { nativeToolPaletteTokens } from './appearance';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createChatStatusPopovers, summarizeTasks, type NativeTask, type TasksSummary } from './chat-tasks-model';
@@ -48,7 +49,7 @@ export function NativeTaskProgress(props: { completed: number; total: number; sp
     return svg(`<path d="M8 8 L8 4.8 A3.2 3.2 0 ${f > .5 ? 1 : 0} 1 ${(8 + 3.2 * Math.sin(a)).toFixed(3)} ${(8 - 3.2 * Math.cos(a)).toFixed(3)} Z" fill="${stroke()}" stroke="none"/>`, stroke());
   };
   return <View style={{ width: size(), height: size() }}>
-    <Image src={ring()} style={{ width: size(), height: size(), animationName: props.active && lifecycle() === 'active' && props.spinning && !reduceMotion() ? 'spin' : 'none', animationDuration: 2400, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }} />
+    <Image src={ring()} style={{ width: size(), height: size(), animationName: props.active && (platform?.desktop === true ? lifecycle() !== 'background' : lifecycle() === 'active') && props.spinning && !reduceMotion() ? 'spin' : 'none', animationDuration: 2400, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }} />
     <If when={props.completed > 0}><Image src={pie()} style={{ width: size(), height: size(), position: 'absolute', top: 0, left: 0 }} /></If>
   </View>;
 }
@@ -58,8 +59,8 @@ export function NativeTodoItemRow(props: { content: string; status: TodoStatus; 
   const done = () => isDone(props.status);
   return <View testID={props.testID} class={props.divider ? 'px-2 py-1.5 flex-row items-start gap-2 border-t border-border/20' : 'px-2 py-1.5 flex-row items-start gap-2'} accessibilityLabel={`${t(labels[props.status])}: ${props.content}`}>
     <View style={{ paddingTop: 2 }}><NativeTaskGlyph status={props.status} size={13} animate={false} /></View>
-    <If when={props.status === 'in_progress'} else={<Text class={done() ? 'flex-1 text-muted-foreground line-through' : 'flex-1 text-muted-foreground'} style={{ ...props.textStyle, numberOfLines: 3, opacity: done() ? .6 : 1 }}>{props.content}</Text>}>
-      <NativeShimmerText active class="flex-1 text-muted-foreground" text={props.content} style={{ ...props.textStyle, flex: 1, minWidth: 0, numberOfLines: 3 }} />
+    <If when={props.status === 'in_progress'} else={<Text class={done() ? 'flex-1 text-muted-foreground line-through' : 'flex-1 text-muted-foreground'} style={{ ...props.textStyle, ...(nativeToolPaletteTokens()?.mutedForeground ? { color: nativeToolPaletteTokens()!.mutedForeground } : {}), numberOfLines: 3, opacity: done() ? .6 : 1 }}>{props.content}</Text>}>
+      <NativeShimmerText active class="flex-1 text-muted-foreground" text={props.content} shimmerBaseColor={nativeToolPaletteTokens()?.mutedForeground} highlightColor={nativeToolPaletteTokens()?.foreground} style={{ ...props.textStyle, ...(nativeToolPaletteTokens()?.mutedForeground ? { color: nativeToolPaletteTokens()!.mutedForeground } : {}), flex: 1, minWidth: 0, numberOfLines: 3 }} />
     </If>
   </View>;
 }
@@ -101,8 +102,8 @@ function NativeTaskRow(props: { row: ReturnType<TasksSummary['rows']>[number] })
   const textSize = desktop ? 'text-xs' : 'text-sm';
   return <View testID={`composer-task-${props.row.key}`} class={desktop ? 'px-1.5 py-1 rounded-md flex-row items-start gap-2' : 'px-1 py-1 flex-row items-start gap-2'} style={motion.style} accessibilityLabel={`${t(labels[props.row.status])}: ${props.row.todo.content}`} accessibilityState={{ selected: props.row.current }}>
     <View class="pt-0.5"><Each of={[props.row.status]} key={s => s}>{s => <NativeTaskGlyph status={s()} />}</Each></View>
-    <If when={props.row.status === 'in_progress'} else={<Text class={done() ? `flex-1 ${textSize} text-muted-foreground line-through` : `flex-1 ${textSize} text-muted-foreground`} style={{ numberOfLines: 3, opacity: done() ? .6 : 1 }}>{props.row.todo.content}</Text>}>
-      <NativeShimmerText active class={`flex-1 ${textSize} text-muted-foreground`} text={props.row.todo.content} style={{ flex: 1, minWidth: 0, numberOfLines: 3 }} />
+    <If when={props.row.status === 'in_progress'} else={<Text class={done() ? `flex-1 ${textSize} text-muted-foreground line-through` : `flex-1 ${textSize} text-muted-foreground`} style={{ ...(nativeToolPaletteTokens()?.mutedForeground ? { color: nativeToolPaletteTokens()!.mutedForeground } : {}), numberOfLines: 3, opacity: done() ? .6 : 1 }}>{props.row.todo.content}</Text>}>
+      <NativeShimmerText active class={`flex-1 ${textSize} text-muted-foreground`} text={props.row.todo.content} shimmerBaseColor={nativeToolPaletteTokens()?.mutedForeground} highlightColor={nativeToolPaletteTokens()?.foreground} style={{ ...(nativeToolPaletteTokens()?.mutedForeground ? { color: nativeToolPaletteTokens()!.mutedForeground } : {}), flex: 1, minWidth: 0, numberOfLines: 3 }} />
     </If>
   </View>;
 }

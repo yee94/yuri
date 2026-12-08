@@ -10,6 +10,7 @@ import {
   flipPlan,
   isSessionTitleGeneratingAt,
   numberCells,
+  opaqueGlyphColor,
   readSessionTitleGeneration,
 } from './text-motion-model';
 
@@ -149,5 +150,15 @@ describe('session title generation shimmer metadata', () => {
         now,
       ),
     ).toBe(true);
+  });
+});
+
+describe('opaqueGlyphColor', () => {
+  it('strips alpha only from 4- and 8-digit hex colors so ShaderEffect does not square transparency', () => {
+    expect(opaqueGlyphColor('#848484cc')).toBe('#848484ff');
+    expect(opaqueGlyphColor('#abc8')).toBe('#abcf');
+    expect(opaqueGlyphColor('#848484')).toBe('#848484');
+    expect(opaqueGlyphColor('rgba(132, 132, 132, 0.8)')).toBe('rgba(132, 132, 132, 0.8)');
+    expect(opaqueGlyphColor(undefined)).toBeUndefined();
   });
 });

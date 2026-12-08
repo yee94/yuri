@@ -6,6 +6,7 @@ import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes'
 import type { MessageReferenceDecoration, MessageReferenceDetectContext } from '../ui/src/lib/messages/references/types';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
+import * as appearanceModule from './appearance';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { referenceChipColors } from './composer-inline-chips';
 import { decorateNativeMessageDocument, nativeReferenceLabel, nativeReferenceNode } from './message-references';
@@ -19,7 +20,22 @@ const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'm
 const mermaidExtensions = [mermaidExtension];
 const defaultMarkdownOptions: NonNullable<TextViewProps['options']> = { math: true };
 const mergedOptionsCache = new WeakMap<object, NonNullable<TextViewProps['options']>>();
-const themeColors = () => { const s = colorScheme(); return (nativeAppearance.current()?.webTheme?.[s] ?? getDefaultTheme(s === 'dark')).colors; };
+const themeColors = () => {
+  const s = colorScheme(), appearance = nativeAppearance.current(), wt = appearance?.webTheme?.[s];
+  let builtIn: ReturnType<typeof getDefaultTheme> | undefined;
+  if (!wt || wt.metadata?.variant !== s) {
+    try {
+      const resolveBuiltIn = (appearanceModule as {
+        resolveBuiltInNativeTheme?: (id: string | undefined, variant: 'light' | 'dark') => ReturnType<typeof getDefaultTheme> | undefined;
+      }).resolveBuiltInNativeTheme;
+      builtIn = typeof resolveBuiltIn === 'function' ? resolveBuiltIn(appearance?.themeIDs?.[s], s) : undefined;
+    } catch {
+      builtIn = undefined;
+    }
+  }
+  const resolved = wt && wt.metadata?.variant === s ? wt : builtIn ?? getDefaultTheme(s === 'dark');
+  return resolved.colors;
+};
 
 function sameMergedOptions(previous: Record<string, unknown>, incoming: Record<string, unknown>): boolean {
   const prevKeys = Object.keys(previous);

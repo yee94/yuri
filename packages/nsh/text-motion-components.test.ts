@@ -31,7 +31,7 @@ function harness(os = 'ios') {
       finish: () => { resolve?.({ finished: true }); resolve = undefined; },
     };
   }
-  const exports: Record<string, (props: { text: string; active: boolean; current?: () => boolean }) => unknown> = {};
+  const exports: Record<string, (props: Record<string, unknown>) => unknown> = {};
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'text-motion.tsx'), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', target: ts.ScriptTarget.ES2022 } }).outputText;
   runInNewContext(code, {
@@ -148,5 +148,24 @@ it('backgrounding lands even an unchanged target and stale completion cannot res
   expect(h.motions.map(motion => motion.play.mock.calls.length)).toEqual([1, 1]);
   h.motions.forEach(motion => motion.finish()); await flush();
   expect(h.flip()).toEqual({ shown: '2', outgoing: null });
+  h.dispose();
+});
+
+it('iOS ShaderEffect strips hex alpha on glyph Text while preserving translucent base uniform', () => {
+  const h = harness('ios');
+  const tree = h.exports.NativeShimmerText({
+    text: '正在准备',
+    active: true,
+    shimmerBaseColor: '#848484cc',
+    highlightColor: '#DEDEDE',
+    style: { color: '#848484cc' },
+  }) as {
+    type: string;
+    props: { uniforms: { base: string; highlight: string } };
+    children: Array<{ type: string; props: { style: { color: string } } }>;
+  };
+  expect(tree.type).toBe('ShaderEffect');
+  expect(tree.props.uniforms).toEqual({ base: '#848484cc', highlight: '#DEDEDE' });
+  expect(tree.children[0].props.style.color).toBe('#848484ff');
   h.dispose();
 });
