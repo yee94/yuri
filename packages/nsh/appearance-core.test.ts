@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { appearanceFromSettings, createNativeAppearanceSync, defaultNativeToolThemeTokens, nativeThemeTokens, nativeToolThemeTokens, nativeTypographyStyle, type AppliedNativeAppearance, type NativeAppearance } from './appearance-core';
+import { appearanceFromSettings, createNativeAppearanceSync, defaultNativeToolThemeTokens, desktopRuntimeThemeDocument, nativeThemeTokens, nativeToolThemeTokens, nativeTypographyStyle, type AppliedNativeAppearance, type NativeAppearance } from './appearance-core';
 import { getThemeById, themes } from '../ui/src/lib/theme/themes';
 import { agentAvatarThemeTokens } from '../ui/src/lib/agentAvatarPalette';
 import { nativeAssistantTps, nativeReasoningPresentation } from './chat-preferences-core';
@@ -335,5 +335,33 @@ describe('one root appearance synchronization lane', () => {
     expect(dark).toMatchObject({ foreground: '#DEDEDE', mutedForeground: '#848484', icon: '#848484', title: '#b1b1b1ff', description: '#848484cc' });
     const light = defaultNativeToolThemeTokens('light');
     expect(light).toMatchObject({ foreground: '#212121', mutedForeground: '#868585', icon: '#525252' });
+  });
+  it('builds a valid NSH desktop runtime theme document preserving base tokens without unparseable shadows', async () => {
+    const base = await appearanceFromSettings(
+      { useSystemTheme: false, themeVariant: 'light', themeId: 'flexoki-light', lightThemeId: 'flexoki-light', darkThemeId: 'cursor-dark', uiFont: 'inter', monoFont: 'jetbrains-mono' },
+      async () => ({ themes: [] }),
+    );
+    const applied: AppliedNativeAppearance = {
+      ...base,
+      uiFontFamily: 'Inter',
+      monoFontFamily: 'JetBrains Mono',
+      assistantFontFamilies: { light: 'Inter', dark: 'Inter' },
+      unsupportedFonts: [],
+    };
+    const doc = desktopRuntimeThemeDocument(applied);
+    expect(doc.cssVars.theme.radius).toBe('12px');
+    expect(doc.cssVars.light.background.toLowerCase()).toBe('#fffdf4');
+    // withBaseTextFloor floors light primary ink to #212121 across Web and NSH.
+    expect(doc.cssVars.light.foreground.toLowerCase()).toBe('#212121');
+    expect(doc.cssVars.light.success.toLowerCase()).toBe('#66800b');
+    expect(doc.cssVars.light.destructive.toLowerCase()).toBe('#af3029');
+    expect(doc.cssVars.light['font-sans']).toBe('Inter');
+    expect(doc.cssVars.light['font-mono']).toBe('JetBrains Mono');
+    expect(doc.cssVars.light['toast-fill']).toBeTruthy();
+    expect(doc.cssVars.light['voice-active-fill']).toBeTruthy();
+    expect('toast-shadow' in doc.cssVars.light).toBe(false);
+    expect('toast-shadow' in doc.cssVars.dark).toBe(false);
+    // Fixed light mode still populates dark variant from configured darkThemeId for instant Cmd+/ switches.
+    expect(doc.cssVars.dark.background.toLowerCase()).toBe('#1a1a1a');
   });
 });

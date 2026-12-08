@@ -1,10 +1,11 @@
+import * as nshModule from 'nsh';
 import { cleanup, colorScheme, computed, effect, host, lifecycle, platform, setColorScheme, signal, token, untracked, type TextStyle, type ViewStyle } from 'nsh';
 import type { SemanticTypographyKey } from '../ui/src/lib/typography';
 import * as stateModule from './state';
 import { app, captureHostRequest, epoch, type ActiveHostRuntime } from './state';
 import { bindRequest, native } from './runtime';
 import { runtimeEventFrom } from './model';
-import { createNativeAppearanceSync, appearanceFromSettings, defaultNativeToolThemeTokens, nativeAppearanceModePatch, nativeCssVarsForVariant, nativeTypographyStyle, nativeFullThemeCSS, resolveBuiltInNativeTheme, type AppliedNativeAppearance, type NativeAppearanceMode, type NativeTimeFormatPreference } from './appearance-core';
+import { createNativeAppearanceSync, appearanceFromSettings, defaultNativeToolThemeTokens, desktopRuntimeThemeDocument, nativeAppearanceModePatch, nativeCssVarsForVariant, nativeTypographyStyle, nativeFullThemeCSS, resolveBuiltInNativeTheme, type AppliedNativeAppearance, type NativeAppearanceMode, type NativeTimeFormatPreference } from './appearance-core';
 export { resolveBuiltInNativeTheme };
 import type { Theme } from '../ui/src/types/theme';
 import { settingsObject } from './settings-protocol';
@@ -37,6 +38,28 @@ const readRuntimeScope = (rt: ActiveHostRuntime | null) => (rt ? rt.runtimeScope
 const readRuntimeEpoch = (rt: ActiveHostRuntime | null) => (rt ? rt.epoch() : epoch());
 let refreshAppearance: ((afterCurrent?: () => boolean) => Promise<void>) | undefined, activeSync: ReturnType<typeof createNativeAppearanceSync> | undefined;
 let writeRevision = 0, mounted = false, reconcileFontProjection: (() => void) | undefined;
+let appliedDesktopThemeKey: string | null = null;
+
+function syncDesktopRuntimeTheme(value: AppliedNativeAppearance | null): void {
+  if (!isDesktopPlatform()) return;
+  const apply = (nshModule as { setTheme?: typeof nshModule.setTheme }).setTheme;
+  if (typeof apply !== 'function') return;
+  if (!value) {
+    if (appliedDesktopThemeKey === null) return;
+    appliedDesktopThemeKey = null;
+    try { apply(null); } catch { /* Keep previous runtime theme if unavailable. */ }
+    return;
+  }
+  const doc = desktopRuntimeThemeDocument(value);
+  const key = JSON.stringify(doc);
+  if (key === appliedDesktopThemeKey) return;
+  try {
+    apply(doc);
+    appliedDesktopThemeKey = key;
+  } catch {
+    /* Keep previous runtime theme if NSH rejects an invalid override. */
+  }
+}
 
 export const refreshNativeAppearance = (afterCurrent?: () => boolean) => refreshAppearance?.(afterCurrent) ?? Promise.resolve();
 export async function retryNativeAppearanceFonts(): Promise<void> {
@@ -47,7 +70,12 @@ export async function retryNativeAppearanceFonts(): Promise<void> {
     if (!res || gen !== epoch() || !sameRuntimeScope(receipt, app.runtimeScope()) || lifecycle() !== 'active' || nativeAppearance.current()?.fontTicket !== v.fontTicket) return;
     // Retry creates a new ticket; adopt it only while the old selection is current.
     const cur = nativeAppearance.current();
-    if (cur) { nativeAppearance.current.set(adoptNativeFontEvent({ ...cur, fontTicket: res.fontTicket }, res, app.connection()?.id, gen)); reconcileFontProjection?.(); }
+    if (cur) {
+      const next = adoptNativeFontEvent({ ...cur, fontTicket: res.fontTicket }, res, app.connection()?.id, gen);
+      nativeAppearance.current.set(next);
+      syncDesktopRuntimeTheme(next);
+      reconcileFontProjection?.();
+    }
   } catch { if (gen === epoch() && sameRuntimeScope(receipt, app.runtimeScope())) nativeAppearance.error.set('Native font retry failed'); }
 }
 
@@ -231,7 +259,13 @@ export function NativeAppearanceSync() {
   if (mounted) throw new Error('NativeAppearanceSync already mounted');
   mounted = true;
   let pendingFonts: { event: NativeFontEvent; generation: number } | undefined;
-  reconcileFontProjection = () => { if (pendingFonts?.generation === epoch() && lifecycle() === 'active') nativeAppearance.current.set(adoptNativeFontEvent(nativeAppearance.current(), pendingFonts.event, app.connection()?.id, epoch())); };
+  reconcileFontProjection = () => {
+    if (pendingFonts?.generation === epoch() && lifecycle() === 'active') {
+      const next = adoptNativeFontEvent(nativeAppearance.current(), pendingFonts.event, app.connection()?.id, epoch());
+      nativeAppearance.current.set(next);
+      syncDesktopRuntimeTheme(next);
+    }
+  };
   const readers = (request: ReturnType<typeof captureHostRequest>) => ({ readSettings: () => request('/api/config/settings'), readThemes: () => request('/api/config/themes') });
   const createSync = (request: ReturnType<typeof captureHostRequest>) => createNativeAppearanceSync({
     ...readers(request),
@@ -243,6 +277,7 @@ export function NativeAppearanceSync() {
       if (!value) pendingFonts = undefined;
       const prevMode = nativeAppearance.current()?.mode ?? 'system', mode = value?.mode ?? 'system';
       nativeAppearance.current.set(next);
+      syncDesktopRuntimeTheme(next);
       if (mode !== prevMode && !queuedDesktopMode) setColorScheme(mode);
     },
     reasoningChanged: enabled => nativeAppearance.showReasoningTraces.set(enabled),
@@ -292,7 +327,7 @@ export function NativeAppearanceSync() {
     const stop = host.on('runtime.event', payload => { const e = runtimeEventFrom(payload); if (currentReader() && e?.key === 'global' && e.type === 'reconnected') void sync.refresh(); });
     return () => { clearInterval(timer); stop(); };
   });
-  cleanup(() => { writeRevision++; nativeAppearance.saving.set(false); clearPendingDesktopAppearanceWrite(); mounted = false; refreshAppearance = undefined; reconcileFontProjection = undefined; stopErrors(); stopFonts(); activeSync?.setScope(null); activeSync = undefined; });
+  cleanup(() => { writeRevision++; nativeAppearance.saving.set(false); clearPendingDesktopAppearanceWrite(); syncDesktopRuntimeTheme(null); mounted = false; refreshAppearance = undefined; reconcileFontProjection = undefined; stopErrors(); stopFonts(); activeSync?.setScope(null); activeSync = undefined; });
   return null;
 }
 

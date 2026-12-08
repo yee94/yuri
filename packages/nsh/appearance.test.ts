@@ -6,7 +6,8 @@ const harness = vi.hoisted(() => ({
   lifecycle: 'active', connection: { id: 'one', url: 'https://one.example' } as { id: string; url: string } | null,
   epoch: 1, effects: [] as Array<() => void | (() => void)>, effectStops: [] as Array<() => void>,
   cleanups: [] as Array<() => void>, listeners: new Map<string, Set<(payload: unknown) => void>>(),
-  request: vi.fn(), native: vi.fn(), setColorScheme: vi.fn(), scheme: 'dark',
+  request: vi.fn(), native: vi.fn(), setColorScheme: vi.fn(), setTheme: vi.fn(), scheme: 'dark',
+  platform: { os: 'ios' } as { os: string; desktop?: boolean },
   activeHostRuntime: null as null | {
     connection: () => { id: string; url: string } | null;
     runtimeScope: () => { hostID: string; lease: string } | null;
@@ -48,9 +49,9 @@ vi.mock('nsh', () => {
     reaction.run();
   }
   return {
-  signal, computed: <T>(read: () => T) => () => read(), platform: { os: 'ios' },
+  signal, computed: <T>(read: () => T) => () => read(), get platform() { return harness.platform; },
   Storage: { getItem: async () => null, setItem: async () => {} },
-  lifecycle: () => harness.lifecycle, colorScheme: () => harness.scheme, setColorScheme: harness.setColorScheme,
+  lifecycle: () => harness.lifecycle, colorScheme: () => harness.scheme, setColorScheme: harness.setColorScheme, setTheme: harness.setTheme,
   untracked, effect,
   cleanup: (work: () => void) => harness.cleanups.push(work),
   host: { on: (name: string, work: (payload: unknown) => void) => {
@@ -87,6 +88,8 @@ beforeEach(() => {
   harness.request.mockReset().mockResolvedValue({ themeId: 'jetbrains-dark', themeVariant: 'dark', uiFont: 'system', monoFont: 'system-mono', fontSize: 125, timeFormatPreference: '24h' });
   harness.native.mockReset().mockImplementation(async (name) => name === 'appearance.reset' ? { revision: 1 } : { uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistantFontFamilies: { light: 'JetBrains Mono', dark: 'JetBrains Mono' }, unsupportedFonts: [] });
   harness.setColorScheme.mockReset();
+  harness.setTheme.mockReset();
+  harness.platform = { os: 'ios' };
 });
 afterEach(async () => {
   harness.effectStops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); await flush(); vi.useRealTimers();
@@ -452,5 +455,33 @@ describe('NativeAppearanceSync root integration', () => {
     expect(appearance.nativeChatTextStyle('assistant').color?.toLowerCase()).toBe('#212121');
     expect(appearance.nativeChatTextStyle('user').color?.toLowerCase()).toBe('#212121');
     expect(appearance.nativeChatSurfaceStyle('assistant').backgroundColor?.toLowerCase()).toBe('#ffffff');
+  });
+  it('syncs active Host theme tokens into NSH runtime setTheme on desktop only and resets on cleanup', async () => {
+    harness.request.mockResolvedValue({ useSystemTheme: false, themeVariant: 'light', themeId: 'flexoki-light', lightThemeId: 'flexoki-light', darkThemeId: 'cursor-dark', uiFont: 'system', monoFont: 'system-mono' });
+
+    // Mobile platforms rely on native AppearanceBridge setThemeOverrides and must not call JS setTheme.
+    const mobileAppearance = await import('./appearance'); mobileAppearance.NativeAppearanceSync(); await flush();
+    expect(harness.setTheme).not.toHaveBeenCalled();
+
+    harness.effectStops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop());
+    harness.effectStops = []; harness.cleanups = []; harness.effects = []; harness.listeners.clear();
+    vi.resetModules();
+
+    // Desktop syncs theme tokens into NSH runtime via setTheme so token()/Tailwind classes match desktopPalette.
+    harness.platform = { os: 'macos', desktop: true };
+    const desktopAppearance = await import('./appearance'); desktopAppearance.NativeAppearanceSync(); await flush();
+    expect(harness.setTheme).toHaveBeenCalledTimes(1);
+    const applied = harness.setTheme.mock.calls[0]?.[0] as { cssVars: { light: Record<string, string>; dark: Record<string, string> } };
+    expect(applied.cssVars.light.background.toLowerCase()).toBe('#fffdf4');
+    expect(applied.cssVars.light.success.toLowerCase()).toBe('#66800b');
+    expect(applied.cssVars.dark.background.toLowerCase()).toBe('#1a1a1a');
+
+    // Identical refresh does not re-invoke setTheme redundantly.
+    await desktopAppearance.refreshNativeAppearance(); await flush();
+    expect(harness.setTheme).toHaveBeenCalledTimes(1);
+
+    // Cleanup resets runtime theme back to bundle defaults.
+    harness.cleanups.forEach(stop => stop()); harness.cleanups = [];
+    expect(harness.setTheme).toHaveBeenLastCalledWith(null);
   });
 });

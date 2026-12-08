@@ -13,6 +13,7 @@ import { editorWeekPreference, type EditorWeekPreference } from './features-cale
 import { nativePadding } from './native-density';
 import type { NativeFontState } from './native-font-projection';
 import { settingsObject } from './settings-protocol';
+import baseTheme from './theme.json';
 
 // Structurally matches Web TimeFormatPreference without pulling its React/store type-check graph into NSH.
 export type NativeTimeFormatPreference = 'auto' | '12h' | '24h';
@@ -80,6 +81,38 @@ export function nativeCssVarsForVariant(appearance: NativeAppearance, variant: '
     fallbackCssVarsCache.set(cacheKey, cached);
   }
   return cached;
+}
+
+const DESKTOP_RUNTIME_THEME_BASE = {
+  theme: { radius: baseTheme.cssVars.theme.radius },
+  light: {
+    'toast-fill': baseTheme.cssVars.light['toast-fill'],
+    'voice-active-fill': baseTheme.cssVars.light['voice-active-fill'],
+  },
+  dark: {
+    'toast-fill': baseTheme.cssVars.dark['toast-fill'],
+    'voice-active-fill': baseTheme.cssVars.dark['voice-active-fill'],
+  },
+} as const;
+
+/** Builds an NSH `setTheme()` document for desktop so `token()` and Tailwind semantic classes follow the active Host theme. */
+export function desktopRuntimeThemeDocument(appearance: AppliedNativeAppearance): {
+  cssVars: {
+    theme: Record<string, string>;
+    light: Record<string, string>;
+    dark: Record<string, string>;
+  };
+} {
+  const fonts: Record<string, string> = {};
+  if (appearance.uiFontFamily?.trim()) fonts['font-sans'] = appearance.uiFontFamily.trim();
+  if (appearance.monoFontFamily?.trim()) fonts['font-mono'] = appearance.monoFontFamily.trim();
+  return {
+    cssVars: {
+      theme: { ...DESKTOP_RUNTIME_THEME_BASE.theme },
+      light: { ...DESKTOP_RUNTIME_THEME_BASE.light, ...nativeCssVarsForVariant(appearance, 'light'), ...fonts },
+      dark: { ...DESKTOP_RUNTIME_THEME_BASE.dark, ...nativeCssVarsForVariant(appearance, 'dark'), ...fonts },
+    },
+  };
 }
 
 /** Same explicit preference fields written by Web ThemeSystemProvider; never PUT an entire settings snapshot. */
