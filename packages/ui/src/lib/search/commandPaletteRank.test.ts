@@ -53,4 +53,43 @@ describe('global search mixed relevance', () => {
       single.mockRestore();
     }
   });
+
+  test('ranks multi-term title and cross-field matches above body-only matches', () => {
+    const now = Date.now();
+    const results = [
+      { id: 'body-only', title: 'Other', detail: 'nsh 双端大搜记录', time: now },
+      { id: 'cross-field', title: 'nsh 侧栏修复', detail: '涉及大搜跳转', time: now - 60_000 },
+      { id: 'multi-title', title: 'nsh 双端大搜字号与信息密度', detail: 'yuri', time: now - 120_000 },
+    ];
+    expect(rankCommandPaletteResults(results, 'nsh 大搜').map(({ id }) => id))
+      .toEqual(['multi-title', 'cross-field', 'body-only']);
+  });
+
+  test('applies smooth epoch time-decay so recent sessions lead while focused keyword hits beat month-old snippets', () => {
+    const now = Date.now();
+    const hour = 3_600_000;
+    const day = 24 * hour;
+    const results = [
+      {
+        id: 'month-old-chat',
+        title: 'Unrelated old thread',
+        detail: 'a long conversational snippet from last month that briefly mentioned theme once somewhere in the middle of a paragraph',
+        time: now - 28 * day,
+      },
+      { id: 'theme-setting', title: '外观', detail: 'theme appearance 外观 主题' },
+      { id: 'recent-chat', title: 'Unrelated today thread', detail: 'changed theme token just now', time: now - hour },
+    ];
+    expect(rankCommandPaletteResults(results, 'theme').map(({ id }) => id))
+      .toEqual(['recent-chat', 'theme-setting', 'month-old-chat']);
+  });
+
+  test('gives a single fresh epoch-timed session recency over an untimed weak detail match', () => {
+    const now = Date.now();
+    const results = [
+      { id: 'untimed', title: 'Other', detail: 'some notes mentioning relay somewhere' },
+      { id: 'single-recent', title: 'Other', detail: 'relay log', time: now - 5 * 60_000 },
+    ];
+    expect(rankCommandPaletteResults(results, 'relay').map(({ id }) => id))
+      .toEqual(['single-recent', 'untimed']);
+  });
 });
