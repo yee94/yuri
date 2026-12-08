@@ -36,20 +36,21 @@ export function SettingsSavedPermissions(props: { directory?: string }) {
   state.observeOperation(op => { if (op && directory) void load(op); });
   return <If when={!!directory && current()}>
     <If when={!!state.error() || !!state.notice()}><SettingsFeedback state={state} /></If>
-    <SettingsGroup label={t('settings.permissions.saved.title')}>
-      <If when={state.ready() && !snapshot()?.items.length}><SettingsRow description={t('settings.permissions.saved.empty')} /></If>
-      <Each of={snapshot()?.items || []} key={item => item.id}>{(item, i) => <SettingsRow label={item().action} description={item().resource} separated={i() > 0}>
-        <SettingsActionButton testID={`saved-permission-delete-${item().id}`} label={t('settings.permissions.saved.delete')} destructive disabled={state.busy() || !state.ready()} onPress={() => { void (async () => {
-          let failed = false;
-          await state.perform(async op => {
-            const captured = snapshot(); if (!captured) return;
-            try { const next = await deleteNativeSavedPermission(op.request, captured, item().id, op.current); if (op.current() && current()) snapshot.set(next); }
-            catch { failed = true; throw new Error(t('settings.permissions.saved.deleteFailed')); }
-          });
-          // An unconfirmed delete re-reads the Host list instead of offering a retry; the toast keeps the failure visible.
-          if (failed) await readBack();
-        })(); }} />
-      </SettingsRow>}</Each>
-    </SettingsGroup>
+    <If when={(snapshot()?.items.length ?? 0) > 0}>
+      <SettingsGroup label={t('settings.permissions.saved.title')}>
+        <Each of={snapshot()?.items || []} key={item => item.id}>{(item, i) => <SettingsRow label={item().action} description={item().resource} separated={i() > 0}>
+          <SettingsActionButton testID={`saved-permission-delete-${item().id}`} label={t('settings.permissions.saved.delete')} destructive disabled={state.busy() || !state.ready()} onPress={() => { void (async () => {
+            let failed = false;
+            await state.perform(async op => {
+              const captured = snapshot(); if (!captured) return;
+              try { const next = await deleteNativeSavedPermission(op.request, captured, item().id, op.current); if (op.current() && current()) snapshot.set(next); }
+              catch { failed = true; throw new Error(t('settings.permissions.saved.deleteFailed')); }
+            });
+            // An unconfirmed delete re-reads the Host list instead of offering a retry; the toast keeps the failure visible.
+            if (failed) await readBack();
+          })(); }} />
+        </SettingsRow>}</Each>
+      </SettingsGroup>
+    </If>
   </If>;
 }

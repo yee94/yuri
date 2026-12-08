@@ -63,7 +63,7 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; ac
     <SettingsGroup label={t(info().isFile ? 'settings.plugins.page.header.file' : 'settings.plugins.page.header.entry')}>
       <SettingsRow layout="stacked"><View class="flex-row items-center min-w-0" style={nativeDensity().settings.rowColumns}>
         <SettingsIconTile icon={info().icon} gradient={SETTINGS_ICON_TONES.plugins} size={40} iconSize={20} radius={11} />
-        <View class="flex-1 min-w-0" style={nativeDensity().settings.rowCopy}>
+        <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
           <Text class="font-semibold" style={{ ...settingsType('label'), fontWeight: '600', color: settingsPalette().label, numberOfLines: 1 }}>{info().spec.name}</Text>
           <View class="flex-row flex-wrap items-center gap-2">
             <View class="flex-row items-center gap-1.5 rounded-full" style={{ paddingHorizontal: 8, paddingVertical: 2, backgroundColor: badge().bg }}>

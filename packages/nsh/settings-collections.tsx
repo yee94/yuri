@@ -59,7 +59,7 @@ const parsePosInt = (raw: unknown) => { const n = Number(raw); if (!Number.isSaf
 export function SettingsCollection(props: Props) {
   if (props.page === 'providers') return <SettingsProviders {...props} />;
   const isDesktop = () => platform?.desktop === true;
-  const domain = props.page as SettingsDomain, directory = props.directory;
+  const domain = props.page as SettingsDomain, supportsProjectScope = domain !== 'plugins', directory = supportsProjectScope ? props.directory : undefined;
   const state = settingsPageLifetime(() => props.active !== false);
   const [s, setS] = createStore({
     rows: [] as Row[], draft: { scope: 'user', name: '', type: 'local', enabled: true, mode: 'primary' } as Row,
@@ -72,7 +72,7 @@ export function SettingsCollection(props: Props) {
   let renameSource: CollectionRenameSource | null = null, renameOp: ReturnType<typeof createCollectionRename> | null = null, scroll: ScrollRef | undefined;
   const renameJournals = new Map<string, { operation: ReturnType<typeof createCollectionRename>; source: CollectionRenameSource; nextName: string }>();
   const prepared = prepareCollectionSearchTarget(props.page, props.target), creating = !!props.create || !!prepared?.create, editing = !!props.entity || creating;
-  const current = () => state.current() && props.directory === directory;
+  const current = () => state.current() && (supportsProjectScope ? props.directory : undefined) === directory;
   const navigation = createSettingsTargetNavigation(() => scroll, current, () => state.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   const targets = new Map<string, ViewRef>();
   const invalidate = useSettingsInvalidation({ key: ['settings-collection', state.identityKey, domain, directory || ''], enabled: () => !editing, busy: state.busy, current, onRefresh: () => { void load(); } });
@@ -292,7 +292,7 @@ export function SettingsCollection(props: Props) {
     const items = s.rows(), cfg = GROUP_CONFIG[domain];
     return cfg ? [{ label: t(cfg[0]), items: items.filter(cfg[2]) }, { label: t(cfg[1]), items: items.filter(i => !cfg[2](i)) }].filter(g => g.items.length > 0) : items.length ? [{ label: undefined, items }] : [];
   };
-  const canManageRows = ['agents', 'commands', 'skills.installed'].includes(domain), hasScope = creating || domain === 'agents';
+  const canManageRows = ['agents', 'commands', 'skills.installed'].includes(domain), hasScope = (creating || domain === 'agents') && supportsProjectScope;
   const nameField = (label: I18nKey) => <SettingsRow label={t(label)}><SettingsTextInput accessibilityLabel={t(label)} value={s.name()} disabled={!creating || locked()} autoCapitalize="none" autoCorrect={false} onChange={n => { if (!locked()) setS('name', n); }} /></SettingsRow>;
   const scopeField = () => choice('scope', 'settings.agents.page.field.scope', directory ? ['user', 'project'] : ['user'], domain !== 'plugins' || !!s.original().file);
 
@@ -305,9 +305,9 @@ export function SettingsCollection(props: Props) {
     </If>
     <SettingsFeedback state={state} />
     <If when={s.writePending()}><Text class="text-muted-foreground">{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text></If>
-    <SettingsCollectionDirectory directory={directory} disabled={s.writePending()} selectingDisabled={state.busy() || s.writePending()} current={current} onChange={next => { void changeDirectory(next); }} />
+    <If when={supportsProjectScope && !isDesktop()}><SettingsCollectionDirectory directory={directory} disabled={s.writePending()} selectingDisabled={state.busy() || s.writePending()} current={current} onChange={next => { void changeDirectory(next); }} /></If>
     <If when={!editing}>
-      <If when={domain === 'agents'}><SettingsSavedPermissions directory={props.directory} /></If>
+      <If when={domain === 'agents'}><SettingsSavedPermissions directory={directory} /></If>
       <SettingsPageActions register={props.registerHeader}><Button testID="settings-collection-new" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')} accessibilityLabel={t(NEW_LABELS[domain] ?? 'settings.plugins.dialog.add.action.submit')} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Icon name="add" size={20} /></Button></SettingsPageActions>
       <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={s.rows()} ready={state.ready()} directory={directory} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
       <If when={domain !== 'plugins'}>
