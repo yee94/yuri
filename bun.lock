@@ -105,7 +105,7 @@
     },
     "packages/ui": {
       "name": "@yuriai/ui",
-      "version": "0.4.0-beta.47",
+      "version": "0.4.0-beta.48",
       "dependencies": {
         "@aparajita/capacitor-secure-storage": "^8.0.0",
         "@base-ui/react": "^1.4.0",
@@ -226,7 +226,7 @@
     },
     "packages/web": {
       "name": "@yuriai/web",
-      "version": "0.4.0-beta.47",
+      "version": "0.4.0-beta.48",
       "bin": {
         "yuri": "./bin/cli.js",
       },
@@ -315,11 +315,11 @@
         "zustand": "^5.0.8",
       },
       "optionalDependencies": {
-        "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.47",
-        "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.47",
-        "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.47",
-        "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.47",
-        "@yuriai/gateway-native-win32-x64": "0.4.0-beta.47",
+        "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.48",
+        "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.48",
+        "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.48",
+        "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.48",
+        "@yuriai/gateway-native-win32-x64": "0.4.0-beta.48",
       },
     },
   },

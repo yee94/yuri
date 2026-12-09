@@ -1,5 +1,6 @@
 import { effect, platform, safeArea, Scroll, Text, token, untracked, View, type JSX, type ScrollRef, type ViewRef } from 'nsh';
-import { AlertDialog, Button, Editor, TextView } from 'nsh/base';
+import { Button, Editor, TextView } from 'nsh/base';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
 import { nativeEditorTextStyle } from './native-editor-style';
@@ -231,15 +232,19 @@ export function SettingsCollection(props: Props) {
     if (props.onCollectionDirectory) props.onCollectionDirectory(next, route); else props.onOpen(route);
   }
 
-  async function menu(item: Row) {
+  const rowMenuItems = (item: Row): NativeActionMenuItem[] => [
+    ...(!settingsSkillReadOnly(item) ? [{ id: 'rename', label: t('settings.common.actions.rename'), icon: 'edit' as const }] : []),
+    { id: 'copy', label: t('settings.common.actions.duplicate'), icon: 'file-copy' },
+  ];
+
+  async function runMenuAction(item: Row, action: string) {
     const op = state.operation();
     if (!current() || state.busy() || !['agents', 'commands', 'skills.installed'].includes(domain) || !op?.current()) return;
-    const answer = await AlertDialog.show({ presentation: platform.desktop ? 'alert' : 'actionSheet', title: text(item.name), actions: [...(!settingsSkillReadOnly(item) ? [{ id: 'rename', label: t('settings.common.actions.rename') }] : []), { id: 'copy', label: t('settings.common.actions.duplicate') }, { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }] });
-    if (!op.current() || !['rename', 'copy'].includes(answer.action || '')) return;
+    if (!['rename', 'copy'].includes(action)) return;
     await state.perform(async lane => {
       const snapshot = await nativeCollectionDraft(lane.request, domain as 'agents' | 'commands' | 'skills.installed', item, directory);
       if (!lane.current()) return;
-      if (answer.action === 'copy') props.onOpen({ page: props.page, directory, create: true, collectionDraft: { ...snapshot, editor: { ...snapshot.editor, name: collectionCopyName(text(item.name), s.rows()) } } });
+      if (action === 'copy') props.onOpen({ page: props.page, directory, create: true, collectionDraft: { ...snapshot, editor: { ...snapshot.editor, name: collectionCopyName(text(item.name), s.rows()) } } });
       else {
         if (snapshot.editor.isBuiltIn === true || settingsSkillReadOnly(item)) throw new Error(t('settings.agents.sidebar.toast.definitionNotFound'));
         const pending = renameJournals.get(text(item.name));
@@ -321,7 +326,7 @@ export function SettingsCollection(props: Props) {
       <If when={domain !== 'plugins'}>
         <Each of={collectionGroups()} key={g => g.label || ''}>{g => <SettingsGroup label={g().label}>
           <Each of={g().items} key={i => text(i.id) || text(i.name)}>{(item, index) => <SettingsRow separated={index() > 0} label={text(item().name) || text(item().spec) || text(item().filename) || text(item().id)} description={text(item().description) || text(item().scope)} labelPressed={isDesktop() && props.selectedEntity === (text(item().id) || text(item().name))} onLabelPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>
-            <If when={canManageRows}><Button class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40'} disabled={state.busy()} onPress={() => { void menu(item()); }} accessibilityLabel={text(item().name)}><Icon name="more" size={isDesktop() ? 15 : 20} /></Button></If>
+            <If when={canManageRows}><NativeActionMenuButton title={text(item().name)} class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40'} disabled={state.busy()} items={rowMenuItems(item())} onSelect={action => { void runMenuAction(item(), action); }} accessibilityLabel={text(item().name)}><Icon name="more" size={isDesktop() ? 15 : 20} /></NativeActionMenuButton></If>
           </SettingsRow>}</Each>
         </SettingsGroup>}</Each>
         <If when={state.ready() && !s.rows().length}><SettingsField label={t(EMPTY_LABELS[domain] ?? 'settings.mcp.sidebar.empty.title')} /></If>

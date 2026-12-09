@@ -1,8 +1,9 @@
 import { unique } from 'radashi';
 import { errMsg } from './model';
 import { cleanup, computed, effect, lifecycle, locale, platform, Scroll, signal, Text, View, type JSX } from "nsh";
-import { AlertDialog, Button, TimeField } from "nsh/base";
+import { Button, TimeField } from "nsh/base";
 import { showNativeConfirm } from './confirm-dialog';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { NavPage } from './navigation-page';
 import { NativeDatePicker as DatePicker } from './native-date-picker';
 import { language, t } from "./i18n";
@@ -127,6 +128,13 @@ function editorState(onDone: () => void, identity: string, active: () => boolean
       setSt('notice', label); await finish();
     },
     recover: async () => { assertCurrent(); if (st.uncertain() && reconcile) await reconcile(); },
+    discardUncertain: async () => {
+      if (st.busy() || !st.uncertain() || st.committed()) return;
+      await perform(async () => {
+        if (!(await confirmChoice(t('filesView.unsaved.title'), t('sessions.scheduledTasks.workspace.confirm.discardChanges'), t('filesView.unsaved.discard'), 'discard', true))) return;
+        assertCurrent(); await journal.clear(); assertCurrent(); reconcile = undefined; setSt({ uncertain: false, error: '' });
+      });
+    },
   };
 }
 
@@ -158,9 +166,10 @@ function editorSaveButton(state: EditorState, opts: { testID: string; saveLabel:
 
 function Feedback(props: { state: EditorState }) {
   const uncertain = () => props.state.uncertain() && !props.state.busy();
+  const uncertainTitle = () => t('chat.questionDelegate.uncertain');
   return <>
     <SettingsFeedback state={{ error: () => uncertain() ? '' : props.state.error(), notice: () => uncertain() ? '' : props.state.notice() }} />
-    <SettingsErrorToast testID="features-write-uncertain" title={uncertain() && t('chat.questionDelegate.uncertain')} description={props.state.error()} />
+    <SettingsErrorToast testID="features-write-uncertain" title={uncertain() && uncertainTitle()} description={props.state.error() === uncertainTitle() ? '' : props.state.error()} />
   </>;
 }
 
@@ -323,11 +332,12 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       </SettingsGroup>
       <SettingsField label={t("assistants.settings.workspace")} description={t("assistants.settings.workspaceChangeHint")} descriptionPlacement="outside"><SettingsSelect label={t("assistants.settings.workspace")} value={f.workspace()} items={projectItems()} searchable disabled={disabled()} onChange={v => { form.setField('workspace', v); void c.load(directory()); }} /></SettingsField>
       {props.children}
-      <If when={(props.footerActions?.length ?? 0) > 0 || (!!meta.botID() && !state.committed())}>
+      <If when={(props.footerActions?.length ?? 0) > 0 || (!!meta.botID() && !state.committed()) || (state.uncertain() && !state.committed())}>
         <SettingsGroup testID="features-bot-actions">
           <Each of={props.footerActions ?? []} key={i => i.id}>{(i, idx) => <SettingsActionRow testID={i().testID} label={i().label} tone={i().tone} separated={idx() > 0} disabled={i().disabled} onPress={i().onPress} />}</Each>
+          <If when={state.uncertain() && !state.committed()}><SettingsActionRow testID="features-uncertain-discard" label={t("filesView.unsaved.discard")} tone="destructive" separated={(props.footerActions?.length ?? 0) > 0} disabled={state.busy()} onPress={() => { void state.discardUncertain(); }} /></If>
           <If when={!!meta.botID() && !state.committed() && !!state.error() && !state.uncertain()}><SettingsActionRow label={t("chat.questionDelegate.refreshStatus")} tone="accent" separated={(props.footerActions?.length ?? 0) > 0} disabled={state.busy()} onPress={() => { void reloadRevision(); }} /></If>
-          <If when={!!meta.botID() && !state.committed()}><SettingsActionRow testID="features-bot-delete" label={t("assistants.settings.delete")} tone="destructive" separated={(props.footerActions?.length ?? 0) > 0 || (!!state.error() && !state.uncertain())} disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></If>
+          <If when={!!meta.botID() && !state.committed()}><SettingsActionRow testID="features-bot-delete" label={t("assistants.settings.delete")} tone="destructive" separated={(props.footerActions?.length ?? 0) > 0 || state.uncertain() || (!!state.error() && !state.uncertain())} disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></If>
         </SettingsGroup>
       </If>
     </Scroll>
@@ -485,15 +495,15 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     });
   }
 
-  async function menu() {
-    if (disabled() || props.active === false || !taskID()) return;
-    let choice = '';
-    await state.perform(async () => { const answer = await AlertDialog.show({ title: text(taskAuthority().name), presentation: platform.desktop ? 'alert' : 'actionSheet', actions: [
-      { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow') }, { id: 'history', label: t('sessions.scheduledTasks.workspace.views.history') },
-      { id: 'toggle', label: t(taskAuthority().enabled ? 'sessions.scheduledTasks.dialog.actions.pause' : 'sessions.scheduledTasks.dialog.actions.resume') },
-      { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), role: 'destructive' }, { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
-    ] }); state.assertCurrent(); choice = text(answer.action); });
-    if (!state.current()) return;
+  const taskMenuItems = (): NativeActionMenuItem[] => [
+    { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow'), icon: 'play' },
+    { id: 'history', label: t('sessions.scheduledTasks.workspace.views.history'), icon: 'history' },
+    { id: 'toggle', label: t(taskAuthority().enabled ? 'sessions.scheduledTasks.dialog.actions.pause' : 'sessions.scheduledTasks.dialog.actions.resume'), icon: taskAuthority().enabled ? 'pause' : 'play' },
+    { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), icon: 'delete-bin', role: 'destructive' },
+  ];
+
+  async function handleMenuAction(choice: string) {
+    if (disabled() || props.active === false || !taskID() || !state.current()) return;
     if (choice === 'delete') await remove();
     if (choice === 'run' || choice === 'toggle') await taskAction(choice);
     if (choice === 'history') {
@@ -507,7 +517,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     <TimeField testID={testID} class="shrink min-w-0" style={{ ...nativeDensity().settings.control, paddingHorizontal: 0, gap: 0 }} disabled={disabled()} precision="minute" hourCycle={calendarPreferences().hourCycle} value={value()} onChange={e => onChange(e.value)} segmentClass={isDesktop() ? 'h-7 min-w-7 text-xs text-foreground focus:bg-accent rounded-md' : 'min-h-9 min-w-9 text-sm text-foreground focus:bg-accent rounded-lg'} separatorClass="text-sm text-foreground" accessibilityLabel={t('sessions.scheduledTasks.editor.time.label')} />;
   return <NavPage headerBackTitle="" overlayContent popOnBack={!navigation.blocked()} popOnSwipe={!navigation.blocked()} onBackPress={() => { if (isDesktop()) { void navigation.cancel(); } else { navigation.back(); } }}
     headerRight={<View class="flex-row items-center gap-1.5">
-      <If when={!!taskID()}><Button testID="features-task-more" class={isDesktop() ? 'disabled:opacity-40' : navigationIconActionClass('group')} style={isDesktop() ? desktopIconButtonStyle('ghost', 'md') : undefined} hoverStyle={isDesktop() ? desktopIconButtonHoverStyle('ghost') : undefined} activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined} disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: f.name() })} onPress={() => { void menu(); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></Button></If>
+      <If when={!!taskID()}><NativeActionMenuButton testID="features-task-more" title={text(taskAuthority().name)} class={isDesktop() ? 'disabled:opacity-40' : navigationIconActionClass('group')} style={isDesktop() ? desktopIconButtonStyle('ghost', 'md') : undefined} hoverStyle={isDesktop() ? desktopIconButtonHoverStyle('ghost') : undefined} activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined} disabled={disabled() || props.active === false} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: f.name() })} items={taskMenuItems()} onSelect={choice => { void handleMenuAction(choice); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></NativeActionMenuButton></If>
       {editorSaveButton(state, { testID: 'features-task-save', saveLabel: 'sessions.scheduledTasks.editor.actions.save', onSave: () => { void save(); } })}
     </View>}
     title={t(props.item ? "sessions.scheduledTasks.editor.title.edit" : "sessions.scheduledTasks.editor.title.new")} class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}>
@@ -540,7 +550,12 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
         <SettingsToggleRow testID="features-goal" label={t('sessions.scheduledTasks.editor.goal.label')} accessibilityLabel={t('sessions.scheduledTasks.editor.goal.aria')} checked={f.goalEnabled()} disabled={disabled()} onChange={v => form.setField('goalEnabled', v)} />
         <SettingsToggleRow label={t('sessions.scheduledTasks.editor.enabled.label')} checked={f.enabled()} disabled={disabled()} onChange={v => form.setField('enabled', v)} separated />
       </SettingsGroup>
-      <If when={!!taskID() && !state.committed()}><SettingsGroup testID="features-task-actions"><SettingsActionRow testID="features-task-delete" label={t("settings.common.actions.delete")} tone="destructive" disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></SettingsGroup></If>
+      <If when={(!!taskID() || state.uncertain()) && !state.committed()}>
+        <SettingsGroup testID="features-task-actions">
+          <If when={state.uncertain()}><SettingsActionRow testID="features-uncertain-discard" label={t("filesView.unsaved.discard")} tone="destructive" disabled={state.busy()} onPress={() => { void state.discardUncertain(); }} /></If>
+          <If when={!!taskID()}><SettingsActionRow testID="features-task-delete" label={t("settings.common.actions.delete")} tone="destructive" separated={state.uncertain()} disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></If>
+        </SettingsGroup>
+      </If>
     </Scroll>
     <Feedback state={state} />
     <SettingsErrorToast testID="features-calendar-error" title={cal.error()} />

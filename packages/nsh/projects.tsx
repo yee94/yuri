@@ -1,8 +1,9 @@
 import { unique } from 'radashi';
 import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
-import { AlertDialog, Button, Input } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { showNativeConfirm } from './confirm-dialog';
+import { showNativeActionSheet } from './native-action-menu';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -642,7 +643,7 @@ function WorktreeRow(props: { project: Project; tree: Worktree; controller: Cont
   cleanup(() => { unregister?.(); gesture?.dispose(); if (props.geometry?.get(props.tree.path) === headerRef) props.geometry?.delete(props.tree.path); });
   const check = async () => { const rev = ++checkRev; checked.set(false); const ok = await props.controller.loadWorktreeStatus(props.tree); if (props.controller.current() && rev === checkRev) checked.set(ok === true); };
   const openDelete = () => { offset.set(0); local.set(false); remote.set(false); deleting.set(true); void check(); };
-  const menu = async () => { const started = epoch(), { action } = await AlertDialog.show({ title: props.tree.branch || props.tree.name, presentation: 'actionSheet', actions: [{ id: 'new', label: t('mobile.sessions.startNewChat') }, { id: 'delete', label: t('mobile.projectEdit.deleteWorktreeConfirmButton'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }] }); if (props.controller.current() && started === epoch()) { if (action === 'new') props.onNewSession(); else if (action === 'delete') openDelete(); } };
+  const menu = async () => { const started = epoch(), { action } = await showNativeActionSheet({ title: props.tree.branch || props.tree.name, items: [{ id: 'new', label: t('mobile.sessions.startNewChat'), icon: 'add' }, { id: 'delete', label: t('mobile.projectEdit.deleteWorktreeConfirmButton'), icon: 'delete-bin', role: 'destructive' }] }); if (props.controller.current() && started === epoch()) { if (action === 'new') props.onNewSession(); else if (action === 'delete') openDelete(); } };
   return <View class="gap-1" style={{ transform: [{ translateX: dragX() }, { translateY: dragOffset() }], zIndex: dragOffset() || dragX() ? 1 : 0 }}>
     <View class="overflow-hidden rounded-xl">
       <If when={offset() < 0}><View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: 112 }}><Button class="flex-1 bg-secondary items-center justify-center" onPress={() => { offset.set(0); props.onNewSession(); }} accessibilityLabel={t('mobile.sessions.newSessionAria')}><Icon name="add" size={18} /></Button><Button class="flex-1 bg-muted items-center justify-center" disabled={pending()} onPress={openDelete} accessibilityLabel={t('mobile.projectEdit.deleteWorktreeAria', { label: props.tree.branch || props.tree.name })}><Icon name="delete-bin" size={18} /></Button></View></If>
@@ -800,7 +801,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
       if (current()) items.find(i => i.id === res.action && !i.disabled && (i.id === 'toggleRead' || !isPending()))?.onClick();
       return;
     }
-    const { action } = await AlertDialog.show({ title: props.row.title, presentation: 'actionSheet', actions: [{ id: 'rename', label: t('sessions.sidebar.session.menu.rename') }, { id: 'pin', label: pinLabel() }, ...(executing() ? [{ id: 'stop', label: t('mobile.sessions.stopSessionAria', { title: props.row.title }) }] : [{ id: 'sync', label: t('sessions.sidebar.session.menu.refreshTranscript') }]), ...(!props.home || archiveAvailable() ? [{ id: 'archive', label: t('sessions.sidebar.bulkActions.archive'), role: 'destructive' as const }] : []), { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }] });
+    const { action } = await showNativeActionSheet({ title: props.row.title, items: [{ id: 'rename', label: t('sessions.sidebar.session.menu.rename'), icon: 'edit' }, { id: 'pin', label: pinLabel(), icon: pinned() ? 'unpin' : 'pushpin' }, ...(executing() ? [{ id: 'stop', label: t('mobile.sessions.stopSessionAria', { title: props.row.title }), icon: 'stop-circle' as const }] : [{ id: 'sync', label: t('sessions.sidebar.session.menu.refreshTranscript'), icon: 'refresh' as const }]), ...(!props.home || archiveAvailable() ? [{ id: 'archive', label: t('sessions.sidebar.bulkActions.archive'), icon: 'archive' as const, role: 'destructive' as const }] : []), { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), icon: 'delete-bin', role: 'destructive' }] });
     if (!current()) return;
     if (action === 'pin' || action === 'archive') mutate(action); else if (action === 'rename') rename(); else if (action === 'stop') stop(); else if (action === 'sync') sync(); else if (action === 'delete') await remove();
   }

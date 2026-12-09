@@ -1,6 +1,7 @@
 import { colorScheme, computed, effect, lifecycle, List, locale, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent } from 'nsh';
-import { AlertDialog, Button, TextView } from 'nsh/base';
+import { Button, TextView } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { NavPage } from './navigation-page';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
@@ -62,24 +63,27 @@ function StatusIcon(props: { task: Row; active: boolean }) {
   </View>;
 }
 
-async function taskMenu(catalog: Catalog, item: Row, onEdit: (item: Row) => void, onHistory: ((item: Row) => void) | undefined, onOpenSession: (target: ChatTarget) => void) {
+function taskMenuItems(item: Row, includeHistory: boolean): NativeActionMenuItem[] {
+  const task = record(item.task), enabled = task.enabled === true, running = enabled && text(record(task.state).lastStatus) === 'running';
+  return [
+    { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow'), icon: 'play', disabled: !enabled || running },
+    ...(includeHistory ? [{ id: 'history', label: t('sessions.scheduledTasks.workspace.views.history'), icon: 'history' as const }] : []),
+    { id: 'toggle', label: t(enabled ? 'sessions.scheduledTasks.dialog.actions.pause' : 'sessions.scheduledTasks.dialog.actions.resume'), icon: enabled ? 'pause' : 'play' },
+    { id: 'edit', label: t('sessions.scheduledTasks.dialog.actions.edit'), icon: 'edit' },
+    { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), icon: 'delete-bin', role: 'destructive' },
+  ];
+}
+
+async function runTaskMenuAction(catalog: Catalog, item: Row, action: string, onEdit: (item: Row) => void, onHistory: ((item: Row) => void) | undefined, onOpenSession: (target: ChatTarget) => void) {
   if (!catalog.current() || catalog.busy(item)) return;
   const op = catalog.capture();
-  const ans = await AlertDialog.show({ title: text(record(item.task).name), presentation: platform?.desktop ? 'alert' : 'actionSheet', actions: [
-    { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow') },
-    ...(onHistory ? [{ id: 'history', label: t('sessions.scheduledTasks.workspace.views.history') }] : []),
-    { id: 'toggle', label: t(record(item.task).enabled ? 'sessions.scheduledTasks.dialog.actions.pause' : 'sessions.scheduledTasks.dialog.actions.resume') },
-    { id: 'edit', label: t('sessions.scheduledTasks.dialog.actions.edit') },
-    { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), role: 'destructive' },
-    { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
-  ] });
-  const latest = op.current() ? catalog.latest(item) : undefined;
+  const latest = catalog.latest(item);
   if (!latest) return;
-  if (ans.action === 'edit') onEdit(latest);
-  else if (ans.action === 'history') onHistory?.(latest);
-  else if (ans.action === 'toggle') await catalog.mutate(latest, 'toggle');
-  else if (ans.action === 'run') { const target = await catalog.mutate(latest, 'run'); if (target && op.current()) onOpenSession(target); }
-  else if (ans.action === 'delete' && !catalog.busy(latest)) {
+  if (action === 'edit') onEdit(latest);
+  else if (action === 'history') onHistory?.(latest);
+  else if (action === 'toggle') await catalog.mutate(latest, 'toggle');
+  else if (action === 'run') { const target = await catalog.mutate(latest, 'run'); if (target && op.current()) onOpenSession(target); }
+  else if (action === 'delete' && !catalog.busy(latest)) {
     const confirmOp = catalog.capture();
     const res = await showNativeConfirm({ title: t('sessions.scheduledTasks.dialog.actions.delete'), description: t('sessions.scheduledTasks.dialog.confirm.deleteTask', { taskName: text(record(latest.task).name) }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), role: 'destructive' }] });
     if (res.action === 'delete' && confirmOp.current()) await catalog.mutate(latest, 'delete');
@@ -197,7 +201,7 @@ function ScopedHome(props: ScheduledHomeProps) {
           <View class="flex-1 gap-1"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{text(record(item().task).name)}</Text><View class="flex-row items-center gap-1"><Text class="text-xs text-muted-foreground shrink" style={{ numberOfLines: 1 }}>{scheduleSummary(record(item().task))}</Text><Text class="text-xs text-muted-foreground/50">·</Text><Text class="text-xs text-muted-foreground">{relative(record(record(item().task).state).nextRunAt)}</Text></View></View>
         </Button>
         <Button class={quiet()} accessibilityLabel={t('sessions.scheduledTasks.history.filter.aria', { name: text(record(item().task).name) })} onPress={() => openHistory(item())}><Icon name="history" size={16} /></Button>
-        <Button class={quiet()} disabled={catalog.busy(item())} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: text(record(item().task).name) })} onPress={() => { void taskMenu(catalog, item(), props.onEdit, openHistory, props.onOpenSession); }}><Icon name="more" size={18} /></Button>
+        <NativeActionMenuButton testID={`scheduled-task-more-${taskKey(item())}`} title={text(record(item().task).name)} class={quiet()} disabled={catalog.busy(item())} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: text(record(item().task).name) })} items={taskMenuItems(item(), true)} onSelect={action => { void runTaskMenuAction(catalog, item(), action, props.onEdit, openHistory, props.onOpenSession); }}><Icon name="more" size={18} /></NativeActionMenuButton>
       </View>}</Each>
     </Scroll></View>
     <If when={ui.historyVisited()}><View class="flex-1 flex-col" style={{ ...outerHeaderOverlap(props.topInset), display: ui.view() === 'history' ? 'flex' : 'none' }} accessibilityElementsHidden={ui.view() !== 'history'}><Each of={[ui.historyTask()]} key={i => i ? taskKey(i) : 'global'}>{selected => <History bottomInset={props.bottomInset} header={controls('history')} headerContentTop={outerHeaderContentTop(props.topInset)} onScroll={historyHeader.onScroll} active={active() && ui.view() === 'history'} identity={selected() ? taskIdentity(selected()!) : undefined} onOpenSession={props.onOpenSession} onLoadingChange={v => setUi('historyBusy', v)} />}</Each></View></If>
@@ -230,7 +234,7 @@ export function ScheduledTaskDetail(props: ScheduledTaskDetailProps) {
           <SettingsRow layout="stacked"><View class="flex-row items-center" style={nativeDensity().settings.rowColumns}>
             <StatusIcon task={task()} active={active()} />
             <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}><Text style={{ ...settingsType('label'), color: settingsPalette().label }}>{t(task().enabled ? 'sessions.scheduledTasks.dialog.taskToggle.enabled' : 'sessions.scheduledTasks.dialog.taskToggle.paused')} · {scheduledStatusLabel(state().lastStatus)}</Text><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{scheduleSummary(task(), true)}</Text></View>
-            <Button class={quiet()} disabled={catalog.busy(props.item) || !catalog.latest(props.item)} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: text(task().name) })} onPress={() => { const i = catalog.latest(props.item); if (i) void taskMenu(catalog, i, props.onEdit, undefined, props.onOpenSession); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></Button>
+            <NativeActionMenuButton testID="scheduled-task-detail-more" title={text(task().name)} class={quiet()} disabled={catalog.busy(props.item) || !catalog.latest(props.item)} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: text(task().name) })} items={taskMenuItems(currentItem() ?? props.item, false)} onSelect={action => { const i = catalog.latest(props.item); if (i) void runTaskMenuAction(catalog, i, action, props.onEdit, undefined, props.onOpenSession); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></NativeActionMenuButton>
           </View></SettingsRow>
           <SettingsRow label={t('sessions.scheduledTasks.dialog.project.label')} description={project()?.path} separated><SettingsValue>{project()?.name || text(props.item.projectId)}</SettingsValue></SettingsRow>
           <SettingsRow label={t('sessions.scheduledTasks.dialog.nextRun.label')} separated><SettingsValue numeric>{task().enabled ? dateTime(state().nextRunAt) : '—'}</SettingsValue></SettingsRow>

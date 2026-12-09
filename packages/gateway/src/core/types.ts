@@ -75,6 +75,8 @@ export type CanonicalEventType =
   | 'yuri:contact-bubble-delta'
   | 'yuri:contact-turn-end'
   | 'yuri:scheduled-task'
+  | 'yuri:scheduled-tasks-changed'
+  | 'yuri:scheduled-task-ran'
   | 'yuri:notification'
   | 'ready'
   | 'heartbeat'

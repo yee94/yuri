@@ -1919,20 +1919,16 @@ export async function startGatewayServer(
 
         const promptText = exec?.prompt ?? '';
         const parsedCommand = parseScheduledCommandPrompt(promptText);
-        if (parsedCommand) {
+        const dirQuery = `?directory=${encodeURIComponent(input.directory)}`;
+        if (parsedCommand || exec?.goalEnabled) {
           const cmdRes = await builtinFetch(
-            `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/command`,
+            `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/command${dirQuery}`,
             {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
-                directory: input.directory,
-                command: parsedCommand.command,
-                arguments: parsedCommand.arguments,
-                ...(exec?.providerID ? { providerID: exec.providerID } : {}),
-                ...(exec?.modelID ? { modelID: exec.modelID } : {}),
-                ...(exec?.agent ? { agent: exec.agent } : {}),
-                ...(exec?.variant ? { variant: exec.variant } : {}),
+                name: parsedCommand ? parsedCommand.command : 'goal',
+                text: parsedCommand ? parsedCommand.arguments : promptText,
               }),
             },
           );
@@ -1948,7 +1944,7 @@ export async function startGatewayServer(
         }
 
         const promptRes = await builtinFetch(
-          `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/prompt`,
+          `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/prompt${dirQuery}`,
           {
             method: 'POST',
             headers: { 'content-type': 'application/json' },

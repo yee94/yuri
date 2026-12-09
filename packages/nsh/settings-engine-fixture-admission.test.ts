@@ -216,6 +216,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './assistants-avatar-live': { AssistantAvatar: 'Avatar' }, './assistants-swipe': { AssistantSwipeRow: 'Swipe' }, './assistants-details': {}, './assistants-settings': {},
     './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
+    './native-action-menu': { NativeActionMenuButton: 'NativeActionMenuButton', showNativeActionSheet: async () => ({ action: null }) },
     './kit': loadKit(root, nsh as Record<string, unknown>, state),
   };
   function evaluate<T>(filename: string): T {

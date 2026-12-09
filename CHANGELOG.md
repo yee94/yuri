@@ -4,6 +4,12 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.48] - 2026-12-10
+
+- 🔧 **修复定时任务编辑保存「提交结果尚待确认」并补齐 Gateway 项目级定时任务接口**：补齐 `/api/projects/:projectId/scheduled-tasks` 的 `PUT`/`PATCH`/`DELETE`/`run`/`pause`/`resume` 路由与 `goalEnabled` 持久化，统一派发 `yuri:scheduled-tasks-changed` / `yuri:scheduled-task-ran` 事件，修复 NSH 提示条重复文案并新增明确的「放弃」未确认提交入口；同步升级桌面端 Beta 原生壳至 Epoch `12`。
+- ✨ **全面禁止移动端 `AlertDialog` `actionSheet`，统一为移动端半浮层 + PC 桌面端 MenuButton**：新增跨平台 `NativeActionMenuButton` 与 `NativeActionSheetHost`，移动端所有操作菜单统一使用 `NativeSheet` 半浮层，PC 桌面端统一使用锚定液态玻璃 `<Menu>` 下拉按钮，覆盖定时任务、设置集合、助手与项目列表并新增静态守护测试。
+- 🚀 **修复桌面端分包构建校验与 TestFlight 内测组关联**：放行分包构建生成的 0 字节非入口 split chunk `.js.map`（如 `subview-navigation.js.map`），解决 macOS / Windows 桌面端打包失败；TestFlight 内测分发新增已关联检测与 `/builds/{id}/relationships/betaGroups` 反向关联回退。
+
 ## [0.4.0-beta.47] - 2026-12-10
 
 - 🌐 **桌面端与移动端支持本机回环链接（`localhost` / `127.0.0.1`）内置预览**：桌面端在工作台内嵌原生浏览器标签页直接打开对话或工具输出中的本地开发服务，跨 SSH、Relay 与远端宿主自动按需建立安全 HTTP/WebSocket 回环代理；移动端支持通过底部弹窗原生 WebView 预览本机服务并提供地址复制与刷新控制；同步升级 NSH 移动端 Beta 原生壳至 Epoch `24`、桌面端 Beta 原生壳至 Epoch `11`。

@@ -193,6 +193,54 @@ describe('scheduled-tasks runtime parity', () => {
     ).rejects.toThrow(/reuseSession/);
   });
 
+  it('persists goalEnabled and emits yuri:scheduled-tasks-changed and yuri:scheduled-task-ran events', async () => {
+    const { service, events } = await createHarness({
+      sessionExecutor: {
+        start: async () => ({ sessionId: 'ses_goal', status: 'success' }),
+      },
+    });
+    const created = await service.upsert('p1', {
+      ...baseTask,
+      execution: { ...baseTask.execution, prompt: '  Ship fix  ', goalEnabled: true },
+    });
+    expect(created.task.execution.prompt).toBe('Ship fix');
+    expect(created.task.execution.goalEnabled).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      type: 'yuri:scheduled-tasks-changed',
+      properties: { projectId: 'p1', taskId: created.task.id, change: 'created' },
+    });
+
+    const cleared = await service.patch(created.task.id, { execution: { goalEnabled: false } }, 'p1');
+    expect(cleared.task.execution.goalEnabled).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({
+      type: 'yuri:scheduled-tasks-changed',
+      properties: { projectId: 'p1', taskId: created.task.id, change: 'updated' },
+    });
+
+    await expect(
+      service.upsert('p1', {
+        ...baseTask,
+        execution: { ...baseTask.execution, goalEnabled: 'yes' },
+      }),
+    ).rejects.toThrow(/goalEnabled/);
+
+    await service.runNow(created.task.id, 'p1');
+    const ranEvents = events.filter((e) => e.type === 'yuri:scheduled-task-ran');
+    expect(ranEvents.map((e) => (e.properties as Record<string, unknown>).status)).toEqual(['running', 'success']);
+    expect(ranEvents[1]?.properties).toMatchObject({
+      projectId: 'p1',
+      taskId: created.task.id,
+      sessionId: 'ses_goal',
+      status: 'success',
+    });
+
+    await service.remove(created.task.id, 'p1');
+    expect(events.at(-1)).toMatchObject({
+      type: 'yuri:scheduled-tasks-changed',
+      properties: { projectId: 'p1', taskId: created.task.id, change: 'deleted' },
+    });
+  });
+
   it('settles runs on session.status idle/error (both object and string forms) and session.execution.interrupted', async () => {
     let seq = 0;
     const { service, reported } = await createHarness({

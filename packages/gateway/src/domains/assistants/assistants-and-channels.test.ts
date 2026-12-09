@@ -496,6 +496,117 @@ describe('scheduled tasks', () => {
     expect((await call('POST', '/api/projects/missing/scheduled-tasks', { task })).status).toBe(404);
   });
 
+  it('supports project-scoped PUT/PATCH/GET/DELETE/run/pause/resume routes used by NSH', async () => {
+    const { call } = await boot({ automation });
+    const created = await call('PUT', '/api/projects/p1/scheduled-tasks', {
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit',
+        enabled: true,
+        schedule: { kind: 'daily', times: ['21:00'], timezone: 'Asia/Shanghai' },
+        execution: {
+          prompt: '  Inspect memory  ',
+          providerID: 'provider',
+          modelID: 'model',
+          agent: 'build',
+          variant: 'high',
+          goalEnabled: true,
+        },
+      },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({
+      created: true,
+      schedulerSynced: true,
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit',
+        enabled: true,
+        execution: {
+          prompt: 'Inspect memory',
+          providerID: 'provider',
+          modelID: 'model',
+          agent: 'build',
+          variant: 'high',
+          goalEnabled: true,
+        },
+      },
+    });
+    expect(created.body.tasks).toHaveLength(1);
+
+    // Full edit via PATCH /api/projects/:projectId/scheduled-tasks (NSH TaskEditor.save)
+    const edited = await call('PATCH', '/api/projects/p1/scheduled-tasks', {
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit updated',
+        enabled: true,
+        schedule: { kind: 'weekly', times: ['22:30'], weekdays: [1, 5], timezone: 'Asia/Shanghai' },
+        execution: {
+          prompt: 'Updated prompt',
+          providerID: 'provider',
+          modelID: 'model-2',
+          agent: '',
+          variant: '',
+          goalEnabled: false,
+        },
+      },
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.body).toMatchObject({
+      schedulerSynced: true,
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit updated',
+        schedule: { kind: 'weekly', times: ['22:30'], weekdays: [1, 5], timezone: 'Asia/Shanghai' },
+        execution: { prompt: 'Updated prompt', providerID: 'provider', modelID: 'model-2' },
+      },
+    });
+    expect(edited.body.task.execution.agent).toBeUndefined();
+    expect(edited.body.task.execution.variant).toBeUndefined();
+    expect(edited.body.task.execution.goalEnabled).toBeUndefined();
+
+    // Toggle via PATCH /api/projects/:projectId/scheduled-tasks (NSH catalog.mutate & TaskEditor.taskAction)
+    const toggled = await call('PATCH', '/api/projects/p1/scheduled-tasks', {
+      task: { id: 'task_nsh_1', enabled: false },
+    });
+    expect(toggled.status).toBe(200);
+    expect(toggled.body).toMatchObject({
+      schedulerSynced: true,
+      task: { id: 'task_nsh_1', enabled: false },
+    });
+    expect(toggled.body.tasks).toHaveLength(1);
+
+    // PATCH with missing task id returns 404, missing id field returns 400
+    expect((await call('PATCH', '/api/projects/p1/scheduled-tasks', { task: { id: 'missing', enabled: true } })).status).toBe(404);
+    expect((await call('PATCH', '/api/projects/p1/scheduled-tasks', { task: { enabled: true } })).status).toBe(400);
+
+    // Project-scoped single-item GET / PATCH / pause / resume / run / DELETE
+    expect((await call('GET', '/api/projects/p1/scheduled-tasks/task_nsh_1')).body.task.name).toBe('Nightly audit updated');
+    const patchedById = await call('PATCH', '/api/projects/p1/scheduled-tasks/task_nsh_1', {
+      task: { name: 'Patched by id' },
+    });
+    expect(patchedById.status).toBe(200);
+    expect(patchedById.body).toMatchObject({ schedulerSynced: true, task: { name: 'Patched by id' } });
+
+    const resumed = await call('POST', '/api/projects/p1/scheduled-tasks/task_nsh_1/resume');
+    expect(resumed.status).toBe(200);
+    expect(resumed.body).toMatchObject({ schedulerSynced: true, task: { enabled: true } });
+
+    const ran = await call('POST', '/api/projects/p1/scheduled-tasks/task_nsh_1/run');
+    expect(ran.status).toBe(200);
+    expect(ran.body).toMatchObject({ ok: true, projectId: 'p1', task: { id: 'task_nsh_1' } });
+    expect(typeof ran.body.sessionId).toBe('string');
+
+    const paused = await call('POST', '/api/projects/p1/scheduled-tasks/task_nsh_1/pause');
+    expect(paused.status).toBe(200);
+    expect(paused.body).toMatchObject({ schedulerSynced: true, task: { enabled: false } });
+
+    const deleted = await call('DELETE', '/api/projects/p1/scheduled-tasks/task_nsh_1');
+    expect(deleted.status).toBe(200);
+    expect(deleted.body).toMatchObject({ deleted: true, projectId: 'p1', tasks: [], schedulerSynced: true });
+    expect((await call('GET', '/api/projects/p1/scheduled-tasks/task_nsh_1')).status).toBe(404);
+  });
+
   it('pages run history by keyset, exposing prompts only to pending results', async () => {
     const { call } = await boot({ automation });
     const id = (await call('POST', '/api/yuri/scheduled-tasks', { projectId: 'p1', task })).body.task.id;
@@ -518,7 +629,11 @@ describe('scheduled tasks', () => {
     const assistantID = await createAssistant();
     const id = (await call('POST', '/api/yuri/scheduled-tasks', { projectId: 'p1', task: { ...task, assistantID } }))
       .body.task.id;
-    expect((await call('GET', `/api/yuri/assistants/${assistantID}/scheduled-tasks`)).body.tasks[0].taskID).toBe(id);
+    const linked = await call('GET', `/api/yuri/assistants/${assistantID}/scheduled-tasks`);
+    expect(linked.body).toMatchObject({
+      complete: true,
+      tasks: [{ assistantID, projectID: 'p1', taskID: id, task: { id, name: task.name, enabled: true } }],
+    });
     await call('POST', `/api/yuri/scheduled-tasks/${id}/run`);
     await services.assistants.whenSettled(assistantID);
     expect(replies).toHaveLength(1);

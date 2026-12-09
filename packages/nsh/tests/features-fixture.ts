@@ -94,6 +94,46 @@ export function featureFixture(options: {
     nsh: { cleanup: (callback: () => void) => cleanups.push(callback), effect: (run: () => void) => run(), lifecycle: () => 'active', locale: () => 'en', signal: ownedSignal, computed: (read: () => unknown) => read, safeArea: () => options.safeArea ?? { top: 0, bottom: 0 }, windowSize: () => ({ width: 390, height: options.windowHeight ?? 844 }), Text: 'Text', View: 'View', Scroll: 'Scroll' },
     'nsh/base': { ...controls, AlertDialog: { show: async (options: Row) => { dialogs.push(options); return { action: answer }; } } },
     './navigation-page': { NavPage: controls.NavPage },
+    './confirm-dialog': { showNativeConfirm: async (options: Row) => { dialogs.push(options); return { action: answer }; } },
+    './native-action-menu': {
+      NativeActionMenuButton: 'NativeActionMenuButton',
+      showNativeActionSheet: async (options: Row) => { dialogs.push(options); return { action: answer }; },
+    },
+    './desktop-theme': { DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopGlassPopoverStyle: () => ({}), desktopIconButtonHoverStyle: () => ({}), desktopIconButtonStyle: () => ({}) },
+    './kit': {
+      createActive: (_initial?: unknown, _cleanup?: boolean) => () => !retired,
+      createConfirmAction: (cfg: { current: () => boolean; confirmActionId: string; onConfirm: (fn: () => void) => void; dialog: () => Row }) => {
+        let busy = false;
+        return {
+          confirming: () => busy,
+          run: async (fn: () => void) => {
+            if (busy || !cfg.current()) return;
+            busy = true;
+            try {
+              dialogs.push(cfg.dialog());
+              if (cfg.current() && answer === cfg.confirmActionId) cfg.onConfirm(fn);
+            } finally { busy = false; }
+          },
+        };
+      },
+      createForm: <T extends Record<string, unknown>>(initial: T) => {
+        const fields = Object.fromEntries(Object.entries(initial).map(([k, v]) => [k, ownedSignal(v)]));
+        return {
+          values: fields,
+          peek: () => Object.fromEntries(Object.entries(fields).map(([k, s]) => [k, (s as () => unknown)()])),
+          setField: (k: string, v: unknown) => (fields[k] as { set: (next: unknown) => void }).set(v),
+          patch: (next: Record<string, unknown>) => { for (const [k, v] of Object.entries(next)) if (k in fields) (fields[k] as { set: (val: unknown) => void }).set(v); },
+        };
+      },
+      createStore: <T extends Record<string, unknown>>(initial: T) => {
+        const fields = Object.fromEntries(Object.entries(initial).map(([k, v]) => [k, ownedSignal(v)]));
+        const set = (keyOrPatch: string | Partial<T>, value?: unknown) => {
+          if (typeof keyOrPatch === 'string') (fields[keyOrPatch] as { set: (v: unknown) => void }).set(value);
+          else for (const [k, v] of Object.entries(keyOrPatch)) if (k in fields) (fields[k] as { set: (val: unknown) => void }).set(v);
+        };
+        return [fields, set];
+      },
+    },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './i18n': { t: (key: string) => key, language: () => 'en' },
     './model': model,
@@ -131,7 +171,7 @@ export function featureFixture(options: {
   const exports: Record<string, (props: Row) => Element> = {};
   vm.runInNewContext(transpileComponent('../features.tsx'), {
     exports, require: (name: string) => { if (!(name in imports)) throw new Error(`Unmocked import ${name}`); return imports[name]; },
-    h, If: 'If', Each: 'Each', Date, Intl, Set, Object, String, Promise, Error,
+    h, React: { Fragment: 'Fragment' }, If: 'If', Each: 'Each', Date, Intl, Set, Object, String, Promise, Error,
   }, { filename: 'features.tsx' });
   const element = (kind: 'bot' | 'task') => {
     const page = exports[kind === 'bot' ? 'BotEditor' : 'TaskEditor']({

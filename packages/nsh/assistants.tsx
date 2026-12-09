@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, lifecycle, List, signal, Text, token, untracked, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
+import { showNativeActionSheet } from './native-action-menu';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -76,9 +77,9 @@ export function AssistantHome(props: AssistantHomeProps) {
   async function menu(bot: Row) {
     if (busy() || !lane.current()) return;
     const fence = capture();
-    const ans = await AlertDialog.show({ title: text(bot.name), presentation: 'actionSheet', actions: [
-      ...(bot.pinnedAt !== undefined ? [{ id: 'pin', label: t(bot.pinnedAt == null ? 'assistants.menu.pin' : 'assistants.menu.unpin') }] : []),
-      { id: 'edit', label: t('assistants.menu.edit') }, { id: 'delete', label: t('assistants.settings.delete'), role: 'destructive' }, { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
+    const ans = await showNativeActionSheet({ title: text(bot.name), items: [
+      ...(bot.pinnedAt !== undefined ? [{ id: 'pin', label: t(bot.pinnedAt == null ? 'assistants.menu.pin' : 'assistants.menu.unpin'), icon: (bot.pinnedAt == null ? 'pushpin' : 'unpin') as 'pushpin' | 'unpin' }] : []),
+      { id: 'edit', label: t('assistants.menu.edit'), icon: 'edit' }, { id: 'delete', label: t('assistants.settings.delete'), icon: 'delete-bin', role: 'destructive' },
     ] });
     if (!fence.current()) return;
     if (ans.action === 'edit') props.onEdit(bot);

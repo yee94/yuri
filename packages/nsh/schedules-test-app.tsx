@@ -1,6 +1,8 @@
 import { mount, signal, Text, View } from 'nsh';
 import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
 import { ScheduledHome, ScheduledTaskDetail } from './schedules';
+import { NativeConfirmDialogHost } from './confirm-dialog';
+import { NativeActionSheetHost } from './native-action-menu';
 import { app, captureHostOperation } from './state';
 import { settingsEngineFixtureBoot } from './settings-engine-fixture-boot';
 import { language } from './i18n';
@@ -26,6 +28,6 @@ function AdmittedSchedules(props: { active: boolean }) {
     if (route.kind === 'session') return <NavPage title="Opened native session"><Text>{route.target.id}</Text><Text>{route.target.directory}</Text></NavPage>;
     if (route.kind === 'edit') return <NavPage title="Editor callback"><Button testID="editor-done" onPress={() => nav.pop()}><Text>Done</Text></Button></NavPage>;
     return <NavPage headerVisible={false} headerBackTitle=""><View class="flex-1"><ScheduledHome active={props.active && nav.routes().at(-1) === route} onCreate={onEdit} onEdit={onEdit} onOpenSession={onOpenSession} onOpenTask={item => nav.push({ kind: 'task', item })} /></View></NavPage>;
-  }}</NavStack></View>;
+  }}</NavStack><NativeConfirmDialogHost /><NativeActionSheetHost /></View>;
 }
 mount(ScheduleTestApp);

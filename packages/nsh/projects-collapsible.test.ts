@@ -224,6 +224,7 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
       'nsh/base': { AlertDialog: {}, Button: 'Button', Input: 'Input' },
       'nsh/mobile': { Haptics: { impact: () => {} } },
       './confirm-dialog': { showNativeConfirm: vi.fn() },
+      './native-action-menu': { showNativeActionSheet: vi.fn(async () => ({ action: null })) },
       './Icon': { Icon: 'Icon' },
       './appearance': { nativeAppearance: { current: () => null }, nativeDensity: () => ({ scale: 1 }) },
       './glass-surface': { androidFlatSurface: () => ({}) },

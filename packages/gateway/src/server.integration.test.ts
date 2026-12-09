@@ -1325,6 +1325,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
     const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
 
     const sessions: Array<Record<string, unknown>> = [];
+    const commands: Array<{ path: string; directory: string | null; body: Record<string, unknown> }> = [];
     const sseClients = new Set<http.ServerResponse>();
 
     const opencodeServer = http.createServer((req, res) => {
@@ -1366,6 +1367,20 @@ describe('Yuri Gateway full-stack composition integration', () => {
           sessions.push(created);
           res.setHeader('content-type', 'application/json');
           res.end(JSON.stringify({ data: created }));
+        });
+        return;
+      }
+      if (reqUrl.pathname.endsWith('/command') && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => { body += c.toString(); });
+        req.on('end', () => {
+          commands.push({
+            path: reqUrl.pathname,
+            directory: reqUrl.searchParams.get('directory'),
+            body: JSON.parse(body || '{}') as Record<string, unknown>,
+          });
+          res.statusCode = 204;
+          res.end();
         });
         return;
       }
@@ -1489,6 +1504,62 @@ describe('Yuri Gateway full-stack composition integration', () => {
         | undefined;
       expect(scheduledSession?.title).toMatch(/^\[Scheduled\] Dev Only Cron \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
       expect(scheduledSession?.metadata?.yuri?.scheduledTask?.taskID).toBe(devTaskId);
+
+      // 5. Project-scoped PUT/PATCH/run/DELETE routes used by NSH work end-to-end without falling through to OpenCode
+      const nshPutRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks`, {
+        method: 'PUT',
+        headers: devHeaders,
+        body: JSON.stringify({
+          task: {
+            id: 'task_nsh_e2e',
+            name: 'NSH E2E Goal Task',
+            enabled: true,
+            schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
+            execution: { prompt: 'Ship goal check', providerID: 'openai', modelID: 'gpt-5', goalEnabled: true },
+          },
+        }),
+      });
+      expect(nshPutRes.status).toBe(201);
+      const nshPutBody = (await nshPutRes.json()) as { task: { id: string; execution: { goalEnabled?: boolean } }; schedulerSynced: boolean };
+      expect(nshPutBody.task.id).toBe('task_nsh_e2e');
+      expect(nshPutBody.task.execution.goalEnabled).toBe(true);
+      expect(nshPutBody.schedulerSynced).toBe(true);
+
+      const nshPatchRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks`, {
+        method: 'PATCH',
+        headers: devHeaders,
+        body: JSON.stringify({
+          task: {
+            id: 'task_nsh_e2e',
+            name: 'NSH E2E Goal Task Updated',
+            enabled: true,
+            schedule: { kind: 'daily', times: ['10:30'], timezone: 'UTC' },
+            execution: { prompt: 'Ship updated goal check', providerID: 'openai', modelID: 'gpt-5', goalEnabled: true },
+          },
+        }),
+      });
+      expect(nshPatchRes.status).toBe(200);
+      expect(((await nshPatchRes.json()) as { task: { name: string } }).task.name).toBe('NSH E2E Goal Task Updated');
+
+      const nshRunRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks/task_nsh_e2e/run`, {
+        method: 'POST',
+        headers: devHeaders,
+      });
+      expect(nshRunRes.status).toBe(200);
+      expect(commands.at(-1)).toMatchObject({
+        directory: workspaceDir,
+        body: { name: 'goal', text: 'Ship updated goal check' },
+      });
+
+      const nshDeleteRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks/task_nsh_e2e`, {
+        method: 'DELETE',
+        headers: devHeaders,
+      });
+      expect(nshDeleteRes.status).toBe(200);
+      expect(((await nshDeleteRes.json()) as { deleted: boolean; schedulerSynced: boolean })).toMatchObject({
+        deleted: true,
+        schedulerSynced: true,
+      });
     } finally {
       while (controllers.length > 0) {
         await controllers.pop()!.stop();

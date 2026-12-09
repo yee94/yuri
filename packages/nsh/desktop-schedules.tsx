@@ -12,11 +12,12 @@ import {
   View,
   type ViewStyle,
 } from 'nsh';
-import { AlertDialog, Button, Input, TextView } from 'nsh/base';
+import { Button, Input, TextView } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { formatCompactRunDuration, resolveRunDurationMs } from '../ui/src/lib/scheduledTaskRunDuration';
 import { nativeCodeTextViewStyles } from './appearance';
 import { showNativeConfirm } from './confirm-dialog';
+import { NativeActionMenuButton, showNativeActionSheet, type NativeActionMenuItem } from './native-action-menu';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -1194,6 +1195,60 @@ function DesktopSchedulesViewBody() {
     }
   }
 
+  const openMenuTaskKey = signal<string | null>(null);
+
+  function buildTaskMenuItems(item: Row, options: { includeHistory?: boolean } = {}): NativeActionMenuItem[] {
+    const latest = catalog.latest(item) ?? item;
+    const task = record(latest.task);
+    const enabled = task.enabled !== false;
+    const isRunning = enabled && text(record(task.state).lastStatus) === 'running';
+    const busy = catalog.busy(latest);
+    return [
+      {
+        id: 'run',
+        label: t('sessions.scheduledTasks.dialog.actions.runNow'),
+        icon: 'play',
+        disabled: !enabled || isRunning || busy,
+      },
+      ...(options.includeHistory
+        ? [{ id: 'history', label: t('sessions.scheduledTasks.workspace.views.history'), icon: 'history' as const }]
+        : []),
+      {
+        id: 'toggle',
+        label: t(
+          enabled
+            ? 'sessions.scheduledTasks.dialog.actions.pause'
+            : 'sessions.scheduledTasks.dialog.actions.resume',
+        ),
+        icon: enabled ? 'pause' : 'play',
+        disabled: busy,
+      },
+      {
+        id: 'edit',
+        label: t('sessions.scheduledTasks.dialog.actions.edit'),
+        icon: 'edit',
+        disabled: busy,
+      },
+      {
+        id: 'delete',
+        label: t('sessions.scheduledTasks.dialog.actions.delete'),
+        icon: 'delete-bin',
+        role: 'destructive',
+        disabled: busy,
+      },
+    ];
+  }
+
+  async function runTaskMenuAction(item: Row, action: string) {
+    const latest = catalog.latest(item) ?? item;
+    if (!catalog.current() || catalog.busy(latest)) return;
+    if (action === 'run') await handleRunTask(latest);
+    else if (action === 'history') openHistoryForTask(latest);
+    else if (action === 'toggle') await handleToggleTask(latest);
+    else if (action === 'edit') openEditInspector(latest);
+    else if (action === 'delete') await handleDeleteTask(latest);
+  }
+
   function showTaskMenu(item: Row, options: { includeHistory?: boolean } = {}) {
     const latest = catalog.latest(item) ?? item;
     if (!catalog.current() || catalog.busy(latest)) return;
@@ -1250,37 +1305,12 @@ function DesktopSchedulesViewBody() {
 
     void (async () => {
       const op = catalog.capture();
-      const ans = await AlertDialog.show({
+      const ans = await showNativeActionSheet({
         title: text(task.name),
-        presentation: 'alert',
-        actions: [
-          { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow') },
-          ...(options.includeHistory
-            ? [{ id: 'history', label: t('sessions.scheduledTasks.workspace.views.history') }]
-            : []),
-          {
-            id: 'toggle',
-            label: t(
-              enabled
-                ? 'sessions.scheduledTasks.dialog.actions.pause'
-                : 'sessions.scheduledTasks.dialog.actions.resume',
-            ),
-          },
-          { id: 'edit', label: t('sessions.scheduledTasks.dialog.actions.edit') },
-          {
-            id: 'delete',
-            label: t('sessions.scheduledTasks.dialog.actions.delete'),
-            role: 'destructive',
-          },
-          { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
-        ],
+        items: buildTaskMenuItems(latest, options),
       });
-      if (!op.current()) return;
-      if (ans.action === 'run') await handleRunTask(latest);
-      else if (ans.action === 'history') openHistoryForTask(latest);
-      else if (ans.action === 'toggle') await handleToggleTask(latest);
-      else if (ans.action === 'edit') openEditInspector(latest);
-      else if (ans.action === 'delete') await handleDeleteTask(latest);
+      if (!op.current() || !ans.action) return;
+      await runTaskMenuAction(latest, ans.action);
     })();
   }
 
@@ -2069,9 +2099,9 @@ function DesktopSchedulesViewBody() {
                               </View>
                             </Button>
 
-                            {/* Right compact quick actions (revealed on hover / selection / busy) */}
+                            {/* Right compact quick actions (revealed on hover / selection / busy / open menu) */}
                             <If
-                              when={hovered() || selected() || isBusy()}
+                              when={hovered() || selected() || isBusy() || openMenuTaskKey() === rowKey()}
                               else={<Icon name="arrow-right-s" size={15} color={p().mutedForeground} />}
                             >
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
@@ -2131,7 +2161,9 @@ function DesktopSchedulesViewBody() {
                                   <Icon name="edit" size={13} color={p().mutedForeground} />
                                 </Button>
 
-                                <Button
+                                <NativeActionMenuButton
+                                  testID={`desktop-scheduled-task-more-${rowKey()}`}
+                                  title={text(task().name)}
                                   accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', {
                                     taskName: text(task().name),
                                   })}
@@ -2142,10 +2174,17 @@ function DesktopSchedulesViewBody() {
                                   }}
                                   hoverStyle={isBusy() ? undefined : desktopIconButtonHoverStyle('ghost')}
                                   activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                                  onPress={() => showTaskMenu(item(), { includeHistory: true })}
+                                  items={buildTaskMenuItems(item(), { includeHistory: true })}
+                                  onOpenChange={open => {
+                                    if (open) openMenuTaskKey.set(rowKey());
+                                    else if (openMenuTaskKey() === rowKey()) openMenuTaskKey.set(null);
+                                  }}
+                                  onSelect={action => {
+                                    void runTaskMenuAction(item(), action);
+                                  }}
                                 >
                                   <Icon name="more" size={14} color={p().mutedForeground} />
-                                </Button>
+                                </NativeActionMenuButton>
                               </View>
                             </If>
                           </View>
@@ -2240,7 +2279,9 @@ function DesktopSchedulesViewBody() {
                   />
                 </Button>
 
-                <Button
+                <NativeActionMenuButton
+                  testID="desktop-scheduled-inspector-more"
+                  title={text(activeSelectedTask().name)}
                   accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', {
                     taskName: text(activeSelectedTask().name),
                   })}
@@ -2259,13 +2300,18 @@ function DesktopSchedulesViewBody() {
                       ? undefined
                       : DESKTOP_BUTTON_ACTIVE_STYLE
                   }
-                  onPress={() => {
+                  items={
+                    activeSelectedItem()
+                      ? buildTaskMenuItems(activeSelectedItem()!, { includeHistory: false })
+                      : []
+                  }
+                  onSelect={action => {
                     const latest = activeSelectedItem();
-                    if (latest) showTaskMenu(latest, { includeHistory: false });
+                    if (latest) void runTaskMenuAction(latest, action);
                   }}
                 >
                   <Icon name="more" size={15} color={p().mutedForeground} />
-                </Button>
+                </NativeActionMenuButton>
 
                 <View
                   accessible={false}

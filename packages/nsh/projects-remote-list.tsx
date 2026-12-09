@@ -1,8 +1,9 @@
 import { unique } from 'radashi';
 import { batch, cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Text, token, untracked, View, type Signal } from 'nsh';
-import { AlertDialog, Button, Input } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { showNativeConfirm } from './confirm-dialog';
+import { showNativeActionSheet } from './native-action-menu';
 import { Icon } from './Icon';
 import { nativeAppearance, nativeDensity } from './appearance';
 import { androidFlatSurface } from './glass-surface';
@@ -45,7 +46,7 @@ const muted = () => String(token('muted-foreground')), dark = () => colorScheme(
 const rowPress = () => ({ backgroundColor: projectHomeDivider(token('foreground'), dark(), 'press') });
 const sameTarget = (a: RemoteRuntimeTarget | undefined, b: RemoteRuntimeTarget) => !!a && a.hubId === b.hubId && a.hostId === b.hostId && a.instanceId === b.instanceId && a.scopeGeneration === b.scopeGeneration;
 const cancelAction = () => ({ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' as const });
-const showSheet = (title: string, actions: Array<{ id: string; label: string; role?: 'destructive' | 'cancel' }>) => AlertDialog.show({ title, presentation: 'actionSheet', actions: [...actions, cancelAction()] });
+const showSheet = (title: string, actions: Array<{ id: string; label: string; role?: 'destructive' | 'cancel' }>) => showNativeActionSheet({ title, items: actions.filter(a => a.role !== 'cancel').map(a => ({ id: a.id, label: a.label, role: a.role === 'destructive' ? 'destructive' : 'default' })) });
 const confirmAction = (title: string, description: string, id: string, label: string) => showNativeConfirm({ title, description, actions: [cancelAction(), { id, label, role: 'destructive' }] });
 
 export function createRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }) {

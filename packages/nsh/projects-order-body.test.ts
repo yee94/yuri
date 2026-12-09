@@ -45,6 +45,7 @@ function mount(scope: string) {
     SessionListAnimatedRow: (props: { slotRef?: (node: unknown) => void; style?: () => Record<string, unknown>; children: unknown }) =>
       context.React.createElement('View', { ref: props.slotRef, style: props.style?.() }, props.children),
     AlertDialog: { show: vi.fn(async () => ({ action: 'cancel' })) },
+    showNativeActionSheet: vi.fn(async () => ({ action: null })),
     nativeDensity: () => nativeLayoutDensity(),
     setTimeout, clearTimeout, Promise,
   });

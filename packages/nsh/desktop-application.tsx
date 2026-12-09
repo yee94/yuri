@@ -107,6 +107,7 @@ import {
   observeDesktopNotificationHost,
 } from './desktop-notifications';
 import { hasNativeConfirmation, NativeConfirmDialogHost } from './confirm-dialog';
+import { NativeActionSheetHost } from './native-action-menu';
 import { NativeClientUpdateNotice } from './settings-client-update';
 import { DesktopStarPrompt } from './desktop-star-prompt';
 import type { DesktopChatProps } from './desktop-chat';
@@ -2439,6 +2440,7 @@ function YuriDesktopShell(props: {
             </Window>
           </If>
           <NativeConfirmDialogHost />
+          <NativeActionSheetHost />
         </View>
       </If>
       <If when={props.isPrimaryWindow && isDesktopAvailable}>

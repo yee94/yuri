@@ -135,21 +135,53 @@ async function waitForProcessedBuild(appId) {
   throw new Error(`Timed out waiting for TestFlight build ${buildNumber} to finish processing.`);
 }
 
+async function isBuildAssociated(groupId, buildId, visibility) {
+  const relationship = `/v1/betaGroups/${groupId}/relationships/builds`;
+  let page = `${relationship}?limit=200`;
+  while (page) {
+    const body = assertSuccess(await api(page), `Verify ${visibility} TestFlight build association`);
+    if (body?.data?.some((item) => item.id === buildId)) return true;
+    page = body?.links?.next?.replace(ASC_API_URL, '') ?? null;
+  }
+  const buildGroups = await api(`/v1/builds/${buildId}?${query({ include: 'betaGroups', 'fields[builds]': 'betaGroups', 'fields[betaGroups]': 'name' })}`);
+  if (buildGroups.response.ok) {
+    const refs = buildGroups.body?.data?.relationships?.betaGroups?.data ?? [];
+    if (refs.some((item) => item.id === groupId)) return true;
+  }
+  return false;
+}
+
 async function associateBuild(groupId, buildId, visibility, { refreshBuild = null, diagnose = null } = {}) {
   const relationship = `/v1/betaGroups/${groupId}/relationships/builds`;
+  if (await isBuildAssociated(groupId, buildId, visibility)) return buildId;
   let result;
   for (let attempt = 1; ; attempt += 1) {
     result = await api(relationship, {
       method: 'POST',
       body: JSON.stringify({ data: [{ type: 'builds', id: buildId }] }),
     });
-    if (result.response.status === 404 && attempt < 10) {
-      // App Store Connect can briefly reject a just-processed build id while it
-      // finishes making it available to TestFlight groups; re-resolve and retry.
-      console.log(`TestFlight build ${buildId} is not attachable yet; refreshing build and retrying in 30 seconds.`);
-      await sleep(BUILD_PROCESSING_POLL_MS);
-      if (refreshBuild) buildId = (await refreshBuild())?.id ?? buildId;
-      continue;
+    if (result.response.ok || result.response.status === 409) break;
+    if (result.response.status === 404) {
+      if (await isBuildAssociated(groupId, buildId, visibility)) return buildId;
+      // Some App Store Connect internal/new builds reject POST on /betaGroups/{id}/relationships/builds
+      // with 404 while accepting the inverse relationship endpoint on /builds/{id}/relationships/betaGroups.
+      const inverse = await api(`/v1/builds/${buildId}/relationships/betaGroups`, {
+        method: 'POST',
+        body: JSON.stringify({ data: [{ type: 'betaGroups', id: groupId }] }),
+      });
+      if (inverse.response.ok || inverse.response.status === 409) {
+        result = inverse;
+        break;
+      }
+      if (attempt < 10) {
+        // App Store Connect can briefly reject a just-processed build id while it
+        // finishes making it available to TestFlight groups; re-resolve and retry.
+        console.log(`TestFlight build ${buildId} is not attachable yet; refreshing build and retrying in 30 seconds.`);
+        await sleep(BUILD_PROCESSING_POLL_MS);
+        if (refreshBuild) buildId = (await refreshBuild())?.id ?? buildId;
+        if (await isBuildAssociated(groupId, buildId, visibility)) return buildId;
+        continue;
+      }
     }
     break;
   }
@@ -157,12 +189,7 @@ async function associateBuild(groupId, buildId, visibility, { refreshBuild = nul
     await diagnose(buildId).catch((error) => console.log(`TestFlight association diagnostics failed: ${error instanceof Error ? error.message : error}`));
   }
   assertSuccess(result, `Add TestFlight build to ${visibility} group`, [409]);
-  let page = `${relationship}?limit=200`;
-  while (page) {
-    const body = assertSuccess(await api(page), `Verify ${visibility} TestFlight build association`);
-    if (body?.data?.some((item) => item.id === buildId)) return buildId;
-    page = body?.links?.next?.replace(ASC_API_URL, '') ?? null;
-  }
+  if (await isBuildAssociated(groupId, buildId, visibility)) return buildId;
   throw new Error(`TestFlight ${visibility} group does not contain the uploaded build.`);
 }
 
@@ -179,6 +206,19 @@ async function diagnoseAssociation(appId, appBuildNumber, groupId, buildId) {
     id: body?.data?.id,
     version: body?.data?.attributes?.version,
     state: body?.data?.attributes?.processingState,
+    expired: body?.data?.attributes?.expired,
+    audience: body?.data?.attributes?.buildAudienceType,
+  }));
+  await show('build.betaDetail', `/v1/builds/${buildId}/buildBetaDetail`, (body) => body?.data?.attributes ?? null);
+  await show('build.betaGroups', `/v1/builds/${buildId}?include=betaGroups&fields[builds]=betaGroups&fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds`, (body) => ({
+    refs: body?.data?.relationships?.betaGroups?.data ?? [],
+    included: (body?.included ?? []).map((item) => ({ id: item.id, ...item.attributes })),
+  }));
+  await show('group', `/v1/betaGroups/${groupId}`, (body) => ({
+    id: body?.data?.id,
+    name: body?.data?.attributes?.name,
+    isInternalGroup: body?.data?.attributes?.isInternalGroup,
+    hasAccessToAllBuilds: body?.data?.attributes?.hasAccessToAllBuilds,
   }));
   await show('build.app', `/v1/builds/${buildId}/app`, (body) => ({
     id: body?.data?.id,

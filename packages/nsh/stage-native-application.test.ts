@@ -67,6 +67,7 @@ it('checks source-map file identities without treating neutral source comments a
   const root = await sandbox(), manifest = { sourceFiles: {}, assets: [] };
   await put(root, 'bundle.nshc', 'synthetic'); await put(root, 'bundle.js', 'const n=1;');
   await put(root, 'rolldown-runtime.js.map', '');
+  await put(root, 'subview-navigation.js.map', '');
   const map = { version: 3, sources: ['source.ts'], sourcesContent: ['// OS example: /' + ['private', 'tmp'].join('/')], mappings: '' };
   await put(root, 'bundle.js.map', JSON.stringify(map));
   await expect(validateNativeApplicationBundle(root, manifest)).resolves.toMatchObject({ assetReferences: 0 });

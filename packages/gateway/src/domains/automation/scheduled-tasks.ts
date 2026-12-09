@@ -74,6 +74,7 @@ export interface TaskExecution {
   modelID: string;
   agent?: string;
   variant?: string;
+  goalEnabled?: boolean;
   reuseSession?: boolean;
 }
 
@@ -222,16 +223,21 @@ function normalizeExecution(value: unknown, existing?: TaskExecution): TaskExecu
   }
   const agent = optionalText(merged.agent, 'execution.agent');
   const variant = optionalText(merged.variant, 'execution.variant');
+  if (merged.goalEnabled !== undefined && typeof merged.goalEnabled !== 'boolean') {
+    throw invalid('execution.goalEnabled must be a boolean', 'execution');
+  }
   if (merged.reuseSession !== undefined && typeof merged.reuseSession !== 'boolean') {
     throw invalid('execution.reuseSession must be a boolean', 'execution');
   }
+  const goalEnabled = merged.goalEnabled === true;
   const reuseSession = merged.reuseSession === true;
   return {
-    prompt,
+    prompt: prompt.trim(),
     providerID: requireText(merged.providerID, 'execution.providerID'),
     modelID: requireText(merged.modelID, 'execution.modelID'),
     ...(agent ? { agent } : {}),
     ...(variant ? { variant } : {}),
+    ...(goalEnabled ? { goalEnabled: true } : {}),
     ...(reuseSession ? { reuseSession: true } : {}),
   };
 }
@@ -495,8 +501,12 @@ export function makeScheduledTasksService(options: {
     return project;
   };
 
-  const emit = (properties: Record<string, unknown>) =>
-    Effect.runPromise(bus.publish({ type: 'yuri:scheduled-task', properties, persist: false })).then(() => undefined);
+  const emitChanged = (properties: Record<string, unknown>) =>
+    Effect.runPromise(bus.publish({ type: 'yuri:scheduled-tasks-changed', properties, persist: false })).then(
+      () => undefined,
+    );
+  const emitRan = (properties: Record<string, unknown>) =>
+    Effect.runPromise(bus.publish({ type: 'yuri:scheduled-task-ran', properties, persist: false })).then(() => undefined);
 
   const findRow = (projectId: string, taskId: string) =>
     db.prepare('SELECT * FROM scheduled_task WHERE project_id=? AND task_id=?').get<TaskRow>(projectId, taskId);
@@ -547,8 +557,13 @@ export function makeScheduledTasksService(options: {
          schedule=excluded.schedule,execution=excluded.execution,updated_at=excluded.updated_at,next_run_at=excluded.next_run_at`,
     ).run(projectId, taskId, name, enabled ? 1 : 0, JSON.stringify(schedule), JSON.stringify(execution), now, now, nextRunAt);
     if (assistantID) assistants!.linkScheduledTask(assistantID, projectId, taskId);
-    await emit({ projectID: projectId, taskID: taskId, change: previous ? 'updated' : 'created' });
-    return { created: !previous, task: toTask(findRow(projectId, taskId)!), tasks: list(projectId).map((e) => e.task) };
+    await emitChanged({ projectId, taskId, change: previous ? 'updated' : 'created' });
+    return {
+      created: !previous,
+      task: toTask(findRow(projectId, taskId)!),
+      tasks: list(projectId).map((e) => e.task),
+      schedulerSynced: true,
+    };
   };
 
   const patch = async (taskId: string, input: Record<string, unknown>, projectId?: string | null) => {
@@ -560,8 +575,13 @@ export function makeScheduledTasksService(options: {
   const remove = async (taskId: string, projectId?: string | null) => {
     const row = locate(taskId, projectId);
     db.prepare('DELETE FROM scheduled_task WHERE project_id=? AND task_id=?').run(row.project_id, row.task_id);
-    await emit({ projectID: row.project_id, taskID: row.task_id, change: 'deleted' });
-    return { deleted: true, projectId: row.project_id, tasks: list(row.project_id).map((e) => e.task) };
+    await emitChanged({ projectId: row.project_id, taskId: row.task_id, change: 'deleted' });
+    return {
+      deleted: true,
+      projectId: row.project_id,
+      tasks: list(row.project_id).map((e) => e.task),
+      schedulerSynced: true,
+    };
   };
 
   const setEnabled = (taskId: string, enabled: boolean, projectId?: string | null) =>
@@ -593,12 +613,13 @@ export function makeScheduledTasksService(options: {
       pendingSettlement.delete(row.session_id);
       activeSessions.delete(row.session_id);
     }
-    await emit({
-      projectID: row.project_id,
-      taskID: row.task_id,
-      runID: runId,
+    await emitRan({
+      projectId: row.project_id,
+      taskId: row.task_id,
+      runId,
+      ranAt: finishedAt,
       status,
-      ...(row.session_id ? { sessionID: row.session_id } : {}),
+      ...(row.session_id ? { sessionId: row.session_id } : {}),
       ...(message ? { error: message } : {}),
     });
     // The result stays pending until a linked assistant has durably accepted it.
@@ -634,7 +655,13 @@ export function makeScheduledTasksService(options: {
       db.prepare(
         "UPDATE scheduled_task SET last_run_at=?, last_status='running', last_error=NULL WHERE project_id=? AND task_id=?",
       ).run(startedAt, row.project_id, row.task_id);
-      await emit({ projectID: row.project_id, taskID: row.task_id, runID: runId, status: 'running' });
+      await emitRan({
+        projectId: row.project_id,
+        taskId: row.task_id,
+        runId,
+        ranAt: startedAt,
+        status: 'running',
+      });
       try {
         const startInput: ScheduledTaskExecutorStartInput = {
           projectId: row.project_id,
