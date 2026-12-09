@@ -60,6 +60,7 @@ import {
   classifyDesktopFilePreviewKind,
   isDesktopLocalMachineConnection,
   loadDesktopFileContent,
+  saveDesktopFileDownload,
   type DesktopLoadedFile,
 } from './desktop-file-preview';
 import { bindResourceRead } from './resources-request';
@@ -340,6 +341,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     content: string;
     original: string;
     previewMarkdown: boolean;
+    downloading: boolean;
     pluginPhase: DesktopGuiPluginPhase | 'idle';
     pluginViewMode: 'preview' | 'source';
     imageLoading: boolean;
@@ -349,12 +351,14 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     content: '',
     original: '',
     previewMarkdown: false,
+    downloading: false,
     pluginPhase: 'idle',
     pluginViewMode: 'preview',
     imageLoading: false,
     imageError: false,
     imageContent: null,
   });
+  const alive = createActive(undefined, false);
 
   let heldImageLease: string | undefined;
   let imageLoadRevision = 0;
@@ -538,6 +542,34 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   const saveFile = () => {
     if (!dirty() || saving()) return;
     saveMutation.mutate(untracked(st.content));
+  };
+  const canDownloadText = () =>
+    !loading() &&
+    !isMediaImage() &&
+    !isSystemOpen() &&
+    !fileQuery.error() &&
+    fileQuery.isReady() &&
+    fileQuery.data()?.kind === 'text';
+  const canDownloadImage = () =>
+    isMediaImage() && !loading() && !st.imageError() && !!st.imageContent()?.lease;
+  const canDownloadFile = () => canDownloadText() || canDownloadImage();
+  const downloadFile = async () => {
+    if (untracked(st.downloading) || !untracked(canDownloadFile)) return;
+    const lease = untracked(canDownloadImage) ? untracked(st.imageContent)?.lease : undefined;
+    const target = lease
+      ? ({ kind: 'lease', lease } as const)
+      : ({ kind: 'text', filePath: props.tab.path, content: untracked(st.content) } as const);
+    setSt('downloading', true);
+    try {
+      const result = await saveDesktopFileDownload(native, target);
+      if (result === 'saved') {
+        desktopShowToast(t('filesView.editor.saved'), 'success');
+      }
+    } catch {
+      desktopShowToast(t('filesView.toast.saveFailed'), 'error');
+    } finally {
+      if (alive()) setSt('downloading', false);
+    }
   };
 
   const isVisibleActive = () =>
@@ -1180,6 +1212,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                 current={() => isVisibleActive() && isMarkdown()}
               />
               <WorkbenchIconButton
+                testID="desktop-file-markdown-preview-toggle"
                 selected={st.previewMarkdown()}
                 accessibilityLabel={
                   st.previewMarkdown()
@@ -1192,6 +1225,24 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                   name={st.previewMarkdown() ? 'eye' : 'eye-off'}
                   size={14}
                   color={st.previewMarkdown() ? p().foreground : p().mutedForeground}
+                />
+              </WorkbenchIconButton>
+            </If>
+            <If when={canDownloadFile() && !showingGuiPreview()}>
+              <WorkbenchIconButton
+                testID="desktop-file-download-button"
+                disabled={st.downloading()}
+                opacity={st.downloading() ? 0.65 : 1}
+                accessibilityLabel={t('filesView.editor.saveFile')}
+                onPress={() => {
+                  void downloadFile();
+                }}
+              >
+                <DesktopSpinner
+                  name={st.downloading() ? 'loader-4' : 'download'}
+                  size={14}
+                  color={p().mutedForeground}
+                  spinning={st.downloading()}
                 />
               </WorkbenchIconButton>
             </If>

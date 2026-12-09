@@ -35,6 +35,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const createdMessagesBySession = {};
       let createdSessionSeq = 0;
       let savedContent = 'export const answer = 42;\\n';
+      const markdownGuide = '# Relay Guide\\n\\nMigration steps';
+      const savedDownloads = [];
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
       const runtimeScope = { hostID: 'desktop-fixture', lease: 'desktop-lease' };
@@ -81,6 +83,16 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           }
           if (name === 'terminal.create') return { sessionId: 'pty_1' };
           if (name === 'terminal.attach' || name === 'terminal.input' || name === 'terminal.resize' || name === 'terminal.close' || name === 'terminal.detach') return true;
+          if (name === 'desktop.saveFile') {
+            savedDownloads.push({ filename: input?.filename, content: input?.content });
+            if (input?.filename !== 'GUIDE.md' || input?.content !== markdownGuide) {
+              throw new Error('Unexpected desktop.saveFile payload: ' + JSON.stringify(input));
+            }
+            if (savedDownloads.length === 2) {
+              return { saved: false, cancelled: true };
+            }
+            return { saved: true, path: '/Users/dev/Downloads/' + input.filename };
+          }
           if (name !== 'runtime.request') return null;
 
           const p = input.path;
@@ -293,9 +305,14 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                 : [],
             };
           } else if (p.startsWith('/api/fs/list')) {
-            body = { entries: [{ name: 'index.ts', path: '/workspace/yuri/index.ts', isDirectory: false }] };
+            body = {
+              entries: [
+                { name: 'index.ts', path: '/workspace/yuri/index.ts', isDirectory: false },
+                { name: 'GUIDE.md', path: '/workspace/yuri/GUIDE.md', isDirectory: false },
+              ],
+            };
           } else if (p.startsWith('/api/fs/read')) {
-            body = { content: savedContent };
+            body = { content: p.includes('GUIDE.md') ? markdownGuide : savedContent };
           } else if (p === '/api/fs/write') {
             savedContent = input.body.content;
             body = { ok: true };
@@ -1387,6 +1404,36 @@ describe('Yuri NSH Desktop PC client', () => {
         const c = app.layout("id:desktop-composer-card");
         return c && c.width < 700 && c.x >= 260 && c.x + c.width <= 900;
       });
+    `, { platform: 'macos' });
+  }, 60_000);
+
+  test('downloads markdown files from the desktop file preview toolbar via desktop.saveFile', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+
+      // Open Right Workbench -> Files tree -> GUIDE.md
+      await app.press("id:desktop-header-right-panel-button");
+      await app.waitFor("GUIDE.md");
+      await app.press("GUIDE.md");
+      await app.waitFor("id:desktop-file-editor-pane");
+      await app.waitFor("id:desktop-file-markdown-preview-toggle");
+      await app.waitFor("id:desktop-file-download-button");
+
+      // Switch to Markdown preview and download via native desktop.saveFile
+      await app.press("id:desktop-file-markdown-preview-toggle");
+      await app.waitFor("Relay Guide");
+      await app.waitFor("id:desktop-file-download-button");
+      await app.press("id:desktop-file-download-button");
+      await app.waitFor("Saved");
+
+      // Cancelling the native save dialog does not surface a failure toast
+      await app.press("id:desktop-file-download-button");
+      await app.wait(150);
+      expect(app.texts().join("\\n")).not.toContain("Save failed");
     `, { platform: 'macos' });
   }, 60_000);
 });

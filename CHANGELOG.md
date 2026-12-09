@@ -4,6 +4,10 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.43] - 2026-12-09
+
+- ✨ **Yuri Native Markdown 与文件预览新增原生下载能力**：桌面端文件预览工具栏新增下载按钮，支持在 Markdown 预览、源码及图片预览中调用系统原生保存弹窗导出文件（取消保存不误报失败）；移动端会话内 Markdown 预览弹窗同步开放下载按钮并接入原生保存面板。
+
 ## [0.4.0-beta.42] - 2026-12-09
 
 - 🚀 **macOS 构建全面切换为纯云端 GitHub Hosted Runner 并修复发布流水线问题**：将 `release.yml` 与 `build-macos-arm64-dmg.yml` 的 macOS 原生构建迁移为纯云端 `macos-26` / GitHub-hosted runner，并关闭 `Swatinem/rust-cache` 的 `cache-bin`；修复 `GuiPluginPreviewBridge.swift` 中多余的 `captured.retire()` 导致的 iOS 真机构建编译失败；修复 `desktop-ota-config.mjs` 计算桌面端壳指纹时误纳入 gitignored 构建产物 `bridge-plugin.bundle.js` 的问题；升级 NSH 移动端 Beta 原生壳至 Epoch `22`、桌面端 Beta 原生壳至 Epoch `7`。

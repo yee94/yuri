@@ -301,15 +301,17 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   });
 
   const canSystemPreview = () => { const v = state.content(); return !!v && resourceCanPreview(v); }, playback = () => state.content()?.kind === 'video' || state.content()?.kind === 'audio';
-  const mediaActionsDisabled = () => state.busy() || (playback() && !!sheet.owner && !sheet.ready());
+  const sheetMarkdown = () => !!sheetClose && state.content()?.kind === 'text' && markdown();
+  const sheetAnchored = () => !!sheet.owner && (playback() || markdown());
+  const mediaActionsDisabled = () => state.busy() || (sheetAnchored() && !sheet.ready());
   const runFenced = async (work: () => Promise<void>, onError: (cause: unknown) => void, onFinally?: () => void) => { const valid = fence.begin(); setState({ busy: true, error: '' }); try { await work(); } catch (cause) { if (valid() && active()) onError(cause); } finally { onFinally?.(); if (valid()) setState('busy', false); } };
   async function perform(action: string, owner?: ResourceHtmlDialog) {
     if (!active() || state.busy() || !state.content() || contentSource !== sourceKey()) return;
-    const presenter = owner ? presentationKey(owner) : playback() ? sheet.owner : undefined;
+    const presenter = owner ? presentationKey(owner) : sheetAnchored() ? sheet.owner : undefined;
     if (owner ? (state.presenterReady() !== presenter || htmlController?.state().dialog?.generation !== owner.generation || !htmlController.state().dialog?.open) : (!!presenter && !sheet.ready())) return;
     void htmlController?.setPresentationPending(true);
     const args = { lease: state.content()?.lease, action, ...(presenter ? { presentationOwner: presenter } : {}) };
-    await runFenced(() => (playback() ? native('resources.present', args, { timeout: 0 }) : native('resources.present', args)).then(() => {}), cause => { if (playback()) notifyError(); else setState('error', String(cause)); }, () => { void htmlController?.setPresentationPending(false); });
+    await runFenced(() => (playback() || sheetMarkdown() ? native('resources.present', args, { timeout: 0 }) : native('resources.present', args)).then(() => {}), cause => { if (playback() || sheetMarkdown()) notifyError(); else setState('error', String(cause)); }, () => { void htmlController?.setPresentationPending(false); });
   }
   const previewHTML = (href?: string) => { const file = fs(); if (file && webPreview && active() && !state.busy()) void runFenced(() => webPreview.present({ directory: file.directory, ...(href === undefined ? { path: file.path } : { href }) }).then(() => {}), () => setState('error', t('mobile.files.error.readUnavailable'))); };
   async function openMarkdownMedia(media: { path: string } | NativeMediaSource) {
@@ -343,6 +345,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       <If when={state.content()?.kind === 'text' && !html()}><ActionBtn label={t('mobile.files.copyContentAria')} icon="file-copy" onPress={() => { if (active() && contentSource === sourceKey()) copyText(state.content()?.text || ''); }} /></If>
       <If when={!!fs() && (state.content()?.kind !== 'text' || html())}><ActionBtn label={t('mobile.files.copyPathAria')} icon="clipboard" onPress={() => { const f = fs(); if (f && active()) copyText(f.path); }} /></If>
       <If when={!!state.content() && (!sheetClose || state.content()?.kind !== 'text')}>{saveShare(mediaActionsDisabled)}</If>
+      <If when={sheetMarkdown()}><ActionBtn testID="resource-markdown-save" disabled={mediaActionsDisabled()} label={t('sessions.scheduledTasks.editor.actions.save')} icon="download" onPress={() => { void perform('save'); }} /></If>
     </View>;
 
   const blockingReadError = () => !!state.error() && !state.busy() && !state.content();
@@ -372,7 +375,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   return <View class="flex-1">
     <If when={!state.inlineTicket() && !guiLoading()}>
       <NativeToast testID="resource-speech-toast" active={active()} message={state.speechNotice()} />
-      <If when={!!sheet.owner && (playback() || rich())}>{() => sheet.Anchor()}</If>
+      <If when={sheetAnchored()}>{() => sheet.Anchor()}</If>
       <If when={!html()}>{previewHeader(actions())}{status()}{renderSource()}</If>
       <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} identifyMount={id} onBack={() => { void back(); }} controllerReady={v => { htmlController = v; }} renderInlineHeader={previewHeader} closePreview={async owner => { if (!webPreview) throw new Error('resource_web_scope_required'); await webPreview.closeOwner(owner); }} renderSource={renderSource} renderStatus={status} renderActions={actions}
         presentationAnchor={(owner, lc) => { const key = presentationKey(owner)!; return <ResourceHTMLPresentationAnchor config={{ owner: key, expectedHost }} closing={lc.closing} closeAttempt={lc.closeAttempt} style={{ position: 'absolute', width: 0, height: 0 }} accessible={false} onReady={e => { if (e.owner === key && htmlController?.state().dialog?.generation === owner.generation) setState('presenterReady', key); }} onOpened={e => { if (e.owner === key) lc.opened(); }} onClosed={e => { if (e.owner === key) lc.closed(); }} onCloseFailed={e => { if (e.owner === key) lc.failed(e.attempt); }} onFailed={() => setState('error', t('mobile.files.error.readUnavailable'))} />; }}

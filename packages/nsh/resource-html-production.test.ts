@@ -564,19 +564,36 @@ for (const route of ['files', 'preview'] as const) {
   });
 }
 
-test('markdown sheet preview header gives speech, copy and close buttons unified round geometry and spacing', async () => {
+test('markdown sheet preview header gives speech, copy, download and close buttons unified round geometry and saves through the sheet anchor', async () => {
   const f = production({ path: '/fixture/DOCUMENTATION.md', sheet: true, content: { kind: 'text', text: '# NSH native client\n\nOwnership' }, speech: { state: () => ({ status: 'idle', settings: { visible: true } }), capture: () => undefined, following: Object.assign(() => false, { set: () => {} }), target: () => undefined, passage: () => null } });
   await flush();
   const inline = f.nodes().find(node => node.props.testID === 'resource-inline-actions')!;
   expect(inline.props.class).toContain('gap-2');
   const speech = f.nodes().find(node => node.type === 'NativeSpeechAction')!;
   const copy = f.button('mobile.files.copyContentAria');
+  const download = f.nodes().find(node => node.props.testID === 'resource-markdown-save')!;
   const close = f.nodes().find(node => node.props.testID === 'session-resource-close')!;
   const expectedClass = 'size-10 bg-secondary shrink-0 items-center justify-center rounded-full p-0 active:bg-accent disabled:opacity-40';
   expect(speech.props.buttonClass).toBe(expectedClass);
   expect(speech.props.iconSize).toBe(18);
   expect(copy.props.class).toBe(expectedClass);
+  expect(download.props.class).toBe(expectedClass);
+  expect(download.props.accessibilityLabel).toBe('sessions.scheduledTasks.editor.actions.save');
   expect(close.props.class).toBe(expectedClass);
+
+  // Sheet presentation anchor gates iOS UIDocumentPicker presentation until ready.
+  const anchor = f.find('HTMLAnchor');
+  const owner = (anchor.props.config as { owner: string }).owner;
+  expect(download.props.disabled).toBe(true);
+  (anchor.props.onReady as (event: { owner: string }) => void)({ owner });
+  await flush();
+  const readyDownload = f.nodes().find(node => node.props.testID === 'resource-markdown-save')!;
+  expect(readyDownload.props.disabled).toBe(false);
+  f.press(readyDownload);
+  await flush();
+  expect(f.native.mock.calls.filter(([name]) => name === 'resources.present')).toEqual([
+    ['resources.present', { lease: 'original-1', action: 'save', presentationOwner: owner }, { timeout: 0 }],
+  ]);
 });
 
 test('production connection effect discards an older successful clear when a newer captured resource gate rejects', async () => {
