@@ -4,6 +4,9 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const ASC_API_URL = 'https://api.appstoreconnect.apple.com';
 const BUILD_PROCESSING_TIMEOUT_MS = 60 * 60 * 1000;
 const BUILD_PROCESSING_POLL_MS = 30 * 1000;
+// App Store Connect can report a build as VALID well before beta group
+// relationships accept it; observed delays have exceeded 20 minutes.
+const BUILD_ASSOCIATION_RETRY_LIMIT = 40;
 const EXTERNAL_GROUP_RECENT_BUILD_RETENTION = 3;
 
 function requireEnv(name) {
@@ -189,7 +192,7 @@ async function associateBuild(groupId, buildId, visibility, { refreshBuild = nul
         result = inverse;
         break;
       }
-      if (attempt < 10) {
+      if (attempt < BUILD_ASSOCIATION_RETRY_LIMIT) {
         // App Store Connect can briefly reject a just-processed build id while it
         // finishes making it available to TestFlight groups; re-resolve and retry.
         console.log(`TestFlight build ${buildId} is not attachable yet; refreshing build and retrying in 30 seconds.`);
