@@ -68,6 +68,7 @@ jobs:
       recovered: ${{ steps.recovery.outcome == 'success' }}
       nsh_android_required: ${{ steps.recovery.outputs.nsh_android_required || 'true' }}
       nsh_android_pending: ${{ steps.recovery.outputs.nsh_android_pending }}
+      windows_desktop_pending: ${{ steps.recovery.outputs.windows_desktop_pending }}
     steps:
       - name: Require verified Yuri publishing identities
         shell: bash
@@ -328,7 +329,7 @@ jobs:
           rustup target add "${{ matrix.target }}"
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --no-save
 
       - uses: ./.github/actions/nsh-release-toolchain
         with:
@@ -431,7 +432,7 @@ jobs:
 
   build-desktop-native-windows:
     needs: create-release
-    if: inputs.resume_run_id == ''
+    if: ${{ inputs.resume_run_id == '' || needs.create-release.outputs.windows_desktop_pending == 'true' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -451,6 +452,8 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ needs.create-release.outputs.source_sha }}
 
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -531,7 +534,7 @@ jobs:
             bun-cache-win-
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --no-save
 
       - name: Cache Rust desktop and gateway builds
         uses: Swatinem/rust-cache@v2
@@ -640,7 +643,7 @@ jobs:
           test "$(node -p 'process.arch')" = "$YURI_TARGET_ARCH"
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --no-save
 
       - name: Get bundled OpenCode CLI version
         id: opencode_cli_version
@@ -818,7 +821,7 @@ jobs:
           bun-version: 1.3.14
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --no-save
 
       - name: Build mobile web assets
         run: bun run --cwd packages/mobile build
@@ -920,7 +923,7 @@ jobs:
           bun-version: 1.3.14
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --no-save
 
       - name: Download shared OTA build outputs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1308,7 +1311,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --no-save
 
       - name: Build web package
         run: |
@@ -1379,6 +1382,8 @@ jobs:
         needs.create-release.result == 'success' &&
         (needs.create-release.outputs.recovered == 'true' && (
           needs.create-release.outputs.nsh_android_pending != 'true' || needs.nsh-native-beta.result == 'success'
+        ) && (
+          needs.create-release.outputs.windows_desktop_pending != 'true' || needs.build-desktop-native-windows.result == 'success'
         ) || (
           needs.build-desktop-native-macos.result == 'success' &&
           needs.build-desktop-native-windows.result == 'success' &&

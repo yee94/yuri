@@ -8,9 +8,9 @@ import { validateRecovery } from '../../../scripts/recover-release.mjs';
 
 function fixture() {
   const names = [
-    'create-release', 'build-desktop-electron-macos (arm64)',
-    'build-desktop-electron-windows (x64)', 'build-desktop-electron-linux (x64)',
-    'build-desktop-electron-linux (arm64)', 'publish-electron-linux',
+    'create-release', 'build-desktop-native-macos (arm64)',
+    'build-desktop-native-windows (x64)', 'build-portable-linux (x64)',
+    'build-portable-linux (arm64)', 'publish-portable-linux',
     'Publish npm packages', 'mobile-release / Android signed release',
   ];
   return {
@@ -31,6 +31,16 @@ test('reuses original source and build number when only legacy external review f
   expect(validateRecovery(fixture())).toEqual({
     source_sha: 'original-sha', build_number: '5', release_id: '42',
     nsh_android_required: 'false', nsh_android_pending: 'false',
+    windows_desktop_pending: 'false',
+  });
+});
+
+test('rebuilds failed Windows desktop for a draft release when all other jobs succeeded', () => {
+  const input = fixture();
+  input.jobs.find(job => job.name === 'build-desktop-native-windows (x64)').conclusion = 'failure';
+  expect(validateRecovery(input)).toMatchObject({
+    source_sha: 'original-sha', build_number: '5', release_id: '42',
+    windows_desktop_pending: 'true',
   });
 });
 
@@ -41,14 +51,14 @@ test('rebuilds failed NSH Android for the original build after NSH TestFlight su
     { name: 'nsh-native-beta / distribute', conclusion: 'success' },
     { name: 'nsh-native-beta / android', conclusion: 'failure' },
   );
-  expect(validateRecovery(input)).toMatchObject({ build_number: '5', nsh_android_required: 'true', nsh_android_pending: 'true' });
+  expect(validateRecovery(input)).toMatchObject({ build_number: '5', nsh_android_required: 'true', nsh_android_pending: 'true', windows_desktop_pending: 'false' });
   input.jobs.at(-1).conclusion = 'success';
-  expect(validateRecovery(input)).toMatchObject({ nsh_android_required: 'true', nsh_android_pending: 'false' });
+  expect(validateRecovery(input)).toMatchObject({ nsh_android_required: 'true', nsh_android_pending: 'false', windows_desktop_pending: 'false' });
   input.jobs.at(-2).conclusion = 'failure';
   expect(() => validateRecovery(input)).toThrow('NSH TestFlight distribution');
 });
 
-test.each(['build-desktop-electron-macos (arm64)', 'Publish npm packages', 'mobile-release / Android signed release'])('rejects incomplete %s', name => {
+test.each(['build-desktop-native-macos (arm64)', 'Publish npm packages', 'mobile-release / Android signed release'])('rejects incomplete %s', name => {
   const input = fixture();
   input.jobs.find(job => job.name === name).conclusion = 'failure';
   expect(() => validateRecovery(input)).toThrow('Cannot reuse incomplete');
@@ -98,6 +108,7 @@ test('resumes a published release only after its update-service deployment faile
   expect(validateRecovery(publishedDeploymentFailure())).toEqual({
     source_sha: 'original-sha', build_number: '5', release_id: '42',
     nsh_android_required: 'false', nsh_android_pending: 'false',
+    windows_desktop_pending: 'false',
   });
 });
 
@@ -158,7 +169,7 @@ fs.writeFileSync(1, jsonLines ? result.map(value => JSON.stringify(value)).join(
       expect(result.stderr).toContain('Expected exactly one existing release');
     } else {
       expect(result.status).toBe(0);
-      expect(readFileSync(output, 'utf8')).toBe('source_sha=original-sha\nbuild_number=5\nrelease_id=42\nnsh_android_required=false\nnsh_android_pending=false\n');
+      expect(readFileSync(output, 'utf8')).toBe('source_sha=original-sha\nbuild_number=5\nrelease_id=42\nnsh_android_required=false\nnsh_android_pending=false\nwindows_desktop_pending=false\n');
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
