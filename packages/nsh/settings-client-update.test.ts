@@ -65,6 +65,8 @@ function loadReactiveClientUpdate(options: {
   runtimeReload?: boolean;
   desktop?: boolean;
   updaterChannels?: Record<string, string>;
+  checkForPackage?: () => Promise<unknown>;
+  discoverPublicRelease?: (current: string, channel: string) => Promise<{ version: string; notes: string | null } | null>;
   download?: () => Promise<void>;
   reload?: () => Promise<unknown>;
   restartToPackage?: () => Promise<void>;
@@ -72,7 +74,11 @@ function loadReactiveClientUpdate(options: {
   const reactive = createReactiveHarness();
   const storage = new Map<string, string>();
   const toastState = reactive.signal<ToastMessage | null>(null);
-  const checkForPackage = vi.fn(async (_opts?: Record<string, unknown>) => ({ version: '0.4.0-beta.17', build: 17, notes: 'Notes' }));
+  const checkForPackage = vi.fn(async (_opts?: Record<string, unknown>) =>
+    options.checkForPackage ? options.checkForPackage() : ({ version: '0.4.0-beta.17', build: 17, notes: 'Notes' }));
+  const discoverPublicRelease = vi.fn(async (current: string, channel: string) =>
+    options.discoverPublicRelease ? options.discoverPublicRelease(current, channel) : null);
+  const openUrl = vi.fn(async (_url: string) => ({ opened: true }));
   const downloadPackage = vi.fn(async (onProgress?: (p: { received: number; total?: number }) => void) => {
     onProgress?.({ received: 100, total: 100 });
     if (options.download) await options.download();
@@ -101,7 +107,7 @@ function loadReactiveClientUpdate(options: {
       effect: reactive.effect,
       host,
       locale: () => 'zh-CN',
-      openUrl: async () => ({ opened: true }),
+      openUrl,
       platform: options.desktop ? { desktop: true, os: 'macos' } : { desktop: false, os: 'ios' },
       signal: reactive.signal,
       Storage: {
@@ -125,7 +131,7 @@ function loadReactiveClientUpdate(options: {
       t: (key: string, params?: Record<string, string>) => params ? `${key}:${JSON.stringify(params)}` : key,
     },
     './runtime': { native: nativeCall },
-    './settings-about-release': { readReleaseNotes: async () => null },
+    './settings-about-release': { discoverPublicRelease, readReleaseNotes: async () => null },
     './settings-about-update-view': {
       AboutUpdateSheet: (props: Record<string, () => unknown>) => {
         sheetPropReader = () => Object.fromEntries(Object.entries(props).map(([k, v]) => [k, typeof v === 'function' && k !== 'onClose' ? v() : v]));
@@ -187,6 +193,8 @@ function loadReactiveClientUpdate(options: {
     reactive,
     nativeCall,
     checkForPackage,
+    discoverPublicRelease,
+    openUrl,
     downloadPackage,
     restartToPackage,
     getToast: () => toastPropReader?.() ?? null,
@@ -407,6 +415,60 @@ describe('settings-client-update restart & notification flow', () => {
     await ticks();
     expect(env.restartToPackage).toHaveBeenCalledTimes(1);
     expect(env.nativeCall).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('degrades to official GitHub installer link when signed epoch feed fails (e.g. 404) and newer release exists', async () => {
+    const notifications: ToastMessage[] = [];
+    const env = loadReactiveClientUpdate({
+      checkForPackage: async () => { throw new Error('HTTP 404'); },
+      discoverPublicRelease: async () => ({ version: '0.4.0-beta.44', notes: '## [0.4.0-beta.44]\n- Notes' }),
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, msg => notifications.push(msg));
+    client.dialog();
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(env.discoverPublicRelease).toHaveBeenCalledWith('0.4.0-beta.16', 'beta');
+    expect(client.phase()).toBe('idle');
+    expect(client.offer()).toMatchObject({
+      kind: 'installer',
+      update: {
+        version: '0.4.0-beta.44',
+        url: 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44',
+        canInstall: false,
+      },
+    });
+    expect(notifications).toEqual([]);
+
+    // Confirming opens the official GitHub Release page and never attempts unsigned OTA download.
+    await client.pressUpdate();
+    await ticks();
+    const action = env.getSheet()?.action as { press(): void };
+    action.press();
+    await ticks();
+    expect(env.openUrl).toHaveBeenCalledExactlyOnceWith('https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44');
+    expect(env.downloadPackage).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('still reports checkFailed when both signed updater feed and public release fallback fail or find no newer release', async () => {
+    const notifications: ToastMessage[] = [];
+    const env = loadReactiveClientUpdate({
+      checkForPackage: async () => { throw new Error('network_error'); },
+      discoverPublicRelease: async () => null,
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, msg => notifications.push(msg));
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(client.phase()).toBe('checkFailed');
+    expect(client.offer()).toBeNull();
+    expect(notifications.at(-1)?.kind).toBe('error');
     env.reactive.dispose();
   });
 });

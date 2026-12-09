@@ -362,12 +362,11 @@ jobs:
               if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
                 installer_manifest="$RUNNER_TEMP/nsh-installers/manifest"
               fi
-              for manifest in "$feeds"/*/"$CHANNEL/latest.json"; do
-                [[ -f "$manifest" ]] || continue
-                previous=${manifest%/latest.json}
-                epoch=${previous%/*}
-                epoch=${epoch##*/}
-                [[ "$epoch" =~ ^[1-9][0-9]*$ && "$epoch" -lt "$OTA_EPOCH" ]] || continue
+              # Populate every historical epoch 1..(OTA_EPOCH-1), including skipped/failed epochs,
+              # so older native shells always receive a signed installer-upgrade prompt instead of 404.
+              for ((epoch = 1; epoch < OTA_EPOCH; epoch++)); do
+                previous="$feeds/$epoch/$CHANNEL"
+                mkdir -p "$previous"
                 cp "$installer_manifest/latest.json" "$installer_manifest/latest.json.sig" "$previous/"
                 published+=("$previous")
               done
@@ -383,12 +382,10 @@ jobs:
               if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
                 dinstaller_manifest="$RUNNER_TEMP/nsh-desktop-installers/manifest"
               fi
-              for manifest in "$feeds/desktop"/*/"$CHANNEL/latest.json"; do
-                [[ -f "$manifest" ]] || continue
-                previous=${manifest%/latest.json}
-                epoch=${previous%/*}
-                epoch=${epoch##*/}
-                [[ "$epoch" =~ ^[1-9][0-9]*$ && "$epoch" -lt "$DESKTOP_OTA_EPOCH" ]] || continue
+              # Populate every historical desktop epoch 1..(DESKTOP_OTA_EPOCH-1) so no older shell 404s.
+              for ((epoch = 1; epoch < DESKTOP_OTA_EPOCH; epoch++)); do
+                previous="$feeds/desktop/$epoch/$CHANNEL"
+                mkdir -p "$previous"
                 cp "$dinstaller_manifest/latest.json" "$dinstaller_manifest/latest.json.sig" "$previous/"
                 published+=("$previous")
               done

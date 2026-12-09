@@ -3,7 +3,7 @@ import { showNativeConfirm } from './confirm-dialog';
 import { checkForPackage, checkForUpdate, downloadPackage, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
 import { native } from './runtime';
-import { readReleaseNotes } from './settings-about-release';
+import { discoverPublicRelease, readReleaseNotes } from './settings-about-release';
 import { AboutUpdateSheet } from './settings-about-update-view';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { createKeySet, createStore } from './kit';
@@ -61,9 +61,33 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       const betaFeedUrl = typeof updaterChannels?.beta === 'string' && updaterChannels.beta.startsWith('https://') ? updaterChannels.beta : undefined;
       const updateOpts = { channel: next === 'beta' ? next : undefined, locale: localeValue };
       const packageOpts = next === 'beta' && betaFeedUrl ? { url: betaFeedUrl, locale: localeValue } : updateOpts;
-      const pkg = shell?.packages ? await checkForPackage(packageOpts) : null;
-      const appUpdate = pkg ? null : await checkForUpdate(updateOpts);
-      const found: Offer | null = pkg ? { kind: 'package', update: pkg } : appUpdate ? { kind: 'installer', update: appUpdate } : null;
+      let found: Offer | null = null;
+      let primaryError: unknown = null;
+      try {
+        const pkg = shell?.packages ? await checkForPackage(packageOpts) : null;
+        const appUpdate = pkg ? null : await checkForUpdate(updateOpts);
+        found = pkg ? { kind: 'package', update: pkg } : appUpdate ? { kind: 'installer', update: appUpdate } : null;
+      } catch (error) {
+        primaryError = error;
+      }
+      if (primaryError) {
+        // Degrade gracefully when an epoch OTA feed is missing/unreachable: discover the latest
+        // public release and offer an explicit GitHub Release installer download link instead of
+        // stranding the user on "unable to check updates". Never executes unsigned packages.
+        const current = runningVersion();
+        const fallback = current ? await discoverPublicRelease(current, next).catch(() => null) : null;
+        if (!fallback) throw primaryError;
+        found = {
+          kind: 'installer',
+          update: {
+            version: fallback.version,
+            url: `https://github.com/yee94/yuri/releases/tag/v${fallback.version}`,
+            notes: fallback.notes,
+            canInstall: false,
+            shell: true,
+          },
+        };
+      }
       const rollback = changeChannel === 'stable' && prev === 'beta' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
       if (rollback) {
         let ok = false;

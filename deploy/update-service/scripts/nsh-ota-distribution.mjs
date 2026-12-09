@@ -13,8 +13,13 @@ async function mirrorTarget({ source, output, urlPrefix, packagePrefix, request 
     if (error.code === 'ENOENT') return [];
     throw error;
   });
+  const channelState = {
+    stable: { present: new Set(), maxEpoch: 0, fallbackInstaller: null },
+    beta: { present: new Set(), maxEpoch: 0, fallbackInstaller: null },
+  };
   for (const epoch of epochs) {
     if (!epoch.isDirectory() || !/^[1-9]\d*$/.test(epoch.name)) continue;
+    const epochNum = Number(epoch.name);
     for (const channel of ['stable', 'beta']) {
       const folder = path.join(source, epoch.name, channel);
       const manifest = await readFile(path.join(folder, 'latest.json'), 'utf8').then(JSON.parse).catch(error => {
@@ -53,6 +58,25 @@ async function mirrorTarget({ source, output, urlPrefix, packagePrefix, request 
       await mkdir(destination, { recursive: true });
       await cp(path.join(folder, 'latest.json'), path.join(destination, 'latest.json'));
       await cp(path.join(folder, 'latest.json.sig'), path.join(destination, 'latest.json.sig'));
+      const state = channelState[channel];
+      state.present.add(epochNum);
+      if (epochNum > state.maxEpoch) state.maxEpoch = epochNum;
+      if (!manifest.package && (!state.fallbackInstaller || epochNum > state.fallbackInstaller.epoch)) {
+        state.fallbackInstaller = { epoch: epochNum, folder };
+      }
+    }
+  }
+  // Safety net: fill any missing intermediate epoch 1..(maxEpoch-1) with the highest signed
+  // installer-only manifest so orphaned native shells never hit HTTP 404 when checking updates.
+  for (const channel of ['stable', 'beta']) {
+    const state = channelState[channel];
+    if (!state.fallbackInstaller || state.maxEpoch <= 1) continue;
+    for (let gap = 1; gap < state.maxEpoch; gap++) {
+      if (state.present.has(gap)) continue;
+      const destination = path.join(output, String(gap), channel);
+      await mkdir(destination, { recursive: true });
+      await cp(path.join(state.fallbackInstaller.folder, 'latest.json'), path.join(destination, 'latest.json'));
+      await cp(path.join(state.fallbackInstaller.folder, 'latest.json.sig'), path.join(destination, 'latest.json.sig'));
     }
   }
 }
