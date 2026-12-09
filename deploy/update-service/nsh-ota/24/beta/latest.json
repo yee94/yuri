@@ -1,0 +1,17 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.0-beta.48",
+  "platforms": {
+    "android": {
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.48"
+    }
+  },
+  "package": {
+    "version": "0.4.0-beta.48",
+    "build": 1157,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/24/bundles/yuri-nsh-beta-1157.nshpkg",
+    "sha256": "e01d4c7a35a41a088fd9939ae75ff3f26d8c965b77a873d74d6141665ff777b7",
+    "size": 22657338,
+    "minRuntime": "0.9.0"
+  }
+}
