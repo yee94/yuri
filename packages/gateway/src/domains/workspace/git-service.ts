@@ -318,11 +318,24 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     return untracked.stdout;
   };
 
-  const blob = (cwd: string, spec: string): Promise<Buffer> =>
+  const execGitBuffer = (cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ error: Error | null; stdout: Buffer; stderr: string }> =>
     new Promise((resolve) => {
-      execFile('git', ['show', spec], { cwd, encoding: 'buffer', maxBuffer: MAX_OUTPUT }, (error, stdout) =>
-        resolve(error ? Buffer.alloc(0) : stdout));
+      execFile('git', args, { cwd, encoding: 'buffer', maxBuffer: MAX_OUTPUT, windowsHide: true, env }, (error, stdout, stderr) =>
+        resolve({
+          error,
+          stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0),
+          stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? ''),
+        }));
     });
+
+  const blob = async (cwd: string, spec: string): Promise<Buffer> => {
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', LC_ALL: 'C' };
+    let result = await execGitBuffer(cwd, ['show', spec], baseEnv);
+    if (result.error && baseEnv.GIT_CONFIG_GLOBAL !== os.devNull && isUnreadableGlobalGitConfigError(result.stderr)) {
+      result = await execGitBuffer(cwd, ['show', spec], { ...baseEnv, GIT_CONFIG_GLOBAL: os.devNull });
+    }
+    return result.error ? Buffer.alloc(0) : result.stdout;
+  };
 
   const present = (filePath: string, original: Buffer, modified: Buffer) => {
     const image = mimeFor(filePath).startsWith('image/');

@@ -51,7 +51,7 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
       },
     },
     'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './file-type-icon': { NativeFileTypeIcon: 'FileTypeIcon' }, './attachment-presentation': presentation,
-    './native-image-preview': { NativeContentImage: 'ContentImage' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
+    './native-image-preview': { NativeContentImage: 'ContentImage' }, './native-media-save': { createNativeMediaSaver: () => async () => 'saved' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
     './resources-request': { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead }, './runtime': { native }, './runtime-scope': scopes,
     './state': { app: { runtimeScope: () => scope, connection: () => ({ url: 'https://host.example' }) } },
     './model': { id: (() => { let id = 0; return () => `read-${++id}`; })() }, './i18n': { t: (key: string) => key },

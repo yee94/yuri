@@ -160,12 +160,12 @@ struct LinkedMedia {
             return
         }
         guard let mime = source["mime"] as? String, mime.utf8.count <= 128,
-              mime.isEmpty || mime.range(of: #"\A(?:audio|video)/[a-z0-9][a-z0-9.+-]*\z"#, options: .regularExpression) != nil else { throw RuntimeHostScopeFailure.invalid }
+              mime.isEmpty || mime.range(of: #"\A(?:audio|video|image)/[a-z0-9][a-z0-9.+-]*\z"#, options: .regularExpression) != nil else { throw RuntimeHostScopeFailure.invalid }
         self.mime = mime; remote = nil
         if kind == "inlineMedia" {
             guard Set(source.keys) == ["kind", "name", "mime", "data"], !mime.isEmpty,
                   let encoded = source["data"] as? String, !encoded.isEmpty, encoded.utf8.count <= 5_592_408,
-                  ["audio", "video"].contains(ResourceMediaPolicy.kind(path: name, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
+                  ["audio", "video", "image", "svg"].contains(ResourceMediaPolicy.kind(path: name, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
             data = encoded; url = nil; path = "/" + name
         } else {
             guard Set(source.keys) == ["kind", "name", "mime", "url"], let value = source["url"] as? String, value.utf8.count <= 8192,
@@ -173,7 +173,7 @@ struct LinkedMedia {
                   parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
                   !(parts.queryItems ?? []).contains(where: { ["token", "oc_client_token", "yuri_url_token"].contains($0.name.lowercased()) }),
                   let url = parts.url,
-                  ["audio", "video"].contains(ResourceMediaPolicy.kind(path: url.path, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
+                  ["audio", "video", "image", "svg"].contains(ResourceMediaPolicy.kind(path: url.path, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
             self.url = url; data = nil; path = "/" + name
         }
     }
@@ -277,6 +277,7 @@ import NativeShell
     private var requests: [String: UUID] = [:]
     private var generation = 0
     private var presentationID: UUID?
+    private weak var app: NshAppView?
     private weak var sheet: UIViewController?
     private weak var embeddedSheet: UIViewController?
     private weak var mediaViewController: ResourceMediaViewController?
@@ -311,6 +312,7 @@ import NativeShell
         try? FileManager.default.removeItem(at: folder)
     }
     func install(on app: NshAppView) {
+        self.app = app
         app.handle("resources.read") { [weak self] input async throws -> Any? in
             guard let self else { throw CancellationError() }; return try await self.startRead(input)
         }
@@ -504,9 +506,10 @@ import NativeShell
         if let media = request.linkedMedia, let publicURL = media.url {
             let key = UUID().uuidString, kind = ResourceMediaPolicy.kind(path: publicURL.path, mime: media.mime)
             let url = folder.appendingPathComponent(key, isDirectory: true).appendingPathComponent((path as NSString).lastPathComponent)
-            leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: "avkit",
+            let preview = (kind == "audio" || kind == "video") ? "avkit" : "quicklook"
+            leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: preview,
                 asset: nil, sourcePath: nil, mime: media.mime, contact: nil, transport: nil, publicURL: publicURL)
-            return ["kind": kind, "lease": key, "preview": "avkit", "size": 0]
+            return ["kind": kind, "lease": key, "preview": preview, "size": 0]
         }
         let cachePartition: (String, String)? = {
             guard let cid = transport.connectionID, let aid = transport.authorizationID else { return nil }
@@ -998,33 +1001,75 @@ import NativeShell
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "Yuri.Resources", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
 
+    private func emitProgress(lease: String, phase: String, received: Int64, total: Int64?, percent: Int?) {
+        var payload: [String: Any] = ["lease": lease, "phase": phase, "received": received]
+        if let total, total > 0 { payload["total"] = total }
+        if let percent { payload["percent"] = max(0, min(100, percent)) } else { payload["percent"] = NSNull() }
+        app?.send("resources.progress", payload)
+    }
+
     private func materialize(key: String, lease: Lease) async throws {
         guard exports[key] == nil else { throw RuntimeHostScopeFailure.invalid }
         let task = Task {
             if FileManager.default.fileExists(atPath: lease.url.path) {
                 if lease.remoteMedia { try await lease.media?.revalidate() }
+                self.emitProgress(lease: key, phase: "download", received: 1, total: 1, percent: 100)
                 return
             }
             let directory = lease.url.deletingLastPathComponent()
             let partial = directory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: partial) }
+            var lastPercent: Int? = -1
+            let report: @MainActor (Int64, Int64?) -> Void = { [weak self] received, total in
+                let pct: Int? = (total != nil && total! > 0) ? Int(min(100, (received * 100) / total!)) : nil
+                if pct == lastPercent { return }
+                lastPercent = pct
+                self?.emitProgress(lease: key, phase: "download", received: received, total: total, percent: pct)
+            }
             if let url = lease.publicURL {
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.httpCookieStorage = nil
                 configuration.urlCredentialStorage = nil
                 let session = URLSession(configuration: configuration)
                 defer { session.invalidateAndCancel() }
-                let (download, response) = try await session.download(for: URLRequest(url: url))
-                defer { try? FileManager.default.removeItem(at: download) }
+                let (bytes, response) = try await session.bytes(for: URLRequest(url: url))
                 try Task.checkCancellation()
                 guard lease.current(), let response = response as? HTTPURLResponse, response.statusCode == 200,
                       !(response.mimeType ?? "").hasPrefix("text/html") else { throw RuntimeHostScopeFailure.invalid }
-                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: download.path)
-                try FileManager.default.moveItem(at: download, to: lease.url)
+                let total: Int64? = response.expectedContentLength > 0 ? response.expectedContentLength : nil
+                report(0, total)
+                try Data().write(to: partial, options: .completeFileProtection)
+                let file = try FileHandle(forWritingTo: partial)
+                defer { try? file.close() }
+                var received: Int64 = 0
+                var chunk = Data()
+                chunk.reserveCapacity(64 * 1024)
+                for try await byte in bytes {
+                    chunk.append(byte)
+                    if chunk.count >= 64 * 1024 {
+                        try Task.checkCancellation()
+                        guard lease.current() else { throw CancellationError() }
+                        try file.write(contentsOf: chunk)
+                        received += Int64(chunk.count)
+                        chunk.removeAll(keepingCapacity: true)
+                        report(received, total)
+                    }
+                }
+                if !chunk.isEmpty {
+                    try Task.checkCancellation()
+                    guard lease.current() else { throw CancellationError() }
+                    try file.write(contentsOf: chunk)
+                    received += Int64(chunk.count)
+                    report(received, total)
+                }
+                try file.close()
+                try FileManager.default.moveItem(at: partial, to: lease.url)
+                self.emitProgress(lease: key, phase: "download", received: received, total: total ?? received, percent: 100)
                 return
             }
             guard let source = lease.media else { throw RuntimeHostScopeFailure.invalid }
+            report(0, source.size)
             try Data().write(to: partial, options: .completeFileProtection)
             let file = try FileHandle(forWritingTo: partial)
             defer { try? file.close() }
@@ -1035,9 +1080,11 @@ import NativeShell
                 guard lease.current() else { throw CancellationError() }
                 try file.write(contentsOf: data)
                 offset += Int64(data.count)
+                report(offset, source.size)
             }
             try file.close()
             try FileManager.default.moveItem(at: partial, to: lease.url)
+            self.emitProgress(lease: key, phase: "download", received: source.size, total: source.size, percent: 100)
         }
         exports[key] = task
         defer { exports.removeValue(forKey: key) }

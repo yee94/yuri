@@ -1,5 +1,5 @@
 import { effect, lifecycle, platform, Scroll, Text, untracked, View, type ScrollRef } from 'nsh';
-import { Button, Editor } from 'nsh/base';
+import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -8,6 +8,7 @@ import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
   createStore,
   SettingsActionButton,
+  SettingsCodeEditor,
   SettingsConfirmButton,
   SettingsFeedback,
   SettingsGroup,
@@ -15,7 +16,6 @@ import {
   SettingsPageActions,
   SettingsRow,
   SettingsSheetLoading,
-  SettingsTextInput,
   SettingsValue,
   settingsPageContent,
   settingsPageLifetime,
@@ -174,38 +174,21 @@ export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { di
               <SettingsValue>{validJson() ? 'JSONC' : '!'}</SettingsValue>
             </SettingsRow>
             <SettingsRow separated layout="flush">
-              <View style={{ minHeight: isDesktop() ? 340 : 240, padding: isDesktop() ? 8 : 12 }}>
-                <If
-                  when={isDesktop()}
-                  else={() => (
-                    <SettingsTextInput
-                      testID="settings-opencode-global-editor"
-                      accessibilityLabel={s.fileName()}
-                      value={s.content()}
-                      multiline
-                      disabled={locked()}
-                      inputStyle={nativeEditorTextStyle()}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      onChange={next => setS('content', next)}
-                    />
-                  )}
-                >
-                  <Editor
-                    testID="settings-opencode-global-editor"
-                    accessibilityLabel={s.fileName()}
-                    value={s.content()}
-                    language="json"
-                    readOnly={locked()}
-                    softWrap
-                    style={{ minHeight: 340, width: '100%' }}
-                    fontFamily={nativeEditorTextStyle().fontFamily}
-                    fontSize={nativeEditorTextStyle().fontSize}
-                    lineHeight={nativeEditorTextStyle().lineHeight}
-                    onChange={e => { if (!locked()) setS('content', e.value); }}
-                  />
-                </If>
-              </View>
+              <SettingsCodeEditor
+                testID="settings-opencode-global-editor"
+                accessibilityLabel={s.fileName()}
+                value={s.content()}
+                language="json"
+                variant="flush"
+                minRows={12}
+                maxRows={20}
+                maxHeight={420}
+                disabled={locked()}
+                fontFamily={nativeEditorTextStyle().fontFamily}
+                fontSize={nativeEditorTextStyle().fontSize}
+                lineHeight={nativeEditorTextStyle().lineHeight}
+                onChange={next => setS('content', next)}
+              />
             </SettingsRow>
           </SettingsGroup>
         </SettingsTarget>

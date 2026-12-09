@@ -3,8 +3,9 @@ import { Button } from 'nsh/base';
 import { createActive, createStore } from './kit';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
-import { nativeAttachmentImage, nativeAttachmentName, nativeAttachmentSource, nativeAttachmentVideo } from './attachment-presentation';
+import { nativeAttachmentAudio, nativeAttachmentImage, nativeAttachmentName, nativeAttachmentSource, nativeAttachmentVideo } from './attachment-presentation';
 import { NativeContentImage, type NativeMessageImageGallery } from './native-image-preview';
+import { createNativeMediaSaver } from './native-media-save';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { ResourceSVGImage } from './resource-svg';
 import { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead } from './resources-request';
@@ -32,7 +33,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const scope = runtimeScopeFrom(app.runtimeScope());
   const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', app.connection()?.url, !!props.compact || !!props.stagedAttachmentPreview));
   const sourceKey = () => { const s = source(); return s.kind === 'contact' ? JSON.stringify([s.kind, s.file.attachmentID, s.file.sha256, s.file.generation]) : s.kind === 'direct' ? s.src : s.kind === 'file' ? s.path : s.kind === 'local' ? s.uri : null; };
-  const image = () => nativeAttachmentImage(props.file), video = () => !image() && nativeAttachmentVideo(props.file), cropped = () => props.compact || props.messageThumbnail, contact = () => props.target.kind === 'assistant' && !props.compact;
+  const image = () => nativeAttachmentImage(props.file), video = () => !image() && nativeAttachmentVideo(props.file), audio = () => !image() && !video() && nativeAttachmentAudio(props.file), cropped = () => props.compact || props.messageThumbnail, contact = () => props.target.kind === 'assistant' && !props.compact;
   const name = () => nativeAttachmentName(props.file) || t(contact() ? (image() ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file') : 'chat.chatInput.fileFallback');
   const [state, setState] = createStore({ content: null as ResourceContent | null, error: false, loading: false, localPreview: '' });
   const active = createActive(() => props.current() && (!!props.target.remote || sameRuntimeScope(scope, app.runtimeScope())));
@@ -68,18 +69,30 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     return () => v.kind === 'svg' ? <ResourceSVGImage class="w-full h-full" config={{ lease: v.lease, expectedHost: scope, active: valid() }} /> : <ResourceRasterPresentation thumbnail={v.thumbnail} config={{ lease: v.lease, expectedHost: scope, active: valid() }} />;
   });
 
+  const imageSaver = () => {
+    const s = source();
+    if (s.kind === 'unavailable' || s.kind === 'local') return undefined;
+    return createNativeMediaSaver({
+      getLease: () => state.content()?.lease,
+      source: s,
+      directSrc: s.kind === 'direct' ? s.src : undefined,
+      label: name(),
+      kind: 'image',
+      getScope: () => scope ?? app.runtimeScope(),
+    });
+  };
   return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
     <If when={image() && !(props.target.remote && source().kind === 'unavailable')} else={
       <Button testID="attachment-file-open" disabled={!canOpen()} onPress={() => { if (canOpen()) props.onOpen?.(); }} class={props.messageThumbnail ? 'min-h-0 flex-row items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border/30 bg-muted/30' : `flex-row items-center gap-2.5 px-3 py-2 rounded-xl bg-secondary${platform.desktop && props.onRemove ? ' pr-8' : ''}`} style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined}>
-        <If when={video()} else={<NativeFileTypeIcon path={name()} isDirectory={props.file.mime === 'application/x-directory'} size={props.messageThumbnail ? 14 : 16} />}>
+        <If when={video() || audio()} else={<NativeFileTypeIcon path={name()} isDirectory={props.file.mime === 'application/x-directory'} size={props.messageThumbnail ? 14 : 16} />}>
           <View class="items-center justify-center rounded-md bg-foreground/10" style={{ width: props.messageThumbnail ? 20 : 24, height: props.messageThumbnail ? 20 : 24 }}>
-            <Icon name="play" size={props.messageThumbnail ? 11 : 13} />
+            <Icon name={audio() ? 'file-music' : 'play'} size={props.messageThumbnail ? 11 : 13} />
           </View>
         </If>
         <Text class="text-sm text-foreground" style={{ ...(props.messageThumbnail ? { maxWidth: 140 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
       </Button>}>
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
-        <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border border-border/40 bg-muted/10' : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : windowSize().width} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && (source().kind === 'direct' || (!props.target.remote && ['file', 'contact', 'local'].includes(source().kind)))} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} />
+        <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border border-border/40 bg-muted/10' : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : windowSize().width} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && (source().kind === 'direct' || (!props.target.remote && ['file', 'contact', 'local'].includes(source().kind)))} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} save={imageSaver()} saveKey={`${scope?.hostID ?? ''}\n${sourceKey() ?? name()}`} />
         <If when={state.error()}>
           <If
             when={platform.desktop}

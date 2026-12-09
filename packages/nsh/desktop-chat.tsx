@@ -67,6 +67,7 @@ import {
 import { AssistantProcessing, AssistantTranscriptRow } from './assistants-workspace';
 import { NativeAttachmentCard } from './attachment-card';
 import {
+  nativeAttachmentAudio,
   nativeAttachmentImage,
   nativeAttachmentName,
   nativeAttachmentSource,
@@ -3247,7 +3248,7 @@ export function DesktopChat(props: DesktopChatProps) {
       if (sessionGallery.openLink(href, 'image')) return;
     } else if (link.kind === 'publicMedia' || link.kind === 'inlineMedia' || link.kind === 'remoteMedia') {
       const kind = resourceKind(link.name, link.kind === 'remoteMedia' ? '' : link.mime);
-      if (kind === 'video' && sessionGallery.openLink(href, 'video')) return;
+      if ((kind === 'video' || kind === 'audio') && sessionGallery.openLink(href, kind)) return;
       if (link.kind === 'publicMedia') void openUrl(link.url).catch(() => {});
       return;
     } else if (link.kind === 'file') {
@@ -3267,7 +3268,7 @@ export function DesktopChat(props: DesktopChatProps) {
       openDesktopFile(source.path, props.target.directory);
       return;
     }
-    if (nativeAttachmentVideo(file) || nativeAttachmentImage(file)) {
+    if (nativeAttachmentVideo(file) || nativeAttachmentAudio(file) || nativeAttachmentImage(file)) {
       if (sessionGallery.openFile(file)) return;
     }
     if (assistantSurface()) {

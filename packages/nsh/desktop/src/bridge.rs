@@ -2557,6 +2557,124 @@ pub fn register(
                     return;
                 }
 
+                // 2b) Public media -> unauthenticated HTTP(S) download into a lease
+                if source_kind == "publicMedia" {
+                    let Some(src) = source else {
+                        call.reject("invalid_resource_source");
+                        return;
+                    };
+                    let name = src
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+                        .unwrap_or("media")
+                        .to_owned();
+                    let hint_mime = src
+                        .get("mime")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let raw_url = src.get("url").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let parsed = match Url::parse(&raw_url) {
+                        Ok(u)
+                            if (u.scheme() == "http" || u.scheme() == "https")
+                                && u.host_str().is_some()
+                                && u.username().is_empty()
+                                && u.password().is_none()
+                                && !u.query_pairs().any(|(k, _)| {
+                                    matches!(
+                                        k.to_ascii_lowercase().as_str(),
+                                        "token" | "oc_client_token" | "yuri_url_token"
+                                    )
+                                }) =>
+                        {
+                            u
+                        }
+                        _ => {
+                            call.reject("invalid_public_media_url");
+                            return;
+                        }
+                    };
+                    let fetch_url = parsed.to_string();
+                    let downloaded = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+                        let agent = shared_http_agent();
+                        let mut resp = agent
+                            .get(&fetch_url)
+                            .call()
+                            .map_err(|e| format!("http_error: {e}"))?;
+                        let status = resp.status().as_u16();
+                        if status != 200 {
+                            return Err(format!("public_media_http_{status}"));
+                        }
+                        let ct = resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        if ct.to_ascii_lowercase().starts_with("text/html") {
+                            return Err("invalid_public_media_mime".to_owned());
+                        }
+                        let mut bytes = Vec::new();
+                        resp.body_mut()
+                            .as_reader()
+                            .take((RESOURCE_BINARY_LIMIT + 1) as u64)
+                            .read_to_end(&mut bytes)
+                            .map_err(|e| format!("read_failed: {e}"))?;
+                        if bytes.len() > RESOURCE_BINARY_LIMIT {
+                            return Err("resource_too_large".to_owned());
+                        }
+                        Ok((ct, bytes))
+                    })
+                    .await
+                    .map_err(|e| format!("join_error: {e}"))
+                    .and_then(|r| r);
+                    let (resp_ct, bytes) = match downloaded {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    };
+                    let mime = if !resp_ct.is_empty() {
+                        resp_ct
+                    } else if !hint_mime.is_empty() {
+                        hint_mime
+                    } else {
+                        "application/octet-stream".to_owned()
+                    };
+                    let virtual_path = format!("/{name}");
+                    let host_id = conn.id.clone();
+                    let (lease_id, lease) = match tokio::task::spawn_blocking({
+                        let bytes = bytes.clone();
+                        let vp = virtual_path.clone();
+                        move || materialize_lease(&host_id, &vp, &bytes)
+                    })
+                    .await
+                    {
+                        Ok(Ok(pair)) => pair,
+                        _ => {
+                            call.reject("lease_write_failed");
+                            return;
+                        }
+                    };
+                    let mut content = match build_resource_content(&virtual_path, &mime, &bytes, &lease_id, None) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            remove_lease_files(&lease);
+                            call.reject(e);
+                            return;
+                        }
+                    };
+                    attach_desktop_media_url(&mut content, &lease.path);
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.resource_leases.insert(lease_id, lease);
+                    }
+                    call.resolve(content);
+                    return;
+                }
+
                 // 3) Contact attachment -> /api/yuri/assistants/:id/contact/attachments/:attachmentID
                 if source_kind == "contact" {
                     let Some(src) = source else {

@@ -105,6 +105,7 @@ function createDirectHarness() {
     './i18n': { t: (key: string) => key },
     './model': { id: () => `req-${++serial}` },
     './native-image-preview': { NativeImagePreview: 'NativeImagePreview' },
+    './native-media-save': { createNativeMediaSaver: () => async () => 'saved' },
     './resource-raster-presentation': { ResourceRasterPresentation: 'ResourceRasterPresentation' },
     './resources-model': { directResourcePreviewKind, resourceCanPreview, resourceName, resourcePath },
     './resources-request': { bindResourceRead },

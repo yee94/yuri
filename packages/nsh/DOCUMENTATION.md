@@ -107,7 +107,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `message-text.tsx` / `message-references.ts` | 原生 Markdown 的 inline skill/command/file/session/citation 展示；复用 Web reference detector，不改原文和发送语义 |
 | `message-mermaid.tsx` | Markdown 围栏的原生图块、主题色转换、源码复制和全屏预览，复用 Web 的 Pele 布局 |
 | `attachment-card.tsx` / `attachment-presentation.ts` | Chat/新会话附件缩略图、消息文件与 Markdown 图片接线；固定消息 frame、串行资源读取、exact scope/source 生命周期与失败重试，不拥有上传 receipt |
-| `native-image-preview.tsx` / `native-image-preview-model.ts` / `native-media-gallery*.ts*` | 桌面与移动端共用的全屏液态玻璃媒体画廊（图片 + 视频）：支持同一 Session 跨消息按时间线合并（含虚拟化离屏消息懒加载）、左右滑动/触控板横滚/滚轮/方向键与底部胶片缩略图切换、缩放控制胶囊（`−`/`100%`/`+`）、双指/触控板捏合缩放与视频播放控制；Android 自动回退无模糊实底材质 |
+| `native-image-preview.tsx` / `native-image-preview-model.ts` / `native-media-gallery*.ts*` / `native-media-save*.ts*` | 全屏媒体画廊（图片 + 视频 + 音频/mp3），按平台严格分离桌面与移动端按钮及布局：桌面端保留顶部标题胶囊、左右导航球、底部胶片缩略图与液态玻璃控制胶囊（含保存）；移动端对齐 WebView 风格，顶部仅保留右上角关闭按钮，移除 PC 胶片缩略图与居中大胶囊，右下角使用 36px 触控区 / 32px 无边框无阴影扁平圆形控件（多图计数、缩放 `−`/`↺ 100%`/`+`、视频/音频紧凑播放条与下载按钮）；下载按钮通过 `NativeMediaSaveButton` 支持 `download-2-fill` → 圆环进度（监听原生 `resources.progress` 字节百分比，未知长度旋转弧）→ `check` 完成与切图取消，且 Android `ResourceBridge` 原生媒体对话框同步在右下角提供同款 32dp 扁平圆形下载与 Canvas 圆环进度 |
 | `resource-raster.tsx` / `resource-raster-presentation.tsx` / `ios/ResourceRasterImage*.swift` / `android/ResourceRasterImageComponent.java` | opaque 原件 lease 的原生图片解码、像素预算、尺寸事件与退役；展示层提供本地 decode 重试，同一个 ResourceBridge 拥有原件和读取授权 |
 | `native-image-preview*.ts*` | iOS/Android 共用固定尺寸缩略图与全屏预览。一个原生触摸面复用 WebView 的双指缩放、按点双击、平移、越界下拉及切图计算。按消息登记图集及来源矩形，保留 lease、来源换代和页面退役约束。见 `NATIVE-IMAGE-PREVIEW-VALIDATION.md` |
 | `transcript-materialization.ts` | Chat 所有的精简 Activity 双并发 exact-fill、失败状态与显式重试；虚拟行不拥有请求队列 |

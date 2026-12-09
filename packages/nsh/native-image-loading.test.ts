@@ -94,6 +94,12 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key },
     './image-loading-placeholder': { NativeImageLoadingPlaceholder: 'LoadingPlaceholder' },
+    './native-media-save': {
+      MOBILE_MEDIA_CIRCLE_BG: 'rgba(102, 102, 102, 0.92)',
+      MOBILE_MEDIA_CIRCLE_SIZE: 32,
+      MOBILE_MEDIA_HIT_SIZE: 36,
+      NativeMediaSaveButton: 'NativeMediaSaveButton',
+    },
     './native-image-preview-model': previewModel,
     '../ui/src/components/chat/message/imageViewerTransform': imageViewerTransform,
   };

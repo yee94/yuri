@@ -11,7 +11,7 @@ import { text, type Connection, type Row } from './model';
 import { native } from './runtime';
 import { app, loadConnections, switchConnection } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSpinner, SettingsTextInput, SettingsToggleRow, settingsPageContent, settingsPageLifetime, type SettingsHostOperation, type SettingsOperation } from './settings-controls';
+import { confirmSettingsAction, createStore, SettingsActionButton, SettingsCodeEditor, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSpinner, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, type SettingsHostOperation, type SettingsOperation } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { SettingsDefaults } from './settings-defaults';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -307,7 +307,8 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
           />
         </If>
         <If when={!f().local && f().kind !== 'model' && !!f().options}><SettingsSelect testID={`settings-basics-${f().key}`} label={fieldAX()} value={text(s.data()[f().key])} disabled={fieldsDisabled()} searchable items={(f().options ?? []).map(v => ({ value: v, title: optionTitle(f().key, v) }))} onChange={next => update(f().key, next)} /></If>
-        <If when={!f().local && f().kind !== 'model' && !f().options}><SettingsTextInput testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} multiline={stacked()} inputStyle={stacked() && props.page === 'behavior' ? { fontFamily: nativeChatTextStyle('code').fontFamily } : undefined} keyboardType={f().kind === 'number' ? 'decimal-pad' : undefined} masked={f().kind === 'secret'} accessibilityDescription={desc()} autoCapitalize="none" autoCorrect={false} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
+        <If when={!f().local && f().kind !== 'model' && !f().options && !(stacked() && props.page === 'behavior')}><SettingsTextInput testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} multiline={stacked()} keyboardType={f().kind === 'number' ? 'decimal-pad' : undefined} masked={f().kind === 'secret'} accessibilityDescription={desc()} autoCapitalize="none" autoCorrect={false} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
+        <If when={!f().local && f().kind !== 'model' && !f().options && stacked() && props.page === 'behavior'}><SettingsCodeEditor testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} language="markdown" variant="inset" minRows={4} maxRows={9} maxHeight={200} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
       </SettingsRow></If>
     </SettingsTarget>;
   }}</Each>;
@@ -329,7 +330,8 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     <If when={props.page === 'assistants'}><SettingsField layout="stacked"><SettingsActionButton label={t('mobile.tabs.assistant')} onPress={() => props.onAssistants?.()} /></SettingsField></If>
     <If when={props.page === 'behavior' && state.ready()}>
       <SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={reveal}><SettingsGroup label={t('settings.behavior.page.section.systemPrompt')} description={t('settings.behavior.page.warning.description', { path: '~/.config/opencode/AGENTS.md' })}>
-        <SettingsRow layout="stacked"><SettingsTextInput testID="settings-behavior-prompt" accessibilityLabel={t('settings.behavior.page.section.systemPrompt')} placeholder={t('settings.behavior.page.field.systemPromptPlaceholder')} inputStyle={{ fontFamily: nativeChatTextStyle('code').fontFamily }} multiline autoCapitalize="none" autoCorrect={false} value={s.prompt()} disabled={fieldsDisabled()} onChange={next => { if (!fieldsDisabled()) setS('prompt', next); }} /></SettingsRow>
+        <SettingsRow label="~/.config/opencode/AGENTS.md"><SettingsValue>Markdown</SettingsValue></SettingsRow>
+        <SettingsRow separated layout="flush"><SettingsCodeEditor testID="settings-behavior-prompt" accessibilityLabel={t('settings.behavior.page.section.systemPrompt')} placeholder={t('settings.behavior.page.field.systemPromptPlaceholder')} language="markdown" variant="flush" minRows={8} maxRows={16} maxHeight={340} value={s.prompt()} disabled={fieldsDisabled()} onChange={next => { if (!fieldsDisabled()) setS('prompt', next); }} /></SettingsRow>
       </SettingsGroup></SettingsTarget>
       <SettingsGroup label={t('settings.behavior.page.section.responseStyle')} description={t('settings.behavior.page.responseStyle.tooltip')}>{fields(pageFields)}</SettingsGroup>
       <SettingsGroup label={t('settings.nsh.behavior.advancedPrompts')}>

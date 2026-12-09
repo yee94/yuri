@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { Context, Effect, Layer } from 'effect';
@@ -148,7 +149,22 @@ function resolvePackagedNativeCandidates(filename: string): string[] {
   const platformKey = `${process.platform}-${process.arch}`;
   const candidates: string[] = [];
 
-  // 1. Platform-specific npm optionalDependency (@yuriai/gateway-native-<platform>-<arch>)
+  if (here) {
+    // 1. Explicitly staged native/<platform>-<arch>/ (desktop/portable builds with YURI_STAGE_LOCAL_NATIVE=1)
+    candidates.push(
+      path.resolve(here, 'native', platformKey, filename),
+      path.resolve(here, '../native', platformKey, filename),
+      path.resolve(here, '../../native', platformKey, filename),
+    );
+
+    // 2. Monorepo workspace cargo target outputs
+    candidates.push(
+      path.resolve(here, '../../../gateway-native/target/release', filename),
+      path.resolve(here, '../../../gateway-native/target/debug', filename),
+    );
+  }
+
+  // 3. Platform-specific npm optionalDependency (@yuriai/gateway-native-<platform>-<arch>)
   try {
     const req = createRequire(import.meta.url);
     const pkgNames =
@@ -165,21 +181,6 @@ function resolvePackagedNativeCandidates(filename: string): string[] {
     }
   } catch {
     // ignore in non-file bundle contexts
-  }
-
-  if (here) {
-    // 2. Bundled native/<platform>-<arch>/ inside published @yuriai/web package
-    candidates.push(
-      path.resolve(here, 'native', platformKey, filename),
-      path.resolve(here, '../native', platformKey, filename),
-      path.resolve(here, '../../native', platformKey, filename),
-    );
-
-    // 3. Monorepo workspace cargo target outputs
-    candidates.push(
-      path.resolve(here, '../../../gateway-native/target/release', filename),
-      path.resolve(here, '../../../gateway-native/target/debug', filename),
-    );
   }
   return candidates;
 }
@@ -284,6 +285,26 @@ function isBinaryBuffer(buf: Uint8Array): boolean {
     if (b < 7 || (b > 14 && b < 32)) nonPrintable++;
   }
   return sample.length > 0 && nonPrintable / sample.length > 0.1;
+}
+
+function isUnreadableGlobalGitConfigStderr(stderr: string): boolean {
+  return (
+    /unable to access ['"].+['"]:\s*(?:Operation not permitted|Permission denied)/i.test(stderr) &&
+    /(?:unknown error occurred while reading the configuration files|unable to read config file)/i.test(stderr)
+  );
+}
+
+function runGitSync(dir: string, args: string[]): string {
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
+  const exec = (env: NodeJS.ProcessEnv) =>
+    spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
+  let res = exec(baseEnv);
+  if (res.status !== 0 && baseEnv.GIT_CONFIG_GLOBAL !== os.devNull && isUnreadableGlobalGitConfigStderr(res.stderr ?? '')) {
+    res = exec({ ...baseEnv, GIT_CONFIG_GLOBAL: os.devNull });
+  }
+  if (res.error) throw res.error;
+  if (res.status !== 0) throw new Error((res.stderr ?? '').trim() || `git ${args[0] ?? ''} failed`);
+  return res.stdout ?? '';
 }
 
 export function createTsFallbackEngine(): NativeEngineService {
@@ -574,11 +595,7 @@ export function createTsFallbackEngine(): NativeEngineService {
     gitStatusFast: (dir) =>
       Effect.try({
         try: () => {
-          const out = execFileSync('git', ['status', '--porcelain=v2', '--branch'], {
-            cwd: dir,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-          });
+          const out = runGitSync(dir, ['status', '--porcelain=v2', '--branch']);
           let branch: string | null = null;
           let upstream: string | null = null;
           let ahead = 0;
@@ -651,7 +668,7 @@ export function createTsFallbackEngine(): NativeEngineService {
       Effect.try({
         try: () => {
           const args = staged ? ['diff', '--cached', '--numstat'] : ['diff', '--numstat'];
-          const out = execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+          const out = runGitSync(dir, args);
           const files: Array<{ file: string; status: string; additions: number; deletions: number }> = [];
           for (const line of out.split('\n')) {
             if (!line.trim()) continue;
@@ -672,11 +689,7 @@ export function createTsFallbackEngine(): NativeEngineService {
     gitWorktrees: (dir) =>
       Effect.try({
         try: () => {
-          const out = execFileSync('git', ['worktree', 'list', '--porcelain'], {
-            cwd: dir,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-          });
+          const out = runGitSync(dir, ['worktree', 'list', '--porcelain']);
           const result: FastGitWorktree[] = [];
           let current: { path: string; head: string; branch: string | null; bare: boolean; detached: boolean } | null = null;
           for (const line of out.split('\n')) {

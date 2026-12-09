@@ -74,6 +74,12 @@ export const nativeAttachmentVideo = (file: Row): boolean => {
   const nameOrUrl = nativeAttachmentName(file) || text(file.url) || text(file.uri) || text(record(file.source).uri);
   return resourceKind(stripQuery(nameOrUrl), mime) === 'video';
 };
+export const nativeAttachmentAudio = (file: Row): boolean => {
+  const mime = text(file.mime).toLowerCase();
+  if (mime.startsWith('audio/')) return true;
+  const nameOrUrl = nativeAttachmentName(file) || text(file.url) || text(file.uri) || text(record(file.source).uri);
+  return resourceKind(stripQuery(nameOrUrl), mime) === 'audio';
+};
 export function nativeMarkdownLink(value: string, target: ChatTarget, hostID: string, origin?: string): { kind: 'file'; path: string; line?: number } | { kind: 'image'; src: string } | { kind: 'external'; href: string } | NativeMediaSource | null {
   const href = value.trim(); if (!href || /^[#?]/.test(href)) return null;
   if (/^mailto:/i.test(href)) return target.remote ? null : { kind: 'external', href };

@@ -4,6 +4,12 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.41] - 2026-12-09
+
+- ✨ **重构移动端图片、视频与音频（mp3）预览交互并新增圆环进度下载**：彻底分离 Yuri Native 移动端与 PC 端全屏媒体画廊按钮及布局；移动端移除 PC 顶部大标题胶囊、底部胶片缩略图条与居中大玻璃胶囊，对齐 WebView 风格改为顶部仅保留右上角关闭按钮、右下角独立 32px 无边框扁平圆形控件（多图计数、缩放、紧凑音视频播放条与下载按钮）；新增 `NativeMediaSaveButton` 与 iOS / Android `resources.progress` 字节进度事件（含未知长度旋转弧与完成勾号），Android 原生媒体弹窗同步在右下角提供带 Canvas 圆环进度的下载按钮，Desktop 宿主同步支持直链公网媒体保存；升级 NSH 移动端 Beta 原生壳至 Epoch `21`、桌面端 Beta 原生壳至 Epoch `6`。
+- 🐛 **完善 Gateway 原生引擎查找顺序与 Git 全局配置容错**：`native-engine` 优先加载显式打包的本机原生二进制，并在 TS 回退路径的 `gitStatusFast` / `gitDiffSummary` / `gitWorktrees` 遇到 macOS TCC 限制读取全局 `.gitconfig` 时自动以 `GIT_CONFIG_GLOBAL=/dev/null` 回退重试。
+- 🎨 **优化 Yuri Native 设置页代码/提示词编辑体验**：在 `settings-controls` 新增受限高度的 `SettingsCodeEditor` 并在通用、默认与 OpenCode 设置页启用，同步微调桌面端设置行悬停高亮与内边距。
+
 ## [0.4.0-beta.40] - 2026-12-09
 
 - 🐛 **修复移动端 GUI 插件入口缺失与加载失败**：移除 `build-gui-plugin-preview.mjs` 中 `/assets/entry.js?v=...` 的查询串，改为无查询串的内容哈希文件名 `/assets/entry-<hash>.js`，解决 iOS / Android 原生资产路由严格拒绝 query string 导致的首页 GUI 应用入口不显示与文件 GUI 预览失败问题。

@@ -17,6 +17,7 @@ import { createResourceWatcher } from './resources-watcher';
 import { ResourceSVGImage } from './resource-svg';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { NativeContentImage } from './native-image-preview';
+import { createNativeMediaSaver } from './native-media-save';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
@@ -366,7 +367,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
 
   const previewUnavailable = () => { const v = state.content(); return !!v && contentSource === sourceKey() && !state.guiState().matched && !['text', 'svg', 'image'].includes(v.kind) && (v.kind === 'binary' || v.preview === 'unsupported'); };
   const rasterRenderer = computed(() => { const v = state.content(); return v?.kind === 'image' ? (fullscreen: boolean) => fullscreen ? <ResourceRasterPresentation config={{ lease: v.lease, expectedHost, active: active() && state.content()?.lease === v.lease }} /> : <Image class="w-full h-full" style={{ objectFit: 'contain' }} src={v.thumbnail} /> : undefined; });
-  const renderRaster = () => { const v = state.content(), width = sheetClose ? Math.max(1, windowSize().width - 32) : undefined; return <NativeContentImage testID="resource-raster-thumbnail" src={v?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active} width={v?.width} height={v?.height} frameWidth={width} frameHeight={width && v?.width && v.height ? width * v.height / v.width : undefined} renderImage={rasterRenderer()} retirementOwner={o => { imageViewer = o; }} />; };
+  const renderRaster = () => { const v = state.content(), width = sheetClose ? Math.max(1, windowSize().width - 32) : undefined; return <NativeContentImage testID="resource-raster-thumbnail" src={v?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active} width={v?.width} height={v?.height} frameWidth={width} frameHeight={width && v?.width && v.height ? width * v.height / v.width : undefined} renderImage={rasterRenderer()} save={v?.lease ? createNativeMediaSaver({ getLease: () => state.content()?.lease, label: name(), kind: 'image', getScope: () => expectedHost }) : undefined} saveKey={`${sourceKey()}\n${v?.lease ?? ''}`} retirementOwner={o => { imageViewer = o; }} />; };
 
   return <View class="flex-1">
     <If when={!state.inlineTicket() && !guiLoading()}>

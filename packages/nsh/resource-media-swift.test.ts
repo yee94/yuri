@@ -35,6 +35,7 @@ it('typechecks the complete UIKit/AVKit bridge against the real iOS SDK without 
     const stub = path.join(temp, 'NativeShell.swift');
     writeFileSync(stub, `@MainActor public final class NshAppView {
       public func handle(_ name: String, _ body: @escaping @MainActor (Any?) async throws -> Any?) {}
+      public func send(_ name: String, _ data: Any? = nil) {}
     }`);
     const flags = ['-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios15.0-simulator'];
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temp, 'NativeShell.swiftmodule')]);

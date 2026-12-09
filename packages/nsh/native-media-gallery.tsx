@@ -18,6 +18,7 @@ import type { JSX } from 'nsh/types';
 import { Button } from 'nsh/base';
 import { createActive, createStore } from './kit';
 import {
+  nativeAttachmentAudio,
   nativeAttachmentImage,
   nativeAttachmentName,
   nativeAttachmentSource,
@@ -35,6 +36,7 @@ import {
   type NativeMessageImageGallery,
   type NativePreviewVideoControlsState,
 } from './native-image-preview';
+import { createNativeMediaSaver } from './native-media-save';
 import {
   collectSessionMediaEntries,
   findSessionMediaIndex,
@@ -124,6 +126,7 @@ function SessionLazyImageSlide(props: {
   scope: RuntimeScope;
   active: () => boolean;
   fullscreen: boolean;
+  onLeaseChange?: (lease: string | undefined) => void;
 }) {
   const [st, setSt] = createStore({
     content: null as ResourceContent | null,
@@ -140,6 +143,7 @@ function SessionLazyImageSlide(props: {
     requestId = undefined;
     releaseLease(heldLease);
     heldLease = undefined;
+    props.onLeaseChange?.(undefined);
   };
   cleanup(clear);
 
@@ -164,6 +168,7 @@ function SessionLazyImageSlide(props: {
           return;
         }
         heldLease = result.lease;
+        props.onLeaseChange?.(heldLease);
         setSt({ content: result, loading: false, failed: false });
       },
       () => {
@@ -237,8 +242,8 @@ function SessionLazyImageSlide(props: {
 }
 
 /**
- * Unified video slide inside the Liquid Glass Session Gallery.
- * - Uses inline `<Video>` whenever a direct URL (`https:`, `data:video/...`, or Desktop `mediaUrl`) is available.
+ * Unified video & audio slide inside the Session Gallery.
+ * - Uses inline `<Video>` whenever a direct URL (`https:`, `data:video/...`, `data:audio/...`, or Desktop `mediaUrl`) is available.
  * - Uses native `resources.present` (iOS AVKit / Android MediaPlayer / system player fallback) when lease-only or unsupported codec.
  * - Keeps left/right gallery navigation seamlessly active in both modes.
  */
@@ -248,7 +253,9 @@ function SessionLazyVideoSlide(props: {
   sessionActive: () => boolean;
   slideActive: () => boolean;
   reportControls: (next: NativePreviewVideoControlsState | null) => void;
+  onLeaseChange?: (lease: string | undefined) => void;
 }) {
+  const isAudio = () => props.entry.kind === 'audio';
   let videoRef: VideoRef | null = null;
   const [st, setSt] = createStore({
     content: null as ResourceContent | null,
@@ -273,6 +280,7 @@ function SessionLazyVideoSlide(props: {
     requestId = undefined;
     releaseLease(heldLease);
     heldLease = undefined;
+    props.onLeaseChange?.(undefined);
   };
   cleanup(clear);
 
@@ -290,6 +298,7 @@ function SessionLazyVideoSlide(props: {
           return;
         }
         heldLease = result.lease;
+        props.onLeaseChange?.(heldLease);
         setSt({ content: result, loading: false, failed: false });
       },
       () => {
@@ -383,17 +392,21 @@ function SessionLazyVideoSlide(props: {
 
   return (
     <View
-      testID="media-preview-video-stage"
+      testID={isAudio() ? 'media-preview-audio-stage' : 'media-preview-video-stage'}
       style={{
         ...FILL,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(10, 11, 16, 0.92)',
-        borderRadius: platform.desktop ? 14 : 10,
-        ...(platform.os !== 'android' ? { borderCurve: 'continuous' as const } : {}),
-        overflow: 'hidden',
-        borderWidth: 0.5,
-        borderColor: 'rgba(255, 255, 255, 0.12)',
+        ...(isAudio()
+          ? {}
+          : {
+              backgroundColor: 'rgba(10, 11, 16, 0.92)',
+              borderRadius: platform.desktop ? 14 : 10,
+              ...(platform.os !== 'android' ? { borderCurve: 'continuous' as const } : {}),
+              overflow: 'hidden',
+              borderWidth: 0.5,
+              borderColor: 'rgba(255, 255, 255, 0.12)',
+            }),
       }}
     >
       <If
@@ -404,30 +417,36 @@ function SessionLazyVideoSlide(props: {
               when={st.loading() || st.presenting()}
               else={
                 <Button
-                  testID="media-preview-video-native-play"
+                  testID={isAudio() ? 'media-preview-audio-native-play' : 'media-preview-video-native-play'}
                   accessibilityLabel={t('mobile.files.media.playAria')}
                   disabled={st.failed()}
                   style={{
-                    width: 74,
-                    height: 74,
+                    width: 72,
+                    height: 72,
+                    borderRadius: 36,
                     alignItems: 'center',
                     justifyContent: 'center',
-                    ...videoStageGlassStyle(37),
+                    ...(platform.desktop
+                      ? videoStageGlassStyle(36)
+                      : { backgroundColor: 'rgba(255, 255, 255, 0.14)' }),
                   }}
                   activeStyle={{ transform: [{ scale: 0.94 }], opacity: 0.9 }}
                   onPress={openNativePlayer}
                 >
-                  <Icon name="play" size={30} color={WHITE} />
+                  <Icon name={st.failed() && isAudio() ? 'file-music' : 'play'} size={28} color={WHITE} />
                 </Button>
               }
             >
               <View
                 style={{
-                  width: 74,
-                  height: 74,
+                  width: 72,
+                  height: 72,
+                  borderRadius: 36,
                   alignItems: 'center',
                   justifyContent: 'center',
-                  ...videoStageGlassStyle(37),
+                  ...(platform.desktop
+                    ? videoStageGlassStyle(36)
+                    : { backgroundColor: 'rgba(255, 255, 255, 0.14)' }),
                 }}
               >
                 <View class={alive() && !reduceMotion() ? 'animate-spin' : undefined}>
@@ -440,7 +459,16 @@ function SessionLazyVideoSlide(props: {
             </Text>
             <If when={st.failed()}>
               <Button
-                style={{ height: 34, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', ...videoStageGlassStyle(17) }}
+                style={{
+                  height: 34,
+                  paddingHorizontal: 14,
+                  borderRadius: 17,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...(platform.desktop
+                    ? videoStageGlassStyle(17)
+                    : { backgroundColor: 'rgba(102, 102, 102, 0.92)' }),
+                }}
                 onPress={loadLease}
               >
                 <Text style={{ color: WHITE, fontSize: 12, fontWeight: '500' }}>{t('chat.questionDelegate.retry')}</Text>
@@ -461,7 +489,7 @@ function SessionLazyVideoSlide(props: {
           muted={st.muted()}
           controls={false}
           progressUpdateInterval={200}
-          style={{ ...FILL, objectFit: 'contain' }}
+          style={isAudio() ? { position: 'absolute', width: 1, height: 1, opacity: 0 } : { ...FILL, objectFit: 'contain' }}
           onLoad={e => setSt({ buffering: false, duration: Number.isFinite(e.duration) ? e.duration : 0 })}
           onProgress={e => setSt({
             currentTime: Number.isFinite(e.currentTime) ? e.currentTime : 0,
@@ -475,23 +503,53 @@ function SessionLazyVideoSlide(props: {
             if (!st.content() && !started && props.entry.source.kind !== 'direct') loadLease();
           }}
         />
-        <If when={st.paused() && !st.buffering() && props.slideActive()}>
-          <View style={{ ...ABS_FILL, alignItems: 'center', justifyContent: 'center', pointerEvents: 'box-none' }}>
+        <If
+          when={isAudio()}
+          else={
+            <If when={st.paused() && !st.buffering() && props.slideActive()}>
+              <View style={{ ...ABS_FILL, alignItems: 'center', justifyContent: 'center', pointerEvents: 'box-none' }}>
+                <Button
+                  testID="media-preview-video-center-play"
+                  accessibilityLabel={t('mobile.files.media.playAria')}
+                  style={{
+                    width: 68,
+                    height: 68,
+                    borderRadius: 34,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    ...(platform.desktop
+                      ? videoStageGlassStyle(34)
+                      : { backgroundColor: 'rgba(255, 255, 255, 0.16)' }),
+                  }}
+                  activeStyle={{ transform: [{ scale: 0.94 }], opacity: 0.9 }}
+                  onPress={togglePlay}
+                >
+                  <Icon name="play" size={28} color={WHITE} />
+                </Button>
+              </View>
+            </If>
+          }
+        >
+          <View style={{ alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 }}>
             <Button
-              testID="media-preview-video-center-play"
-              accessibilityLabel={t('mobile.files.media.playAria')}
+              testID="media-preview-audio-center-play"
+              accessibilityLabel={st.paused() ? t('mobile.files.media.playAria') : t('chat.goal.action.pause')}
               style={{
-                width: 68,
-                height: 68,
+                width: 72,
+                height: 72,
+                borderRadius: 36,
                 alignItems: 'center',
                 justifyContent: 'center',
-                ...videoStageGlassStyle(34),
+                backgroundColor: 'rgba(255, 255, 255, 0.14)',
               }}
-              activeStyle={{ transform: [{ scale: 0.94 }], opacity: 0.9 }}
+              activeStyle={{ transform: [{ scale: 0.94 }], opacity: 0.88 }}
               onPress={togglePlay}
             >
-              <Icon name="play" size={28} color={WHITE} />
+              <Icon name={st.paused() ? 'play' : 'pause'} size={28} color={WHITE} />
             </Button>
+            <Text style={{ color: WHITE, fontSize: 15, fontWeight: '600', textAlign: 'center', numberOfLines: 2 }}>
+              {props.entry.label || t('mobile.files.media.playAria')}
+            </Text>
           </View>
         </If>
       </If>
@@ -502,15 +560,15 @@ function SessionLazyVideoSlide(props: {
 export type SessionMediaGalleryController = {
   /** Shared `NativeMessageImageGallery` passed down to every `NativeTranscriptBody` in the session. */
   gallery: NativeMessageImageGallery;
-  /** Opens the full session gallery starting at a specific file attachment (video or image). Returns true if handled. */
+  /** Opens the full session gallery starting at a specific file attachment (image, video, or audio). Returns true if handled. */
   openFile: (file: Row, sourceFrame?: NativeImagePreviewRect | null) => boolean;
-  /** Opens the full session gallery starting at a clicked markdown image/video link. Returns true if handled. */
-  openLink: (href: string, kind: 'image' | 'video', filePath?: string) => boolean;
+  /** Opens the full session gallery starting at a clicked markdown image/video/audio link. Returns true if handled. */
+  openLink: (href: string, kind: 'image' | 'video' | 'audio', filePath?: string) => boolean;
   /** Opens the full session gallery starting at a completed `read` tool image. Returns true if handled. */
   openReadImage: (filePath: string, embeddedSrc?: string) => boolean;
   /** Closes any programmatically opened gallery modal. */
   close: () => void;
-  /** Renders the programmatic `<NativeImagePreview>` host (used when opening via video card, link, or read tool). */
+  /** Renders the programmatic `<NativeImagePreview>` host (used when opening via media card, link, or read tool). */
   renderHost: () => JSX.Element;
 };
 
@@ -560,26 +618,40 @@ export function createSessionMediaGallery(options: {
         }
       : undefined;
 
-    if (entry.kind === 'video') {
+    let activeLease: string | undefined;
+    const save = createNativeMediaSaver({
+      getLease: () => activeLease,
+      source: entry.source,
+      directSrc: entry.directSrc,
+      label: entry.label,
+      kind: entry.kind,
+      getScope: () => scope ?? options.scope(),
+    });
+    const saveKey = `${scope?.hostID ?? ''}\n${entry.key}`;
+
+    if (entry.kind === 'video' || entry.kind === 'audio') {
+      const isAudio = entry.kind === 'audio';
+      const slide = scope
+        ? (active: boolean, reportControls: (next: NativePreviewVideoControlsState | null) => void) => (
+            <SessionLazyVideoSlide
+              entry={entry}
+              scope={scope}
+              sessionActive={options.current}
+              slideActive={() => active}
+              reportControls={reportControls}
+              onLeaseChange={lease => { activeLease = lease; }}
+            />
+          )
+        : undefined;
       return {
-        kind: 'video',
+        kind: entry.kind,
         src: entry.directSrc ?? '',
-        videoSrc: entry.directSrc,
+        ...(isAudio ? { audioSrc: entry.directSrc } : { videoSrc: entry.directSrc }),
         label: entry.label,
         onOpenExternal,
-        ...(scope
-          ? {
-              renderVideo: (active, reportControls) => (
-                <SessionLazyVideoSlide
-                  entry={entry}
-                  scope={scope}
-                  sessionActive={options.current}
-                  slideActive={() => active}
-                  reportControls={reportControls}
-                />
-              ),
-            }
-          : {}),
+        save,
+        saveKey,
+        ...(slide ? (isAudio ? { renderAudio: slide } : { renderVideo: slide }) : {}),
       };
     }
 
@@ -591,6 +663,8 @@ export function createSessionMediaGallery(options: {
         label: entry.label,
         intrinsicSize,
         onOpenExternal,
+        save,
+        saveKey,
       };
     }
     return {
@@ -599,6 +673,8 @@ export function createSessionMediaGallery(options: {
       label: entry.label,
       intrinsicSize,
       onOpenExternal,
+      save,
+      saveKey,
       ...(scope
         ? {
             renderImage: fullscreen => (
@@ -607,6 +683,7 @@ export function createSessionMediaGallery(options: {
                 scope={scope}
                 active={options.current}
                 fullscreen={fullscreen}
+                onLeaseChange={lease => { activeLease = lease; }}
               />
             ),
           }
@@ -641,11 +718,29 @@ export function createSessionMediaGallery(options: {
       }
     }
 
-    const items: NativeImagePreviewItem[] = merged.map(slot =>
-      slot.kind === 'mounted'
-        ? slot.mounted.item()
-        : itemFromCatalogEntry(slot.catalog, scope),
-    );
+    const items: NativeImagePreviewItem[] = merged.map(slot => {
+      if (slot.kind !== 'mounted') return itemFromCatalogEntry(slot.catalog, scope);
+      const mountedItem = slot.mounted.item();
+      if (mountedItem.save) return mountedItem;
+      if (slot.catalog) {
+        const fallback = itemFromCatalogEntry(slot.catalog, scope);
+        return { ...mountedItem, save: fallback.save, saveKey: mountedItem.saveKey ?? fallback.saveKey };
+      }
+      const directUrl = mountedItem.fullSrc || mountedItem.src;
+      if (directUrl && !directUrl.startsWith('resource:')) {
+        return {
+          ...mountedItem,
+          save: createNativeMediaSaver({
+            directSrc: directUrl,
+            label: mountedItem.label,
+            kind: mountedItem.kind ?? 'image',
+            getScope: () => scope ?? options.scope(),
+          }),
+          saveKey: mountedItem.saveKey ?? `${scope?.hostID ?? ''}\n${directUrl}`,
+        };
+      }
+      return mountedItem;
+    });
     const measures = merged.map(slot => (slot.kind === 'mounted' ? slot.mounted.measure : null));
 
     if (index < 0 && target.fallbackEntry) {
@@ -683,16 +778,17 @@ export function createSessionMediaGallery(options: {
   const openFile = (file: Row, sourceFrame: NativeImagePreviewRect | null = null): boolean => {
     const isImg = nativeAttachmentImage(file);
     const isVid = !isImg && nativeAttachmentVideo(file);
-    if (!isImg && !isVid) return false;
+    const isAud = !isImg && !isVid && nativeAttachmentAudio(file);
+    if (!isImg && !isVid && !isAud) return false;
     const scope = options.scope();
     const source = nativeAttachmentSource(file, options.target(), scope?.hostID ?? '', app.connection()?.url ?? '', false);
     if (source.kind === 'unavailable' || source.kind === 'local') return false;
-    const kind = isImg ? 'image' : 'video';
+    const kind = isImg ? 'image' : isVid ? 'video' : 'audio';
     const directSrc = source.kind === 'direct'
       ? source.src
-      : kind === 'video' && source.kind === 'publicMedia'
+      : (kind === 'video' || kind === 'audio') && source.kind === 'publicMedia'
         ? source.url
-        : kind === 'video' && source.kind === 'inlineMedia'
+        : (kind === 'video' || kind === 'audio') && source.kind === 'inlineMedia'
           ? `data:${source.mime};base64,${source.data}`
           : undefined;
     const filePath = source.kind === 'file' ? source.path : source.kind === 'remoteMedia' ? source.path : undefined;
@@ -712,7 +808,7 @@ export function createSessionMediaGallery(options: {
     return snapshot ? openSnapshot(snapshot, sourceFrame) : false;
   };
 
-  const openLink = (href: string, kind: 'image' | 'video', filePath?: string): boolean => {
+  const openLink = (href: string, kind: 'image' | 'video' | 'audio', filePath?: string): boolean => {
     const scope = options.scope();
     const synthetic: Row = { type: 'file', url: href, ...(kind === 'image' ? { mime: 'image/*' } : {}) };
     const source = nativeAttachmentSource(synthetic, options.target(), scope?.hostID ?? '', app.connection()?.url ?? '', false);
@@ -720,9 +816,9 @@ export function createSessionMediaGallery(options: {
     const resolvedPath = filePath ?? (source.kind === 'file' ? source.path : source.kind === 'remoteMedia' ? source.path : undefined);
     const directSrc = source.kind === 'direct'
       ? source.src
-      : kind === 'video' && source.kind === 'publicMedia'
+      : (kind === 'video' || kind === 'audio') && source.kind === 'publicMedia'
         ? source.url
-        : kind === 'video' && source.kind === 'inlineMedia'
+        : (kind === 'video' || kind === 'audio') && source.kind === 'inlineMedia'
           ? `data:${source.mime};base64,${source.data}`
           : undefined;
     const fallbackEntry: SessionMediaEntry = {
