@@ -9,7 +9,6 @@ on:
       - 'packages/gateway/**'
       - 'packages/gateway-native/**'
       - 'packages/relay-native/**'
-      - 'packages/relay-server/**'
       - 'packages/web/**'
       - 'scripts/bump-version.mjs'
       - 'scripts/check-repository-neutrality.mjs'
@@ -24,7 +23,6 @@ on:
       - 'packages/gateway/**'
       - 'packages/gateway-native/**'
       - 'packages/relay-native/**'
-      - 'packages/relay-server/**'
       - 'packages/web/**'
       - '.github/workflows/yuri-backend-gateway-ci.yml'
       - '.github/workflows/relay-native-*.yml'
@@ -39,7 +37,7 @@ permissions:
 
 jobs:
   repo-audits:
-    name: Repo audits, lockfile & legacy relay regression
+    name: Repo audits & lockfile
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -62,9 +60,6 @@ jobs:
           set -euo pipefail
           node scripts/check-repository-neutrality.mjs
           node scripts/audit-legacy-brand.mjs
-
-      - name: Legacy @yuriai/relay-server regression tests
-        run: bun run --cwd packages/relay-server test
 
   gateway-and-web:
     name: Gateway (Effect v4 + Rust FFI) & @yuriai/web npm staging
