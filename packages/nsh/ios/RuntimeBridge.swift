@@ -147,7 +147,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }
         }
         pathMonitor.start(queue: pathMonitorQueue)
-        app.handle("connection.list") { [weak self] _ async throws -> Any? in self?.snapshot }
+        app.handle("connection.list") { [weak self] _ async throws -> Any? in
+            self?.warmupSelectedRelay()
+            return self?.snapshot
+        }
         app.handle("connection.editor") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
             return try self.store.editor(self.string(input, "id"))
@@ -169,7 +172,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             try self.requireForeground()
             let id = try self.string(input, "id")
             if id != self.store.selected?.id { try await self.retirePushSelection() }
-            try self.store.select(id); self.stop(); return self.snapshot
+            try self.store.select(id); self.stop(); self.warmupSelectedRelay(); return self.snapshot
         }
         app.handle("connection.disconnect") { [weak self] _ async throws -> Any? in
             guard let self else { return nil }
@@ -362,6 +365,12 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         guard hostAuthority.isForeground, scope == generation, let selected = store.selected,
               selected.id == connection.id, selected.url == connection.url, selected.token == connection.token, selected.relay == connection.relay, selected.authorizationID == connection.authorizationID else { throw CancellationError() }
         if let expected, !hostAuthority.matches(expected, hostID: selected.id) { throw CancellationError() }
+    }
+    private func warmupSelectedRelay() {
+        guard hostIO == nil, hostAuthority.isForeground, let relay = store.selected?.relay else { return }
+        if let transport = try? tunnel(for: relay) {
+            Task { await transport.warmup() }
+        }
     }
     private func tunnel(for relay: RelayConfiguration) throws -> RelayTunnel {
         if let value = tunnels[relay.scope] { return value }

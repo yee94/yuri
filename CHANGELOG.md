@@ -4,6 +4,12 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.47] - 2026-12-10
+
+- 🌐 **桌面端与移动端支持本机回环链接（`localhost` / `127.0.0.1`）内置预览**：桌面端在工作台内嵌原生浏览器标签页直接打开对话或工具输出中的本地开发服务，跨 SSH、Relay 与远端宿主自动按需建立安全 HTTP/WebSocket 回环代理；移动端支持通过底部弹窗原生 WebView 预览本机服务并提供地址复制与刷新控制；同步升级 NSH 移动端 Beta 原生壳至 Epoch `24`、桌面端 Beta 原生壳至 Epoch `11`。
+- ⚡ **大幅优化 E2EE Relay 隧道性能与消息投影载荷**：重构桌面端与移动端 Relay 客户端连接与帧转发链路（单飞建连、`TCP_NODELAY`、出站帧批处理、读写加解密锁分离、后台 gzip 解压与 `connection.activate` 连接预热），并在经由 Relay 返回历史消息投影时自动无损精简大体积已定型工具输出、思考与 diff 载荷，显著降低弱网与长会话切换延迟；移动端项目列表按压会话即预取历史记录。
+- 🎨 **升级官网与 README 视觉叙事及原生实机截图**：以「原生、极速、精致」重构官网首页与中英文 README（涵盖多平台支持、性能实测与 OpenCode 基座），将移动端板块改版为 5 张圆角液态玻璃交互卡片，更新桌面端工作区/远程项目主图，并用 iOS 26.5 模拟器重新采集全部 6 组中英文移动端界面（含「用量与限额」）。
+
 ## [0.4.0-beta.46] - 2026-12-09
 
 - 🧹 **精简旧版非原生架构并统一工具库**：移除遗留 Electron、Capacitor 移动端、VS Code 插件、Node Relay 与旧 Web SPA（保留 `@yuriai/web` CLI 与 `dist-gateway`），将 iOS Live Activity 与导出渲染器迁入 `packages/nsh/ios`，采用 `radashi` 精简通用工具逻辑并同步收敛 `release.yml` 与 NSH 桌面端打包脚本；升级 NSH 移动端 Beta 原生壳至 Epoch `23`、桌面端 Beta 原生壳至 Epoch `10`。

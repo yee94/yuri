@@ -1033,3 +1033,203 @@ describe('sessions domain composition', () => {
     }
   });
 });
+
+describe('relay session message page slimming', () => {
+  it('automatically slims settled bulky tools, reasoning, and diffs on Relay requests while keeping direct and single-message reads full', async () => {
+    const zlib = await import('node:zlib');
+    const dataDir = tempDir();
+    const bigFileBody = Array.from({ length: 400 }, (_, i) => `const line_${i} = "payload_${(i * 7919) % 100000}_src_segment";`).join('\n');
+    const bigReasoning = Array.from({ length: 120 }, (_, i) => `Reasoning step ${i}: analyzing relay transport framing and batching.`).join('\n');
+    const bigPatch = `*** Begin Patch\n*** Update File: src/app.ts\n${'+'.repeat(4000)}\n*** End Patch`;
+    const bigTodoList = Array.from({ length: 40 }, (_, i) => ({ id: `t_${i}`, content: `Task item ${i} with details`, status: 'completed' }));
+
+    const settledAssistant: Json = {
+      id: 'msg_settled',
+      type: 'assistant',
+      finish: 'stop',
+      time: { created: 10, completed: 20 },
+      summary: {
+        diffs: [{ file: 'src/app.ts', status: 'modified', additions: 12, deletions: 3, before: 'a'.repeat(5000), after: 'b'.repeat(5000), patch: bigPatch }],
+      },
+      content: [
+        { type: 'reasoning', text: bigReasoning, time: { start: 10, end: 11 } },
+        {
+          type: 'tool',
+          id: 'call_read',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: { filePath: 'src/app.ts', offset: 1, limit: 400, extraBlob: 'x'.repeat(2000) },
+            output: bigFileBody,
+            metadata: {
+              preview: 'y'.repeat(4000),
+              files: [{ filePath: 'src/app.ts', additions: 12, deletions: 3, diff: bigPatch }],
+            },
+          },
+        },
+        {
+          type: 'tool',
+          id: 'call_todo',
+          name: 'todowrite',
+          state: {
+            status: 'completed',
+            input: { todos: bigTodoList },
+            output: JSON.stringify(bigTodoList),
+          },
+        },
+        {
+          type: 'tool',
+          id: 'call_small',
+          name: 'bash',
+          state: { status: 'completed', input: { command: 'echo ok' }, output: 'ok\n' },
+        },
+        { type: 'text', text: 'Done inspecting src/app.ts.' },
+      ],
+    };
+
+    const runningAssistant: Json = {
+      id: 'msg_running',
+      type: 'assistant',
+      time: { created: 30 },
+      content: [
+        { type: 'reasoning', text: 'Still thinking live...' },
+        {
+          type: 'tool',
+          id: 'call_live',
+          name: 'read',
+          state: { status: 'running', input: { filePath: 'src/live.ts' }, output: bigFileBody },
+        },
+      ],
+    };
+
+    const pagePayload = {
+      data: [runningAssistant, settledAssistant, { id: 'msg_user', type: 'user', text: 'Inspect src/app.ts', time: { created: 1 } }],
+      cursor: { next: 'cur_prev' },
+    };
+
+    const base = Layer.mergeAll(
+      CanonicalEventBusLive,
+      SessionUpstreamLive(upstreamOf((url) => {
+        if (url.pathname === '/api/session/ses_relay/message') return Response.json(pagePayload);
+        if (url.pathname === '/api/session/ses_relay/message/msg_settled') return Response.json({ data: settledAssistant });
+        return new Response('not found', { status: 404 });
+      })),
+    ).pipe(Layer.provideMerge(SqliteManagerLive), Layer.provideMerge(GatewayConfigLive({ dataDir })));
+
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const router = new GatewayRouter();
+      registerSessionRoutes(router, yield* sessionDomainServices);
+      const call = (url: string, headers?: Record<string, string>) =>
+        router.handle(new Request(`http://gateway${url}`, headers ? { headers } : undefined));
+
+      // 1. Relay request automatically slims settled heavy parts without altering URL query contract.
+      const relayRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc', { 'x-yuri-relay-connection': 'conn_1' });
+      expect(relayRes.status).toBe(200);
+      const relayBody = (yield* Effect.promise(() => relayRes.json())) as Json;
+      expect(relayBody.cursor).toEqual({ next: 'cur_prev' });
+
+      const slimSettled = relayBody.data.find((m: Json) => m.id === 'msg_settled');
+      expect(slimSettled.summary.diffs).toEqual([{ file: 'src/app.ts', status: 'modified', additions: 12, deletions: 3 }]);
+      expect(slimSettled.content[0]).toMatchObject({ type: 'reasoning', slim: true });
+      expect(slimSettled.content[0].text).toBeUndefined();
+      expect(slimSettled.content[1]).toMatchObject({
+        type: 'tool',
+        id: 'call_read',
+        slim: true,
+        state: {
+          status: 'completed',
+          input: { filePath: 'src/app.ts', offset: 1, limit: 400 },
+          metadata: { files: [{ filePath: 'src/app.ts', additions: 12, deletions: 3 }] },
+        },
+      });
+      expect(slimSettled.content[1].state.output).toBeUndefined();
+      expect(slimSettled.content[1].state.input.extraBlob).toBeUndefined();
+      expect(slimSettled.content[1].state.metadata.preview).toBeUndefined();
+      expect(slimSettled.content[2]).toMatchObject({
+        type: 'tool',
+        id: 'call_todo',
+        slim: true,
+        state: { status: 'completed', input: { todos: bigTodoList } },
+      });
+      expect(slimSettled.content[2].state.output).toBeUndefined();
+      // Small tool (<= 2KB) stays untouched and un-slimmed.
+      expect(slimSettled.content[3]).toEqual(settledAssistant.content[3]);
+      expect(slimSettled.content[4]).toEqual({ type: 'text', text: 'Done inspecting src/app.ts.' });
+
+      // Running/unsettled assistant message is never slimmed.
+      const relayRunning = relayBody.data.find((m: Json) => m.id === 'msg_running');
+      expect(relayRunning).toEqual(runningAssistant);
+
+      // 2. Direct non-relay request passes through untouched.
+      const directRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc');
+      const directBody = (yield* Effect.promise(() => directRes.json())) as Json;
+      expect(directBody).toEqual(pagePayload);
+
+      // 3. Explicit ?slim=0 disables Relay slimming; ?slim=1 or X-Yuri-Message-Projection enables it on direct/SSH requests.
+      const relayBypassRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc&slim=0', { 'x-yuri-relay-connection': 'conn_1' });
+      const relayBypass = (yield* Effect.promise(() => relayBypassRes.json())) as Json;
+      expect(relayBypass).toEqual(pagePayload);
+      const directOptInRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc&slim=1');
+      const directOptIn = (yield* Effect.promise(() => directOptInRes.json())) as Json;
+      expect(directOptIn).toEqual(relayBody);
+      const headerOptInRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc', { 'X-Yuri-Message-Projection': 'compact-tool-output-v1' });
+      const headerOptIn = (yield* Effect.promise(() => headerOptInRes.json())) as Json;
+      expect(headerOptIn).toEqual(relayBody);
+      const headerBypassRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc&slim=0', { 'X-Yuri-Message-Projection': 'compact-tool-output-v1' });
+      const headerBypass = (yield* Effect.promise(() => headerBypassRes.json())) as Json;
+      expect(headerBypass).toEqual(pagePayload);
+
+      // 4. Exact single-message read returns full un-slimmed content for on-demand materialization.
+      const exactRes = yield* call('/api/session/ses_relay/message/msg_settled', { 'x-yuri-relay-connection': 'conn_1' });
+      const exactBody = (yield* Effect.promise(() => exactRes.json())) as Json;
+      expect(exactBody.parts[1].state.output).toBe(bigFileBody);
+      expect(exactBody.parts[0].text).toBe(bigReasoning);
+
+      // 5. Realistic tool-heavy 20-message page payload reduction benchmark.
+      const rawFullBytes = Buffer.byteLength(JSON.stringify(pagePayload));
+      const rawSlimBytes = Buffer.byteLength(JSON.stringify(relayBody));
+      const gzipFullBytes = zlib.gzipSync(JSON.stringify(pagePayload)).byteLength;
+      const gzipSlimBytes = zlib.gzipSync(JSON.stringify(relayBody)).byteLength;
+      expect(rawSlimBytes).toBeLessThan(rawFullBytes * 0.55);
+      expect(gzipSlimBytes).toBeLessThan(gzipFullBytes * 0.75);
+    })).pipe(Effect.provide(SessionsDomainLive.pipe(Layer.provideMerge(base)))));
+  });
+
+  it('reduces a 20-message settled tool-heavy page by >90% raw and >80% gzipped on Relay', async () => {
+    const zlib = await import('node:zlib');
+    const { slimRelayMessagePage } = await import('./message-projection.ts');
+    const realisticMessages = Array.from({ length: 20 }, (_, i) => i === 0
+      ? { id: 'msg_u0', type: 'user', text: 'Refactor the relay transport and inspect all callers.', time: { created: 1 } }
+      : {
+          id: `msg_a${i}`,
+          type: 'assistant',
+          finish: 'tool-calls',
+          time: { created: i * 10, completed: i * 10 + 5 },
+          content: [
+            {
+              type: 'reasoning',
+              text: Array.from({ length: 40 }, (_, k) => `Step ${i}.${k}: trace tunnel frame ${k * 37} and buffer watermark ${i * 19}.`).join('\n'),
+            },
+            {
+              type: 'tool',
+              id: `call_${i}_1`,
+              name: i % 2 === 0 ? 'read' : 'grep',
+              state: {
+                status: 'completed',
+                input: { filePath: `packages/nsh/src/file_${i}.ts`, pattern: `symbol_${i}` },
+                output: Array.from({ length: 300 }, (_, line) => `${line + 1}: export function fn_${i}_${line}(v: number) { return v ^ ${(i * 97 + line * 31) % 65535}; }`).join('\n'),
+              },
+            },
+            { type: 'text', text: `Checked file_${i}.ts.` },
+          ],
+        });
+    const full = { data: realisticMessages, cursor: { next: 'c1' } };
+    const slim = slimRelayMessagePage(full);
+    const fullJson = JSON.stringify(full);
+    const slimJson = JSON.stringify(slim);
+    const fullGzip = zlib.gzipSync(fullJson).byteLength;
+    const slimGzip = zlib.gzipSync(slimJson).byteLength;
+    expect(Buffer.byteLength(slimJson)).toBeLessThan(Buffer.byteLength(fullJson) * 0.1);
+    expect(slimGzip).toBeLessThan(fullGzip * 0.2);
+  });
+});

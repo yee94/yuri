@@ -856,6 +856,8 @@ describe('relay tunnel', () => {
       expect(isTunnelHttpPathAllowed(bad)).toBe(false);
     }
     expect(isTunnelWsPathAllowed('/api/terminal/ws')).toBe(true);
+    expect(isTunnelWsPathAllowed('/api/gui-network/ws')).toBe(true);
+    expect(isTunnelWsPathAllowed('/api/hosts/remote-1/api/gui-network/ws')).toBe(true);
     expect(isTunnelWsPathAllowed('/api/preview/proxy/abc/hmr')).toBe(true);
     expect(isTunnelWsPathAllowed('/api/yuri/realtime-proxy/ws')).toBe(false);
     expect(isTunnelWsPathAllowed('/api/other/ws')).toBe(false);

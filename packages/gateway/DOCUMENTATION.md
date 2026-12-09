@@ -32,7 +32,7 @@
 | Domain | Ownership |
 | --- | --- |
 | `auth/` | Password cookie auth, WebAuthn Passkeys, Pairing v2, hashed remote bearers, `yuri_url_token` minting (`service.ts`), packaged origin allowlist & LAN bind guard (`security.ts`) |
-| `sessions/` | SQLite `session-index`, `session-metadata` & folders (including automatic & manual Smart Title Refresh wired to `ops/small-model.ts`), `turn-pages-and-cache` (FTS5 content search & transcript cache), `message-projection`, and durable `message-queue` |
+| `sessions/` | SQLite `session-index`, `session-metadata` & folders (including automatic & manual Smart Title Refresh wired to `ops/small-model.ts`), `turn-pages-and-cache` (FTS5 content search, transcript cache, and automatic lossless slimming for settled bulky tool/reasoning/diff payloads on `GET /api/session/:id/message` over Relay or `X-Yuri-Message-Projection: compact-tool-output-v1`, with full on-demand reads on `GET /api/session/:id/message/:messageID`), `message-projection`, and durable `message-queue` |
 | `realtime/` | SSE/WS event bridges, `Last-Event-ID` replay + `ready` barrier, outbound reasoning/diff projection (`projection.ts`), authenticated TCP multiplexer for mobile/desktop GUI egress (`/api/gui-network/ws` in `gui-network.ts`), and upstream WS bridge (`upstream-ws.ts`) |
 | `relay/` | Host-side E2EE Private Relay client (`host-client.ts`, `tunnel-host.ts`, `e2ee.ts`, `batch.ts`, `identity.ts`), backed by Rust `gateway-native`, with immediate flush bypass for interactive `/api/gui-network/ws` and `/api/remote-desktop/ws` traffic |
 | `remote-hosts/` | Hub gateway `/api/hosts/*` (HTTP + `/api/hosts/:hostId/api/gui-network/ws` WebSocket proxy), `instanceId` pinning, scope generation fencing, fail-closed no-local-fallback routing |

@@ -246,6 +246,17 @@ actor RelayTunnel {
                           timeout: timeout, onResponse: nil, onData: nil)
     }
 
+    /// Proactively establishes the singleflight Relay handshake before the first business request.
+    func warmup() {
+        guard !closed, !ready, connection == nil, terminalError == nil else { return }
+        generation += 1
+        let current = generation
+        connection = Task {
+            do { try await self.establish(generation: current) }
+            catch { self.failConnection(error, generation: current) }
+        }
+    }
+
     struct WebSocket {
         let receive: () async throws -> NativeSocketInbox.Message
         let send: (String) async throws -> Void

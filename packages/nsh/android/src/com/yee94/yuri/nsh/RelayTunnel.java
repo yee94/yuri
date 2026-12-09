@@ -548,6 +548,22 @@ public final class RelayTunnel {
         synchronized (lock) { return ready; }
     }
 
+    /** Proactively starts the singleflight Relay handshake in the background. */
+    void warmup() {
+        synchronized (lock) {
+            if (closed || ready || connecting || terminalError != null) return;
+        }
+        Thread thread = new Thread(() -> {
+            try {
+                ensureConnection(15_000);
+            } catch (RelayTunnelFailure ignored) {
+                // Warmup is best-effort; foreground calls surface connection errors explicitly.
+            }
+        }, "yuri-nsh-relay-warmup");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
     private void ensureConnection(long timeoutMs) throws RelayTunnelFailure {
         boolean owner = false;
         synchronized (lock) {

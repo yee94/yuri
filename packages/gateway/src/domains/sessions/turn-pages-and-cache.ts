@@ -8,7 +8,7 @@ import type { GatewayRouter, RouteContext } from '../../core/router.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import {
   isSettled, projectDiffEntry, projectDiffSummary, projectSessionMessage, projectSessionMessages,
-  projectSlimRecord, stripReasoning, type MessageRecord,
+  projectSlimRecord, slimRelayMessagePage, stripReasoning, type MessageRecord,
 } from './message-projection.ts';
 import { isVisibleSession } from './session-index.ts';
 import {
@@ -312,7 +312,52 @@ export const createTurnPages = (options: TurnPageOptions) => {
     return { diff };
   };
 
-  return { loadPage, reconcile, exactMessage, changes };
+  const forwardMessagePage = async (input: {
+    sessionID: string;
+    query: URLSearchParams;
+    headers: Headers;
+    signal?: AbortSignal;
+    slim: boolean;
+  }): Promise<Response> => {
+    const base = options.upstream.apiBaseUrl() ?? 'http://opencode.internal';
+    const target = new URL(`/api/session/${encodeURIComponent(input.sessionID)}/message`, base);
+    for (const [key, value] of input.query) {
+      if (key === 'slim') continue;
+      target.searchParams.append(key, value);
+    }
+    const headers = new Headers();
+    for (const [key, value] of input.headers) {
+      const lower = key.toLowerCase();
+      if (
+        lower === 'host'
+        || lower === 'connection'
+        || lower === 'keep-alive'
+        || lower === 'transfer-encoding'
+        || lower === 'content-length'
+        || lower === 'x-yuri-relay-connection'
+      ) continue;
+      headers.set(key, value);
+    }
+    const upstreamRes = await options.upstream.fetch(target.toString(), {
+      method: 'GET',
+      headers,
+      signal: input.signal,
+    });
+    if (!input.slim || !upstreamRes.ok) return upstreamRes;
+    const contentType = (upstreamRes.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType && !contentType.includes('json')) return upstreamRes;
+    const rawText = await upstreamRes.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return new Response(rawText, { status: upstreamRes.status, headers: upstreamRes.headers });
+    }
+    const slimmed = slimRelayMessagePage(parsed);
+    return json(slimmed, upstreamRes.status);
+  };
+
+  return { loadPage, reconcile, exactMessage, changes, forwardMessagePage };
 };
 
 export type TurnPagesApi = ReturnType<typeof createTurnPages>;
@@ -1049,6 +1094,26 @@ export const registerTranscriptRoutes = (router: GatewayRouter, domain: Transcri
         sessionID: ctx.params.id!, turns, scanLimit, before: ctx.query.get('before') || undefined, signal: signalFor(ctx),
       });
       return json({ ...page, records: withReasoning(ctx, page.records.map(projectSlimRecord)), partsProjection: 'slim-v1' });
+    } catch (error) {
+      return upstreamFailure(ctx, error);
+    }
+  }));
+
+  router.get('/api/session/:id/message', route(async (ctx) => {
+    if (!boundedID(ctx.params.id)) return json({ error: 'invalid session', code: 'invalid_session' }, 400);
+    const slimParam = ctx.query.get('slim');
+    const projectionHeader = (ctx.headers.get('x-yuri-message-projection') || '').trim().toLowerCase();
+    const headerRequestsSlim = projectionHeader === 'compact-tool-output-v1' || projectionHeader === 'slim';
+    const slim = slimParam === '1'
+      || (slimParam !== '0' && (ctx.headers.has('x-yuri-relay-connection') || headerRequestsSlim));
+    try {
+      return await turnPages.forwardMessagePage({
+        sessionID: ctx.params.id!,
+        query: ctx.query,
+        headers: ctx.headers,
+        signal: signalFor(ctx),
+        slim,
+      });
     } catch (error) {
       return upstreamFailure(ctx, error);
     }

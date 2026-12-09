@@ -1499,4 +1499,76 @@ describe('Yuri Gateway full-stack composition integration', () => {
       await new Promise<void>((resolve) => opencodeServer.close(() => resolve()));
     }
   });
+
+  it('gzips direct JSON responses >1KB when Accept-Encoding includes gzip, without compressing Relay loopback or SSE', async () => {
+    const http = await import('node:http');
+    const zlib = await import('node:zlib');
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-gw-gzip-'));
+    tempDirs.push(dataDir);
+
+    const gw = await startGatewayServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      runtime: 'desktop',
+      opencodeMode: 'builtin',
+      messageQueueDispatchIntervalMs: 0,
+      listen: true,
+    });
+    try {
+      const token = await gw.ensureDesktopLocalClientToken();
+      const port = gw.getPort();
+
+      // Seed >1KB settings JSON payload so /api/config/settings exceeds the 1024B gzip threshold.
+      const largeProjects = Array.from({ length: 40 }, (_, i) => ({
+        id: `proj_${i}`,
+        path: `/tmp/workspace-gzip-project-entry-${i}-long-segment`,
+        label: `Project ${i}`,
+      }));
+      const putRes = await fetch(`http://127.0.0.1:${port}/api/config/settings`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ projects: largeProjects }),
+      });
+      expect(putRes.status).toBe(200);
+
+      const rawHttpGet = (reqPath: string, headers: Record<string, string>) =>
+        new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+          const req = http.request({ host: '127.0.0.1', port, path: reqPath, method: 'GET', headers }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+          });
+          req.on('error', reject);
+          req.end();
+        });
+
+      const plain = await rawHttpGet('/api/config/settings', { Authorization: `Bearer ${token}` });
+      expect(plain.status).toBe(200);
+      expect(plain.headers['content-encoding']).toBeUndefined();
+      expect(plain.body.byteLength).toBeGreaterThan(1024);
+
+      const gzipped = await rawHttpGet('/api/config/settings', {
+        Authorization: `Bearer ${token}`,
+        'Accept-Encoding': 'gzip, deflate',
+      });
+      expect(gzipped.status).toBe(200);
+      expect(gzipped.headers['content-encoding']).toBe('gzip');
+      expect(String(gzipped.headers.vary || '')).toContain('Accept-Encoding');
+      expect(gzipped.body.byteLength).toBeLessThan(plain.body.byteLength);
+      expect(zlib.gunzipSync(gzipped.body).toString('utf8')).toBe(plain.body.toString('utf8'));
+
+      // Relay loopback requests carry x-yuri-relay-connection and rely on tunnel-host gzip instead.
+      const relayLoopback = await rawHttpGet('/api/config/settings', {
+        Authorization: `Bearer ${token}`,
+        'Accept-Encoding': 'gzip',
+        'x-yuri-relay-connection': 'conn_test',
+      });
+      expect(relayLoopback.status).toBe(200);
+      expect(relayLoopback.headers['content-encoding']).toBeUndefined();
+      expect(relayLoopback.body.toString('utf8')).toBe(plain.body.toString('utf8'));
+    } finally {
+      await gw.stop();
+    }
+  });
 });

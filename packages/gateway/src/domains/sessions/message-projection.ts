@@ -190,3 +190,234 @@ export const stripReasoning = (record: MessageRecord): MessageRecord => ({
   ...record,
   parts: record.parts.filter((part) => part?.type !== 'reasoning'),
 });
+
+/**
+ * Threshold above which a settled tool part's heavy payload (output/content/diff/large input)
+ * is deferred via `slim: true` on Relay message pages (`GET /api/session/:id/message`).
+ * Small tools stay inline so expanding them needs no extra round trip.
+ */
+export const RELAY_SLIM_TOOL_THRESHOLD_BYTES = 2048;
+const RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES = 16 * 1024;
+const RELAY_SLIM_INPUT_STRING_LIMIT = 512;
+
+const HEAVY_TOOL_METADATA_KEYS = new Set([
+  'diff', 'before', 'after', 'patch', 'output', 'preview', 'content', 'stdout', 'stderr',
+]);
+
+const TOOL_FILE_SCALAR_KEYS = [
+  'file', 'path', 'filePath', 'file_path', 'relativePath', 'movePath', 'status', 'type', 'additions', 'deletions', 'isBinary',
+] as const;
+
+const approxJsonBytes = (value: unknown): number => {
+  if (value === undefined || value === null) return 0;
+  if (typeof value === 'string') return Buffer.byteLength(value, 'utf8');
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized ? Buffer.byteLength(serialized, 'utf8') : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const isRawAssistantSettled = (row: Json): boolean => {
+  const info = isPlainObject(row.info) ? row.info : row;
+  const time = isPlainObject(info.time) ? info.time : undefined;
+  return (
+    (typeof time?.completed === 'number' && Number.isFinite(time.completed))
+    || Boolean(str(info.finish) ?? str(info.rawFinish))
+    || info.status === 'completed'
+    || info.status === 'error'
+  );
+};
+
+const slimRawDiffSummary = (summary: unknown): Json | undefined => {
+  if (!isPlainObject(summary) || !Array.isArray(summary.diffs)) return undefined;
+  const slim = summary.diffs.map(projectDiffEntry).filter(Boolean);
+  return { ...summary, diffs: slim, diffCount: slim.length, hasDiffs: slim.length > 0 };
+};
+
+const slimToolMetadataFiles = (files: unknown[]): { slimmed: Json[]; savedBytes: number } => {
+  let savedBytes = 0;
+  const slimmed: Json[] = [];
+  for (const entry of files) {
+    if (!isPlainObject(entry)) continue;
+    const out: Json = {};
+    for (const key of TOOL_FILE_SCALAR_KEYS) {
+      if (entry[key] !== undefined) out[key] = entry[key];
+    }
+    for (const heavy of ['before', 'after', 'patch', 'diff'] as const) {
+      if (entry[heavy] !== undefined) savedBytes += approxJsonBytes(entry[heavy]);
+    }
+    if (Object.keys(out).length > 0) slimmed.push(out);
+  }
+  return { slimmed, savedBytes };
+};
+
+const slimRawToolPart = (part: Json): Json => {
+  if (part.slim === true) return part;
+  const state = isPlainObject(part.state) ? part.state : undefined;
+  if (!state) return part;
+  const status = str(state.status);
+  // Never defer running/pending/streaming tool parts; live turns stay authoritative.
+  if (status !== 'completed' && status !== 'error') return part;
+
+  const toolName = (str(part.name) ?? str(part.tool) ?? '').toLowerCase();
+  let heavyBytes = approxJsonBytes(state.output) + approxJsonBytes(state.content);
+
+  let nextMetadata: Json | undefined;
+  if (isPlainObject(state.metadata)) {
+    let metaChanged = false;
+    const outMeta: Json = {};
+    for (const [k, v] of Object.entries(state.metadata)) {
+      if (HEAVY_TOOL_METADATA_KEYS.has(k)) {
+        heavyBytes += approxJsonBytes(v);
+        metaChanged = true;
+        continue;
+      }
+      if (k === 'files' && Array.isArray(v)) {
+        const { slimmed, savedBytes } = slimToolMetadataFiles(v);
+        if (savedBytes > 0) {
+          heavyBytes += savedBytes;
+          outMeta[k] = slimmed;
+          metaChanged = true;
+          continue;
+        }
+      }
+      outMeta[k] = v;
+    }
+    if (metaChanged) nextMetadata = outMeta;
+  }
+
+  let nextInput: Json | undefined;
+  if (isPlainObject(state.input)) {
+    let inputChanged = false;
+    const outInput: Json = {};
+    for (const [k, v] of Object.entries(state.input)) {
+      // Preserve todowrite todos inline so the task list renders without materialization.
+      if (toolName === 'todowrite' && k === 'todos') {
+        outInput[k] = v;
+        continue;
+      }
+      if (typeof v === 'string' && v.length > RELAY_SLIM_INPUT_STRING_LIMIT) {
+        heavyBytes += Buffer.byteLength(v, 'utf8');
+        inputChanged = true;
+        continue;
+      }
+      outInput[k] = v;
+    }
+    if (inputChanged) nextInput = outInput;
+  } else if (typeof state.input === 'string' && state.input.length > RELAY_SLIM_INPUT_STRING_LIMIT) {
+    heavyBytes += Buffer.byteLength(state.input, 'utf8');
+  }
+
+  if (heavyBytes <= RELAY_SLIM_TOOL_THRESHOLD_BYTES) return part;
+
+  const nextState: Json = {};
+  for (const [k, v] of Object.entries(state)) {
+    if (k === 'output' || k === 'content') continue;
+    if (k === 'metadata' && nextMetadata !== undefined) {
+      if (Object.keys(nextMetadata).length > 0) nextState.metadata = nextMetadata;
+      continue;
+    }
+    if (k === 'input') {
+      if (nextInput !== undefined) {
+        if (Object.keys(nextInput).length > 0) nextState.input = nextInput;
+      } else if (typeof v === 'string' && v.length > RELAY_SLIM_INPUT_STRING_LIMIT) {
+        // Omit oversized raw input body; exact-fill recovers full input on expand.
+      } else {
+        nextState.input = v;
+      }
+      continue;
+    }
+    nextState[k] = v;
+  }
+  return { ...part, slim: true, state: nextState };
+};
+
+const slimRawContentPart = (part: unknown, userRow: boolean): unknown => {
+  if (!isPlainObject(part)) return part;
+  if (part.type === 'file') {
+    if (part.slim === true) return part;
+    const url = typeof part.url === 'string' && part.url.startsWith('data:') ? part.url : '';
+    if (!url || url.length <= RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES) return part;
+    const comma = url.indexOf(',');
+    const out: Json = { ...identity(part), type: 'file', slim: true };
+    for (const key of ['mime', 'filename', 'name', 'size', 'width', 'height', 'byteSize']) {
+      if (part[key] !== undefined) out[key] = part[key];
+    }
+    if (comma > 0) {
+      out.byteSize = Buffer.byteLength(
+        url.slice(comma + 1),
+        url.slice(0, comma).endsWith(';base64') ? 'base64' : 'utf8',
+      );
+    }
+    return out;
+  }
+  if (userRow) return part;
+  if (part.type === 'reasoning') {
+    if (part.slim === true) return part;
+    if (typeof part.text !== 'string' || part.text.length === 0) return part;
+    const { text: _omitted, ...rest } = part;
+    return { ...rest, slim: true };
+  }
+  if (part.type === 'tool') return slimRawToolPart(part);
+  return part;
+};
+
+/**
+ * Lossless Relay projection for `GET /api/session/:id/message` pages.
+ * Defers bulky settled tool outputs, collapsed reasoning bodies, inline file blobs,
+ * and `summary.diffs` patch bodies to on-demand exact-fill (`GET /api/session/:id/message/:messageID`
+ * / `/api/yuri/sessions/:id/changes`) while preserving the native wire shape and unsettled live turns.
+ */
+export const slimRelayMessageRow = (row: unknown): unknown => {
+  if (!isPlainObject(row)) return row;
+  if (isPlainObject(row.info) && Array.isArray(row.parts)) {
+    const role = str(row.info.clientRole) ?? str(row.info.role) ?? str(row.info.type);
+    const userRow = role === 'user';
+    const settledAssistant = role === 'assistant' && isRawAssistantSettled(row);
+    const slimSummary = (userRow || settledAssistant) ? slimRawDiffSummary(row.info.summary) : undefined;
+    const nextInfo = slimSummary ? { ...row.info, summary: slimSummary } : row.info;
+    if (!userRow && !settledAssistant) return slimSummary ? { ...row, info: nextInfo } : row;
+    let changed = Boolean(slimSummary);
+    const nextParts = row.parts.map((part) => {
+      const next = slimRawContentPart(part, userRow);
+      if (next !== part) changed = true;
+      return next;
+    });
+    return changed ? { ...row, info: nextInfo, parts: nextParts } : row;
+  }
+
+  const type = str(row.type) ?? str(row.role);
+  if (type === 'user') {
+    const slimSummary = slimRawDiffSummary(row.summary);
+    return slimSummary ? { ...row, summary: slimSummary } : row;
+  }
+  if (type !== 'assistant' || !isRawAssistantSettled(row)) return row;
+  const slimSummary = slimRawDiffSummary(row.summary);
+  let changed = Boolean(slimSummary);
+  const nextContent = Array.isArray(row.content)
+    ? row.content.map((part) => {
+      const next = slimRawContentPart(part, false);
+      if (next !== part) changed = true;
+      return next;
+    })
+    : row.content;
+  if (!changed) return row;
+  return {
+    ...row,
+    ...(slimSummary ? { summary: slimSummary } : {}),
+    ...(Array.isArray(row.content) ? { content: nextContent } : {}),
+  };
+};
+
+export const slimRelayMessagePage = (payload: unknown): unknown => {
+  if (!isPlainObject(payload) || !Array.isArray(payload.data)) return payload;
+  let changed = false;
+  const data = payload.data.map((row) => {
+    const next = slimRelayMessageRow(row);
+    if (next !== row) changed = true;
+    return next;
+  });
+  return changed ? { ...payload, data } : payload;
+};

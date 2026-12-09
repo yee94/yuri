@@ -91,11 +91,21 @@ export type DesktopFileContextTab = {
   navigationKey?: number;
 };
 
+export type DesktopBrowserContextTab = {
+  id: string;
+  kind: 'browser';
+  title: string;
+  directory: string;
+  url?: string;
+  remote?: RemoteRuntimeTarget;
+  navigationNonce?: number;
+};
+
 export type DesktopContextTab =
   | DesktopFileContextTab
   | DesktopDiffContextTab
   | { id: string; kind: 'context'; title: string; sessionId: string; directory: string }
-  | { id: string; kind: 'browser'; title: string; directory: string; url?: string }
+  | DesktopBrowserContextTab
   | { id: string; kind: 'btw'; title: string; sessionId: string; directory: string }
   | { id: string; kind: 'chat'; title: string; target: ChatTarget };
 
@@ -294,7 +304,8 @@ function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
     const directory = typeof r.directory === 'string' ? r.directory : '';
     const title = typeof r.title === 'string' && r.title.trim() ? r.title : 'Browser';
     const url = typeof r.url === 'string' && r.url.trim() ? r.url.trim() : undefined;
-    return shake({ id, kind: 'browser', title, directory, url });
+    const remote = sanitizeRemoteTarget(r.remote);
+    return shake({ id, kind: 'browser', title, directory, url, remote: remote || undefined });
   }
 
   if (kind === 'chat') {
@@ -1916,13 +1927,34 @@ export function desktopUpdateDiffTabScope(tabId: string, scope: DesktopDiffScope
   schedulePersistDesktopLayout();
 }
 
+function sameDesktopContextTab(a: DesktopContextTab, b: DesktopContextTab): boolean {
+  if (a === b) return true;
+  if (a.id !== b.id || a.kind !== b.kind || a.title !== b.title) return false;
+  if (a.kind === 'file' && b.kind === 'file') {
+    return (
+      a.directory === b.directory &&
+      a.path === b.path &&
+      a.targetLine === b.targetLine &&
+      a.targetColumn === b.targetColumn &&
+      a.navigationKey === b.navigationKey &&
+      a.remote?.hubId === b.remote?.hubId &&
+      a.remote?.hostId === b.remote?.hostId &&
+      a.remote?.instanceId === b.remote?.instanceId &&
+      a.remote?.scopeGeneration === b.remote?.scopeGeneration
+    );
+  }
+  return false;
+}
+
 export function desktopOpenContextTab(tab: DesktopContextTab) {
   const prev = setDesktopState.peek();
   const existing = prev.contextTabs;
   const index = existing.findIndex(item => item.id === tab.id);
   const contextTabs =
     index >= 0
-      ? existing.map((item, i) => (i === index ? tab : item))
+      ? sameDesktopContextTab(existing[index]!, tab)
+        ? existing
+        : existing.map((item, i) => (i === index ? tab : item))
       : [...(existing.length >= 12 ? existing.slice(existing.length - 11) : existing), tab];
   const suppressRightSidebar =
     !prev.contextPanelOpen ||
@@ -2275,14 +2307,54 @@ function toggleExclusiveContextTab(tab: DesktopContextTab) {
   desktopOpenContextTab(tab);
 }
 
-export function desktopToggleBrowserTab(directory: string, title: string, url?: string) {
-  toggleExclusiveContextTab(shake({
-    id: `browser:${directory || 'default'}`,
-    kind: 'browser',
-    title,
-    directory,
-    url: url || undefined,
-  }));
+let browserNavigationSeq = 0;
+
+export function desktopOpenBrowserTab(
+  directory: string,
+  title: string,
+  url: string,
+  remote?: RemoteRuntimeTarget,
+) {
+  const trimmed = url.trim();
+  const id = `browser:${directory || 'default'}`;
+  const existing = untracked(desktopState.contextTabs).find(
+    item => item.id === id && item.kind === 'browser',
+  ) as DesktopBrowserContextTab | undefined;
+  const resolvedUrl = trimmed || existing?.url || undefined;
+  const resolvedRemote = remote ?? existing?.remote;
+  desktopOpenContextTab(
+    shake({
+      id,
+      kind: 'browser',
+      title: title || existing?.title || 'Browser',
+      directory,
+      url: resolvedUrl,
+      remote: resolvedRemote,
+      navigationNonce: ++browserNavigationSeq,
+    }),
+  );
+}
+
+export function desktopToggleBrowserTab(
+  directory: string,
+  title: string,
+  url?: string,
+  remote?: RemoteRuntimeTarget,
+) {
+  const id = `browser:${directory || 'default'}`;
+  const existing = untracked(desktopState.contextTabs).find(
+    item => item.id === id && item.kind === 'browser',
+  ) as DesktopBrowserContextTab | undefined;
+  toggleExclusiveContextTab(
+    shake({
+      id,
+      kind: 'browser',
+      title,
+      directory,
+      url: url || existing?.url || undefined,
+      remote: remote ?? existing?.remote,
+    }),
+  );
 }
 
 export function desktopToggleContextUsageTab(sessionId: string, directory: string, title: string) {
@@ -2505,6 +2577,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     wire: GuiPluginWireRequest,
     scope: RuntimeScope,
   ): Promise<DesktopGuiWireResponse>;
+  onBootstrap?(): void;
   onState?(phase: DesktopGuiPluginPhase): void;
   onCatalog?(catalog: {
     apps: readonly GuiApp[];
@@ -2570,6 +2643,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     const name = typeof payload.name === 'string' ? payload.name : '';
 
     if (name === 'bootstrap') {
+      options.onBootstrap?.();
       const theme = options.getThemeContext();
       const runtimeKey = nativeGuiRuntimeKey(scope);
       const preferenceKey = guiPreferencesKey(runtimeKey);

@@ -814,7 +814,7 @@ export type SendOptions = {
 };
 
 const chatOwners = signal<number[]>([]);
-const historyCache = createNativeHistoryCache(Storage, { sessions: 24, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
+const historyCache = createNativeHistoryCache(Storage, { sessions: 40, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
 export const clearHistoryCache = async (): Promise<void> => { clearDesktopImageCache(); clearSessionPrefetchCache(); await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise<void> => {
@@ -873,7 +873,13 @@ export function peekPrefetchedSessionRecord(target: ChatTarget, maxAgeMs = PREFE
  * if the user clicks before the prefetch settles.
  */
 export function prefetchSessionHistory(target: ChatTarget): void {
-  if (target.kind !== 'session' || target.remote || !untracked(app.online) || !untracked(runtimeReady)) return;
+  const ready = untracked(() => {
+    const activeRuntime = resolveActiveHostRuntime();
+    return activeRuntime
+      ? (activeRuntime.ready ? activeRuntime.ready() : Boolean(activeRuntime.runtimeScope()))
+      : runtimeReady();
+  });
+  if (target.kind !== 'session' || target.remote || !untracked(app.online) || !ready) return;
   const hostOp = captureHostOperation();
   const key = prefetchScopeKey(hostOp.scope, target);
   if (!key || prefetchedSessionFlights.has(key) || prefetchedSessionFlights.size >= 2) return;
@@ -1724,6 +1730,10 @@ export function createChat(target: ChatTarget, dependencies: {
    * pending revert repair.
    */
   const historyDisplayable = () => pub.historySeedShown() || messagesResolved() && !pub.historyRepairPending() && (!pub.more() || visibleMessages().some(isAuthoredUser));
+  const maxInitialFillRequests = () => {
+    const transport = chatConnection()?.transport;
+    return transport === 'relay' || transport === 'ssh' ? 1 : 3;
+  };
   const finishInitialHistory = () => { initialHistoryTimer.clear(); priv.initialHistoryReadyGeneration.set(pub.historyGeneration()); };
   function updateInitialHistory(lane: OperationLane) {
     const gen = pub.historyGeneration();
@@ -1732,14 +1742,14 @@ export function createChat(target: ChatTarget, dependencies: {
     const fill = initialFill?.generation === gen ? initialFill : (initialFill = { generation: gen, requests: 0, hasAuthoredUser: false }), rows = presentedMessages();
     fill.hasAuthoredUser = rows.some(row => isAuthoredUser(row) && authorityMessageIDs.has(row.id));
     if (!fill.hasAuthoredUser) { initialHistoryTimer.clear(); return; }
-    if (fill.requests >= 3 || hasEnoughInitialContext(rows, { minHeight: 560 })) { finishInitialHistory(); return; }
+    if (fill.requests >= maxInitialFillRequests() || hasEnoughInitialContext(rows, { minHeight: 560 })) { finishInitialHistory(); return; }
     if (initialHistoryTimer.active() || !laneForeground(lane)) return;
     const started = activation;
     initialHistoryTimer.schedule(() => { if (started === activation && gen === pub.historyGeneration() && laneCurrent(lane)) finishInitialHistory(); }, 1200);
   }
   const canFillInitialHistory = (fill: InitialHistoryFill, lane: OperationLane) =>
     fillInitialContext && laneForeground(lane) && pub.active() && fill.generation === pub.historyGeneration() && fill.generation !== priv.initialHistoryReadyGeneration()
-    && messagesResolved() && !pub.hasGap() && !pub.historyRepairPending() && !pub.messageReadError() && !pub.historyError() && pub.more() && !!cursor && (!fill.hasAuthoredUser || fill.requests < 3);
+    && messagesResolved() && !pub.hasGap() && !pub.historyRepairPending() && !pub.messageReadError() && !pub.historyError() && pub.more() && !!cursor && (!fill.hasAuthoredUser || fill.requests < maxInitialFillRequests());
   const loadInitialHistory = (lane: OperationLane) => { if (!olderFlight && initialFill && canFillInitialHistory(initialFill, lane)) void loadOlderPages(true, lane, initialFill); };
   const loadOlder = (automatic = false, lane = operationLane) => loadOlderPages(automatic, lane);
 
@@ -1753,10 +1763,10 @@ export function createChat(target: ChatTarget, dependencies: {
       // Serialize history writes without putting a cursor read behind forms, inbox or permissions.
       if (snapshotHistoryFlight) await snapshotHistoryFlight;
       if (opening) {
-        // Searching for the first authored turn can outlast the three requests used to fill a short window.
+        // Searching for the first authored turn can outlast the context fill requests used for a short window.
         while (valid() && canFillInitialHistory(opening, lane)) {
           const at = cursor; await loadSnapshot(true, ['messages'], lane, false, opening);
-          if (cursor === at) { if (valid() && opening.generation === pub.historyGeneration() && opening.hasAuthoredUser && opening.requests >= 3) finishInitialHistory(); break; }
+          if (cursor === at) { if (valid() && opening.generation === pub.historyGeneration() && opening.hasAuthoredUser && opening.requests >= maxInitialFillRequests()) finishInitialHistory(); break; }
         }
         return;
       }

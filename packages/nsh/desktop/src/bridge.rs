@@ -61,6 +61,8 @@ pub(crate) struct BridgeState {
     diagnostics_events: VecDeque<Value>,
     voice_invalidator: Option<crate::voice::VoiceInvalidator>,
     pub(crate) gui_plugin_server: Option<crate::gui_plugin_server::GuiPluginServerInfo>,
+    browser_proxy: Arc<crate::browser_proxy::BrowserProxyManager>,
+    rt: Handle,
 }
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -77,7 +79,7 @@ fn shared_http_agent() -> &'static ureq::Agent {
 }
 
 impl BridgeState {
-    fn new() -> Self {
+    fn new(rt: Handle) -> Self {
         Self {
             store: ConnectionStore::load(),
             drafts: DraftFileStore::new(),
@@ -93,6 +95,8 @@ impl BridgeState {
             diagnostics_events: VecDeque::new(),
             voice_invalidator: None,
             gui_plugin_server: None,
+            browser_proxy: Arc::new(crate::browser_proxy::BrowserProxyManager::new()),
+            rt,
         }
     }
 
@@ -183,6 +187,8 @@ impl BridgeState {
             }
         }
         self.image_cache.remove_host(host_id);
+        self.browser_proxy
+            .spawn_remove_host(&self.rt, host_id.to_owned());
 
         let mut referenced_relays: HashSet<String> = self.store.active_relay_keys(Some(host_id));
         for active in self.streams.values() {
@@ -218,6 +224,7 @@ impl BridgeState {
         }
         self.terminals.clear();
         self.image_cache.clear();
+        self.browser_proxy.spawn_clear_all(&self.rt);
         self.tunnels.drain().map(|(_, t)| t).collect()
     }
 }
@@ -343,6 +350,17 @@ fn canonical_origin(raw: &str) -> Result<String, String> {
     Ok(origin)
 }
 
+fn is_session_message_page_path(path: &str) -> bool {
+    let pathname = path.split_once('?').map_or(path, |(p, _)| p);
+    let Some(rest) = pathname.strip_prefix("/api/session/") else {
+        return false;
+    };
+    let Some(id) = rest.strip_suffix("/message") else {
+        return false;
+    };
+    !id.is_empty() && !id.contains('/')
+}
+
 pub(crate) async fn perform_http_raw(
     connection: &SavedConnection,
     tunnel: Option<RelayTunnel>,
@@ -359,6 +377,14 @@ pub(crate) async fn perform_http_raw(
     headers
         .entry("accept".into())
         .or_insert_with(|| "application/json".into());
+    if (tunnel.is_some() || connection.ssh_host_id.is_some())
+        && method.eq_ignore_ascii_case("GET")
+        && is_session_message_page_path(path)
+    {
+        headers
+            .entry("x-yuri-message-projection".into())
+            .or_insert_with(|| "compact-tool-output-v1".into());
+    }
     if !connection.token.is_empty() {
         headers.insert(
             "authorization".into(),
@@ -990,7 +1016,7 @@ pub fn register(
     remote_desktop_host: Arc<RemoteDesktopHost>,
     client_metadata: crate::ota::DesktopClientMetadata,
 ) {
-    let state = Arc::new(Mutex::new(BridgeState::new()));
+    let state = Arc::new(Mutex::new(BridgeState::new(rt.clone())));
 
     {
         let st = Arc::clone(&state);
@@ -1297,8 +1323,10 @@ pub fn register(
     }
     {
         let st = Arc::clone(&state);
+        let rt_warmup = rt.clone();
         handle_async(host, "connection.activate", rt.clone(), move |call| {
             let st = Arc::clone(&st);
+            let rt_warmup = rt_warmup.clone();
             async move {
                 let id = call
                     .data()
@@ -1309,18 +1337,31 @@ pub fn register(
                 let res = tokio::task::spawn_blocking(move || {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     guard.store.activate(&id).map(|(conn, scope)| {
-                        json!({
-                            "connection": conn.public_value(),
-                            "runtimeScope": scope,
-                            "snapshot": guard.store.snapshot(),
-                        })
+                        let warmup_tunnel = if conn.ssh_host_id.is_none() {
+                            conn.relay.as_ref().map(|r| guard.tunnel_for(r))
+                        } else {
+                            None
+                        };
+                        (
+                            json!({
+                                "connection": conn.public_value(),
+                                "runtimeScope": scope,
+                                "snapshot": guard.store.snapshot(),
+                            }),
+                            warmup_tunnel,
+                        )
                     })
                 })
                 .await
                 .map_err(|e| format!("task_join_failed: {e}"))
                 .and_then(|r| r);
                 match res {
-                    Ok(payload) => call.resolve(payload),
+                    Ok((payload, warmup_tunnel)) => {
+                        if let Some(tunnel) = warmup_tunnel {
+                            tunnel.warmup(&rt_warmup);
+                        }
+                        call.resolve(payload);
+                    }
                     Err(e) => call.reject(e),
                 }
             }
@@ -3386,6 +3427,81 @@ pub fn register(
         });
     }
 
+    // ---- Desktop Built-in Browser Loopback Proxy (Direct / Relay / SSH / Remote Host) ----
+    {
+        let st = Arc::clone(&state);
+        let rt_handle = rt.clone();
+        handle_async(host, "desktop.browserProxy.resolve", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            let rt_handle = rt_handle.clone();
+            async move {
+                let args = call.data().clone();
+                let url = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let owner = args
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let expected = args.get("expectedHost");
+                let remote = match crate::browser_proxy::RemoteTarget::from_value(args.get("remote")) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        call.reject(e);
+                        return;
+                    }
+                };
+                let (conn, tunnel, manager) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.verify_scope_and_tunnel(expected, true) {
+                        Ok((conn, tunnel)) => (conn, tunnel, Arc::clone(&guard.browser_proxy)),
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+                match manager
+                    .resolve(&rt_handle, &owner, conn, tunnel, remote, &url)
+                    .await
+                {
+                    Ok(resolved) => call.resolve(json!({
+                        "mode": resolved.mode,
+                        "proxyUrl": resolved.proxy_url,
+                        "proxyOrigin": resolved.proxy_origin,
+                        "targetOrigin": resolved.target_origin,
+                    })),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "desktop.browserProxy.release", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let owner = call
+                    .data()
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if !owner.is_empty() {
+                    let manager = {
+                        let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        Arc::clone(&guard.browser_proxy)
+                    };
+                    manager.release(&owner).await;
+                }
+                call.resolve(json!(true));
+            }
+        });
+    }
+
     // ---- Terminal PTY bridge ----
     host.handle("terminal.capabilities", |call| {
         call.resolve(json!({
@@ -5100,5 +5216,16 @@ mod tests {
         assert!(collected.fallback_paths[3].is_directory);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_only_session_message_page_paths_for_projection_header() {
+        assert!(super::is_session_message_page_path("/api/session/ses_123/message"));
+        assert!(super::is_session_message_page_path(
+            "/api/session/ses_123/message?directory=%2Frepo&limit=20&order=desc"
+        ));
+        assert!(!super::is_session_message_page_path("/api/session/ses_123/message/msg_1"));
+        assert!(!super::is_session_message_page_path("/api/session//message"));
+        assert!(!super::is_session_message_page_path("/api/session/ses_123"));
     }
 }

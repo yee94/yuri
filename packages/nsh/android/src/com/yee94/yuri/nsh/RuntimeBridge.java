@@ -131,7 +131,10 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     /** Registers the Host calls owned by the runtime; safe to call once per NshView. */
     public void install(NshView target) {
         view = target;
-        target.handle("connection.list", (data, reply) -> async(reply, this::snapshot));
+        target.handle("connection.list", (data, reply) -> async(reply, () -> {
+            warmupSelectedRelay();
+            return snapshot();
+        }));
         target.handle("connection.editor", (data, reply) -> async(reply, () -> {
             return store.editor(string(data, "id"));
         }));
@@ -150,6 +153,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             store.select(string(data, "id"));
             YuriNotificationService.stop(activity);
             stop();
+            warmupSelectedRelay();
             return snapshot();
         }));
         target.handle("connection.disconnect", (data, reply) -> async(reply, () -> {
@@ -2848,6 +2852,17 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     private static String route(Request request) {
         return request.path + (request.query == null ? "" : "?" + request.query);
+    }
+
+    private void warmupSelectedRelay() {
+        if (!authority.isForeground()) return;
+        ConnectionEditorConnection selected = store.selected();
+        if (selected == null || selected.relay == null) return;
+        try {
+            tunnelFor(selected.relay).warmup();
+        } catch (Exception ignored) {
+            // Best-effort pre-connect only.
+        }
     }
 
     private RelayTunnel tunnelFor(ConnectionEditorRelay relay) throws Exception {

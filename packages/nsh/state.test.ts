@@ -545,6 +545,56 @@ describe('root Projects attention observer', () => {
     emit('yuri:project-order-changed', {}, 'global');
     await state.loadConnections({ forceReconnect: true }); await vi.advanceTimersByTimeAsync(120); expect(changed).toHaveBeenCalledTimes(1);
   });
+  it('coalesces concurrent identical safe GETs without caching sequential reads', async () => {
+    const { bindRequest } = await import('./runtime');
+    const scope = { hostID: 'one', lease: 'one-lease' };
+    const req = bindRequest(scope);
+    const gate = deferred<unknown>();
+    const normal = handle;
+    handle = (path, method, body) => path === '/api/config/catalog/providers' ? gate.promise : normal(path, method, body);
+    const first = req('/api/config/catalog/providers');
+    const second = req('/api/config/catalog/providers');
+    expect(requests().filter(input => input.path === '/api/config/catalog/providers')).toHaveLength(1);
+    gate.resolve({ providers: ['p1'] });
+    expect(await Promise.all([first, second])).toEqual([{ providers: ['p1'] }, { providers: ['p1'] }]);
+
+    // Sequential read after settlement issues a fresh request (no stale caching).
+    handle = (path, method, body) => path === '/api/config/catalog/providers' ? { providers: ['p2'] } : normal(path, method, body);
+    expect(await req('/api/config/catalog/providers')).toEqual({ providers: ['p2'] });
+    expect(requests().filter(input => input.path === '/api/config/catalog/providers')).toHaveLength(2);
+  });
+  it('prefetchSessionHistory uses active DesktopHostPool runtime readiness when singleton runtimeReady is false', async () => {
+    const state = await import('./state');
+    const { bindRequest } = await import('./runtime');
+    const fakeScope = { hostID: 'relay-pc', lease: 'relay-lease' };
+    const fakeConnection = { id: 'relay-pc', label: 'Relay PC', url: 'https://relay.example', transport: 'relay' as const, lastUsedAt: 0 };
+    const fakeRuntime = {
+      ready: () => true,
+      online: () => true,
+      connection: () => fakeConnection,
+      runtimeScope: () => fakeScope,
+      epoch: () => 1,
+      captureHostOperation: () => ({
+        scope: fakeScope,
+        generation: 1,
+        current: () => true,
+        request: bindRequest(fakeScope),
+      }),
+    };
+    // Singleton runtime is not ready before loadConnections(); without a pool runtime, prefetch is a no-op.
+    state.prefetchSessionHistory({ kind: 'session', id: 's-ignored', title: 'Ignored', directory: '/repo' });
+    await flush();
+    expect(requests().some(input => input.path.includes('/api/session/s-ignored/message?'))).toBe(false);
+
+    const unregister = state.registerActiveHostRuntimeResolver(() => fakeRuntime as never);
+    try {
+      state.prefetchSessionHistory({ kind: 'session', id: 's-hover', title: 'Hover', directory: '/repo' });
+      await flush();
+      expect(requests().some(input => input.path.includes('/api/session/s-hover/message?') && input.expectedHost?.hostID === 'relay-pc')).toBe(true);
+    } finally {
+      unregister();
+    }
+  });
 });
 
 describe('native chat authority and lifecycle', () => {

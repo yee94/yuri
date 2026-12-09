@@ -1,8 +1,26 @@
 import { nativeComponent } from 'nsh';
+import type { RemoteRuntimeTarget } from './runtime';
 import type { RuntimeScope } from './runtime-scope';
 
+export type ResourceHTMLViewConfig =
+  | Readonly<{
+      owner: string;
+      expectedHost: RuntimeScope | null;
+      directory: string;
+      path: string;
+      lease: string;
+      presentationOwner?: string;
+    }>
+  | Readonly<{
+      kind: 'loopback';
+      owner: string;
+      expectedHost: RuntimeScope | null;
+      url: string;
+      remote?: RemoteRuntimeTarget;
+    }>;
+
 export const ResourceHTMLView = nativeComponent<{
-  config: Readonly<{ owner: string; expectedHost: RuntimeScope | null; directory: string; path: string; lease: string; presentationOwner?: string }>;
+  config: ResourceHTMLViewConfig;
 }, { failed: { owner: string } }>('yuri.resource.html', { props: ['config'], events: ['failed'] });
 
 export const ResourceHTMLPresentationAnchor = nativeComponent<{

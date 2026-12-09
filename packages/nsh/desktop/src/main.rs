@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod bridge;
+mod browser_proxy;
 mod composer_inline_chip_icons;
 mod composer_inline_chips;
 #[cfg(feature = "dev")]

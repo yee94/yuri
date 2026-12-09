@@ -748,40 +748,48 @@ import NativeShell
     }
     /// The component reserves the very same native gate as modal/loopback HTML.
     func mount(_ input: Any?, in host: ResourceWebPreviewMountView) throws {
-        guard let args = input as? [String: Any], Set(args.keys) == ["owner", "expectedHost", "directory", "path", "lease"],
-              let lease = args["lease"] as? String, let path = args["path"] as? String,
-              let initialFile, UIApplication.shared.applicationState == .active else { throw ResourceWebPreviewFailure.invalid }
-        var intent = args; intent.removeValue(forKey: "lease"); intent["kind"] = "html"
-        let ticket = try ownership.begin(intent, capture: capture)
-        do {
-            let initial = try initialFile(lease, path, ticket.request.expectedHost)
-            embedded = host
-            let work = Task<Any?, Error> { [weak self, weak host] in
-                guard let self, let host else { throw CancellationError() }
-                do {
-                    let prepared = try await self.prepare(ticket, initial: initial)
-                    try Task.checkCancellation()
-                    guard self.ownership.matches(ticket), prepared.current(), host.window != nil else { throw CancellationError() }
-                    let content = ResourceHTMLContentView(prepared)
-                    content.onFailure = { [weak self, weak host] in
-                        host?.failed(ticket.request.owner)
-                        self?.terminate(ticket, result: .failure(ResourceWebPreviewFailure.response), animated: false)
-                    }
-                    host.adopt(content, owner: ticket.request.owner)
-                    return nil
-                } catch {
-                    if self.ownership.matches(ticket) {
-                        host.failed(ticket.request.owner)
-                        self.terminate(ticket, result: .failure(error), animated: false)
-                    }
-                    throw error
-                }
+        guard let args = input as? [String: Any], UIApplication.shared.applicationState == .active else { throw ResourceWebPreviewFailure.invalid }
+        let ticket: ResourceWebPreviewOwnership.Ticket
+        let initial: ResourceWebPreviewResponse?
+        if args["kind"] as? String == "loopback" {
+            ticket = try ownership.begin(args, capture: capture)
+            initial = nil
+        } else {
+            guard Set(args.keys) == ["owner", "expectedHost", "directory", "path", "lease"],
+                  let lease = args["lease"] as? String, let path = args["path"] as? String,
+                  let initialFile else { throw ResourceWebPreviewFailure.invalid }
+            var intent = args; intent.removeValue(forKey: "lease"); intent["kind"] = "html"
+            ticket = try ownership.begin(intent, capture: capture)
+            do {
+                initial = try initialFile(lease, path, ticket.request.expectedHost)
+            } catch {
+                terminate(ticket, result: .failure(error), animated: false); throw error
             }
-            operation = work
-            Task { _ = try? await work.value }
-        } catch {
-            terminate(ticket, result: .failure(error), animated: false); throw error
         }
+        embedded = host
+        let work = Task<Any?, Error> { [weak self, weak host] in
+            guard let self, let host else { throw CancellationError() }
+            do {
+                let prepared = try await self.prepare(ticket, initial: initial)
+                try Task.checkCancellation()
+                guard self.ownership.matches(ticket), prepared.current(), host.window != nil else { throw CancellationError() }
+                let content = ResourceHTMLContentView(prepared)
+                content.onFailure = { [weak self, weak host] in
+                    host?.failed(ticket.request.owner)
+                    self?.terminate(ticket, result: .failure(ResourceWebPreviewFailure.response), animated: false)
+                }
+                host.adopt(content, owner: ticket.request.owner)
+                return nil
+            } catch {
+                if self.ownership.matches(ticket) {
+                    host.failed(ticket.request.owner)
+                    self.terminate(ticket, result: .failure(error), animated: false)
+                }
+                throw error
+            }
+        }
+        operation = work
+        Task { _ = try? await work.value }
     }
     func detach(owner: String) {
         guard let ticket = ownership.active, ticket.request.owner == owner else { return }
@@ -892,7 +900,7 @@ import NativeShell
         guard preview == nil, completion == nil, let controller, presenter(from: controller) != nil else { throw ResourceWebPreviewFailure.busy }
         let prepared = try await prepare(ticket)
         try Task.checkCancellation(); guard prepared.current(), let host = presenter(from: controller) else { throw CancellationError() }
-        let surface = ResourceWebPreviewSurface(content: ResourceHTMLContentView(prepared))
+        let surface = ResourceWebPreviewSurface(content: ResourceHTMLContentView(prepared), displayURL: ticket.request.url)
         surface.onClose = { [weak self] in self?.terminate(ticket, result: .success(["closed": true]), animated: true) }
         surface.onFailure = { [weak self] in self?.terminate(ticket, result: .failure(ResourceWebPreviewFailure.response), animated: true) }
         enter(.modalPresent)
@@ -902,6 +910,11 @@ import NativeShell
                 preview = surface
                 completion = continuation
                 let navigation = UINavigationController(rootViewController: surface)
+                if let sheet = navigation.sheetPresentationController {
+                    sheet.detents = [.medium(), .large()]
+                    sheet.selectedDetentIdentifier = .large
+                    sheet.prefersGrabberVisible = true
+                }
                 self.navigation = navigation
                 host.present(navigation, animated: true)
                 navigation.presentationController?.delegate = self
@@ -932,17 +945,34 @@ import NativeShell
 
 @MainActor private final class ResourceWebPreviewSurface: UIViewController {
     private let content: ResourceHTMLContentView
+    private let displayURL: String?
+    private var copyButton: UIBarButtonItem?
     var onClose: (() -> Void)?
     var onFailure: (() -> Void)? { didSet { content.onFailure = onFailure } }
-    init(content: ResourceHTMLContentView) {
+    init(content: ResourceHTMLContentView, displayURL: String? = nil) {
         self.content = content
+        self.displayURL = displayURL
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
     override func loadView() {
         edgesForExtendedLayout = [.bottom]
         view = content
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
+        let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
+        if let displayURL {
+            navigationItem.title = displayURL
+            let copy = UIBarButtonItem(image: UIImage(systemName: "doc.on.doc"), primaryAction: UIAction { [weak self] _ in
+                UIPasteboard.general.string = displayURL
+                self?.copyButton?.image = UIImage(systemName: "checkmark")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    self?.copyButton?.image = UIImage(systemName: "doc.on.doc")
+                }
+            })
+            copyButton = copy
+            navigationItem.rightBarButtonItems = [done, copy]
+        } else {
+            navigationItem.rightBarButtonItem = done
+        }
     }
     func stop() {
         content.stop()

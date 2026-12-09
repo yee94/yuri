@@ -27,7 +27,7 @@
       <div class="actions"><a class="button" href="#downloads" data-download-primary><svg class="icon" aria-hidden="true"><use data-download-icon href="#icon-download"/></svg><span data-download-label>{{t:download.choose}}</span></a><a class="text-link" href="#native">{{t:hero.more}} <span aria-hidden="true">↓</span></a></div>
       <p class="hero-release"><span data-release-version>{{release}}</span> · <a href="#downloads">{{t:download.all}}</a></p>
     </div>
-    <div class="hero-bottom wrap"><p>macOS · Windows · Linux · iOS · Android · Apple Watch · Web · VS Code</p><a href="#native">{{t:hero.scroll}} <span aria-hidden="true">↓</span></a></div>
+    <div class="hero-bottom wrap"><p>macOS · Windows · Linux CLI · iOS · iPadOS · Android · Apple Watch</p><a href="#native">{{t:hero.scroll}} <span aria-hidden="true">↓</span></a></div>
   </section>
 
   <section id="native" class="native-section" aria-labelledby="native-title">
@@ -312,7 +312,7 @@
       <div class="connection-visual wrap">
         <svg class="connection-lines" viewBox="0 0 1200 600" preserveAspectRatio="none" aria-hidden="true"><path d="M20 170 C180 170 120 340 380 340 S800 570 1110 250 M20 190 C180 190 120 360 380 360 S800 590 1110 270"/><path class="signal" d="M20 170 C180 170 120 340 380 340 S800 570 1110 250"/></svg>
         <div class="hardware-pair">
-          <figure class="sketch-laptop"><div class="laptop-display"><img data-panel="diff" src="{{img:workspace-diff}}" alt="{{attr:stage.alt}}" width="3348" height="1936" loading="lazy"><img data-panel="preview" hidden src="{{img:workspace-preview}}" alt="{{attr:stage.previewAlt}}" width="3348" height="1936" loading="lazy"></div><div class="laptop-base" aria-hidden="true"></div></figure>
+          <figure class="sketch-laptop"><div class="laptop-display"><img data-panel="diff" src="{{img:workspace-diff}}" alt="{{attr:stage.alt}}" width="2000" height="1319" loading="lazy"><img data-panel="preview" hidden src="{{img:workspace-preview}}" alt="{{attr:stage.previewAlt}}" width="3238" height="1936" loading="lazy"></div><div class="laptop-base" aria-hidden="true"></div></figure>
           <figure class="phone stage-phone">{{device:start}}
             <img src="{{img:m-home}}" alt="{{attr:mobile.alt}}" width="1170" height="2532" loading="lazy">
           {{device:end}}</figure>
@@ -354,7 +354,7 @@
 
       <div class="surface-matrix">
         <article class="surface-item">
-          <div class="surface-icons" aria-hidden="true">{{icon:apple}}{{icon:windows}}{{icon:linux}}</div>
+          <div class="surface-icons" aria-hidden="true">{{icon:apple}}{{icon:windows}}</div>
           <div><h3>{{t:surfaces.desktop.t}}</h3><p>{{t:surfaces.desktop.d}}</p></div>
         </article>
         <article class="surface-item">
@@ -362,7 +362,7 @@
           <div><h3>{{t:surfaces.mobile.t}}</h3><p>{{t:surfaces.mobile.d}}</p></div>
         </article>
         <article class="surface-item">
-          <div class="surface-icons" aria-hidden="true">{{icon:globe}}{{icon:code}}</div>
+          <div class="surface-icons" aria-hidden="true">{{icon:linux}}{{icon:code}}</div>
           <div><h3>{{t:surfaces.web.t}}</h3><p>{{t:surfaces.web.d}}</p></div>
         </article>
       </div>
@@ -387,7 +387,7 @@
         </figure>
       </div>
       <figure class="projects-figure">
-        <div class="frame projects-shot"><img src="{{img:remote-projects}}" alt="{{attr:projects.alt}}" width="2880" height="1800" loading="lazy"></div>
+        <div class="frame projects-shot"><img src="{{img:remote-projects}}" alt="{{attr:projects.alt}}" width="3238" height="1936" loading="lazy"></div>
       </figure>
     </div>
   </section>
@@ -413,7 +413,6 @@
           <p class="description">{{t:assistant.sub}}</p>
         </div>
         <div class="channel-strip" aria-label="{{attr:assistant.channelsAria}}">
-          <p class="channel-strip-label">{{t:assistant.channelsLabel}}</p>
           <ul class="channel-badges">
             <li><img src="{{base}}assets/channels/wechat.svg" alt="" width="20" height="17"><span>{{t:channel.wechat}}</span></li>
             <li><img src="{{base}}assets/channels/wecom.svg" alt="" width="20" height="17"><span>{{t:channel.wecom}}</span></li>
@@ -530,30 +529,42 @@
   <section id="mobile" class="mobile-section" aria-labelledby="mobile-title">
     <div class="mobile-layout wrap" data-switcher data-loading="{{attr:preview.loading}}" data-error="{{attr:preview.error}}">
       <header class="mobile-heading"><p class="section-label">{{t:page.mobile}}</p><h2 id="mobile-title">{{t:mobile.heading}}</h2><p class="description">{{t:mobile.sub}}</p></header>
-      <div class="mobile-device-stage"><div class="mobile-orbit" aria-hidden="true"></div><figure class="phone mobile-phone">{{device:start}}
+      <div class="mobile-device-stage"><div class="mobile-aura" aria-hidden="true"></div><div class="mobile-orbit" aria-hidden="true"></div><figure class="phone mobile-phone">{{device:start}}
         <img data-panel="voice" src="{{img:m-asr-send}}" alt="{{attr:mobile.m4.t}}" width="1170" height="2532" loading="lazy">
+        <img data-panel="usage" hidden src="{{img:m-usage}}" alt="{{attr:mobile.usage.t}}" width="1170" height="2532" loading="lazy">
         <img data-panel="assistants" hidden src="{{img:m-assistants}}" alt="{{attr:mobile.assistantsAlt}}" width="1170" height="2532" loading="lazy">
         <img data-panel="swipe" hidden src="{{img:m-swipe}}" alt="{{attr:mobile.m3.t}}" width="1170" height="2532" loading="lazy">
         <img data-panel="schedule" hidden src="{{img:m-schedule}}" alt="{{attr:mobile.m6.t}}" width="1170" height="2532" loading="lazy">
       {{device:end}}</figure></div>
       <div class="mobile-controls">
-        <div class="mobile-choices" role="group" aria-label="{{attr:mobile.scenarios}}">
-          <button type="button" data-choice="voice" aria-pressed="true">{{t:mobile.m4.t}}</button>
-          <button type="button" data-choice="assistants" aria-pressed="false">{{t:nav.assistant}}</button>
-          <button type="button" data-choice="swipe" aria-pressed="false">{{t:mobile.m3.t}}</button>
-          <button type="button" data-choice="schedule" aria-pressed="false">{{t:mobile.m6.t}}</button>
+        <div class="mobile-card-list" role="group" aria-label="{{attr:mobile.scenarios}}">
+          <button type="button" class="mobile-card tone-mint" data-choice="voice" aria-pressed="true">
+            <span class="mobile-card-icon" aria-hidden="true">{{icon:mic}}</span>
+            <span class="mobile-card-body"><strong>{{t:mobile.m4.t}}</strong><span>{{t:mobile.m4.d}}</span></span>
+            <span class="mobile-card-arrow" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="mobile-card tone-sky" data-choice="usage" aria-pressed="false">
+            <span class="mobile-card-icon" aria-hidden="true">{{icon:chart}}</span>
+            <span class="mobile-card-body"><strong>{{t:mobile.usage.t}}</strong><span>{{t:mobile.usage.d}}</span></span>
+            <span class="mobile-card-arrow" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="mobile-card tone-iris" data-choice="assistants" aria-pressed="false">
+            <span class="mobile-card-icon" aria-hidden="true">{{icon:sparkles}}</span>
+            <span class="mobile-card-body"><strong>{{t:nav.assistant}}</strong><span>{{t:mobile.assistantsDesc}}</span></span>
+            <span class="mobile-card-arrow" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="mobile-card tone-amber" data-choice="swipe" aria-pressed="false">
+            <span class="mobile-card-icon" aria-hidden="true">{{icon:swipe}}</span>
+            <span class="mobile-card-body"><strong>{{t:mobile.m3.t}}</strong><span>{{t:mobile.m3.d}}</span></span>
+            <span class="mobile-card-arrow" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="mobile-card tone-violet" data-choice="schedule" aria-pressed="false">
+            <span class="mobile-card-icon" aria-hidden="true">{{icon:clock}}</span>
+            <span class="mobile-card-body"><strong>{{t:mobile.m6.t}}</strong><span>{{t:mobile.m6.d}}</span></span>
+            <span class="mobile-card-arrow" aria-hidden="true">›</span>
+          </button>
         </div>
         <p class="preview-status" role="status" hidden></p>
-        <div class="mobile-caption" aria-live="polite">
-          <p data-panel="voice">{{t:mobile.m4.d}}</p>
-          <p data-panel="assistants" hidden>{{t:mobile.assistantsDesc}}</p>
-          <p data-panel="swipe" hidden>{{t:mobile.m3.d}}</p>
-          <p data-panel="schedule" hidden>{{t:mobile.m6.d}}</p>
-        </div>
-        <div class="mobile-voice-meta">
-          <span class="voice-meta-head">{{icon:mic}}<strong>{{t:voice.compactTitle}}</strong></span>
-          <p>{{t:voice.compactSub}}</p>
-        </div>
       </div>
     </div>
   </section>
@@ -567,8 +578,8 @@
   </section>
 
   <section class="get-section wrap" id="downloads" data-download-label="{{attr:download.action}}" data-choose-label="{{attr:download.choose}}">
-    <img src="{{base}}assets/brand/yuri-lockup-white.svg" alt="Yuri" class="download-lockup" width="160" height="56">
-    <h2>{{t:download.title}}</h2><p class="description">{{t:download.intro}} <span data-release-version>{{release}}</span></p>
+    <img src="{{base}}assets/brand/icon-512.webp" alt="Yuri" class="download-icon" width="76" height="76">
+    <h2>{{t:download.title}}</h2><p class="description">{{t:download.intro}}<span data-release-version>{{release}}</span></p>
     <div class="download-grid">
       <a href="{{download:mac}}" data-platform="mac">{{icon:apple}}<span><b>macOS</b><small>Apple Silicon · DMG</small></span>{{icon:download}}</a>
       <a href="{{download:windows}}" data-platform="windows">{{icon:windows}}<span><b>Windows</b><small>x64 · EXE</small></span>{{icon:download}}</a>

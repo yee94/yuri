@@ -85,6 +85,7 @@ public final class RuntimeBridgeWebSocket {
         try {
             if (onSocket != null) onSocket.accept(socket);
             socket.connect(new InetSocketAddress(host, port), Math.max(1, connectTimeoutMs));
+            socket.setTcpNoDelay(true);
             if (secure && verifyEndpoint) {
                 // Preserve the DNS peer name for SNI and TLS endpoint verification.
                 socket = ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(socket, host, port, true);

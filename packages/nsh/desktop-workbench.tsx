@@ -55,6 +55,7 @@ import { id as generateId, list, nameOf, record, text, unwrap } from './model';
 import { NativeContentImage } from './native-image-preview';
 import { createChangesOwner } from './chat-changes-owner';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
+import { resolveResourceLink } from './resources';
 import { type ResourceContent } from './resources-model';
 import {
   classifyDesktopFilePreviewKind,
@@ -70,6 +71,12 @@ import { app, run } from './state';
 import { createLazyComponent } from './lazy-component';
 import type { DesktopChatProps } from './desktop-chat';
 import {
+  mapBrowserProxyUrlToDisplay,
+  mapDisplayUrlToProxyUrl,
+  normalizeDesktopBrowserUrl,
+  parseLoopbackHttpUrl,
+} from './desktop-browser-url';
+import {
   desktopBumpGitStatus,
   desktopCanNavigateCodeBack,
   desktopCanNavigateCodeForward,
@@ -77,6 +84,7 @@ import {
   desktopCurrentDirectory,
   desktopNavigateCodeBack,
   desktopNavigateCodeForward,
+  desktopOpenBrowserTab,
   desktopOpenContextTab,
   desktopOpenFileAtLocation,
   desktopOpenFileDiff,
@@ -91,6 +99,7 @@ import {
   registerDesktopLifecycleHooks,
   schedulePersistDesktopLayout,
   useDesktopWindowState,
+  type DesktopBrowserContextTab,
   type DesktopContextTab,
   type DesktopDiffContextTab,
   type DesktopDiffScope,
@@ -490,11 +499,23 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   let lastSyncedBaseline: string | undefined;
   let contentRevision = 0;
+  let lastFileResetKey = '';
+  const initialSessionId = untracked(() => desktopState.activeChat()?.id);
   effect(() => {
     const path = props.tab.path;
-    props.tab.directory;
+    const directory = props.tab.directory ?? '';
     const imageMode = isMediaImage();
-    lane.lane();
+    const activeLane = lane.lane();
+    const resetKey = JSON.stringify([
+      path,
+      directory,
+      imageMode,
+      activeLane?.generation ?? 0,
+      activeLane?.scope?.hostID ?? '',
+      activeLane?.scope?.lease ?? '',
+    ]);
+    if (resetKey === lastFileResetKey) return;
+    lastFileResetKey = resetKey;
     lastSyncedBaseline = undefined;
     contentRevision += 1;
     untracked(() => {
@@ -1303,7 +1324,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               kind: 'file',
               path: props.tab.path,
               directory: props.tab.directory,
-              sessionId: desktopState.activeChat()?.id,
+              sessionId: initialSessionId,
             }}
             onPhaseChange={next => {
               setSt('pluginPhase', next);
@@ -1501,6 +1522,32 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               <NativeMessageText
                 markdown={st.content()}
                 selectable
+                links="report"
+                onLinkPress={e => {
+                  const href = e.url.trim();
+                  if (!href) return;
+                  const loopback = parseLoopbackHttpUrl(href);
+                  if (loopback) {
+                    desktopOpenBrowserTab(
+                      props.tab.directory,
+                      t('contextPanel.mode.browser'),
+                      loopback.href,
+                      props.tab.remote,
+                    );
+                    return;
+                  }
+                  const linkedFile = resolveResourceLink(props.tab.path, href, props.tab.directory);
+                  if (linkedFile) {
+                    desktopOpenFileAtLocation({
+                      directory: props.tab.directory,
+                      path: linkedFile,
+                    });
+                    return;
+                  }
+                  if (/^(?:https?:|mailto:)/i.test(href)) {
+                    void openUrl(href).catch(() => {});
+                  }
+                }}
                 current={() => isVisibleActive() && st.previewMarkdown() && isMarkdown()}
                 speech={fileSpeech}
                 speechMessageID={fileSpeechID()}
@@ -3120,37 +3167,224 @@ function DesktopChatTabContent(props: {
   );
 }
 
-function normalizeBrowserUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(trimmed)) {
-    return `http://${trimmed}`;
-  }
-  return `https://${trimmed}`;
+function extractHttpOrigin(raw: string): string | undefined {
+  const m = /^(https?:\/\/(?:\[[a-fA-F0-9:]+\]|[^/?#:\s]+)(?::[0-9]{1,5})?)(?:[/?#]|$)/i.exec(raw.trim());
+  return m?.[1];
 }
 
 function DesktopBrowserTabContent(props: {
-  tab: Extract<DesktopContextTab, { kind: 'browser' }>;
+  tab: DesktopBrowserContextTab;
 }) {
   const p = () => desktopPalette();
-  const initialUrl = props.tab.url ? normalizeBrowserUrl(props.tab.url) : '';
+  const tabId = props.tab.id;
+  const proxyOwner = `desktop-browser-${generateId()}`;
+  const liveTab = computed(
+    () =>
+      (desktopState.contextTabs().find(
+        item => item.id === tabId && item.kind === 'browser',
+      ) as DesktopBrowserContextTab | undefined) ?? props.tab,
+  );
+  const effectiveRemote = computed(
+    () => liveTab().remote ?? desktopState.activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote,
+  );
+  const connKey = computed(desktopConnKey);
+  const remoteScopeKey = computed(() => desktopRemoteTargetKey(effectiveRemote()));
+
+  const initialUrl = props.tab.url ? normalizeDesktopBrowserUrl(props.tab.url) : '';
   const [browser, setBrowser] = createStore({
     addressInput: initialUrl,
     currentUrl: initialUrl,
+    resolvedSrc: '',
+    allowOrigin: undefined as string | undefined,
+    resolving: false,
     reloadNonce: 0,
+    rebindNonce: 0,
     loadError: '',
   });
 
+  let activeProxy: {
+    scopeKey: string;
+    proxyOrigin: string;
+    targetOrigin: string;
+  } | null = null;
+  let resolveSeq = 0;
+  let lastRebindNonce = 0;
+  let lastHandledTabUrl = initialUrl;
+  let lastHandledNavNonce = props.tab.navigationNonce ?? 0;
+  let navSyncedUrl = '';
+
+  const releaseProxy = () => {
+    if (!activeProxy) return;
+    activeProxy = null;
+    void native('desktop.browserProxy.release', { owner: proxyOwner }).catch(() => {});
+  };
+
+  cleanup(() => {
+    resolveSeq += 1;
+    releaseProxy();
+  });
+
+  // React to external tab navigation updates (e.g. clicking another local-service link in chat).
+  effect(() => {
+    const tab = liveTab();
+    const nextUrl = tab.url ? normalizeDesktopBrowserUrl(tab.url) : '';
+    const nextNonce = tab.navigationNonce ?? 0;
+    if (nextUrl === navSyncedUrl && nextNonce === lastHandledNavNonce) {
+      navSyncedUrl = '';
+      lastHandledTabUrl = nextUrl;
+      return;
+    }
+    if (nextUrl === lastHandledTabUrl && nextNonce === lastHandledNavNonce) return;
+    lastHandledTabUrl = nextUrl;
+    lastHandledNavNonce = nextNonce;
+    setBrowser(prev => ({
+      loadError: '',
+      addressInput: nextUrl,
+      currentUrl: nextUrl,
+      reloadNonce: prev.reloadNonce + 1,
+    }));
+  });
+
+  // Resolve target URL: local machine loopback loads directly; Relay / SSH / LAN / Remote Host
+  // loopback URLs are proxied over Host `/api/gui-network/ws` onto a local ephemeral loopback port.
+  effect(() => {
+    const displayUrl = browser.currentUrl();
+    const scope = app.runtimeScope();
+    const conn = app.connection();
+    const remote = effectiveRemote();
+    const currentScopeKey = `${connKey()}|${remoteScopeKey()}|${scope?.hostID ?? ''}|${scope?.lease ?? ''}`;
+    const rebindToken = browser.rebindNonce();
+    void browser.reloadNonce();
+
+    const seq = ++resolveSeq;
+    if (!displayUrl) {
+      releaseProxy();
+      setBrowser({ resolvedSrc: '', allowOrigin: undefined, resolving: false, loadError: '' });
+      return;
+    }
+
+    const loopback = parseLoopbackHttpUrl(displayUrl);
+    if (!loopback) {
+      releaseProxy();
+      setBrowser({
+        resolvedSrc: displayUrl,
+        allowOrigin: extractHttpOrigin(displayUrl),
+        resolving: false,
+        loadError: '',
+      });
+      return;
+    }
+
+    if (isDesktopLocalMachineConnection(conn, remote)) {
+      releaseProxy();
+      setBrowser({
+        resolvedSrc: loopback.href,
+        allowOrigin: undefined,
+        resolving: false,
+        loadError: '',
+      });
+      return;
+    }
+
+    // Fast path: reuse existing loopback proxy listener when navigating within the same origin.
+    if (
+      activeProxy &&
+      activeProxy.scopeKey === currentScopeKey &&
+      rebindToken === lastRebindNonce
+    ) {
+      const reused = mapDisplayUrlToProxyUrl(
+        loopback.href,
+        activeProxy.proxyOrigin,
+        activeProxy.targetOrigin,
+      );
+      if (reused) {
+        setBrowser({
+          resolvedSrc: reused,
+          allowOrigin: undefined,
+          resolving: false,
+          loadError: '',
+        });
+        return;
+      }
+    }
+    lastRebindNonce = rebindToken;
+
+    if (!scope) {
+      setBrowser({
+        resolvedSrc: '',
+        allowOrigin: undefined,
+        resolving: false,
+        loadError: t('contextPanel.preview.proxyError'),
+      });
+      return;
+    }
+
+    setBrowser({ resolving: true, loadError: '' });
+    void native('desktop.browserProxy.resolve', {
+      url: loopback.href,
+      expectedHost: scope,
+      owner: proxyOwner,
+      ...(remote ? { remote } : {}),
+    })
+      .then(raw => {
+        if (seq !== resolveSeq) return;
+        const res = record(raw);
+        const mode = text(res.mode);
+        const proxyUrl = text(res.proxyUrl);
+        const proxyOrigin = text(res.proxyOrigin);
+        const targetOrigin = text(res.targetOrigin);
+        if (!proxyUrl) {
+          setBrowser({
+            resolvedSrc: '',
+            allowOrigin: undefined,
+            resolving: false,
+            loadError: t('contextPanel.preview.proxyError'),
+          });
+          return;
+        }
+        if (mode === 'proxy' && proxyOrigin && targetOrigin) {
+          activeProxy = { scopeKey: currentScopeKey, proxyOrigin, targetOrigin };
+        } else {
+          activeProxy = null;
+        }
+        setBrowser({
+          resolvedSrc: proxyUrl,
+          allowOrigin: undefined,
+          resolving: false,
+          loadError: '',
+        });
+      })
+      .catch(() => {
+        if (seq !== resolveSeq) return;
+        activeProxy = null;
+        setBrowser({
+          resolvedSrc: '',
+          allowOrigin: undefined,
+          resolving: false,
+          loadError: t('contextPanel.preview.proxyError'),
+        });
+      });
+  });
+
   const navigate = (raw?: string) => {
-    const target = normalizeBrowserUrl(raw ?? browser.addressInput());
+    const target = normalizeDesktopBrowserUrl(raw ?? browser.addressInput());
+    lastHandledTabUrl = target;
     setBrowser(prev => ({
       loadError: '',
       addressInput: target,
       currentUrl: target,
       reloadNonce: prev.reloadNonce + 1,
     }));
-    desktopUpdateBrowserTabUrl(props.tab.id, target);
+    desktopUpdateBrowserTabUrl(tabId, target);
+  };
+
+  const reload = () => {
+    if (!browser.currentUrl()) return;
+    setBrowser(prev => ({
+      loadError: '',
+      reloadNonce: prev.reloadNonce + 1,
+      rebindNonce: prev.rebindNonce + 1,
+    }));
   };
 
   return (
@@ -3168,11 +3402,7 @@ function DesktopBrowserTabContent(props: {
       >
         <WorkbenchIconButton
           accessibilityLabel={t('contextPanel.preview.actions.reload')}
-          onPress={() => {
-            if (browser.currentUrl()) {
-              setBrowser(prev => ({ loadError: '', reloadNonce: prev.reloadNonce + 1 }));
-            }
-          }}
+          onPress={reload}
         >
           <Icon name="refresh" size={13} color={p().mutedForeground} />
         </WorkbenchIconButton>
@@ -3199,8 +3429,9 @@ function DesktopBrowserTabContent(props: {
           <WorkbenchIconButton
             accessibilityLabel={t('contextPanel.preview.actions.openExternal')}
             onPress={() => {
-              const url = browser.currentUrl();
-              if (url) void openUrl(url).catch(() => {});
+              const externalUrl =
+                (activeProxy && browser.resolvedSrc()) || browser.currentUrl();
+              if (externalUrl) void openUrl(externalUrl).catch(() => {});
             }}
           >
             <Icon name="external-link" size={13} color={p().mutedForeground} />
@@ -3238,16 +3469,38 @@ function DesktopBrowserTabContent(props: {
         )}
       >
         <View style={{ flex: 1, position: 'relative' }}>
-          <Each of={[`${browser.currentUrl()}#${browser.reloadNonce()}`]} key={item => item}>
-            {() => (
-              <WebView
-                src={browser.currentUrl()}
-                style={{ flex: 1, width: '100%', height: '100%' }}
-                onError={() => setBrowser('loadError', t('common.unavailable'))}
-              />
-            )}
-          </Each>
-          <If when={!!browser.loadError()}>
+          <If when={browser.resolving()}>
+            <WorkbenchCenterState spinner text={t('contextPanel.preview.loading')} />
+          </If>
+          <If when={!browser.resolving() && !!browser.resolvedSrc()}>
+            <Each of={[`${browser.resolvedSrc()}#${browser.reloadNonce()}`]} key={item => item}>
+              {() => (
+                <WebView
+                  src={browser.resolvedSrc()}
+                  allowOrigin={browser.allowOrigin()}
+                  style={{ flex: 1, width: '100%', height: '100%' }}
+                  onNavigationStateChange={e => {
+                    if (!e.url) return;
+                    const mapped = activeProxy
+                      ? mapBrowserProxyUrlToDisplay(
+                          e.url,
+                          activeProxy.proxyOrigin,
+                          activeProxy.targetOrigin,
+                        )
+                      : null;
+                    const display = mapped ?? (activeProxy ? null : e.url);
+                    if (display && display !== untracked(browser.addressInput)) {
+                      navSyncedUrl = display;
+                      setBrowser('addressInput', display);
+                      desktopUpdateBrowserTabUrl(tabId, display);
+                    }
+                  }}
+                  onError={() => setBrowser('loadError', t('common.unavailable'))}
+                />
+              )}
+            </Each>
+          </If>
+          <If when={!browser.resolving() && !!browser.loadError()}>
             <View
               style={{
                 position: 'absolute',
@@ -3262,7 +3515,7 @@ function DesktopBrowserTabContent(props: {
                 testID="desktop-browser-preview-error"
                 message={browser.loadError()}
                 retryLabel={t('contextPanel.preview.actions.retry')}
-                onRetry={() => setBrowser(prev => ({ loadError: '', reloadNonce: prev.reloadNonce + 1 }))}
+                onRetry={reload}
               />
             </View>
           </If>

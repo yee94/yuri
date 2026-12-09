@@ -1690,7 +1690,16 @@ export function DesktopHeader(props: {
               testID="desktop-header-menu-browser"
               style={{ ...glassMenuRowStyle(), ...desktopGlassSelectionStyle(isBrowserTabActive(), 8) }}
               hoverStyle={isBrowserTabActive() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => runMoreAction(() => desktopToggleBrowserTab(activeDir(), t('contextPanel.mode.browser')))}
+              onPress={() =>
+                runMoreAction(() =>
+                  desktopToggleBrowserTab(
+                    activeDir(),
+                    t('contextPanel.mode.browser'),
+                    undefined,
+                    activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote,
+                  ),
+                )
+              }
             >
               <Icon name="global" size={14} color={p().mutedForeground} />
               <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>

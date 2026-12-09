@@ -91,6 +91,7 @@ import {
   DESKTOP_WINDOW_SESSION_STORAGE_KEY,
   desktopCollapsedProjectKeys,
   desktopOpenCommandPalette,
+  desktopOpenBrowserTab,
   desktopOpenContextTab,
   desktopOpenMainTab,
   desktopOpenRightSidebar,
@@ -669,5 +670,30 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
     win.reconcilePersistedWorkspaceConnection('local');
     expect(win.state.contextTabs()).toEqual([]);
     expect(win.state.contextPanelOpen()).toBe(false);
+  });
+
+  it('desktopOpenBrowserTab opens and navigates existing browser tab without closing panel', () => {
+    const win = createDesktopWindowState('main', { initialConnectionId: 'relay:box' });
+    const remote = { hubId: 'hub-1', hostId: 'remote-1', instanceId: 'inst-1' };
+
+    runWithDesktopWindowState(win, () => {
+      desktopOpenBrowserTab('/repo', 'Browser', 'http://127.0.0.1:4173/', remote);
+    });
+    expect(win.state.contextPanelOpen()).toBe(true);
+    expect(win.state.activeContextTabId()).toBe('browser:/repo');
+    const first = win.state.contextTabs().find(t => t.id === 'browser:/repo');
+    expect(first?.kind === 'browser' ? first.url : undefined).toBe('http://127.0.0.1:4173/');
+    expect(first?.kind === 'browser' ? first.remote : undefined).toEqual(remote);
+    const firstNonce = first?.kind === 'browser' ? first.navigationNonce : 0;
+
+    // Clicking a second local-service link keeps the panel open, updates URL, and bumps navigationNonce.
+    runWithDesktopWindowState(win, () => {
+      desktopOpenBrowserTab('/repo', 'Browser', 'http://127.0.0.1:4173/en/', remote);
+    });
+    expect(win.state.contextPanelOpen()).toBe(true);
+    expect(win.state.activeContextTabId()).toBe('browser:/repo');
+    const second = win.state.contextTabs().find(t => t.id === 'browser:/repo');
+    expect(second?.kind === 'browser' ? second.url : undefined).toBe('http://127.0.0.1:4173/en/');
+    expect(second?.kind === 'browser' ? second.navigationNonce : 0).toBeGreaterThan(firstNonce ?? 0);
   });
 });

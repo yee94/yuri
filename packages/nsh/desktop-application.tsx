@@ -1401,6 +1401,8 @@ function YuriDesktopShell(props: {
       desktopToggleBrowserTab(
         desktopCurrentDirectory(app.projects()),
         t('contextPanel.mode.browser'),
+        undefined,
+        desktopState.activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote,
       );
     });
     bindAction(

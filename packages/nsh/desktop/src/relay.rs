@@ -13,7 +13,7 @@ use ring::hkdf::{HKDF_SHA256, KeyType, Salt};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio_tungstenite::connect_async;
+use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
@@ -28,13 +28,75 @@ impl KeyType for KeyLen64 {
     }
 }
 
-struct RelayCrypto {
-    hello: String,
+struct RelayEncryptor {
     outgoing: LessSafeKey,
-    incoming: LessSafeKey,
     prefix: [u8; 4],
     sent: u64,
+}
+
+impl RelayEncryptor {
+    fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        if plaintext.len() > 65_536 {
+            return Err("frame_too_large".to_owned());
+        }
+        self.sent = self.sent.checked_add(1).ok_or("counter_overflow")?;
+        let mut iv = [0u8; 12];
+        iv[..4].copy_from_slice(&self.prefix);
+        iv[4..].copy_from_slice(&self.sent.to_be_bytes());
+
+        let mut in_out = plaintext.to_vec();
+        self.outgoing
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(iv),
+                Aad::empty(),
+                &mut in_out,
+            )
+            .map_err(|_| "encrypt_failed".to_owned())?;
+
+        let mut frame = Vec::with_capacity(1 + 12 + in_out.len());
+        frame.push(1);
+        frame.extend_from_slice(&iv);
+        frame.extend_from_slice(&in_out);
+        Ok(frame)
+    }
+}
+
+struct RelayDecryptor {
+    incoming: LessSafeKey,
     received: u64,
+}
+
+impl RelayDecryptor {
+    fn decrypt(&mut self, frame: &[u8]) -> Result<Vec<u8>, String> {
+        if frame.len() < 29 || frame.len() > 65_565 || frame[0] != 1 {
+            return Err("invalid_frame".to_owned());
+        }
+        let mut counter_bytes = [0u8; 8];
+        counter_bytes.copy_from_slice(&frame[5..13]);
+        let counter = u64::from_be_bytes(counter_bytes);
+        if counter <= self.received {
+            return Err("replay_frame".to_owned());
+        }
+        let mut iv = [0u8; 12];
+        iv.copy_from_slice(&frame[1..13]);
+        let mut ciphertext = frame[13..].to_vec();
+        let plaintext = self
+            .incoming
+            .open_in_place(
+                Nonce::assume_unique_for_key(iv),
+                Aad::empty(),
+                &mut ciphertext,
+            )
+            .map_err(|_| "decrypt_failed".to_owned())?;
+        self.received = counter;
+        Ok(plaintext.to_vec())
+    }
+}
+
+struct RelayCrypto {
+    hello: String,
+    encryptor: RelayEncryptor,
+    decryptor: RelayDecryptor,
 }
 
 impl RelayCrypto {
@@ -112,62 +174,30 @@ impl RelayCrypto {
 
         Ok(Self {
             hello,
-            outgoing,
-            incoming,
-            prefix,
-            sent: 0,
-            received: 0,
+            encryptor: RelayEncryptor {
+                outgoing,
+                prefix,
+                sent: 0,
+            },
+            decryptor: RelayDecryptor {
+                incoming,
+                received: 0,
+            },
         })
     }
 
-    fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-        if plaintext.len() > 65_536 {
-            return Err("frame_too_large".to_owned());
-        }
-        self.sent = self.sent.checked_add(1).ok_or("counter_overflow")?;
-        let mut iv = [0u8; 12];
-        iv[..4].copy_from_slice(&self.prefix);
-        iv[4..].copy_from_slice(&self.sent.to_be_bytes());
-
-        let mut in_out = plaintext.to_vec();
-        self.outgoing
-            .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(iv),
-                Aad::empty(),
-                &mut in_out,
-            )
-            .map_err(|_| "encrypt_failed".to_owned())?;
-
-        let mut frame = Vec::with_capacity(1 + 12 + in_out.len());
-        frame.push(1);
-        frame.extend_from_slice(&iv);
-        frame.extend_from_slice(&in_out);
-        Ok(frame)
+    fn into_parts(self) -> (RelayEncryptor, RelayDecryptor) {
+        (self.encryptor, self.decryptor)
     }
+}
 
-    fn decrypt(&mut self, frame: &[u8]) -> Result<Vec<u8>, String> {
-        if frame.len() < 29 || frame.len() > 65_565 || frame[0] != 1 {
-            return Err("invalid_frame".to_owned());
-        }
-        let mut counter_bytes = [0u8; 8];
-        counter_bytes.copy_from_slice(&frame[5..13]);
-        let counter = u64::from_be_bytes(counter_bytes);
-        if counter <= self.received {
-            return Err("replay_frame".to_owned());
-        }
-        let mut iv = [0u8; 12];
-        iv.copy_from_slice(&frame[1..13]);
-        let mut ciphertext = frame[13..].to_vec();
-        let plaintext = self
-            .incoming
-            .open_in_place(
-                Nonce::assume_unique_for_key(iv),
-                Aad::empty(),
-                &mut ciphertext,
-            )
-            .map_err(|_| "decrypt_failed".to_owned())?;
-        self.received = counter;
-        Ok(plaintext.to_vec())
+fn decompress_gzip_bounded(raw_body: Vec<u8>) -> Vec<u8> {
+    let mut dec = GzDecoder::new(raw_body.as_slice()).take(MAX_RELAY_BODY_BYTES as u64);
+    let mut out = Vec::new();
+    if dec.read_to_end(&mut out).is_ok() {
+        out
+    } else {
+        raw_body
     }
 }
 
@@ -192,6 +222,14 @@ fn split_path_and_query(raw: &str) -> (&str, &str) {
         Some((p, q)) => (p, q),
         None => (raw, ""),
     }
+}
+
+struct PendingHttpFinish {
+    status: u16,
+    headers: HashMap<String, String>,
+    gzip: bool,
+    body: Vec<u8>,
+    done: oneshot::Sender<Result<RelayHttpResponse, String>>,
 }
 
 enum StreamEntry {
@@ -228,6 +266,7 @@ impl Drop for TunnelInner {
 pub struct RelayTunnel {
     config: RelayConfiguration,
     inner: Arc<Mutex<Option<Arc<TunnelInner>>>>,
+    connect_gate: Arc<Mutex<()>>,
 }
 
 impl RelayTunnel {
@@ -235,7 +274,17 @@ impl RelayTunnel {
         Self {
             config,
             inner: Arc::new(Mutex::new(None)),
+            connect_gate: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Proactively establish the E2EE WebSocket tunnel in the background so the first request
+    /// after activating a Relay host does not pay the cold TCP + TLS + ECDH handshake cost.
+    pub fn warmup(&self, rt: &tokio::runtime::Handle) {
+        let tunnel = self.clone();
+        rt.spawn(async move {
+            let _ = tunnel.ensure_connected().await;
+        });
     }
 
     pub async fn close(&self) {
@@ -256,6 +305,18 @@ impl RelayTunnel {
             }
         }
 
+        // Singleflight gate: concurrent requests during cold connect or reconnect share
+        // one WebSocket + ECDH handshake instead of opening N competing sockets.
+        let _connect_guard = self.connect_gate.lock().await;
+        {
+            let guard = self.inner.lock().await;
+            if let Some(active) = guard.as_ref()
+                && !active.task.is_finished()
+            {
+                return Ok(active.clone());
+            }
+        }
+
         let mut url =
             Url::parse(&self.config.relay_url).map_err(|_| "invalid_relay_url".to_owned())?;
         url.query_pairs_mut()
@@ -266,10 +327,15 @@ impl RelayTunnel {
         let crypto = RelayCrypto::new(&self.config.host_enc_pub_jwk)?;
         let hello = crypto.hello.clone();
 
-        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(15), connect_async(url.as_str()))
-            .await
-            .map_err(|_| "relay_connect_timeout".to_owned())?
-            .map_err(|e| format!("relay_connect_failed: {e}"))?;
+        // Disable Nagle's algorithm so back-to-back small tunnel frames (HttpRequest + StreamEnd
+        // and concurrent GET bursts) never stall waiting for TCP Delayed ACKs.
+        let (mut ws, _) = tokio::time::timeout(
+            Duration::from_secs(15),
+            connect_async_with_config(url.as_str(), None, true),
+        )
+        .await
+        .map_err(|_| "relay_connect_timeout".to_owned())?
+        .map_err(|e| format!("relay_connect_failed: {e}"))?;
 
         ws.send(Message::Text(hello.clone().into()))
             .await
@@ -320,8 +386,7 @@ impl RelayTunnel {
         let streams: Arc<Mutex<HashMap<u32, StreamEntry>>> = Arc::new(Mutex::new(HashMap::new()));
         let streams_bg = streams.clone();
         let out_tx_pong = out_tx.clone();
-        let crypto = Arc::new(Mutex::new(crypto));
-        let crypto_send = crypto.clone();
+        let (mut encryptor, mut decryptor) = crypto.into_parts();
 
         let task = tokio::spawn(async move {
             let writer = tokio::spawn(async move {
@@ -332,31 +397,43 @@ impl RelayTunnel {
                 loop {
                     tokio::select! {
                         item = out_rx.recv() => {
-                            let Some((frame_type, stream_id, payload)) = item else { break; };
-                            let mut raw = Vec::with_capacity(5 + payload.len());
-                            raw.push(frame_type);
-                            raw.extend_from_slice(&stream_id.to_be_bytes());
-                            raw.extend_from_slice(&payload);
-                            let encrypted = {
-                                let mut c = crypto_send.lock().await;
-                                c.encrypt(&raw)
-                            };
-                            match encrypted {
-                                Ok(bytes) => {
-                                    if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                            let Some(first) = item else { break; };
+                            let mut batch = Vec::with_capacity(8);
+                            batch.push(first);
+                            // Drain queued outbound frames (e.g. HttpRequest + StreamEnd or concurrent GETs)
+                            // and flush once per burst instead of one TLS/TCP write per frame.
+                            while batch.len() < 64 {
+                                match out_rx.try_recv() {
+                                    Ok(next) => batch.push(next),
+                                    Err(_) => break,
+                                }
+                            }
+                            let mut write_failed = false;
+                            for (frame_type, stream_id, payload) in batch {
+                                let mut raw = Vec::with_capacity(5 + payload.len());
+                                raw.push(frame_type);
+                                raw.extend_from_slice(&stream_id.to_be_bytes());
+                                raw.extend_from_slice(&payload);
+                                match encryptor.encrypt(&raw) {
+                                    Ok(bytes) => {
+                                        if sink.feed(Message::Binary(bytes.into())).await.is_err() {
+                                            write_failed = true;
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => {
+                                        write_failed = true;
                                         break;
                                     }
                                 }
-                                Err(_) => break,
+                            }
+                            if write_failed || sink.flush().await.is_err() {
+                                break;
                             }
                         }
                         _ = ping_interval.tick() => {
                             let raw = [11u8, 0, 0, 0, 0];
-                            let encrypted = {
-                                let mut c = crypto_send.lock().await;
-                                c.encrypt(&raw)
-                            };
-                            if let Ok(bytes) = encrypted {
+                            if let Ok(bytes) = encryptor.encrypt(&raw) {
                                 if sink.send(Message::Binary(bytes.into())).await.is_err() {
                                     break;
                                 }
@@ -369,11 +446,7 @@ impl RelayTunnel {
             while let Some(msg) = stream.next().await {
                 match msg {
                     Ok(Message::Binary(bytes)) => {
-                        let decrypted = {
-                            let mut c = crypto.lock().await;
-                            c.decrypt(&bytes)
-                        };
-                        let Ok(frame) = decrypted else { break };
+                        let Ok(frame) = decryptor.decrypt(&bytes) else { break };
                         if frame.len() < 5 {
                             break;
                         }
@@ -392,13 +465,7 @@ impl RelayTunnel {
 
                         let mut map = streams_bg.lock().await;
                         let mut remove_id = false;
-                        let mut pending_http_finish: Option<(
-                            u16,
-                            HashMap<String, String>,
-                            bool,
-                            Vec<u8>,
-                            oneshot::Sender<Result<RelayHttpResponse, String>>,
-                        )> = None;
+                        let mut pending_http_finish: Option<PendingHttpFinish> = None;
                         if let Some(entry) = map.get_mut(&id) {
                             match entry {
                                 StreamEntry::Http {
@@ -447,13 +514,13 @@ impl RelayTunnel {
                                     }
                                     4 => {
                                         if let Some(tx) = done.take() {
-                                            pending_http_finish = Some((
-                                                status.unwrap_or(502),
-                                                std::mem::take(headers),
-                                                *gzip,
-                                                std::mem::take(body),
-                                                tx,
-                                            ));
+                                            pending_http_finish = Some(PendingHttpFinish {
+                                                status: status.unwrap_or(502),
+                                                headers: std::mem::take(headers),
+                                                gzip: *gzip,
+                                                body: std::mem::take(body),
+                                                done: tx,
+                                            });
                                         }
                                         remove_id = true;
                                     }
@@ -520,24 +587,37 @@ impl RelayTunnel {
                         drop(map);
 
                         // Decompress gzip outside streams lock with bounded decompressed size cap.
-                        if let Some((resp_status, resp_headers, is_gzip, raw_body, tx)) = pending_http_finish {
-                            let final_body = if is_gzip && !raw_body.is_empty() {
-                                let mut dec = GzDecoder::new(raw_body.as_slice())
-                                    .take(MAX_RELAY_BODY_BYTES as u64);
-                                let mut out = Vec::new();
-                                if dec.read_to_end(&mut out).is_ok() {
-                                    out
+                        // Offload larger responses to blocking pool so decompression never stalls
+                        // the WebSocket reader loop for SSE or concurrent HTTP streams.
+                        if let Some(PendingHttpFinish {
+                            status: resp_status,
+                            headers: resp_headers,
+                            gzip: is_gzip,
+                            body: raw_body,
+                            done: tx,
+                        }) = pending_http_finish
+                        {
+                            if is_gzip && raw_body.len() >= 16 * 1024 {
+                                tokio::task::spawn_blocking(move || {
+                                    let final_body = decompress_gzip_bounded(raw_body);
+                                    let _ = tx.send(Ok(RelayHttpResponse {
+                                        status: resp_status,
+                                        headers: resp_headers,
+                                        body: final_body,
+                                    }));
+                                });
+                            } else {
+                                let final_body = if is_gzip && !raw_body.is_empty() {
+                                    decompress_gzip_bounded(raw_body)
                                 } else {
                                     raw_body
-                                }
-                            } else {
-                                raw_body
-                            };
-                            let _ = tx.send(Ok(RelayHttpResponse {
-                                status: resp_status,
-                                headers: resp_headers,
-                                body: final_body,
-                            }));
+                                };
+                                let _ = tx.send(Ok(RelayHttpResponse {
+                                    status: resp_status,
+                                    headers: resp_headers,
+                                    body: final_body,
+                                }));
+                            }
                         }
                     }
                     Ok(Message::Text(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {}
@@ -703,6 +783,15 @@ impl RelayTunnel {
         path: &str,
         query: &str,
     ) -> Result<(u32, Arc<TunnelInner>, mpsc::UnboundedReceiver<RelayWsMessage>), String> {
+        self.open_ws_with_headers(path, query, HashMap::new()).await
+    }
+
+    pub(crate) async fn open_ws_with_headers(
+        &self,
+        path: &str,
+        query: &str,
+        headers: HashMap<String, String>,
+    ) -> Result<(u32, Arc<TunnelInner>, mpsc::UnboundedReceiver<RelayWsMessage>), String> {
         let inner = self.ensure_connected().await?;
         let id = {
             let mut n = inner.next_id.lock().await;
@@ -720,12 +809,13 @@ impl RelayTunnel {
                 fragments: HashMap::new(),
             },
         );
-        let head = json!({
-            "path": path,
-            "query": query,
-        })
-        .to_string()
-        .into_bytes();
+        let mut head_obj = serde_json::Map::new();
+        head_obj.insert("path".into(), json!(path));
+        head_obj.insert("query".into(), json!(query));
+        if !headers.is_empty() {
+            head_obj.insert("headers".into(), json!(headers));
+        }
+        let head = Value::Object(head_obj).to_string().into_bytes();
         inner
             .outbound
             .send((6, id, head))
@@ -755,14 +845,12 @@ pub(crate) fn send_relay_ws_binary(inner: &TunnelInner, id: u32, bytes: &[u8]) -
     } else {
         bytes.chunks(MAX_PAYLOAD).collect()
     };
-    let last = chunks.len().saturating_sub(1);
-    for (idx, chunk) in chunks.into_iter().enumerate() {
-        let mut payload = Vec::with_capacity(1 + chunk.len());
-        payload.push(if idx < last { 1 } else { 0 });
-        payload.extend_from_slice(chunk);
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let more = idx + 1 < chunks.len();
+        let flag = if more { 9 | 0x80 } else { 9 };
         inner
             .outbound
-            .send((9, id, payload))
+            .send((flag, id, chunk.to_vec()))
             .map_err(|_| "relay_closed".to_owned())?;
     }
     Ok(())
@@ -789,4 +877,211 @@ pub(crate) fn send_relay_ws_text(inner: &TunnelInner, id: u32, text: &str) -> Re
 pub(crate) fn close_relay_ws(inner: &TunnelInner, id: u32) {
     let payload = json!({ "code": 1000, "reason": "" }).to_string().into_bytes();
     let _ = inner.outbound.send((10, id, payload));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn send_relay_ws_binary_uses_high_bit_for_more_fragments_without_extra_prefix_byte() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let inner = TunnelInner {
+            outbound: tx,
+            streams: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Mutex::new(1),
+            task: tokio::spawn(async {}),
+        };
+
+        send_relay_ws_binary(&inner, 7, b"\x00\x00\x00\x01hello").unwrap();
+        let (flag, stream_id, payload) = rx.recv().await.unwrap();
+        assert_eq!(flag, 9);
+        assert_eq!(stream_id, 7);
+        assert_eq!(payload, b"\x00\x00\x00\x01hello");
+
+        let large = vec![0xab; MAX_PAYLOAD + 17];
+        send_relay_ws_binary(&inner, 9, &large).unwrap();
+        let (flag1, id1, part1) = rx.recv().await.unwrap();
+        let (flag2, id2, part2) = rx.recv().await.unwrap();
+        assert_eq!(flag1, 9 | 0x80);
+        assert_eq!(id1, 9);
+        assert_eq!(part1.len(), MAX_PAYLOAD);
+        assert_eq!(flag2, 9);
+        assert_eq!(id2, 9);
+        assert_eq!(part2.len(), 17);
+    }
+
+    #[tokio::test]
+    async fn ensure_connected_singleflights_concurrent_requests_and_decompresses_large_gzip_responses() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+
+        // Generate a P-256 host keypair for the mock Relay host.
+        let rng = SystemRandom::new();
+        let host_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let host_pub_bytes = host_priv.compute_public_key().unwrap();
+        let pub_slice = host_pub_bytes.as_ref();
+        assert_eq!(pub_slice.len(), 65);
+        assert_eq!(pub_slice[0], 0x04);
+        let mut host_jwk = HashMap::new();
+        host_jwk.insert("kty".to_owned(), "EC".to_owned());
+        host_jwk.insert("crv".to_owned(), "P-256".to_owned());
+        host_jwk.insert("x".to_owned(), URL_SAFE_NO_PAD.encode(&pub_slice[1..33]));
+        host_jwk.insert("y".to_owned(), URL_SAFE_NO_PAD.encode(&pub_slice[33..65]));
+
+        // Build a pseudo-random payload whose gzip output exceeds 16 KiB to exercise spawn_blocking decompression.
+        let mut large_body = Vec::with_capacity(40_000);
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..40_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            large_body.push(b'a' + ((seed >> 32) as u8 % 26));
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&large_body).unwrap();
+        let large_gzip = gz.finish().unwrap();
+        assert!(large_gzip.len() >= 16 * 1024);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let hello_count = Arc::new(AtomicUsize::new(0));
+        let accept_counter = accept_count.clone();
+        let hello_counter = hello_count.clone();
+        let server_large_gzip = large_gzip.clone();
+
+        let server = tokio::spawn(async move {
+            let mut host_priv = Some(host_priv);
+            while let Ok((stream, _)) = listener.accept().await {
+                let n = accept_counter.fetch_add(1, Ordering::SeqCst);
+                if n > 0 {
+                    // Singleflight failed if a second connection arrives.
+                    break;
+                }
+                let priv_key = host_priv.take().unwrap();
+                let hello_counter = hello_counter.clone();
+                let large_gzip = server_large_gzip.clone();
+                tokio::spawn(async move {
+                    let mut ws = accept_async(stream).await.unwrap();
+                    let hello_text = match ws.next().await.unwrap().unwrap() {
+                        Message::Text(t) => t,
+                        other => panic!("expected hello text, got {other:?}"),
+                    };
+                    hello_counter.fetch_add(1, Ordering::SeqCst);
+                    let hello: Value = serde_json::from_str(&hello_text).unwrap();
+                    let client_jwk = hello["clientPubJwk"].as_object().unwrap();
+                    let cx = URL_SAFE_NO_PAD.decode(client_jwk["x"].as_str().unwrap()).unwrap();
+                    let cy = URL_SAFE_NO_PAD.decode(client_jwk["y"].as_str().unwrap()).unwrap();
+                    let nonce = URL_SAFE_NO_PAD.decode(hello["nonce"].as_str().unwrap()).unwrap();
+                    let mut raw_client = Vec::with_capacity(65);
+                    raw_client.push(0x04);
+                    raw_client.extend_from_slice(&cx);
+                    raw_client.extend_from_slice(&cy);
+                    let client_pub = UnparsedPublicKey::new(&ECDH_P256, raw_client);
+                    let mut material = [0u8; 64];
+                    agree_ephemeral(priv_key, &client_pub, |shared| {
+                        let salt = Salt::new(HKDF_SHA256, &nonce);
+                        let prk = salt.extract(shared);
+                        let info = [b"yuri-relay-v1".as_slice()];
+                        let okm = prk.expand(&info, KeyLen64).unwrap();
+                        okm.fill(&mut material).unwrap();
+                        Ok::<(), &str>(())
+                    })
+                    .unwrap()
+                    .unwrap();
+
+                    // Server decrypts with material[..32] (client outgoing) and encrypts with material[32..] (client incoming).
+                    let mut srv_dec = RelayDecryptor {
+                        incoming: LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &material[..32]).unwrap()),
+                        received: 0,
+                    };
+                    let mut srv_enc = RelayEncryptor {
+                        outgoing: LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &material[32..]).unwrap()),
+                        prefix: [0x11, 0x22, 0x33, 0x44],
+                        sent: 0,
+                    };
+
+                    ws.send(Message::Text(json!({ "t": "ready", "v": 1, "batch": false }).to_string().into()))
+                        .await
+                        .unwrap();
+
+                    while let Some(Ok(msg)) = ws.next().await {
+                        let Message::Binary(bin) = msg else { continue };
+                        let plain = srv_dec.decrypt(&bin).unwrap();
+                        let frame_type = plain[0];
+                        let stream_id = u32::from_be_bytes([plain[1], plain[2], plain[3], plain[4]]);
+                        if frame_type != 1 {
+                            continue;
+                        }
+                        let req: Value = serde_json::from_slice(&plain[5..]).unwrap();
+                        let path = req["path"].as_str().unwrap_or("");
+                        let (resp_head, resp_body) = if path == "/api/large" {
+                            (
+                                json!({ "status": 200, "headers": { "content-type": "application/json" }, "encoding": "gzip" })
+                                    .to_string()
+                                    .into_bytes(),
+                                large_gzip.clone(),
+                            )
+                        } else {
+                            (
+                                json!({ "status": 200, "headers": { "content-type": "application/json" } })
+                                    .to_string()
+                                    .into_bytes(),
+                                json!({ "path": path }).to_string().into_bytes(),
+                            )
+                        };
+                        let send_frame = |enc: &mut RelayEncryptor, ty: u8, payload: &[u8]| -> Vec<u8> {
+                            let mut buf = Vec::with_capacity(5 + payload.len());
+                            buf.push(ty);
+                            buf.extend_from_slice(&stream_id.to_be_bytes());
+                            buf.extend_from_slice(payload);
+                            enc.encrypt(&buf).unwrap()
+                        };
+                        ws.send(Message::Binary(send_frame(&mut srv_enc, 3, &resp_head).into())).await.unwrap();
+                        for chunk in resp_body.chunks(MAX_PAYLOAD) {
+                            ws.send(Message::Binary(send_frame(&mut srv_enc, 2, chunk).into())).await.unwrap();
+                        }
+                        ws.send(Message::Binary(send_frame(&mut srv_enc, 4, &[]).into())).await.unwrap();
+                    }
+                });
+            }
+        });
+
+        let tunnel = RelayTunnel::new(RelayConfiguration {
+            relay_url: format!("ws://{addr}"),
+            server_id: "srv_test".to_owned(),
+            host_enc_pub_jwk: host_jwk,
+        });
+
+        // Fire 8 concurrent cold requests: 1 large gzipped + 7 small JSON.
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let t = tunnel.clone();
+            let path = if i == 0 { "/api/large".to_owned() } else { format!("/api/item/{i}") };
+            handles.push(tokio::spawn(async move {
+                (path.clone(), t.request(&path, "GET", HashMap::new(), None, 10).await)
+            }));
+        }
+
+        for h in handles {
+            let (path, res) = h.await.unwrap();
+            let res = res.unwrap_or_else(|e| panic!("request {path} failed: {e}"));
+            assert_eq!(res.status, 200);
+            if path == "/api/large" {
+                assert_eq!(res.body, large_body);
+            } else {
+                let parsed: Value = serde_json::from_slice(&res.body).unwrap();
+                assert_eq!(parsed["path"], path);
+            }
+        }
+
+        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+        assert_eq!(hello_count.load(Ordering::SeqCst), 1);
+
+        tunnel.close().await;
+        server.abort();
+    }
 }

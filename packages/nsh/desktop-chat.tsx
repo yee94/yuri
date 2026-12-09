@@ -175,6 +175,7 @@ import {
   applyComposerPaste,
   stashComposerCopy,
 } from './composer-clipboard';
+import { parseLoopbackHttpUrl } from './desktop-browser-url';
 import {
   consumeDesktopFirstSendHandoff,
   desktopBumpRemoteCatalogSync,
@@ -182,6 +183,7 @@ import {
   desktopClearPendingFocusMessage,
   desktopComposerFocusTargetKey,
   desktopHasOpenModal,
+  desktopOpenBrowserTab,
   desktopOpenContextTab,
   desktopOpenFileDiff,
   desktopOpenMainTab,
@@ -3386,6 +3388,16 @@ export function DesktopChat(props: DesktopChatProps) {
   function openDesktopMarkdownLink(href: string) {
     const activeLane = lane.lane();
     if (!activeLane?.scope || !statusCurrent()) return;
+    const loopback = parseLoopbackHttpUrl(href);
+    if (loopback) {
+      desktopOpenBrowserTab(
+        props.target.directory,
+        t('contextPanel.mode.browser'),
+        loopback.href,
+        props.target.remote,
+      );
+      return;
+    }
     const link = nativeMarkdownLink(href, props.target, activeLane.scope.hostID, app.connection()?.url);
     if (!link) return;
     if (link.kind === 'image') {
@@ -3453,7 +3465,19 @@ export function DesktopChat(props: DesktopChatProps) {
     }
 
     if (source.kind === 'file') openDesktopFile(source.path, props.target.directory);
-    else if (source.kind === 'direct' && /^https?:/.test(source.src)) void openUrl(source.src).catch(() => {});
+    else if (source.kind === 'direct' && /^https?:/.test(source.src)) {
+      const loopback = parseLoopbackHttpUrl(source.src);
+      if (loopback) {
+        desktopOpenBrowserTab(
+          props.target.directory,
+          t('contextPanel.mode.browser'),
+          loopback.href,
+          props.target.remote,
+        );
+      } else {
+        void openUrl(source.src).catch(() => {});
+      }
+    }
   }
 
   async function revertTurnChanges(messageID: string, stillVisible: () => boolean) {

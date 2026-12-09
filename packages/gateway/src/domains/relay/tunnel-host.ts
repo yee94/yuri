@@ -30,7 +30,7 @@ const BACKPRESSURE_LIMIT_BYTES = 4 * 1024 * 1024;
 const STREAM_BODY_THRESHOLD_BYTES = 256 * 1024;
 const STRIPPED_REQUEST_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'content-length', 'forwarded']);
 const STRIPPED_RESPONSE_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding']);
-const REMOTE_WS = /^\/api\/hosts\/[^/]+\/api\/(?:terminal\/ws$|preview\/proxy\/)/;
+const REMOTE_WS = /^\/api\/hosts\/[^/]+\/api\/(?:gui-network\/ws$|terminal\/ws$|preview\/proxy\/)/;
 const isImmediateWsPath = (pathname: string): boolean =>
   pathname === '/api/remote-desktop/ws'
   || pathname === '/api/gui-network/ws'

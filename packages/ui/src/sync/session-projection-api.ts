@@ -185,6 +185,7 @@ function toolPart(sessionID: string, messageID: string, tool: Record<string, unk
     type: "tool",
     tool: name,
     callID: id,
+    ...(tool.slim === true ? { slim: true } : {}),
     state: {
       status: mappedStatus,
       input: state.input ?? {},
@@ -417,8 +418,9 @@ export function normalizeSessionProjectionMessage(
         parts.push(textPart(sessionID, id, textOrdinal++, entry.text))
         continue
       }
-      if (entryType === "reasoning" && typeof entry.text === "string") {
-        parts.push(textPart(sessionID, id, reasoningOrdinal++, entry.text, "reasoning"))
+      if (entryType === "reasoning" && (typeof entry.text === "string" || entry.slim === true)) {
+        const part = textPart(sessionID, id, reasoningOrdinal++, typeof entry.text === "string" ? entry.text : "", "reasoning")
+        parts.push(entry.slim === true ? ({ ...part, slim: true } as Part) : part)
         continue
       }
       if (entryType === "tool") {

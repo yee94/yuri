@@ -2,40 +2,72 @@
   <img src="site/assets/brand/icon-512.webp" alt="Yuri app icon" width="144" height="144" />
 </p>
 
-# Yuri
+<h1 align="center">Yuri</h1>
 
-**Work with AI on your computer. Pick up the conversation on your phone.**
+<p align="center">
+  <strong>Native. Blazing fast. Beautifully crafted.</strong><br />
+  Built on OpenCode with NSH &amp; Rust (zero Electron) — across macOS, Windows, Linux, iOS, Android, and Apple Watch.
+</p>
 
-[中文](README_ZH.md) · [Website](https://yuri.xiaobe.top/en/) · [Download](https://yuri.xiaobe.top/en/#downloads) · [Handbook](https://yuri.xiaobe.top/en/docs/)
+<p align="center">
+  <a href="README_ZH.md">中文</a> ·
+  <a href="https://yuri.xiaobe.top/en/">Website</a> ·
+  <a href="https://yuri.xiaobe.top/en/#downloads">Download</a> ·
+  <a href="https://yuri.xiaobe.top/en/docs/">Handbook</a>
+</p>
 
-Yuri is an OpenCode-powered workspace for coding, personal assistants and scheduled tasks. Conversations, files, terminals and previews stay together, with access from desktop, iOS, Android, browser and VS Code.
+<p align="center">
+  <img src="site/assets/shots/workspace-diff.webp" alt="Yuri native macOS desktop workspace with conversation, syntax-highlighted diff review, and staged Git tree" />
+</p>
 
-![Yuri desktop workspace with code diff review](site/assets/shots/workspace-diff.webp)
+<p align="center">
+  <img src="site/assets/shots/workspace-preview.webp" alt="Yuri native macOS desktop workspace with live interactive UI preview" />
+</p>
 
-![Yuri desktop workspace with an interactive preview](site/assets/shots/workspace-preview.webp)
+## Why Yuri
+
+- **Truly Native — Zero Electron or WebView Bloat:** Built directly on platform-native UI and Rust (`NSH` + `AppKit` on macOS, `Win32` on Windows, `UIKit` / Swift with Live Activities on iOS & iPadOS, native Android, Apple Watch APNs alerts, and a self-contained Linux CLI).
+- **Blazing Performance Under Heavy Concurrency:** Rust native data-plane (`packages/gateway-native`) and Effect v4 + Bun gateway (`packages/gateway`) keep memory tiny, cold start instantaneous, and multi-session streaming smooth even with 20 concurrent agents.
+- **Beautifully Crafted for Focus:** macOS 26 & iOS 26 Liquid Glass surfaces, JetBrains Mono syntax-highlighted diffs, fluid streaming motion, 20+ curated dark and light themes (Cursor, Tokyo Night, Vitesse, Nord, custom JSON palettes), and a high-density 3-column workspace that stays out of your way.
+
+## Benchmarks
+
+Single-instance concurrency benchmark across 7 desktop ADEs on the same **Apple M4 Pro** (12-core, 64 GB RAM, macOS, 60-module TypeScript repo, full process tree sampled serially):
+
+| Desktop ADE | Idle CPU | Idle RAM | 5-Task Time | 20-Task Peak RAM | Post-GC RAM | Cold TTI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Yuri (Native / NSH)** | **1.0%** | **398 MB** | **3.9 s** | **454 MB** | **451 MB** | **210 ms** |
+| DeepSeek Harness | 5.9% | 1,010 MB | 28.1 s | 994 MB | 813 MB | 641 ms |
+| Paseo | 7.2% | 1,291 MB | 26.3 s | 1,164 MB | 1,034 MB | 1,596 ms |
+| Yuri (Electron, legacy) | 7.8% | 1,452 MB | 14.5 s | 1,829 MB | 1,442 MB | 22,662 ms |
+| Codex | 41.6% | 1,584 MB | 67.5 s | 2,004 MB | 1,626 MB | 5,123 ms |
+| T3 Code | 35.9% | 1,828 MB | 67.7 s | 2,153 MB | 1,571 MB | 1,177 ms |
+| Cursor | 47.9% | 3,392 MB | 25.2 s | 4,060 MB | 3,368 MB | 1,843 ms |
+
+> **8.9× less peak memory** than Cursor · **48× lower idle CPU** · **17.4× faster** than T3 Code · **210 ms cold start**.
 
 ## What you can do
 
-- **Code and review:** organize project sessions, isolate changes with worktrees, inspect diffs and commit from the Git view.
-- **Delegate to an assistant:** keep an ongoing contact conversation and follow its work through session cards.
-- **Automate:** use `/goal` to pursue an outcome, or schedule a prompt and check its run history.
-- **Connect your devices:** pair your phone, reach a host through private Relay, or connect over SSH from the desktop app.
-- **Speak and share:** dictate a follow-up, listen to replies, and share text, links or images from other mobile apps.
-- **Choose your tools:** configure models, Agents, Skills, commands and MCP; use Magpie-backed models and aggregate account usage.
+- **Code and review at native speed:** organize project sessions, isolate changes with Git worktrees, inspect multi-hunk syntax-highlighted diffs, stage/commit from the Git tree, and open live interactive previews.
+- **Mount remote servers in one sidebar:** connect Linux, Windows, or GPU boxes over SSH or end-to-end encrypted Relay (`packages/relay-native`) and run edits and tests directly on the remote host without cloning locally.
+- **Delegate to persistent assistants:** give each assistant a dedicated role and memory, connect to **WeChat, WeCom, Feishu, and DingTalk**, and track work through session receipt cards.
+- **Automate and stay in flow:** use `/goal` for multi-step outcomes, run daily or Cron scheduled tasks with full logs, and check live progress on iOS Lock Screen, Dynamic Island, or Apple Watch.
+- **Speak and pick up anywhere:** hold-to-talk dictation on both desktop and mobile, swipe to pin or archive, and share links, text, or images from other mobile apps.
+- **Bring your own stack:** configure models, Agents, Skills, commands, and MCP; connect Magpie-backed models and aggregate account usage.
+
+<p align="center">
+  <img src="site/assets/shots/en-m-home.webp" alt="Native iOS projects view" width="220" />
+  <img src="site/assets/shots/en-m-assistants.webp" alt="Native iOS assistants view" width="220" />
+  <img src="site/assets/shots/en-m-schedule.webp" alt="Native iOS schedules view" width="220" />
+</p>
 
 ## Get started
 
-1. [Install Yuri](https://yuri.xiaobe.top/en/#downloads) on the computer holding your projects.
-2. Open a project, connect a provider in Settings, choose a model and start a session.
-3. To continue on your phone, [pair it with that host](https://yuri.xiaobe.top/en/docs/connect-devices/).
+1. [Install Yuri](https://yuri.xiaobe.top/en/#downloads) on macOS, Windows, or Linux (or join iOS TestFlight / install Android APK).
+2. Open a project (local or over SSH), connect a provider in Settings, choose a model, and start a session.
+3. To continue on your phone, [pair it with that host](https://yuri.xiaobe.top/en/docs/connect-devices/) via LAN QR code or encrypted Relay.
 
-Files and execution stay on the host. Remote access and scheduled work require it to remain online. Platform-specific controls are covered in the handbook.
-
-<p align="center">
-  <img src="site/assets/shots/en-m-home.webp" alt="Mobile projects" width="220" />
-  <img src="site/assets/shots/en-m-assistants.webp" alt="Mobile assistants" width="220" />
-  <img src="site/assets/shots/en-m-schedule.webp" alt="Mobile schedules" width="220" />
-</p>
+Files and execution stay on the host. Remote access and scheduled work require it to remain online.
 
 ## Guides
 
@@ -45,18 +77,26 @@ Files and execution stay on the host. Remote access and scheduled work require i
 
 ## Development
 
-Requires Bun 1.3.14, Node.js 24, Rust (for native gateway, relay, and NSH desktop crates), and an OpenCode 2 runtime.
+Requires Bun 1.3.14, Node.js 24, Rust (for the native desktop host, gateway data-plane, and relay crates), and an OpenCode 2 runtime.
 
 ```bash
 git clone https://github.com/yee94/yuri.git
 cd yuri
 bun install
-bun run dev
+bun run --cwd packages/nsh desktop:dev
 ```
 
-For NSH native development, use `bun run --cwd packages/nsh desktop:dev` or `bun run --cwd packages/nsh ios:dev`. For Electron, use `bun run electron:dev`. For VS Code, use `bun run vscode:dev`.
+- **Native Desktop (macOS / Windows):** `bun run --cwd packages/nsh desktop:dev`
+- **Native iOS Simulator:** `bun run --cwd packages/nsh ios:dev`
+- **Gateway Server:** `bun run dev:web:server`
 
-The native client lives in `packages/nsh` (iOS, Android, and Rust desktop host in `packages/nsh/desktop`), the Effect v4 + Bun backend gateway in `packages/gateway` (backed by Rust data-plane `packages/gateway-native`), the Rust relay in `packages/relay-native`, shared React UI in `packages/ui`, web/CLI distribution in `packages/web`, and legacy/IDE shells in `packages/electron`, `packages/mobile`, and `packages/vscode`. `site/` builds the website and the handbook from `packages/docs`.
+Architecture overview:
+- `packages/nsh` — native cross-platform client (iOS UIKit/Swift, Android, and Rust desktop host in `packages/nsh/desktop`)
+- `packages/gateway` & `packages/gateway-native` — Effect v4 + Bun backend gateway backed by the Rust native data-plane engine (E2EE tunnel codec, fast filesystem/Git snapshot)
+- `packages/relay-native` — Rust native Layer 1 Private Relay & APNs Push Relay (native binary & Cloudflare Workers WASM)
+- `packages/ui` — shared native-safe domain utilities, themes, and i18n
+- `packages/web` — `@yuriai/web` CLI, self-contained Linux portable package, and `dist-gateway` distribution
+- `site/` & `packages/docs` — official website and bilingual handbook
 
 [Contributing](CONTRIBUTING.md) · [Report an issue](https://github.com/yee94/yuri/issues) · [Releases](https://github.com/yee94/yuri/releases)
 

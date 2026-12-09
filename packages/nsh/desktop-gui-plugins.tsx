@@ -402,6 +402,56 @@ async function handleDesktopGuiDevice(
   throw new Error('GUI_PLUGIN_UNSUPPORTED');
 }
 
+export function serializeDesktopGuiSurfaceBridgeKey(
+  scope: RuntimeScope,
+  intent: DesktopGuiPluginBridgeIntent,
+  reloadRev: number,
+  entryUrl: string,
+): string {
+  if (intent.kind === 'page') {
+    return JSON.stringify([
+      entryUrl,
+      scope.hostID,
+      scope.lease,
+      reloadRev,
+      'page',
+      intent.pageKey,
+      intent.directory ?? '',
+    ]);
+  }
+  if (intent.kind === 'file') {
+    return JSON.stringify([
+      entryUrl,
+      scope.hostID,
+      scope.lease,
+      reloadRev,
+      'file',
+      intent.directory,
+      intent.path,
+      intent.sessionId ?? '',
+    ]);
+  }
+  if (intent.kind === 'work-status') {
+    return JSON.stringify([
+      entryUrl,
+      scope.hostID,
+      scope.lease,
+      reloadRev,
+      'work-status',
+      intent.directory ?? '',
+      intent.pluginIds ?? [],
+    ]);
+  }
+  return JSON.stringify([
+    entryUrl,
+    scope.hostID,
+    scope.lease,
+    reloadRev,
+    'catalog',
+    intent.directory ?? '',
+  ]);
+}
+
 function normalizeSurfaceIntent(
   intent: DesktopGuiPluginSurfaceIntent,
 ): DesktopGuiPluginBridgeIntent {
@@ -410,12 +460,12 @@ function normalizeSurfaceIntent(
     return {
       kind: 'page',
       pageKey: intent.pageKey,
-      directory: intent.directory ?? (desktopCurrentDirectory(app.projects()) || undefined),
+      directory: intent.directory ?? (untracked(() => desktopCurrentDirectory(app.projects())) || undefined),
     };
   }
   const fallbackDir =
     intent.directory ||
-    desktopCurrentDirectory(app.projects()) ||
+    untracked(() => desktopCurrentDirectory(app.projects())) ||
     (intent.path.includes('/') ? intent.path.slice(0, intent.path.lastIndexOf('/')) || '/' : '/');
   return {
     kind: 'file',
@@ -493,6 +543,7 @@ export function DesktopGuiPluginSurface(props: {
   const [st, setSt] = createStore<{
     phase: DesktopGuiPluginPhase;
     serverInfo: DesktopGuiServerInfo | null;
+    activeUrl: string;
     localReload: number;
     height: number;
     measured: boolean;
@@ -501,6 +552,7 @@ export function DesktopGuiPluginSurface(props: {
   }>({
     phase: 'loading',
     serverInfo: untracked(guiServer.serverInfo),
+    activeUrl: '',
     localReload: 0,
     height: 0,
     measured: false,
@@ -511,6 +563,8 @@ export function DesktopGuiPluginSurface(props: {
   const surfaceId = `desktop_gui_${++surfaceCounter}`;
   let webViewRef: WebViewRef | undefined;
   let currentHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
+  let activeBridgeKey = '';
+  let loadGeneration = 0;
   let lastWorkStatus = '';
   let lastWorkStatusAppearance: readonly unknown[] | undefined;
   let pendingPluginRefresh = false;
@@ -560,6 +614,7 @@ export function DesktopGuiPluginSurface(props: {
   }
 
   cleanup(() => {
+    activeBridgeKey = '';
     currentHandler?.dispose();
     currentHandler = undefined;
   });
@@ -580,23 +635,30 @@ export function DesktopGuiPluginSurface(props: {
     });
   });
 
-  const srcUrl = computed(() => {
-    const info = st.serverInfo();
-    if (!info?.ready || !info.entryUrl) return '';
-    const rev = st.localReload() + (props.reloadTrigger ? props.reloadTrigger() : 0);
-    const modeParam = isWorkStatus ? '&mode=work-status' : '';
-    return `${info.entryUrl}?surface=${encodeURIComponent(surfaceId)}&r=${rev}${modeParam}`;
-  });
-
-  // Rebuild bridge handler whenever connection scope, intent, or reload changes
+  // Rebuild bridge handler and reload WebView in lockstep whenever connection scope, intent, or reload changes
   effect(() => {
     const scope = readScope();
-    const url = srcUrl();
+    const info = st.serverInfo();
+    const entryUrl = info?.ready && info.entryUrl ? info.entryUrl : '';
+    const rev = st.localReload() + (props.reloadTrigger ? props.reloadTrigger() : 0);
     const bridgeIntent = normalizeSurfaceIntent(props.intent);
+    const nextKey =
+      scope && entryUrl
+        ? serializeDesktopGuiSurfaceBridgeKey(scope, bridgeIntent, rev, entryUrl)
+        : '';
+    if (nextKey === activeBridgeKey) return;
+    activeBridgeKey = nextKey;
     untracked(() => {
       currentHandler?.dispose();
       currentHandler = undefined;
-      if (!scope || !url) return;
+      if (!scope || !entryUrl) {
+        if (untracked(st.activeUrl)) setSt('activeUrl', '');
+        return;
+      }
+      const nextGen = ++loadGeneration;
+      const modeParam = isWorkStatus ? '&mode=work-status' : '';
+      const nextUrl = `${entryUrl}?surface=${encodeURIComponent(surfaceId)}&r=${nextGen}${modeParam}`;
+      let handlerBootstrapped = false;
       setPhase('loading');
       setSt({ measured: false, reservedHeight: readReservedWorkStatusHeight(scope), previewActions: [] });
       lastWorkStatus = '';
@@ -607,6 +669,9 @@ export function DesktopGuiPluginSurface(props: {
         owner: surfaceId,
         intent: bridgeIntent,
         isCurrent: () => alive() && sameRuntimeScope(scope, readScope()),
+        onBootstrap: () => {
+          handlerBootstrapped = true;
+        },
         getThemeContext: () => {
           const theme = desktopGuiThemeContext();
           if (isWorkStatus) lastWorkStatusAppearance = [theme.mode, theme.locale, nativeAppearance.current()];
@@ -620,14 +685,14 @@ export function DesktopGuiPluginSurface(props: {
         }),
         sendRequest: sendGuiWireRequest,
         onState: next => {
-          if (alive()) setPhase(next);
+          if (alive() && handlerBootstrapped) setPhase(next);
         },
         nativePreviewControls: isFilePreview,
         onPreviewActions: actions => {
-          if (alive()) setSt('previewActions', actions);
+          if (alive() && handlerBootstrapped) setSt('previewActions', actions);
         },
         onResize: height => {
-          if (!alive()) return;
+          if (!alive() || !handlerBootstrapped) return;
           if (isWorkStatus) {
             // A hidden (display: none) panel collapses the WebView viewport and the plugin reflows to a
             // bogus tall height; keep the last visible measurement so reopening never flashes it.
@@ -656,6 +721,7 @@ export function DesktopGuiPluginSurface(props: {
           return handleDesktopGuiDevice(method, input, surfaceId);
         })),
       });
+      setSt('activeUrl', nextUrl);
     });
   });
 
@@ -798,12 +864,12 @@ export function DesktopGuiPluginSurface(props: {
           }
         : { flex: 1, position: 'relative', backgroundColor: p().background }}
     >
-      <If when={!!srcUrl() && !!readScope()}>
+      <If when={!!st.activeUrl() && !!readScope()}>
         <WebView
           ref={node => {
             webViewRef = node;
           }}
-          src={srcUrl()}
+          src={st.activeUrl()}
           allowOrigin={st.serverInfo()?.origin}
           scrollable={isWorkStatus ? st.height() >= 600 : true}
           style={isWorkStatus
@@ -947,7 +1013,15 @@ export function DesktopGuiPluginSurface(props: {
             onRetry={() => {
               const scope = untracked(readScope);
               if (scope) desktopGuiWireCache.invalidateFreshness(scope);
-              setPhase('loading');
+              if (!untracked(st.serverInfo)?.ready) {
+                setPhase('loading');
+                void ensureDesktopGuiServerInfo().then(resolved => {
+                  if (!alive()) return;
+                  setSt('serverInfo', resolved);
+                  if (!resolved.ready) setPhase('error');
+                });
+                return;
+              }
               setSt('localReload', v => v + 1);
             }}
             secondaryLabel={
@@ -1241,6 +1315,7 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
   const p = () => desktopPalette();
   const hostRuntime = useHostRuntime();
   const [view, setView] = createStore({ reloadTrigger: 0 });
+  const initialDirectory = untracked(() => desktopCurrentDirectory(app.projects()) || undefined);
   const page = computed(() =>
     desktopGuiPluginPages().find(item => item.key === props.pageKey) ?? null,
   );
@@ -1342,7 +1417,7 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
           intent={{
             kind: 'page',
             pageKey: props.pageKey,
-            directory: desktopCurrentDirectory(app.projects()) || undefined,
+            directory: initialDirectory,
           }}
           reloadTrigger={view.reloadTrigger}
         />

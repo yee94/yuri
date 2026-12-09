@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.zip.GZIPInputStream;
 
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -101,6 +102,7 @@ public final class RuntimeBridgeHttp {
         try {
             if (onSocket != null) onSocket.accept(socket);
             socket.connect(new InetSocketAddress(parts.host, port), Math.max(1, connectTimeoutMs));
+            socket.setTcpNoDelay(true);
             socket.setSoTimeout(Math.max(1, readTimeoutMs));
             if (secure) {
                 SSLSocket tls = (SSLSocket) socket;
@@ -185,12 +187,29 @@ public final class RuntimeBridgeHttp {
 
     static Response read(String url, String method, Map<String, String> headers, byte[] body,
                          int limit, int connectTimeoutMs, int readTimeoutMs, java.util.function.Consumer<Socket> onSocket) throws IOException {
-        Stream stream = open(url, method, headers, body, connectTimeoutMs, readTimeoutMs, onSocket);
+        Map<String, String> wireHeaders = headers;
+        if ("GET".equalsIgnoreCase(method)) {
+            boolean hasAcceptEncoding = false;
+            if (headers != null) {
+                for (String key : headers.keySet()) {
+                    if ("accept-encoding".equalsIgnoreCase(key)) { hasAcceptEncoding = true; break; }
+                }
+            }
+            if (!hasAcceptEncoding) {
+                wireHeaders = headers == null ? new LinkedHashMap<>() : new LinkedHashMap<>(headers);
+                wireHeaders.put("Accept-Encoding", "gzip");
+            }
+        }
+        Stream stream = open(url, method, wireHeaders, body, connectTimeoutMs, readTimeoutMs, onSocket);
         try {
+            String encoding = stream.header("content-encoding");
+            boolean gzip = encoding != null && "gzip".equalsIgnoreCase(encoding.trim())
+                && stream.status != 204 && stream.status != 205 && stream.status != 304;
+            InputStream source = gzip ? new GZIPInputStream(stream.body) : stream.body;
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             byte[] chunk = new byte[8192];
             while (true) {
-                int count = stream.body.read(chunk);
+                int count = source.read(chunk);
                 if (count < 0) break;
                 if (buffer.size() + count > limit) throw new IOException("response over limit");
                 buffer.write(chunk, 0, count);

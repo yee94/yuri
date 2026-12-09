@@ -18,7 +18,7 @@ import { AssistantAvatar } from './assistants-avatar-live';
 import { assistantNativeBackTopInset, AssistantConversationHeader, AssistantProcessing, AssistantTranscriptRow, AssistantWallpaper } from './assistants-workspace';
 import { NativeAttachmentCard } from './attachment-card';
 import { nativeAttachmentAudio, nativeAttachmentImage, nativeAttachmentSource, nativeAttachmentVideo, nativeMarkdownLink } from './attachment-presentation';
-import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
+import { resourceWebPreviewIntent } from './resource-web-preview';
 import { attachmentFrom } from './attachments';
 import { BlockingRequests } from './blocking';
 import { createChatBackgroundWork, NativeChatBackgroundWork } from './chat-background-work';
@@ -73,6 +73,7 @@ import { createChatSyncHintSmoother, shouldShowChatSyncHint } from './chat-sync-
 import { headerFadeStyle } from './outer-header';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { createPageOperations } from './page-operations';
+import { MobileLoopbackPreviewSheet, type MobileLoopbackPreviewTarget } from './mobile-loopback-preview-sheet';
 import { SessionResourceSheet } from './resource-navigation';
 import { directResourcePreviewKind, resourceKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
 import { native } from './runtime';
@@ -120,10 +121,11 @@ export function Chat(props: ChatPageProps) {
     openingEditor: false, forkStage: null as NativeForkStage | null, syncHintVisible: false, focusState: null as Readonly<NativeHistoryFocusState> | null,
   });
   const showChatError = (key: Parameters<typeof t>[0]) => { if (operations.current()) setPageUi('toast', { kind: 'error', title: t(key) }); };
-  let remoteWebPreview: ReturnType<typeof bindResourceWebPreview> | undefined, pendingModelWrite: Promise<boolean> | undefined;
+  const loopbackPreview = signal<MobileLoopbackPreviewTarget | null>(null);
+  let pendingModelWrite: Promise<boolean> | undefined;
   let editor: InputRef | undefined, compactEditor: ViewRef | null = null, iosBackButton: NativeComponentRef | undefined;
   let replyStatusAccessor: (() => { label?: string } | null) | undefined, pendingPresentationFlush: NativeHistoryPresentation | undefined;
-  operations.onRetire(() => { setPageUi({ toast: null, forkStage: null }); void remoteWebPreview?.close().catch(() => {}); remoteWebPreview = undefined; });
+  operations.onRetire(() => { setPageUi({ toast: null, forkStage: null }); loopbackPreview.set(null); });
 
   const conversationQuotes = signal<readonly string[]>(EMPTY_COMPOSER_QUOTES);
   // A question's custom answer owns the keyboard: the composer stays unfocused, collapsed and out of the keyboard's way.
@@ -301,6 +303,10 @@ export function Chat(props: ChatPageProps) {
     const lane = overlays.btwOperations?.operation();
     const linkCurrent = () => lane === overlays.btwOperations?.operation() && !!lane?.current() && overlays.btwOnTop() && lifecycle() === 'active';
     if (!lane?.scope || !linkCurrent()) return;
+    if (resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
+      loopbackPreview.set({ url: href, expectedHost: lane.scope, ...(props.target.remote ? { remote: props.target.remote } : {}) });
+      return;
+    }
     const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
     else if (link?.kind === 'file') void run(async () => openAppResourceFile(link.path, props.target.directory, link.line), { current: linkCurrent });
@@ -458,15 +464,20 @@ export function Chat(props: ChatPageProps) {
     if (src.kind === 'contact') pushContactPreview(src.file, lane.scope);
     else if (src.kind === 'file') openChatFile(src.path, props.target.directory);
     else if (src.kind === 'inlineMedia' || src.kind === 'publicMedia' || src.kind === 'remoteMedia') openChatResource({ directory: props.target.directory, media: src });
-    else if (src.kind === 'direct' && /^https?:/.test(src.src)) void run(async () => { if (!(await openUrl(src.src)).opened) throw new Error(t('mobile.files.error.readUnavailable')); });
+    else if (src.kind === 'direct' && /^https?:/.test(src.src)) {
+      if (resourceWebPreviewIntent({ directory: props.target.directory, href: src.src }).supported) {
+        loopbackPreview.set({ url: src.src, expectedHost: lane.scope, ...(props.target.remote ? { remote: props.target.remote } : {}) });
+      } else {
+        void run(async () => { if (!(await openUrl(src.src)).opened) throw new Error(t('mobile.files.error.readUnavailable')); });
+      }
+    }
   }
   function openChatMarkdownLink(href: string) {
     const lane = operations.operation();
     const linkCurrent = () => lane === operations.operation() && !!lane?.current() && statusCurrent() && isRouteOnTop();
     if (!lane?.scope || !linkCurrent()) return;
-    if (props.target.remote && resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
-      remoteWebPreview ??= bindResourceWebPreview(lane.scope, (n, b) => n === 'resources.web.present' ? native(n, b, { timeout: 0 }) : native(n, b), id, props.target.remote);
-      void remoteWebPreview.present({ directory: props.target.directory, href }).catch(() => { if (linkCurrent()) showChatError('mobile.files.error.readUnavailable'); });
+    if (resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
+      loopbackPreview.set({ url: href, expectedHost: lane.scope, ...(props.target.remote ? { remote: props.target.remote } : {}) });
       return;
     }
     const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
@@ -736,6 +747,7 @@ export function Chat(props: ChatPageProps) {
         </If>
         <If when={!!overlays.changesSource()}><NativeChangesSheet source={overlays.changesSource()!} open active={chat.active()} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => overlays.changesSource.set(null)} onOpenPreview={(p, line, dir) => { void run(async () => { overlays.changesSource.set(null); openChatFile(p, dir ?? props.target.directory, line); }); }} /></If>
         <Each of={overlays.sessionResource() ? [overlays.sessionResource()!] : []} key={p => p}>{preview => { const file = preview(); return <SessionResourceSheet {...file} resumableHost remote={props.target.remote} sessionId={session ? props.target.id : undefined} speech={voice.messageSpeech} active={chat.active()} connectionExit={o => resourceConnectionClear.register(pageRoute, o)} onClose={() => { if (overlays.sessionResource() === file) overlays.sessionResource.set(null); }} onError={() => showChatError('mobile.files.error.readUnavailable')} onOpen={p => { const lane = operations.operation(); if (lane?.current() && lane.scope?.hostID === file.expectedHost.hostID && resourceWithin(p, file.directory)) openChatResource({ directory: file.directory, path: p }); }} />; }}</Each>
+        <Each of={loopbackPreview() ? [loopbackPreview()!] : []} key={p => p}>{preview => { const item = preview(); return <MobileLoopbackPreviewSheet {...item} active={chat.active()} onClose={() => { if (loopbackPreview() === item) loopbackPreview.set(null); }} onError={title => { if (operations.current()) setPageUi('toast', { kind: 'error', title }); }} />; }}</Each>
         <If when={overlays.linkedImage()}>{image => <NativeImagePreview open items={[{ src: image().src, save: createNativeMediaSaver({ directSrc: image().src, kind: 'image', getScope: () => operations.operation()?.scope ?? app.runtimeScope() }), saveKey: image().src }]} active={image().current()} current={image().current} onOpenChange={() => {}} onClosed={() => overlays.linkedImage.set(null)} />}</If>
         {sessionGallery.renderHost()}
         <If when={overlays.voiceOverlayVisible()}><NativeHoldToTalkOverlay owner={voice.holdToTalk} /></If>

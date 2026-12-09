@@ -30,6 +30,22 @@ const unwrapRaw = (raw: (path: string, method?: string, body?: unknown) => Promi
   throw Object.assign(new Error(`HTTP ${r.status}: ${String(b.message || b.error || '')}`), { status: r.status, ...(typeof b.code === 'string' ? { code: b.code } : {}) });
 };
 
+const COALESCEABLE_READ_PREFIXES = [
+  '/api/config/catalog/providers',
+  '/api/agent',
+  '/api/session/active',
+  '/api/config/settings',
+  '/api/git/status',
+  '/api/yuri/assistants/snapshot',
+];
+const inFlightSafeReads = new Map<string, Promise<RawNativeResponse>>();
+
+function isCoalesceableReadPath(path: string): boolean {
+  const q = path.indexOf('?');
+  const pathname = q >= 0 ? path.slice(0, q) : path;
+  return COALESCEABLE_READ_PREFIXES.includes(pathname);
+}
+
 /** Capture once at owner creation; every continuation keeps this same immutable lease. */
 export function bindRawRequest(scope: RuntimeScope | null) {
   const expectedHost = runtimeScopeFrom(scope);
@@ -38,6 +54,16 @@ export function bindRawRequest(scope: RuntimeScope | null) {
     if (!/^[A-Z]+$/.test(verb)) throw new Error('invalid_http_method');
     if (verb !== 'GET' && !expectedHost) throw new Error('scope_required');
     const timeout = verb === 'POST' && (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) ? 45_000 : undefined;
+    if (verb === 'GET' && expectedHost && body === undefined && isCoalesceableReadPath(path)) {
+      const key = `${expectedHost.hostID}\0${expectedHost.lease}\0${path}`;
+      const existing = inFlightSafeReads.get(key);
+      if (existing) return existing;
+      const flight = callRaw('runtime.request', { path, method: verb, expectedHost }, timeout);
+      const clear = () => { if (inFlightSafeReads.get(key) === flight) inFlightSafeReads.delete(key); };
+      void flight.then(clear, clear);
+      inFlightSafeReads.set(key, flight);
+      return flight;
+    }
     return callRaw('runtime.request', { path, method: verb, ...(body === undefined ? {} : { body }), ...(expectedHost ? { expectedHost } : {}) }, timeout);
   };
 }

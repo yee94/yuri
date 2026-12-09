@@ -15,7 +15,8 @@ cover screenshots are shared by both languages.
   rail revealed.
 - `m-assistants.webp` / `en-m-assistants.webp`: assistant contacts.
 - `m-schedule.webp` / `en-m-schedule.webp`: scheduled tasks.
-- `m-asr-send.webp` / `en-m-asr-send.webp`: mobile session composer with active voice dictation.
+- `m-usage.webp` / `en-m-usage.webp`: mobile Usage & Limits overview (spend trend, provider breakdown, activity heatmap, and Liquid Glass usage orb).
+- `m-asr-send.webp` / `en-m-asr-send.webp`: mobile session composer with active hold-to-talk voice dictation overlay.
 
 ## Current capture set
 
@@ -23,10 +24,12 @@ The current capture set (2026-12) is captured directly from the native NSH
 clients — NSH Desktop (macOS AppKit + Rust host) and NSH iOS (UIKit on iPhone
 Simulator) — stored as sRGB WebP with embedded metadata stripped:
 
-- Desktop covers (`workspace-diff.webp`, `workspace-preview.webp`): `3348×1936`
-  (2× Retina), shared by both languages, showcasing real Yuri repository code,
-  multi-hunk syntax-highlighted diffs, staged Git file trees, and the live
-  interactive preview pane.
+- Desktop covers: `workspace-diff.webp` (`2000×1319`, real macOS NSH Desktop
+  capture used as the README lead hero and website primary stage) and
+  `workspace-preview.webp` (`3238×1936`, 2× Retina real macOS NSH Desktop
+  interactive preview capture), shared by both languages, showcasing real Yuri
+  repository code, multi-hunk syntax-highlighted diffs, staged Git file trees,
+  and the live interactive preview pane.
 - Desktop views (`remote-projects`, `ssh`, `add-device`, `settings-remote`,
   `schedule`, `assistant`, and four native theme previews `theme-cursor-dark`,
   `theme-tokyonight-dark`, `theme-vitesse-dark-dark`, `theme-nord-dark`, plus
@@ -36,8 +39,10 @@ Simulator) — stored as sRGB WebP with embedded metadata stripped:
   `520×760` (2× crop showing local `yuri` alongside `Dev Server` and `GPU Box`).
 - Desktop voice close-ups (`asr-desk-close`, `en-asr-desk-close`): `1970×674`.
 - Native iOS captures (`m-home`, `m-swipe`, `m-assistants`, `m-schedule`,
-  `m-asr-send`, plus `en-` equivalents): `1170×2532` (3× Retina, status bar and
-  home indicator masked cleanly for the website's `.ti-phone` frame).
+  `m-usage`, `m-asr-send`, plus `en-` equivalents): `1170×2532` (3× Retina,
+  captured from iPhone 17 Pro iOS 26.5 Simulator with Liquid Glass tab bar and
+  usage orb; simulator status bar masked cleanly for the website's `.ti-phone`
+  frame).
 
 All captures use authentic Yuri repository code and sanitized remote host
 examples (`Dev Server`, `GPU Box`) with no internal or personal workspace data.

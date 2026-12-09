@@ -27,6 +27,8 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeConversationMessageText, NativeMessageText } from './message-text';
 import type { ChatTarget } from './model';
+import { parseLoopbackHttpUrl } from './desktop-browser-url';
+import { desktopOpenBrowserTab, desktopState } from './desktop-state';
 import { app } from './state';
 import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { formatAbsoluteMessageTimestamp } from './transcript-time-core';
@@ -301,11 +303,23 @@ export function DesktopBtwTabContent(props: {
   const handleOpenLink = (href: string) => {
     const scope = untracked(app.runtimeScope);
     if (!scope) return;
+    const activeRemote = untracked(desktopState.activeChat)?.remote;
+    const loopback = parseLoopbackHttpUrl(href);
+    if (loopback) {
+      desktopOpenBrowserTab(
+        props.tab.directory,
+        t('contextPanel.mode.browser'),
+        loopback.href,
+        activeRemote,
+      );
+      return;
+    }
     const target: ChatTarget = {
       kind: 'session',
       id: props.tab.sessionId,
       title: props.tab.title,
       directory: props.tab.directory,
+      ...(activeRemote ? { remote: activeRemote } : {}),
     };
     const link = nativeMarkdownLink(href, target, scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
