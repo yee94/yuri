@@ -100,7 +100,7 @@ async function findBuild(appId) {
     `/v1/builds?${query({
       'filter[app]': appId,
       'filter[version]': buildNumber,
-      'fields[builds]': 'processingState,version,uploadedDate',
+      'fields[builds]': 'processingState,version,uploadedDate,usesNonExemptEncryption',
       limit: '10',
     })}`,
   );
@@ -116,6 +116,19 @@ async function findBuild(appId) {
   return builds[0] ?? null;
 }
 
+async function ensureExportCompliance(build) {
+  const uses = build?.attributes?.usesNonExemptEncryption;
+  if (uses === true || uses === false) return;
+  console.log(`TestFlight build ${buildNumber} is held for export compliance; answering usesNonExemptEncryption=false.`);
+  const result = await api(`/v1/builds/${build.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      data: { type: 'builds', id: build.id, attributes: { usesNonExemptEncryption: false } },
+    }),
+  });
+  assertSuccess(result, 'Answer TestFlight export compliance');
+}
+
 async function waitForProcessedBuild(appId) {
   const deadline = Date.now() + BUILD_PROCESSING_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -124,7 +137,10 @@ async function waitForProcessedBuild(appId) {
       console.log(`TestFlight build ${buildNumber} is not visible yet; retrying in 30 seconds.`);
     } else {
       const state = build.attributes?.processingState;
-      if (state === 'VALID') return build;
+      if (state === 'VALID') {
+        await ensureExportCompliance(build);
+        return build;
+      }
       if (state === 'FAILED' || state === 'INVALID') {
         throw new Error(`TestFlight build ${buildNumber} processing finished with ${state}.`);
       }
@@ -208,6 +224,7 @@ async function diagnoseAssociation(appId, appBuildNumber, groupId, buildId) {
     state: body?.data?.attributes?.processingState,
     expired: body?.data?.attributes?.expired,
     audience: body?.data?.attributes?.buildAudienceType,
+    usesNonExemptEncryption: body?.data?.attributes?.usesNonExemptEncryption,
   }));
   await show('build.betaDetail', `/v1/builds/${buildId}/buildBetaDetail`, (body) => body?.data?.attributes ?? null);
   await show('build.betaGroups', `/v1/builds/${buildId}?include=betaGroups&fields[builds]=betaGroups&fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds`, (body) => ({
