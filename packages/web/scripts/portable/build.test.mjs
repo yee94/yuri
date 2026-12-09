@@ -10,11 +10,11 @@ import { assertContainedSymlinks, copyProductionDependencies } from './build.mjs
 const temporary = [];
 it('keeps Linux artifact uploads flat so both CLI archives reach the release inventory', async () => {
   const workflow = YAML.parse(await fs.readFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../.github/workflows/release.yml'), 'utf8'));
-  const build = workflow.jobs['build-desktop-electron-linux'];
-  const paths = build.steps.find((step) => step.name === 'Upload validated Linux release files').with.path.trim().split('\n');
-  expect(paths.every((file) => file.startsWith('packages/electron/dist/'))).toBe(true);
-  expect(paths).toContain('packages/electron/dist/yuri-*.tar.gz');
-  const publish = workflow.jobs['publish-electron-linux'].steps.find((step) => step.uses?.startsWith('softprops/action-gh-release@'));
+  const build = workflow.jobs['build-portable-linux'];
+  const paths = build.steps.find((step) => step.name === 'Upload validated Linux CLI release files').with.path.trim().split('\n');
+  expect(paths.every((file) => file.startsWith('packages/web/portable-dist/'))).toBe(true);
+  expect(paths).toContain('packages/web/portable-dist/yuri-*.tar.gz');
+  const publish = workflow.jobs['publish-portable-linux'].steps.find((step) => step.uses?.startsWith('softprops/action-gh-release@'));
   expect(publish.with.files).toContain('artifacts/x64/yuri-');
   expect(publish.with.files).toContain('artifacts/arm64/yuri-');
 });
