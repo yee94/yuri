@@ -1169,7 +1169,6 @@ import Network
         guard let args = input as? [String: Any], Set(args.keys) == ["expectedHost"] else { throw GuiPluginPreviewFailure.invalid }
         let expectedHost = try RuntimeHostScope(args["expectedHost"])
         let captured = try capture(expectedHost, nil, nil)
-        defer { captured.retire() }
         guard captured.expectedHost == expectedHost, captured.isCurrent(expectedHost), captured.resource.isCurrent() else {
             throw GuiPluginPreviewFailure.stale
         }

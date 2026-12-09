@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeSettingsPage, SETTINGS_ENTRIES } from './settings-entries';
 
 describe('streamlined NSH settings entries contract', () => {
-  it('exposes exactly 3 groups and 13 shared entries (notifications, voice & plugins under general, AI grouped, OpenCode engine isolated)', () => {
+  it('exposes exactly 3 groups and 12 shared entries (projects moved to context menu; notifications, voice & plugins under general; AI grouped; OpenCode isolated)', () => {
     const groups = [...new Set(SETTINGS_ENTRIES.map(e => e.group))];
     expect(groups).toEqual(['general', 'ai', 'engine']);
 
@@ -11,7 +11,6 @@ describe('streamlined NSH settings entries contract', () => {
       'notifications',
       'voice',
       'usage',
-      'projects',
       'plugins',
       'instances',
     ]);

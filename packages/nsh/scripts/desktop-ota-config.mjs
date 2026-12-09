@@ -25,16 +25,21 @@ const desktopShellFiles = [
 ];
 
 const EXCLUDED_DIRS = new Set(['target', 'node_modules', '.git']);
+const EXCLUDED_FILES = new Set([
+  'packages/gateway/src/domains/llm/bridge-plugin.bundle.js',
+]);
 
 const validKey = key => !!key && /^[A-Za-z0-9+/]{43}=?$/.test(key) && Buffer.from(key, 'base64').length === 32;
 
 async function collectFiles(relative) {
+  const normalized = relative.replace(/\\/g, '/');
+  if (EXCLUDED_FILES.has(normalized)) return [];
   const children = await readdir(path.join(root, relative), { withFileTypes: true }).catch(error => {
     if (error.code === 'ENOTDIR') return null;
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  if (children === null) return [relative];
+  if (children === null) return [normalized];
   const entries = [];
   for (const child of children) {
     if (child.isDirectory() && EXCLUDED_DIRS.has(child.name)) continue;

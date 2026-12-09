@@ -15,19 +15,11 @@ on:
         description: Git ref to build (branch, tag, or sha)
         required: false
         default: ""
-      runner:
-        description: Build runner
-        required: false
-        type: choice
-        options:
-          - github-hosted
-          - self-hosted
-        default: self-hosted
 
 jobs:
   build-macos-dmg-arm64-electron:
-    name: Build Electron DMG (arm64, ${{ inputs.runner }})
-    runs-on: ${{ inputs.runner == 'github-hosted' && 'macos-26' || fromJSON('["self-hosted","macOS","ARM64","yuri-macos"]') }}
+    name: Build Electron DMG (arm64, ${{ inputs.macos_version }})
+    runs-on: ${{ inputs.macos_version }}
     steps:
       - name: Require verified Yuri publishing identities
         shell: bash

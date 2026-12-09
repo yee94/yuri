@@ -987,6 +987,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   let welcomeRootRef: ViewRef | null = null;
   let composerCardRef: ViewRef | null = null;
   let draftAttachmentsRef: ViewRef | null = null;
+  let draftQuotesRef: ViewRef | null = null;
   let shellPreviewRowRef: ViewRef | null = null;
   let lastMeasuredComposerRect: DesktopTransitionRect | null = null;
   let composerMeasureSeq = 0;
@@ -1087,6 +1088,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     welcomeRootRef = null;
     composerCardRef = null;
     draftAttachmentsRef = null;
+    draftQuotesRef = null;
     shellPreviewRowRef = null;
   });
 
@@ -2076,7 +2078,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     setDraft('submitting', true);
 
     const animateTransition = !untracked(reduceMotion);
-    const media = !isShell && (pendingFiles.length > 0 || (pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/')));
+    const media = !isShell && pendingFiles.length > 0;
+    const quoteOnlySource = !isShell && !rawPrompt && pendingFiles.length === 0 && pendingQuotes.length > 0 ? draftQuotesRef : null;
     const messageSourceView = isShell
       ? (draftInputBoxRef ?? composerCardRef)
       : pendingFiles.length > 0
@@ -2084,7 +2087,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         : (sendOpts?.starterRef ?? draftInputRef ?? draftInputBoxRef);
     const rootMeasurePromise = animateTransition ? welcomeRootRef?.measure().catch(() => null) : undefined;
     const composerMeasurePromise = animateTransition ? composerCardRef?.measure().catch(() => null) : undefined;
-    const messageSourcePromise = animateTransition ? messageSourceView?.measure().catch(() => null) : undefined;
+    const fallbackMessageSourcePromise = animateTransition ? messageSourceView?.measure().catch(() => null) : undefined;
+    const messageSourcePromise = animateTransition
+      ? quoteOnlySource
+        ? quoteOnlySource.measure().catch(() => null).then(rect => (rect && rect.bounds.size.height > 0 ? rect : (fallbackMessageSourcePromise ?? null)))
+        : fallbackMessageSourcePromise
+      : undefined;
 
     const [beforeRootMeasurement, beforeComposerMeasurement] = animateTransition
       ? await Promise.all([rootMeasurePromise ?? null, composerMeasurePromise ?? null])
@@ -4170,6 +4178,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           <If when={!composer.isShellMode()}>
             <NativeConversationQuoteChips
               quotes={displayedDraftQuotes()}
+              listRef={r => { draftQuotesRef = r; }}
               disabled={draft.submitting()}
               onRemove={idx => {
                 if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx, quoteWindowId);

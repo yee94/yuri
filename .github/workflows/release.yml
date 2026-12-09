@@ -31,14 +31,6 @@ on:
         description: 'Resume a completed Release run, reusing verified installers and retrying failed NSH Android packaging'
         required: false
         type: string
-      macos_runner:
-        description: 'macOS build runner'
-        required: false
-        default: self-hosted
-        type: choice
-        options:
-          - self-hosted
-          - github-hosted
 
 env:
   CARGO_INCREMENTAL: 0
@@ -286,9 +278,7 @@ jobs:
   build-desktop-native-macos:
     needs: create-release
     if: inputs.resume_run_id == ''
-    # Self-hosted by default: tag releases have no inputs, so they use the
-    # self-hosted labels; manual runs can fall back to the hosted runner.
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner == 'github-hosted' && matrix.runner || fromJSON('["self-hosted","macOS","ARM64","yuri-macos"]') }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -351,6 +341,7 @@ jobs:
             packages/gateway-native -> target
             packages/nsh/desktop -> target
           prefix-key: v1-nsh-desktop-macos
+          cache-bin: false
           cache-on-failure: true
 
       - name: Build Rust gateway native engine

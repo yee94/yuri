@@ -42,7 +42,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   // The first send replaces the draft page in place: UIKit takes the entering page's animation for a replace, so it must not slide in.
   const enteringFromDraft = signal(!!deps.handoff);
   effect(() => { if (enteringFromDraft() && operations.current()) requestAnimationFrame(() => enteringFromDraft.set(false)); });
-  let firstSend = deps.firstSend, dispatchTimeout: ReturnType<typeof setTimeout> | undefined, composerAttachmentStrip: ViewRef | null = null;
+  let firstSend = deps.firstSend, dispatchTimeout: ReturnType<typeof setTimeout> | undefined, composerAttachmentStrip: ViewRef | null = null, composerQuoteStrip: ViewRef | null = null;
 
   // Session rows hand later layout changes to the reply motion created with the history list below.
   const sendFlight = createNativeSendFlight(isAssistant, deps.composerHeight, isAssistant ? undefined : { observe: (id, listener) => deps.observeReplyMotion(id, listener) }, deps.readTranscriptMetrics, () => deps.headerBottom());
@@ -55,6 +55,13 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   const keepDispatchUntilEcho = () => { clearTimeout(dispatchTimeout); dispatchTimeout = setTimeout(clearDispatch, 3500); };
   const bindQueueFlightSource = (id: string, view: ViewRef | null, listView: () => ViewRef | null) => { if (view) queueFlightSources.set(id, { view, list: listView }); else queueFlightSources.delete(id); };
   const bindComposerAttachmentStrip = (view: ViewRef | null) => { composerAttachmentStrip = view; };
+  const bindComposerQuoteStrip = (view: ViewRef | null) => { composerQuoteStrip = view; };
+  const clearAdmittedQuotes = (admitted: readonly string[]) => {
+    const active = untracked(sendDispatch);
+    if (!active?.quotes?.length || admitted.length === 0) return;
+    const admittedSet = new Set(admitted), remaining = active.quotes.filter(q => !admittedSet.has(q));
+    if (remaining.length !== active.quotes.length) sendDispatch.set({ ...active, quotes: remaining.length ? remaining : undefined });
+  };
 
   function animateInboxDelivery(item: Row) {
     const id = text(item.id), source = queueFlightSources.get(id), listView = source?.list();
@@ -153,7 +160,10 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   const displayedQuotes = computed(() => {
     if (inputMode() !== 'normal') return EMPTY_COMPOSER_QUOTES;
     const quotes = deps.conversationQuotes(), submitted = chat.pendingInboxAdmission()?.quotes ?? sendDispatch()?.quotes;
-    return submitted?.length && quotes.length === submitted.length && quotes.every((q, i) => q === submitted[i]) ? EMPTY_COMPOSER_QUOTES : quotes;
+    if (!submitted?.length || quotes.length === 0) return quotes;
+    if (quotes.length === submitted.length && quotes.every((q, i) => q === submitted[i])) return EMPTY_COMPOSER_QUOTES;
+    const submittedSet = new Set(submitted), remaining = quotes.filter(q => !submittedSet.has(q));
+    return remaining.length === quotes.length ? quotes : remaining;
   });
 
   operations.onRetire(() => { firstSend = undefined; heldQueueSource.set(null); sendFlight.cancel(); if (!firstPreview || sendDispatch()?.message.id !== firstPreview.id) clearDispatch(); });
@@ -240,7 +250,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     if (deps.readOnlyPrompt() || deps.selectionBar() || composerComposing() || !lane?.current()) return;
     if (failedSend()) {
       // Return resends the failed message; new input waits until it is resent or edited.
-      if (!displayedDraft().trim() && !displayedAttachments().length) retryFailedSend(); else deps.showChatError('chat.chatInput.toast.resendFailedFirst');
+      if (!displayedDraft().trim() && !displayedAttachments().length && !displayedQuotes().length) retryFailedSend(); else deps.showChatError('chat.chatInput.toast.resendFailedFirst');
       return;
     }
     if (target.kind === 'session' && commandRouter.submit() !== 'pass') return;
@@ -250,9 +260,10 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
       deps.showChatError('chat.btw.plainTextRequired');
       return;
     }
-    const sourceQuotes = !isShell && !chat.draft().trimStart().startsWith('/') ? deps.conversationQuotes() : EMPTY_COMPOSER_QUOTES;
+    const sourceDraft = chat.draft(), sourceQuotes = !isShell && !sourceDraft.trimStart().startsWith('/') ? [...untracked(displayedQuotes)] : EMPTY_COMPOSER_QUOTES;
     const pressedKb = keyboardFrame().height, pressedPreview = !isAssistant && !deps.editorExpanded();
     const attachmentSource = !isShell && sourceAttachments.length && !pressedPreview ? composerAttachmentStrip?.measure().catch(() => null) : undefined;
+    const quoteSource = !isShell && sourceQuotes.length > 0 && !sourceDraft.trim() && !sourceAttachments.length && !pressedPreview ? composerQuoteStrip?.measure().catch(() => null) : undefined;
     // Measured while the draft still shows: once it is hidden the editor shrinks to one line.
     const editorSource = !isShell ? (pressedPreview ? deps.compactEditor() : deps.editor())?.measure().catch(() => null) : undefined;
     let capturedRevision: number | undefined, presentedID: string | undefined;
@@ -261,9 +272,15 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
       const message = outgoingMessage(messageID, body, files, sourceAttachments);
       if (!message) return;
       presentedID = messageID; clearTimeout(dispatchTimeout);
-      const media = files.length > 0 || sourceQuotes.length > 0, isCurrentDraft = draftRevision === chat.draftRevision(), sameKb = keyboardFrame().height === pressedKb;
+      const media = files.length > 0, isCurrentDraft = draftRevision === chat.draftRevision(), sameKb = keyboardFrame().height === pressedKb;
       const sourceView = !isAssistant && !deps.editorExpanded() ? deps.compactEditor() : deps.editor();
-      const source = draftRevision === sourceRevision ? ((files.length > 0 && sameKb ? attachmentSource : undefined) ?? (sameKb ? editorSource : undefined) ?? (isCurrentDraft ? sourceView?.measure().catch(() => null) : undefined)) : undefined;
+      const fallbackSource = (sameKb ? editorSource : undefined) ?? (isCurrentDraft ? sourceView?.measure().catch(() => null) : undefined);
+      const primarySource = sameKb ? (files.length > 0 ? attachmentSource : quoteSource) : undefined;
+      const source = draftRevision === sourceRevision
+        ? primarySource && fallbackSource
+          ? primarySource.then(rect => (rect && rect.bounds.size.height > 0 ? rect : fallbackSource))
+          : (primarySource ?? fallbackSource)
+        : undefined;
       if (isAssistant && !deps.following()) deps.scrollTranscriptToEnd(true);
       if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();
       batch(() => {
@@ -300,7 +317,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     visibleMessages, failedSend, failedMessageID, retryFailedSend, canEditFailedSend, editFailedSend, optimisticMessage, displayedMessages,
     displayingSubmittedDraft, displayedDraft, submittedText, setComposerText, displayedAttachments, inputMode, displayedQuotes,
     commandContext, commandRouter, runLocalCommand, referenceKeyboard, referenceTrigger: referenceKeyboard.trigger, dismissReferences: referenceKeyboard.dismiss,
-    hasComposerContent, btwDraft, composerComposing, sendDisabled, bindComposerAttachmentStrip, outgoingMessage, sendDraft,
+    hasComposerContent, btwDraft, composerComposing, sendDisabled, bindComposerAttachmentStrip, bindComposerQuoteStrip, clearAdmittedQuotes, outgoingMessage, sendDraft,
   };
 }
 export type ChatDispatchController = ReturnType<typeof createChatDispatchController>;

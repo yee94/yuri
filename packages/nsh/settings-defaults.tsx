@@ -3,9 +3,9 @@ import { parseModelIdentifier } from '../ui/src/lib/modelIdentifier';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
 import type { SettingsRoute } from './settings';
-import { modelVariants, type ModelRef, type PickerModel } from './chat-models-helpers';
+import { type ModelRef, type PickerModel } from './chat-models-helpers';
 import { ModelPicker } from './model-picker';
-import { rankSettingsAgentSelectItems, settingsCatalogModels, settingsDefaultModelPatch, settingsDefaultVariantPatch, settingsModelValue, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
+import { rankSettingsAgentSelectItems, settingsCatalogModels, settingsDefaultModelPatch, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
 import { createStore, SettingsActionButton, SettingsCodeEditor, SettingsConfirmButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, settingsPageLifetime, settingsPalette, settingsType, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject } from './settings-protocol';
 import { SettingsTarget } from './settings-target';
@@ -66,7 +66,6 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
   }, op);
   const busy = () => state.busy() || !state.ready();
   const withFallback = (items: { value: string; title: string }[], current: string) => current && !items.some(i => i.value === current) ? [...items, { value: current, title: current }] : items;
-  const variants = () => { const sel = s.models().find(e => settingsModelValue(e) === defaultModelValue()); return sel ? modelVariants(sel) : []; };
   const renderModelPicker = (isSummary: boolean) => (
     <ModelPicker
       testID={isSummary ? 'settings-summary-model' : 'settings-defaults-model'}
@@ -94,10 +93,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
   return <View class="gap-5">
     <SettingsFeedback state={state} />
     <If when={state.ready() && showGlobalDefaults}><SettingsGroup label={t('settings.yuri.defaults.title')}>
-      <SettingsTarget id="sessions.default-model" target={props.target} onReveal={props.onReveal}><SettingsRow label={t('settings.yuri.defaults.field.defaultModel')}>{renderModelPicker(false)}</SettingsRow></SettingsTarget>
-      <SettingsTarget id="sessions.default-thinking" target={props.target} onReveal={props.onReveal}><SettingsRow separated label={t('settings.yuri.defaults.field.defaultThinking')}>
-        <SettingsSelect testID="settings-defaults-variant" label={t('settings.yuri.defaults.field.defaultThinking')} value={text(s.settings().defaultVariant)} items={withFallback([{ value: '', title: t('chat.modelControls.default') }, ...variants().map(v => ({ value: v, title: v }))], text(s.settings().defaultVariant))} disabled={busy() || !s.catalogReady() || s.catalogBusy() || (!variants().length && !text(s.settings().defaultVariant))} onChange={v => { void savePatch(settingsDefaultVariantPatch(defaultModelValue(), v, s.models())); }} />
-      </SettingsRow></SettingsTarget>
+      <SettingsTarget id="sessions.default-model" target={props.target === 'sessions.default-thinking' ? 'sessions.default-model' : props.target} onReveal={props.onReveal}><SettingsRow label={t('settings.yuri.defaults.field.defaultModel')}>{renderModelPicker(false)}</SettingsRow></SettingsTarget>
       <SettingsTarget id="sessions.default-agent" target={props.target} onReveal={props.onReveal}><SettingsRow separated label={t('settings.yuri.defaults.field.defaultAgent')}>
         <SettingsSelect testID="settings-defaults-agent" label={t('settings.yuri.defaults.field.defaultAgent')} value={text(s.settings().defaultAgent)} items={withFallback([{ value: '', title: t('chat.modelControls.default') }, ...s.agents().map(a => ({ value: text(a.name), title: text(a.name) }))], text(s.settings().defaultAgent))} searchable searchResults={(q, items) => rankSettingsAgentSelectItems(q, items, s.agents())} disabled={busy() || !s.agentsReady() || s.catalogBusy()} onChange={v => { if (!v || s.agents().some(a => a.name === v)) void savePatch({ defaultAgent: v }); }} />
       </SettingsRow></SettingsTarget>

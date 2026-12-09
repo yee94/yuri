@@ -2978,7 +2978,8 @@ export function DesktopSidebar(props: {
       }
       const route = desktopState.settingsRoute();
       if (route.page === 'projects' && route.entity === project.id) {
-        desktopState.settingsRoute.set({ page: 'projects' });
+        desktopState.settingsOpen.set(false);
+        desktopState.settingsRoute.set({ page: 'general' });
       }
       desktopShowToast(t('mobile.sessions.toast.projectRemoved', { label: project.name }), 'success');
     } catch {

@@ -10,13 +10,14 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; clock?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; clock?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
   const draftDir = options?.draftDir ?? null;
   const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
-  const macTestDir = options?.platform || options?.clock ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
+  const promptDelayMs = options?.promptDelayMs ?? 0;
+  const macTestDir = options?.platform || options?.clock || options?.quoteControls ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
     `
@@ -201,6 +202,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               }, 120);
             }
             body = { id: input.body.id, sessionID: 'ses_desk_1', type: 'user', payload: { text: input.body.text } };
+            if (${promptDelayMs} > 0) {
+              const delayed = { status: 200, body };
+              return new Promise(resolve => setTimeout(() => resolve(delayed), ${promptDelayMs}));
+            }
           } else if (p.startsWith('/api/session/ses_desk_1/model')) {
             if (input.body?.model) {
               sessionModel = {
@@ -474,7 +479,29 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
     const result = macTestDir
       ? (() => {
           const testFile = path.join(macTestDir, 'smoke.test.ts');
-          const entryPath = path.join(nshRoot, 'desktop-test-app.tsx');
+          const entryPath = options?.quoteControls
+            ? (() => {
+                const wrapperPath = path.join(macTestDir, 'quote-entry.tsx');
+                writeFileSync(
+                  wrapperPath,
+                  `import { mount, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { NativeStartup } from ${JSON.stringify(path.join(nshRoot, 'native-startup'))};
+import { desktopAddConversationQuote } from ${JSON.stringify(path.join(nshRoot, 'desktop-selection-core'))};
+mount(() => (
+  <View style={{ flex: 1, position: 'relative' }}>
+    <NativeStartup forceDesktop />
+    <View style={{ position: 'absolute', top: 0, right: 0, flexDirection: 'row', zIndex: 9999 }}>
+      <Button testID="test-stage-quote" style={{ width: 8, height: 8 }} onPress={() => { desktopAddConversationQuote('- TOOL_CHARS = 8_000', undefined, { focusComposer: false }); }} />
+      <Button testID="test-stage-quote-2" style={{ width: 8, height: 8 }} onPress={() => { desktopAddConversationQuote('Second quoted passage', undefined, { focusComposer: false }); }} />
+    </View>
+  </View>
+));
+`,
+                );
+                return wrapperPath;
+              })()
+            : path.join(nshRoot, 'desktop-test-app.tsx');
           writeFileSync(
             testFile,
             `import { expect, open, test } from "nsh/test";
@@ -1007,6 +1034,61 @@ describe('Yuri NSH Desktop PC client', () => {
       await assertFlight("id:assistant-send-flight", "hello bot flight");
       await assertFlight("id:assistant-send-flight", "second bot flight");
     `, { platform: 'macos', clock: true });
+  }, 60_000);
+
+  test('optimistically clears composer quotes and runs native send-flight animation on quoted sends', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+
+      // 1. Quote + text send while HTTP POST is still in flight (promptDelayMs = 600).
+      await app.press("id:test-stage-quote");
+      await app.waitFor("id:composer-quote-chip-0");
+      await app.type("id:desktop-composer-input", "Is this a hardcoded constant?");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "Is this a hardcoded constant?");
+      await app.clock.pause();
+      await app.press("id:desktop-composer-send");
+      await app.clock.runFor(100);
+      // Quote chip clears optimistically before host admission and native send-flight runs.
+      expect(app.shows("id:composer-quote-chip-0")).toBe(false);
+      expect(app.shows("id:session-send-flight")).toBe(true);
+      await app.clock.runFor(240);
+      expect(app.shows("id:session-send-flight")).toBe(true);
+      expect(app.shows("id:composer-quote-chip-0")).toBe(false);
+      await app.clock.resume();
+      await app.waitFor("id:session-send-flight", { state: "gone" });
+      await app.waitFor("id:conversation-quotes");
+      await app.waitFor("Is this a hardcoded constant?");
+      expect(app.shows("id:composer-quote-chip-0")).toBe(false);
+      expect(app.value("id:desktop-composer-input")).toBe("");
+
+      // 2. Adding a second quote while the first send is still in flight displays only the new quote and survives admission.
+      await app.press("id:test-stage-quote-2");
+      await app.waitFor("id:composer-quote-chip-0");
+      expect(app.shows("id:composer-quote-chip-1")).toBe(false);
+      await app.wait(300);
+      expect(app.shows("id:composer-quote-chip-0")).toBe(true);
+      expect(app.shows("id:composer-quote-chip-1")).toBe(false);
+
+      // 3. Quote-only send (empty text input) also clears optimistically and runs send-flight.
+      await app.clock.pause();
+      await app.press("id:desktop-composer-send");
+      await app.clock.runFor(100);
+      expect(app.shows("id:composer-quote-chip-0")).toBe(false);
+      expect(app.shows("id:session-send-flight")).toBe(true);
+      await app.clock.runFor(240);
+      expect(app.shows("id:session-send-flight")).toBe(true);
+      await app.clock.resume();
+      await app.waitFor("id:session-send-flight", { state: "gone" });
+      expect(app.shows("id:composer-quote-chip-0")).toBe(false);
+      await app.wait(300);
+
+      // 4. Re-quoting the previously admitted passage works immediately.
+      await app.press("id:test-stage-quote");
+      await app.waitFor("id:composer-quote-chip-0");
+    `, { platform: 'macos', clock: true, promptDelayMs: 600, quoteControls: true });
   }, 60_000);
 
   test('persists session and new-session composer drafts across conversation switches and app restarts', () => {

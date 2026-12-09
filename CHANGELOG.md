@@ -4,6 +4,12 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.42] - 2026-12-09
+
+- 🚀 **macOS 构建全面切换为纯云端 GitHub Hosted Runner 并修复发布流水线问题**：将 `release.yml` 与 `build-macos-arm64-dmg.yml` 的 macOS 原生构建迁移为纯云端 `macos-26` / GitHub-hosted runner，并关闭 `Swatinem/rust-cache` 的 `cache-bin`；修复 `GuiPluginPreviewBridge.swift` 中多余的 `captured.retire()` 导致的 iOS 真机构建编译失败；修复 `desktop-ota-config.mjs` 计算桌面端壳指纹时误纳入 gitignored 构建产物 `bridge-plugin.bundle.js` 的问题；升级 NSH 移动端 Beta 原生壳至 Epoch `22`、桌面端 Beta 原生壳至 Epoch `7`。
+- ✨ **HTML 全屏预览升级为全屏无边框手势返回体验**：移动端 `ResourceHtmlViewer` 全屏预览改为 edge-to-edge 沉浸式弹窗并支持左侧边缘右滑返回，iOS `ResourceWebPreviewView` 与 Android `SheetWebView` 同步避让系统/左边缘返回手势。
+- ✨ **优化 Yuri Native 设置弹窗、通知与引用消息发送体验**：桌面端项目详情设置改为独立聚焦弹窗、侧边栏移除「项目」冗余入口、精简默认模型思考档位配置并优化桌面端通知开关直通逻辑；修复移动端与桌面端对话引用（Quote）在发送入队、局部放行与新建对话首条消息动效中的状态同步问题。
+
 ## [0.4.0-beta.41] - 2026-12-09
 
 - ✨ **重构移动端图片、视频与音频（mp3）预览交互并新增圆环进度下载**：彻底分离 Yuri Native 移动端与 PC 端全屏媒体画廊按钮及布局；移动端移除 PC 顶部大标题胶囊、底部胶片缩略图条与居中大玻璃胶囊，对齐 WebView 风格改为顶部仅保留右上角关闭按钮、右下角独立 32px 无边框扁平圆形控件（多图计数、缩放、紧凑音视频播放条与下载按钮）；新增 `NativeMediaSaveButton` 与 iOS / Android `resources.progress` 字节进度事件（含未知长度旋转弧与完成勾号），Android 原生媒体弹窗同步在右下角提供带 Canvas 圆环进度的下载按钮，Desktop 宿主同步支持直链公网媒体保存；升级 NSH 移动端 Beta 原生壳至 Epoch `21`、桌面端 Beta 原生壳至 Epoch `6`。

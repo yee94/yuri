@@ -36,11 +36,10 @@ export function SettingsNativeNotifications(props: {
     finally { if (alive && turn === actionTurn) { busy.set(false); props.onBusyChange?.(false); } }
   }
   const enable = (next: boolean) => perform(async () => {
-    if (!next) { await props.onEnabledChange(false); return; }
+    if (!next || isDesktop()) { await props.onEnabledChange(next); return; }
     const nextStatus = await requestNotificationEnable(call); if (!alive) return;
     ++refreshRevision; status.set(nextStatus); if (!current()) return;
     if (notificationAuthorized(nextStatus)) await props.onEnabledChange(true);
-    else if (isDesktop() && nextStatus.alert === 'unsupported') await props.onEnabledChange(true);
     else toast.set({ kind: 'error', title: t(nextStatus.authorization === 'denied' ? 'settings.notifications.page.toast.permissionDenied.title' : 'settings.notifications.page.toast.requestPermissionFailed') });
   }, 'settings.notifications.page.toast.requestPermissionFailed');
   const test = () => perform(async () => {
@@ -51,8 +50,8 @@ export function SettingsNativeNotifications(props: {
   const openSettings = () => perform(async () => {
     try { await call('notification.openSettings'); } catch (failure) { if (await AppSettings.available()) { await AppSettings.open(); return; } throw failure; }
   }, 'settings.notifications.page.toast.notificationsApiUnavailable');
-  effect(() => { if (props.active !== false && lifecycle() === 'active') untracked(() => { void refresh(); }); });
-  cleanup(host.on('notification.status', () => { if (alive && props.active !== false && lifecycle() === 'active') void refresh(); }));
+  effect(() => { if (!isDesktop() && props.active !== false && lifecycle() === 'active') untracked(() => { void refresh(); }); });
+  cleanup(host.on('notification.status', () => { if (!isDesktop() && alive && props.active !== false && lifecycle() === 'active') void refresh(); }));
   const enableLabel = () => t('settings.notifications.page.delivery.enableLabel');
   const actionBtn = (testID: string, label: I18nKey, onPress: () => void, isDisabled = disabled()) =>
     <Button testID={testID} class={settingsAction} disabled={isDisabled} onPress={onPress}><Text class="text-sm font-medium text-foreground">{t(label)}</Text></Button>;
@@ -60,18 +59,20 @@ export function SettingsNativeNotifications(props: {
     <SettingsGroup label={t('settings.notifications.page.delivery.title')}>
       <If when={props.enabled !== undefined} else={() => <SettingsRow label={enableLabel()} />}>
         <SettingsToggleRow testID="notification-enable" label={enableLabel()} accessibilityLabel={t('settings.notifications.page.delivery.enableAria')}
-          checked={props.enabled === true} disabled={disabled() || (!status() && !props.enabled)} onChange={next => { void enable(next); }} />
+          checked={props.enabled === true} disabled={disabled() || (!isDesktop() && !status() && !props.enabled)} onChange={next => { void enable(next); }} />
       </If>
-      <SettingsRow separated testID="notification-status" label={t('settings.notifications.native.status')}>
-        <SettingsValue>{t(`settings.notifications.native.${status()?.authorization ?? 'unknown'}`)}</SettingsValue>
-      </SettingsRow>
-      <If when={status()?.authorization === 'notDetermined'}>
-        <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">{actionBtn('notification-request', 'settings.notifications.native.request', () => { void enable(true); })}</View></SettingsRow>
+      <If when={!isDesktop()}>
+        <SettingsRow separated testID="notification-status" label={t('settings.notifications.native.status')}>
+          <SettingsValue>{t(`settings.notifications.native.${status()?.authorization ?? 'unknown'}`)}</SettingsValue>
+        </SettingsRow>
+        <If when={status()?.authorization === 'notDetermined'}>
+          <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">{actionBtn('notification-request', 'settings.notifications.native.request', () => { void enable(true); })}</View></SettingsRow>
+        </If>
+        <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">
+          {actionBtn('notification-settings', 'settings.notifications.native.openSettings', () => { void openSettings(); })}
+          {actionBtn('notification-test', 'settings.notifications.page.delivery.testAction', () => { void test(); }, disabled() || !status() || !notificationAuthorized(status()!))}
+        </View></SettingsRow>
       </If>
-      <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">
-        {actionBtn('notification-settings', 'settings.notifications.native.openSettings', () => { void openSettings(); })}
-        {actionBtn('notification-test', 'settings.notifications.page.delivery.testAction', () => { void test(); }, disabled() || !status() || !notificationAuthorized(status()!))}
-      </View></SettingsRow>
     </SettingsGroup>
     <NativeToast testID={toast()?.kind === 'error' ? 'notification-error' : 'notification-notice'} active={props.active !== false && current()} message={toast()} />
   </>;

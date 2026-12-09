@@ -165,7 +165,7 @@ import {
   hasDesktopEscapeBlocker,
 } from './desktop-abort-escape';
 import { hasNativeConfirmation } from './confirm-dialog';
-import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
+import { EMPTY_COMPOSER_QUOTES, messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { deliverAttachmentCitations } from './composer-attachments';
 import {
   applyComposerPaste,
@@ -698,15 +698,19 @@ export function DesktopChat(props: DesktopChatProps) {
   const contactBranches = createContactCardBranches(lane.lane);
 
   const quoteKey = () => desktopConversationQuoteKey(props.target);
-  const conversationQuotes = () => (session ? desktopConversationQuotes(quoteKey()) : []);
+  const conversationQuotes = () => (session ? desktopConversationQuotes(quoteKey(), effectiveWindowId) : EMPTY_COMPOSER_QUOTES);
 
   let beforeOlderHistoryCommitRef: (() => Promise<(() => void) | undefined>) | undefined;
   let animateInboxDeliveryRef: ((item: Row) => void) | undefined;
+  let clearAdmittedDispatchQuotesRef: ((admitted: readonly string[]) => void) | undefined;
   const chat = createChat(props.target, {
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
     followUpBehavior: () => nativeAppearance.current()?.followUpBehavior ?? null,
-    onQuotesAdmitted: admitted => desktopClearAdmittedConversationQuotes(quoteKey(), admitted),
+    onQuotesAdmitted: admitted => {
+      desktopClearAdmittedConversationQuotes(quoteKey(), admitted, effectiveWindowId);
+      clearAdmittedDispatchQuotesRef?.(admitted);
+    },
     onGoalError: () => showActionToast(t('chat.goal.toast.actionFailed'), 'error'),
     onQueueError: kind => {
       if (!current() || !viewActive()) return;
@@ -1105,10 +1109,20 @@ export function DesktopChat(props: DesktopChatProps) {
     session ? props.target.directory : undefined,
   );
   const submittedComposer = signal<{ id?: string; revision: number; text: string } | null>(null);
-  const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[] } | null>(null);
+  const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[]; quotes?: readonly string[] } | null>(null);
+  clearAdmittedDispatchQuotesRef = admitted => {
+    const active = untracked(sendDispatch);
+    if (!active?.quotes?.length || admitted.length === 0) return;
+    const admittedSet = new Set(admitted);
+    const remaining = active.quotes.filter(q => !admittedSet.has(q));
+    if (remaining.length !== active.quotes.length) {
+      sendDispatch.set({ ...active, quotes: remaining.length > 0 ? remaining : undefined });
+    }
+  };
   const heldQueueSource = signal<{ item: Row; index: number } | null>(null);
   const queueFlightSources = new Map<string, { view: ViewRef; list: () => ViewRef | null }>();
   let composerAttachmentStrip: ViewRef | null = null;
+  let composerQuoteStrip: ViewRef | null = null;
   let dispatchTimeout: ReturnType<typeof setTimeout> | undefined;
   let listViewportHeight = 0;
 
@@ -1228,6 +1242,17 @@ export function DesktopChat(props: DesktopChatProps) {
     const attachments = chat.attachments();
     const submitted = chat.pendingInboxAdmission()?.payload.files ?? sendDispatch()?.attachments;
     return submitted?.length ? attachments.filter(f => !submitted.some(s => sameAttachment(s, f))) : attachments;
+  });
+  const displayedQuotes = computed(() => {
+    const quotes = conversationQuotes();
+    const submitted = chat.pendingInboxAdmission()?.quotes ?? sendDispatch()?.quotes;
+    if (!submitted?.length || quotes.length === 0) return quotes;
+    if (quotes.length === submitted.length && quotes.every((q, i) => q === submitted[i])) {
+      return EMPTY_COMPOSER_QUOTES;
+    }
+    const submittedSet = new Set(submitted);
+    const remaining = quotes.filter(q => !submittedSet.has(q));
+    return remaining.length === quotes.length ? quotes : remaining;
   });
   const windowedStartIndex = computed(() =>
     resolveDesktopWindowedStartIndex(rawMessages(), visibleTailCount(), session),
@@ -2008,6 +2033,7 @@ export function DesktopChat(props: DesktopChatProps) {
         message,
         draftRevision: draftShown ? chat.draftRevision() : undefined,
         attachments: pending.files,
+        ...(pending.quotes?.length ? { quotes: pending.quotes } : {}),
       });
     });
   });
@@ -2865,7 +2891,7 @@ export function DesktopChat(props: DesktopChatProps) {
       !readOnlyPrompt() &&
       (displayedDraft().trim().length > 0 ||
         displayedAttachments().length > 0 ||
-        (!composer.isShellMode() && conversationQuotes().length > 0)) &&
+        (!composer.isShellMode() && displayedQuotes().length > 0)) &&
       !chat.sending(),
   );
 
@@ -2996,7 +3022,7 @@ export function DesktopChat(props: DesktopChatProps) {
     canAddToChat: () => !readOnlyPrompt() && !chat.sending(),
     canAddToSideChat: () => !remote && desktopCanOpenBtw(props.target),
     onAddToChat: markdown => {
-      desktopAddConversationQuote(markdown, props.target, { focusComposer: false });
+      desktopAddConversationQuote(markdown, props.target, { windowId: effectiveWindowId, focusComposer: false });
       focusComposerNow();
     },
     onAddToSideChat: markdown => {
@@ -3530,8 +3556,9 @@ export function DesktopChat(props: DesktopChatProps) {
     const activeLane = lane.lane();
     if (readOnlyPrompt() || !activeLane?.current()) return false;
     const isShell = sendOpts?.inputMode === 'shell';
-    const quotes = session && !isShell && !displayedDraft().trimStart().startsWith('/')
-      ? untracked(conversationQuotes)
+    const sourceDraft = displayedDraft();
+    const quotes = session && !isShell && !sourceDraft.trimStart().startsWith('/')
+      ? [...untracked(displayedQuotes)]
       : [];
 
     const sourceRevision = chat.draftRevision();
@@ -3539,6 +3566,10 @@ export function DesktopChat(props: DesktopChatProps) {
     const attachmentSource =
       !isShell && sourceAttachments.length
         ? composerAttachmentStrip?.measure().catch(() => null)
+        : undefined;
+    const quoteSource =
+      !isShell && quotes.length > 0 && !sourceDraft.trim() && sourceAttachments.length === 0
+        ? composerQuoteStrip?.measure().catch(() => null)
         : undefined;
     // Measured while the draft still shows: once it is hidden the editor shrinks to one line.
     const editorSource = !isShell ? composerInputRef?.measure().catch(() => null) : undefined;
@@ -3556,13 +3587,17 @@ export function DesktopChat(props: DesktopChatProps) {
       if (!message) return;
       presentedID = messageID;
       clearTimeout(dispatchTimeout);
-      const media = files.length > 0 || quotes.length > 0;
+      const media = files.length > 0;
       const isCurrentDraft = draftRevision === chat.draftRevision();
+      const fallbackSource =
+        editorSource ??
+        (isCurrentDraft ? composerInputRef?.measure().catch(() => null) : undefined);
+      const primarySource = files.length > 0 ? attachmentSource : quoteSource;
       const source =
         draftRevision === sourceRevision
-          ? ((files.length > 0 ? attachmentSource : undefined) ??
-            editorSource ??
-            (isCurrentDraft ? composerInputRef?.measure().catch(() => null) : undefined))
+          ? primarySource && fallbackSource
+            ? primarySource.then(rect => (rect && rect.bounds.size.height > 0 ? rect : fallbackSource))
+            : (primarySource ?? fallbackSource)
           : undefined;
       const wasFollowing = untracked(scroll.following);
       if (!wasFollowing) scroll.resumeFollowing({ animated: true });
@@ -3586,6 +3621,7 @@ export function DesktopChat(props: DesktopChatProps) {
           message,
           draftRevision,
           attachments: files.length ? sourceAttachments : [],
+          ...(quotes.length > 0 ? { quotes } : {}),
         });
       });
     };
@@ -3644,12 +3680,12 @@ export function DesktopChat(props: DesktopChatProps) {
     const activeLane = lane.lane();
     if (readOnlyPrompt() || !activeLane?.current()) return;
     if (failedSend()) {
-      if (!displayedDraft().trim() && !displayedAttachments().length) retryFailedSend();
+      if (!displayedDraft().trim() && !displayedAttachments().length && !displayedQuotes().length) retryFailedSend();
       else showActionToast(t('chat.chatInput.toast.resendFailedFirst'), 'info');
       return;
     }
     const trimmed = displayedDraft().trim();
-    const quotes = session && !composer.isShellMode() ? untracked(conversationQuotes) : [];
+    const quotes = session && !composer.isShellMode() ? untracked(displayedQuotes) : [];
     if (!trimmed && displayedAttachments().length === 0 && quotes.length === 0) return;
     if (assistantSurface()) {
       await dispatchChatMessage();
@@ -4997,11 +5033,14 @@ export function DesktopChat(props: DesktopChatProps) {
                   </If>
                   <If when={session && !composer.isShellMode()}>
                     <NativeConversationQuoteChips
-                      quotes={conversationQuotes()}
+                      quotes={displayedQuotes()}
+                      listRef={v => { composerQuoteStrip = v; }}
                       disabled={chat.sending() || readOnlyPrompt()}
                       onRemove={idx => {
                         if (!chat.sending() && !readOnlyPrompt()) {
-                          desktopRemoveConversationQuote(quoteKey(), idx);
+                          const targetQuote = displayedQuotes()[idx];
+                          const realIdx = targetQuote !== undefined ? conversationQuotes().indexOf(targetQuote) : -1;
+                          if (realIdx >= 0) desktopRemoveConversationQuote(quoteKey(), realIdx, effectiveWindowId);
                         }
                       }}
                     />

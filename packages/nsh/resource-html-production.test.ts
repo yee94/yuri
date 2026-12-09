@@ -78,10 +78,20 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     };
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
+  const createAnimatedValue = (initial = 0) => {
+    const node = {
+      value: initial,
+      set: vi.fn((next: number) => { node.value = next; }),
+      spring: vi.fn(async (next: number) => { node.value = next; return { finished: true }; }),
+      timing: vi.fn(async (next: number) => { node.value = next; return { finished: true }; }),
+      interpolate: vi.fn((config: Record<string, unknown>) => ({ animated: node, config })),
+    };
+    return node;
+  };
   const modules: Record<string, unknown> = {
     nsh: { View: 'View', Text: 'Text', Scroll: 'Scroll', Image: 'Image', List: 'List', signal: source, computed: (read: () => unknown) => read,
       effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888',
-      platform: { os: 'ios' }, host: { on: () => () => {} }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
+      createAnimatedValue, platform: { os: 'ios' }, host: { on: () => () => {} }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }), Clipboard: { writeText: vi.fn(async () => {}) } },
     './kit': {
       createActive: (active: () => boolean = () => true) => {
         let alive = true;
@@ -249,18 +259,26 @@ test('session HTML falls back to its inline renderer after a failed GUI preview 
   expect(f.find('HTMLNative').props.config).toMatchObject({ path: '/fixture/page.html' });
 });
 
-test('production fullScreen registers the exact presenter, locks Back during save, and returns through real Dialog completion', async () => {
+test('production fullScreen presents edge-to-edge without header chrome, locks gesture back during pending presentation, and returns through real Dialog completion', async () => {
   const f = production(); await flush(); f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
   f.press(f.nodes().find(node => node.props.testID === 'resource-html-fullscreen')!); await flush();
-  const dialog = f.find('Dialog'); (dialog.props.onOpen as () => void)(); await flush();
+  const dialog = f.find('Dialog');
+  expect(dialog.props.presentation).toBe('fullScreen');
+  expect(dialog.props.android).toEqual({ statusBarTranslucent: true });
+  expect(dialog.props.statusBar).toEqual({ hidden: true });
+  (dialog.props.onOpen as () => void)(); await flush();
   const anchor = f.find('HTMLAnchor'), anchorConfig = anchor.props.config as { owner: string };
   (anchor.props.onReady as (value: unknown) => void)({ owner: anchorConfig.owner });
-  const system = f.system(); f.press(f.button('sessions.scheduledTasks.editor.actions.save')); await flush();
-  expect(f.native.mock.calls.find(([name]) => name === 'resources.present')?.[1]).toMatchObject({ lease: 'original-1', action: 'save', presentationOwner: anchorConfig.owner });
+  const surface = f.nodes().find(node => node.props.testID === 'resource-html-fullscreen-surface')!;
+  expect(surface.props.panActivation).toEqual({ edge: 'left' });
+  expect(f.nodes().some(node => node.props.testID === 'resource-html-back')).toBe(false);
+  await f.controller().setPresentationPending(true);
+  expect(f.nodes().find(node => node.props.testID === 'resource-html-fullscreen-surface')?.props.panActivation).toBeUndefined();
   const generation = f.controller().state().dialog!.generation;
   await f.controller().back(generation); expect(f.controller().state().dialog?.open).toBe(true);
-  system.resolve({ completed: true }); await flush();
-  await f.controller().back(generation); expect(f.controller().state().dialog?.open).toBe(false); expect(f.controller().state().mount).toBeNull();
+  await f.controller().setPresentationPending(false);
+  (dialog.props.onCancel as () => void)(); await flush();
+  expect(f.controller().state().dialog?.open).toBe(false); expect(f.controller().state().mount).toBeNull();
   (dialog.props.onClose as () => void)(); await flush(); expect(f.controller().state().mount?.presentation).toBe('inline');
 });
 
@@ -272,33 +290,14 @@ test('actual read completion after GUI prepare and admits the dedicated viewer',
   expect(f.find('HTMLNative')).toBeDefined();
 });
 
-for (const action of ['save', 'share']) test(`fullscreen ${action} keeps the native action lock on the loaded document`, async () => {
-  const f = production(); await flush();
-  f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
-  f.press(f.nodes().find(node => node.props.testID === 'resource-html-fullscreen')!); await flush();
-  const anchor = f.find('HTMLAnchor'), owner = (anchor.props.config as { owner: string }).owner;
-  (anchor.props.onReady as (event: { owner: string }) => void)({ owner });
-  (anchor.props.onOpened as (event: { owner: string }) => void)({ owner }); await flush();
-  const html = f.find('HTMLNative'), system = f.system();
-  f.press(f.nodes().find(node => node.props.testID === `resource-html-${action}`)!); await flush();
-  expect(f.find('HTMLNative')).toBe(html);
-  for (const id of ['resource-html-back', 'resource-html-mode', 'resource-html-save', 'resource-html-share']) {
-    expect(f.nodes().find(node => node.props.testID === id)?.props.disabled).toBe(true);
-  }
-  system.resolve({ completed: false }); await flush();
-  expect(f.nodes().find(node => node.props.testID === 'resource-html-back')?.props.disabled).toBe(false);
-  expect(f.nodes().find(node => node.props.testID === `resource-html-${action}`)?.props.disabled).toBe(false);
-  expect(f.find('HTMLNative')).toBe(html);
-});
-
-test('late prior-generation ready/opened/closed callbacks cannot settle a current read or authorize the new fullscreen', async () => {
+test('late prior-generation ready/opened/closed callbacks cannot settle a current read or disturb the new fullscreen generation', async () => {
   const f = production(); await flush();
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
   const refresh = f.button('mobile.files.refreshAria');
   f.press(f.nodes().find(node => node.props.testID === 'resource-html-fullscreen')!); await flush();
   const old = f.find('HTMLAnchor'), oldOwner = (old.props.config as { owner: string }).owner;
   (old.props.onOpened as (event: { owner: string }) => void)({ owner: oldOwner }); await flush();
-  f.press(f.nodes().find(node => node.props.testID === 'resource-html-back')!); await flush();
+  (f.find('Dialog').props.onCancel as () => void)(); await flush();
   (old.props.onClosed as (event: { owner: string }) => void)({ owner: oldOwner }); await flush();
   f.press(f.nodes().find(node => node.props.testID === 'resource-html-fullscreen')!); await flush();
   const current = f.find('HTMLAnchor'), currentOwner = (current.props.config as { owner: string }).owner;
@@ -309,10 +308,9 @@ test('late prior-generation ready/opened/closed callbacks cannot settle a curren
   await flush();
   expect(f.controller().state().dialog?.generation).toBe(generation);
   f.completeRead(); await flush();
-  expect(f.nodes().find(node => node.props.testID === 'resource-html-share')?.props.disabled).toBe(true);
   expect(f.find('HTMLNative')).toBe(html);
   (current.props.onReady as (event: { owner: string }) => void)({ owner: currentOwner });
-  expect(f.nodes().find(node => node.props.testID === 'resource-html-share')?.props.disabled).toBe(false);
+  expect(f.controller().state().dialog?.generation).toBe(generation);
 });
 
 test('non-whitelisted HTML renders natively without consulting GUI preview', async () => {
@@ -381,7 +379,7 @@ test('exact native anchor completion, not Dialog.open removal, owns the fullscre
   expect(dialog.props.open).toBe(true);
   (anchor.props.onOpened as (event: { owner: string }) => void)({ owner }); await flush();
   expect(f.controller().state().mount?.presentation).toBe('fullScreen');
-  f.press(f.nodes().find(node => node.props.testID === 'resource-html-back')!); await flush();
+  (dialog.props.onCancel as () => void)(); await flush();
   expect(anchor.props.closing).toBe(true); expect(dialog.props.open).toBe(true); expect(f.controller().state().mount).toBeNull();
   (anchor.props.onClosed as (event: { owner: string }) => void)({ owner: 'stale-owner' }); await flush();
   expect(f.controller().state().dialog).not.toBeNull();
@@ -419,7 +417,6 @@ for (const source of [false, true]) test(`compiled production Swift anchor close
     expect((await native.command('open')).dismissCalls).toBe(1); await flush();
     expect(f.routes()).toContain(f.resourceRoute); expect(events.map(event => event.event)).not.toContain('closed');
     expect(f.native.mock.calls.filter(([name]) => name === 'resources.release')).toHaveLength(0);
-    expect(f.button('sessions.scheduledTasks.editor.actions.save').props.disabled).toBe(true);
     expect(f.controller().state().mount).toBeNull();
     await native.command('restoreAuthority'); await native.command('replaceAncestry');
     const inspected = await native.command('layout');
@@ -460,7 +457,8 @@ test('compiled native close failure rejects the production retirement and retrie
     expect(anchor.props.closeAttempt).toBe(2);
     expect(await native.command('request 2')).toMatchObject({ captures: 1, presenters: 0, dismissCalls: 1 });
     expect(f.routes()).toContain(f.resourceRoute);
-    expect(f.button('sessions.scheduledTasks.editor.actions.save').props.disabled).toBe(true);
+    expect(f.controller().state().mount).toBeNull();
+    expect(f.controller().state().transitioning).toBe(true);
     await native.command('complete'); await flush();
     expect(f.routes()).not.toContain(f.resourceRoute); expect(f.controller().state().dialog).toBeNull();
     expect(f.native.mock.calls.filter(([name]) => name === 'resources.release')).toHaveLength(1);

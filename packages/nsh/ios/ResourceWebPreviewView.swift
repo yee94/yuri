@@ -141,6 +141,17 @@ import Network
         networkReady = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, let pan = web?.scrollView.panGestureRecognizer else { return }
+        var cursor: UIView? = superview
+        while let view = cursor {
+            for recognizer in view.gestureRecognizers ?? [] where recognizer is UIScreenEdgePanGestureRecognizer {
+                pan.require(toFail: recognizer)
+            }
+            cursor = view.superview
+        }
+    }
     override func layoutSubviews() { super.layoutSubviews(); web?.frame = bounds }
     func stop() {
         guard !stopped else { return }

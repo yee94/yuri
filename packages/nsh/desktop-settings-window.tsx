@@ -118,7 +118,6 @@ const DESKTOP_PAGE_TITLE = (page: SettingsSearchItem['page'] | DesktopSettingsNa
 };
 
 const MASTER_DETAIL_PAGES = new Set<SettingsPageID>([
-  'projects',
   'plugins',
   'usage',
   'providers',
@@ -296,6 +295,7 @@ function DesktopSettingsWindowBody(props: {
   });
 
   const isSubEntity = () => Boolean(activeRoute().entity || activeRoute().create);
+  const isFocusedProjectModal = () => activeRoute().page === 'projects' && Boolean(activeRoute().entity);
   const isCustomDesktopPane = () =>
     ui.shortcutsActive() || activeRoute().page === 'instances' || activeRoute().page === 'assistants';
   const isMasterDetailPage = () => !isCustomDesktopPane() && MASTER_DETAIL_PAGES.has(activeRoute().page);
@@ -331,6 +331,57 @@ function DesktopSettingsWindowBody(props: {
   const renderSettingsClose = () => <DesktopSettingsCloseButton />;
 
   return (
+    <If
+      when={!isFocusedProjectModal()}
+      else={() => (
+        <View
+          testID="desktop-project-settings-modal"
+          style={{
+            ...desktopGlassModalStyle(20),
+            width: '86%',
+            maxWidth: 740,
+            height: '82%',
+            maxHeight: 840,
+            overflow: 'hidden',
+            flexDirection: 'column',
+          }}
+        >
+          <DesktopNavPageProvider
+            suppressBack
+            showTitle
+            headerHeight={44}
+            trailingAction={renderSettingsClose}
+            onPop={() => desktopState.settingsOpen.set(false)}
+            backTestID="desktop-project-settings-back"
+          >
+            <Each
+              of={[activeRoute()]}
+              key={r => `${r.page}:${r.entity ?? ''}:${r.directory ?? ''}`}
+            >
+              {route => (
+                <SettingsPage
+                  page="projects"
+                  entity={route().entity}
+                  target={route().target}
+                  directory={undefined}
+                  retention={retentionController()}
+                  active
+                  onOpen={next => desktopState.settingsRoute.set(next)}
+                  onBack={() => desktopState.settingsOpen.set(false)}
+                  onCollectionNavigation={next => setUi('collectionNav', next)}
+                  onConnect={() => {
+                    desktopState.settingsOpen.set(false);
+                    desktopState.addConnectionDialogOpen.set(true);
+                  }}
+                  onEditConnection={id => setUi('editingConnectionId', id)}
+                  onManageQuotaCredentials={handleManageQuotaCredentials}
+                />
+              )}
+            </Each>
+          </DesktopNavPageProvider>
+        </View>
+      )}
+    >
       <View
         style={{
           ...desktopGlassModalStyle(20),
@@ -666,6 +717,7 @@ function DesktopSettingsWindowBody(props: {
           </ResizablePanel>
         </ResizablePanelGroup>
       </View>
+    </If>
   );
 }
 

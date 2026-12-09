@@ -177,10 +177,11 @@ function fixture() {
       }),
     },
   });
+  const sendFlightBegin = vi.fn();
   const { createChatDispatchController: makeDispatch } = loadProductionModule<{ createChatDispatchController: typeof createChatDispatchController }>(dispatchSource, {
     nsh: nshMock,
     '../ui/src/stores/composerQuotes': { EMPTY_COMPOSER_QUOTES },
-    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: () => {}, cancel: () => {}, hidden: () => false, pending: () => false, composerSnapshot: () => '', awaitsReveal: () => false }) },
+    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: sendFlightBegin, cancel: () => {}, hidden: () => false, pending: () => false, composerSnapshot: () => '', awaitsReveal: () => false }) },
     './chat-composer-commands': { createChatComposerCommands },
     './composer': { compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false) },
     './composer-command-router': { isNativeBtwCommand },
@@ -191,7 +192,7 @@ function fixture() {
       },
     },
     './drafts': { sameAttachment: () => false },
-    './model': { list: () => [], messageFrom: () => null, record: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '' },
+    './model': { list: () => [], messageFrom: (value: { messageID?: string }) => value?.messageID ? { id: value.messageID, role: 'user', parts: [] } : null, record: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '' },
     './new-session-admission': { createNewSessionAdmission: () => ({ run: async () => {}, reconcile: async () => {}, replaceOperation: () => {}, close: async () => {} }) },
   });
 
@@ -260,11 +261,13 @@ function fixture() {
   const openSelection = () => { if (!readOnlyPrompt()) overlays.modelPicker.set('model'); };
   const openNewSessionDraft = () => { nav.push({ kind: 'new-session', project: { id: 'p', path: '/repo', name: 'Project' }, directory: '/repo' }); };
 
+  const conversationQuotes = signal<readonly string[]>(EMPTY_COMPOSER_QUOTES);
+  const editorRect = { pagePosition: { x: 20, y: 640 }, bounds: { origin: { x: 20, y: 640 }, size: { width: 320, height: 40 } } };
   const dispatch = makeDispatch({
     target,
     chat: chat as never,
     operations: operations as never,
-    conversationQuotes: () => EMPTY_COMPOSER_QUOTES,
+    conversationQuotes,
     readOnlyPrompt,
     composerHeight: scrollController.composerHeight,
     headerBottom: mode.headerBottom,
@@ -284,7 +287,7 @@ function fixture() {
     selectionBar: () => false,
     contactComposing: () => false,
     uncertainGoal: () => false,
-    editor: () => undefined,
+    editor: () => ({ measure: async () => editorRect } as never),
     compactEditor: () => null,
     btwOwner: () => overlays.btw()?.owner ?? null,
     openNewSessionDraft,
@@ -302,6 +305,9 @@ function fixture() {
     btwDraft: dispatch.btwDraft,
     sendDraft: dispatch.sendDraft,
     sendDisabled: dispatch.sendDisabled,
+    displayedQuotes: dispatch.displayedQuotes,
+    bindComposerQuoteStrip: dispatch.bindComposerQuoteStrip,
+    clearAdmittedQuotes: dispatch.clearAdmittedQuotes,
     resumeLatest: scrollController.resumeLatest,
     openNewSessionDraft,
   };
@@ -327,6 +333,7 @@ function fixture() {
   const disposeAll = () => { effects.forEach(dispose); globals.forEach(stop => stop()); };
   const syncBtwRoute = () => run(btwSyncEffect);
   return { api, chat, attachments, queue, pending, setText, document: () => document, error, requests, candidate, timeline, evaluate, elements, nav, route,
+    conversationQuotes, sendFlightBegin,
     createNativeOwner, scroll: scrollToEnd, expand, modelDismiss, historyProps, sessionActions, focus,
     rerunOwner: () => { run(btwOwnerEffect); syncBtwRoute(); }, syncBtwRoute, setReply: (next: typeof reply) => { reply = next; },
     replaceLease: () => { runtime.set({ hostID: 'host', lease: 'lease-2' }); operation = { ...operation, generation: 2, scope: runtime(), request: nativeRequest(runtime()!) }; },
@@ -485,4 +492,35 @@ test('Host identity and Goal remain on their original route, and both real send 
     expect(x.evaluate<boolean>(print(expression))).toBe(false);
   }
   expect(x.api.sendDisabled()).toBe(false); x.setText('Main message'); expect(x.api.sendDisabled()).toBe(true); x.dispose();
+});
+test('mobile quoted sends clear quotes optimistically, keep newly added quotes, and run text-bubble send-flight with editor fallback', async () => {
+  const x = fixture();
+  x.conversationQuotes.set(['- TOOL_CHARS = 8_000']);
+  x.api.bindComposerQuoteStrip({ measure: async () => null } as never);
+  let resolveSend!: (ok: boolean) => void;
+  x.chat.send.mockImplementationOnce((options: { onPromptPreview?: (input: { id: string; text: string; draftRevision: number; files: never[] }) => void }) => {
+    options.onPromptPreview?.({ id: 'msg_q1', text: 'Quoted from the conversation:\n\n> - TOOL_CHARS = 8_000', draftRevision: x.chat.draftRevision(), files: [] });
+    return new Promise<boolean>(done => { resolveSend = done; });
+  });
+
+  x.api.sendDraft();
+  expect(x.api.displayedQuotes()).toEqual([]);
+  expect(x.sendFlightBegin).toHaveBeenCalledTimes(1);
+  const [flightId, sourcePromise, flightOpts] = x.sendFlightBegin.mock.calls[0]!;
+  expect(flightId).toBe('msg_q1');
+  expect(flightOpts).toMatchObject({ media: false });
+  expect(await sourcePromise).toMatchObject({ pagePosition: { x: 20, y: 640 } });
+
+  // Adding a second quote while in-flight shows only the new quote.
+  x.conversationQuotes.set(['- TOOL_CHARS = 8_000', 'New follow-up quote']);
+  expect(x.api.displayedQuotes()).toEqual(['New follow-up quote']);
+
+  // Admission clears the submitted quote from dispatch so re-quoting it later is never hidden.
+  x.api.clearAdmittedQuotes(['- TOOL_CHARS = 8_000']);
+  x.conversationQuotes.set(['- TOOL_CHARS = 8_000', 'New follow-up quote']);
+  expect(x.api.displayedQuotes()).toEqual(['- TOOL_CHARS = 8_000', 'New follow-up quote']);
+
+  resolveSend(true);
+  await flush();
+  x.dispose();
 });

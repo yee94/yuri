@@ -57,11 +57,11 @@ iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 �
 
 ## 桌面设置作用域与精简导航
 
-- NSH 设置导航收拢为 **3 分组、单层平铺（Desktop 14 页 / Mobile 13 个目的地，0 个二级子配置页）**：
-  - **通用**（`general`）：`通用`（`settings-general.tsx`，包含外观与语言、独立的字体与间距区、对话交互 4 项核心开关，移除 Web/PWA 幽灵项）、`快捷键`（仅桌面）、`通知`（完整保留，含系统权限与 8 类独立事件开关）、`语音`（完整保留，支持火山引擎 / 本地模型 / 云端 TTS & STT 与测试台）、`用量显示`（双栏）、`项目`（双栏）、`插件`（双栏，Yuri 插件固定全局作用域）、`连接与设备`（移动端由顶部实例头卡承载）。
+- NSH 设置导航收拢为 **3 分组、单层平铺（Desktop 13 页 / Mobile 12 个目的地，0 个二级子配置页）**：
+  - **通用**（`general`）：`通用`（`settings-general.tsx`，包含外观与语言、独立的字体与间距区、对话交互 4 项核心开关，移除 Web/PWA 幽灵项）、`快捷键`（仅桌面）、`通知`（完整保留，含系统权限与 8 类独立事件开关）、`语音`（完整保留，支持火山引擎 / 本地模型 / 云端 TTS & STT 与测试台）、`用量显示`（双栏）、`插件`（双栏，Yuri 插件固定全局作用域）、`连接与设备`（移动端由顶部实例头卡承载）。
   - **AI 与模型**（`ai`）：`提供商`（双栏）、`默认与摘要`（`settings-defaults.tsx` 合并全局默认模型/思考/智能体与智能摘要）、`行为与提示词`（回复风格 + 全局 `AGENTS.md` + 底部内置任务提示词入口）、`智能体`（双栏）。
   - **引擎与系统**（`engine`）：`OpenCode`（`settings-opencode.tsx`，引擎专属特性单页：接入 `/api/config/global/opencode` 的 `opencode.json(c)` 编辑器 + MCP 状态与启停/添加）、`关于`（版本更新、Beta 通道、诊断日志与本地缓存清理）。
-- 旧路由（`appearance` / `chat` / `sessions` / `mcp` / `global-config`）由 `normalizeSettingsPage` 与 `deepLinkSettingsPage` 兼容映射到对应新页；`archived-sessions` / `assistants` / `usage-insights` / `magic-prompts` 保留二级直达渲染而不占用设置导航。
+- 项目设置不再占用全局 Settings 导航，统一通过侧栏项目右键菜单（桌面端弹出聚焦单栏液态玻璃窗口，不展示全局设置导航与全项目列表）及移动端项目卡片菜单直达对应项目的 `projects` 编辑器；旧路由（`appearance` / `chat` / `sessions` / `mcp` / `global-config`）由 `normalizeSettingsPage` 与 `deepLinkSettingsPage` 兼容映射到对应新页；`archived-sessions` / `assistants` / `usage-insights` / `magic-prompts` 保留二级直达渲染而不占用设置导航。
 - 普通分类和搜索入口默认使用全局配置。带目录的深链保留明确的项目作用域。MCP、Agent 和服务商共用右侧顶栏关闭键左边的 `SettingsSelect`。切换后回到目标作用域的列表，编辑中继续走原生未保存确认，待确认写入期间禁用切换。
 - 插件固定使用全局作用域。列表和详情共用 `SettingsPluginIcon` 渲染注册表图标：有图时保持透明底（SVG 通过 `tintColor` 跟随主题前景色，位图保持原色），缺失或加载失败时回退为中性淡底占位与内置图标。桌面端设置顶栏的 `+`、重载、删除、重置等图标按钮统一通过 `SettingsHeaderIconButton` / `desktopIconButtonStyle('glass')` 渲染为 28×28 圆形液态玻璃按钮（macOS 26 原生 `glassEffect` + 透明底，非 macOS 桌面使用半透明磨砂圆钮，移动端继续沿用系统导航栏圆钮）。桌面端插件选项使用 NSH JSON 编辑器，保存仍使用原有 JSON 校验和写入流程。
 
