@@ -1,0 +1,64 @@
+name: TMP TestFlight debug
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Query App Store Connect
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_BASE64 }}
+          INTERNAL_GROUP_ID: ${{ vars.NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID }}
+          STALE_BUILD_ID: 1021672a-5e6a-45e4-95cb-ca2620fbfe81
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import { createPrivateKey, sign } from 'node:crypto';
+          const key = createPrivateKey(Buffer.from(process.env.APP_STORE_CONNECT_PRIVATE_KEY_BASE64, 'base64').toString('utf8'));
+          const token = () => {
+            const now = Math.floor(Date.now() / 1000);
+            const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: process.env.APP_STORE_CONNECT_KEY_ID, typ: 'JWT' })).toString('base64url');
+            const payload = Buffer.from(JSON.stringify({ iss: process.env.APP_STORE_CONNECT_ISSUER_ID, iat: now, exp: now + 600, aud: 'appstoreconnect-v1' })).toString('base64url');
+            const input = `${header}.${payload}`;
+            const signature = sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+            return `${input}.${signature}`;
+          };
+          async function api(path, init = {}) {
+            const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+              ...init,
+              headers: { Accept: 'application/json', Authorization: `Bearer ${token()}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers ?? {}) },
+            });
+            const text = await response.text();
+            let body = null;
+            try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+            return { status: response.status, body };
+          }
+          const show = async (label, path, pick) => {
+            const { status, body } = await api(path);
+            const detail = status < 300 ? JSON.stringify(pick(body)) : JSON.stringify(body?.errors?.[0] ?? body).slice(0, 400);
+            console.log(`${label}: HTTP ${status} ${detail}`);
+          };
+          await show('apps', `/v1/apps?filter[bundleId]=com.yee94.yuri.nsh&fields[apps]=bundleId,name&limit=10`, (b) => b?.data?.map((a) => ({ id: a.id, bundleId: a.attributes.bundleId, name: a.attributes.name })));
+          const apps = (await api(`/v1/apps?filter[bundleId]=com.yee94.yuri.nsh&fields[apps]=bundleId&limit=10`)).body?.data ?? [];
+          for (const app of apps) {
+            await show(`app ${app.id} builds`, `/v1/apps/${app.id}/builds?fields[builds]=version,processingState,uploadedDate&limit=10`, (b) => b?.data?.map((x) => ({ id: x.id, version: x.attributes.version, state: x.attributes.processingState, uploaded: x.attributes.uploadedDate })));
+            await show(`app ${app.id} groups`, `/v1/apps/${app.id}/betaGroups?fields[betaGroups]=name,isInternalGroup&limit=20`, (b) => b?.data?.map((g) => ({ id: g.id, name: g.attributes.name, internal: g.attributes.isInternalGroup })));
+          }
+          await show('builds version 1155 (no app filter)', `/v1/builds?filter[version]=1155&fields[builds]=version,processingState&limit=10`, (b) => b?.data?.map((x) => ({ id: x.id, version: x.attributes.version, state: x.attributes.processingState })));
+          await show('builds version 1154 (no app filter)', `/v1/builds?filter[version]=1154&fields[builds]=version,processingState&limit=10`, (b) => b?.data?.map((x) => ({ id: x.id, version: x.attributes.version, state: x.attributes.processingState })));
+          await show('stale build by id', `/v1/builds/${process.env.STALE_BUILD_ID}?fields[builds]=version,processingState`, (b) => ({ id: b?.data?.id, version: b?.data?.attributes?.version, state: b?.data?.attributes?.processingState }));
+          await show('internal group app', `/v1/betaGroups/${process.env.INTERNAL_GROUP_ID}/app?fields[apps]=bundleId`, (b) => ({ id: b?.data?.id, bundleId: b?.data?.attributes?.bundleId }));
+          NODE

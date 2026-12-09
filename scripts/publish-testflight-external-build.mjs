@@ -135,24 +135,28 @@ async function waitForProcessedBuild(appId) {
   throw new Error(`Timed out waiting for TestFlight build ${buildNumber} to finish processing.`);
 }
 
-async function associateBuild(groupId, buildId, visibility, refreshBuild = null) {
+async function associateBuild(groupId, buildId, visibility, { refreshBuild = null, diagnose = null } = {}) {
   const relationship = `/v1/betaGroups/${groupId}/relationships/builds`;
+  let result;
   for (let attempt = 1; ; attempt += 1) {
-    const result = await api(relationship, {
+    result = await api(relationship, {
       method: 'POST',
       body: JSON.stringify({ data: [{ type: 'builds', id: buildId }] }),
     });
-    if (result.response.status === 404 && refreshBuild && attempt < 10) {
+    if (result.response.status === 404 && attempt < 10) {
       // App Store Connect can briefly reject a just-processed build id while it
       // finishes making it available to TestFlight groups; re-resolve and retry.
       console.log(`TestFlight build ${buildId} is not attachable yet; refreshing build and retrying in 30 seconds.`);
       await sleep(BUILD_PROCESSING_POLL_MS);
-      buildId = (await refreshBuild())?.id ?? buildId;
+      if (refreshBuild) buildId = (await refreshBuild())?.id ?? buildId;
       continue;
     }
-    assertSuccess(result, `Add TestFlight build to ${visibility} group`, [409]);
     break;
   }
+  if (!result.response.ok && result.response.status !== 409 && diagnose) {
+    await diagnose(buildId).catch((error) => console.log(`TestFlight association diagnostics failed: ${error instanceof Error ? error.message : error}`));
+  }
+  assertSuccess(result, `Add TestFlight build to ${visibility} group`, [409]);
   let page = `${relationship}?limit=200`;
   while (page) {
     const body = assertSuccess(await api(page), `Verify ${visibility} TestFlight build association`);
@@ -160,6 +164,32 @@ async function associateBuild(groupId, buildId, visibility, refreshBuild = null)
     page = body?.links?.next?.replace(ASC_API_URL, '') ?? null;
   }
   throw new Error(`TestFlight ${visibility} group does not contain the uploaded build.`);
+}
+
+async function diagnoseAssociation(appId, appBuildNumber, groupId, buildId) {
+  const show = async (label, path, pick) => {
+    const { response, body } = await api(path);
+    const detail = response.ok
+      ? JSON.stringify(pick(body))
+      : JSON.stringify(body?.errors?.[0]?.detail ?? body).slice(0, 300);
+    console.log(`TestFlight diagnostics ${label}: HTTP ${response.status} ${detail}`);
+  };
+  console.log(`TestFlight diagnostics: app=${appId} group=${groupId} build=${buildId} number=${appBuildNumber}`);
+  await show('build', `/v1/builds/${buildId}`, (body) => ({
+    id: body?.data?.id,
+    version: body?.data?.attributes?.version,
+    state: body?.data?.attributes?.processingState,
+  }));
+  await show('build.app', `/v1/builds/${buildId}/app`, (body) => ({
+    id: body?.data?.id,
+    bundleId: body?.data?.attributes?.bundleId,
+  }));
+  await show('group.app', `/v1/betaGroups/${groupId}/app`, (body) => ({
+    id: body?.data?.id,
+    bundleId: body?.data?.attributes?.bundleId,
+  }));
+  await show('app.builds', `/v1/builds?filter[app]=${appId}&filter[version]=${appBuildNumber}&limit=5`, (body) =>
+    (body?.data ?? []).map((item) => item.id));
 }
 
 async function removeOldExternalGroupBuilds(currentBuildId) {
@@ -256,14 +286,20 @@ async function main() {
     if (candidates.length !== 1 || groups?.links?.next) {
       throw new Error('Expected one internal TestFlight group; configure TESTFLIGHT_INTERNAL_BETA_GROUP_ID and check group access.');
     }
-    await associateBuild(candidates[0].id, build.id, 'internal', () => waitForProcessedBuild(app.id));
+    await associateBuild(candidates[0].id, build.id, 'internal', {
+      refreshBuild: () => waitForProcessedBuild(app.id),
+      diagnose: (buildId) => diagnoseAssociation(app.id, buildNumber, candidates[0].id, buildId),
+    });
     console.log(`Internal TestFlight build ${marketingVersion} (${buildNumber}): verified`);
     if (process.env.GITHUB_STEP_SUMMARY) {
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Internal TestFlight\n\n- Build: ${marketingVersion} (${buildNumber})\n- Group association: verified\n`);
     }
   }
   if (!publishExternal) return;
-  build.id = await associateBuild(betaGroupId, build.id, 'external', () => waitForProcessedBuild(app.id));
+  build.id = await associateBuild(betaGroupId, build.id, 'external', {
+    refreshBuild: () => waitForProcessedBuild(app.id),
+    diagnose: (buildId) => diagnoseAssociation(app.id, buildNumber, betaGroupId, buildId),
+  });
   const reviewStatus = await submitBetaReview(build);
   let removedBuildCount = 0;
   if (reviewStatus === 'submitted' || reviewStatus === 'already-submitted') {
