@@ -285,7 +285,12 @@ test.each([
 });
 
 test('workspace changes view avoids duplicate refresh icons, commit resize bar, zero diff counts, and heavy dividers', async () => {
-  const buildWorkspace = async (status: Record<string, unknown>, remotes: Array<{ name: string }>, workspaceProps: Record<string, unknown> = {}) => {
+  const buildWorkspace = async (
+    status: Record<string, unknown>,
+    remotes: Array<{ name: string }>,
+    workspaceProps: Record<string, unknown> = {},
+    options: { platform?: { os: string; desktop?: boolean }; draftMessage?: string } = {},
+  ) => {
     const cleanups: Array<() => void> = [];
     const signal = <T>(initial: T) => {
       let value = initial;
@@ -317,6 +322,7 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
       nsh: {
         cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read,
         lifecycle: () => 'active', reduceMotion: () => false,
+        platform: options.platform ?? { os: 'ios', desktop: false },
         untracked: (work: () => unknown) => work(), token: (name: string) => `var(--${name})`,
         Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
         View: 'View', Text: 'Text', List: 'List',
@@ -334,6 +340,37 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
       './chat-changes-model': model,
       './chat-changes-actions': await import('./chat-changes-actions'),
       './chat-changes-generation': await import('./chat-changes-generation'),
+      './desktop-motion': {
+        DESKTOP_GLASS_PILL_ACTIVE_STYLE: { transform: [{ scale: 0.97 }] },
+        DESKTOP_SEND_ACTIVE_STYLE: { transform: [{ scale: 0.96 }] },
+        desktopGlassPillHoverStyle: () => ({ backgroundColor: 'rgba(255, 255, 255, 0.07)' }),
+        desktopSendButtonHoverStyle: () => ({ opacity: 0.92 }),
+        desktopSpringTransition: () => ({ transitionProperty: 'opacity' }),
+      },
+      './desktop-theme': {
+        desktopButtonHoverStyle: () => ({ backgroundColor: 'rgba(255, 255, 255, 0.20)' }),
+        desktopButtonStyle: () => ({ height: 28, paddingHorizontal: 10, borderRadius: 8, backgroundColor: 'rgba(255, 255, 255, 0.14)', borderWidth: 0.5, borderColor: 'rgba(255, 255, 255, 0.16)' }),
+        desktopColorWithAlpha: (color: string, alpha: number) => `${color}@${alpha}`,
+        desktopGlassComposerStyle: (radius = 24) => ({
+          borderRadius: radius,
+          borderCurve: 'continuous',
+          borderWidth: 0,
+          backgroundColor: 'transparent',
+          glassEffect: options.platform?.os === 'macos' ? 'regular' : undefined,
+        }),
+        desktopGlassDividerColor: () => 'rgba(255, 255, 255, 0.06)',
+        desktopGlassInsetFill: () => 'rgba(255, 255, 255, 0.065)',
+        desktopPalette: () => ({
+          dark: true,
+          background: '#18181b',
+          foreground: '#fafafa',
+          mutedForeground: '#a1a1aa',
+          card: '#1e1e22',
+          workspaceSurface: '#ffffff',
+          composerSurface: '#222226',
+          success: '#22c55e',
+        }),
+      },
     };
     const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-changes-workspace.tsx');
     const lazyIf: ts.TransformerFactory<ts.SourceFile> = context => sourceFile => {
@@ -382,8 +419,10 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
       require: (name: string) => { if (!(name in imports)) throw new Error('Unbound workspace import: ' + name); return imports[name]; },
       h, Fragment: 'Fragment', If: 'If', Each: 'Each',
     });
+    const draft = createChangesDraft();
+    if (options.draftMessage !== undefined) draft.replace(options.draftMessage, []);
     const tree = exports.NativeWorkspaceChanges!({
-      owner: { reader, state: reader.state, draft: createChangesDraft() },
+      owner: { reader, state: reader.state, draft },
       active: true, bottomInset: 0, ...workspaceProps,
     });
     await settle();
@@ -481,4 +520,69 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
     expect(compactClean.nodes.filter(node => node.props.testID === 'changes-refresh')).toHaveLength(1);
     expect(compactClean.nodes.some(node => node.type === 'Icon' && node.props.name === 'git-branch')).toBe(false);
   } finally { compactClean.dispose(); }
+
+  const desktopUnstaged = await buildWorkspace({
+    isClean: false, current: 'feat/nsh-desktop', ahead: 0, behind: 0,
+    files: [{ path: 'src/app.ts', index: ' ', working_dir: 'M' }],
+    diffStats: { 'src/app.ts': { insertions: 4, deletions: 1 } },
+  }, [{ name: 'origin' }], { compact: true, bottomInset: 12 }, { platform: { os: 'macos', desktop: true } });
+  try {
+    const commitCard = desktopUnstaged.nodes.find(node => node.props.testID === 'changes-commit-card')!;
+    expect(commitCard).toBeDefined();
+    expect(commitCard.props.style).toMatchObject({
+      borderRadius: 16,
+      borderCurve: 'continuous',
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+    });
+    expect(desktopUnstaged.nodes.some(node => node.props.testID === 'changes-commit-scrim')).toBe(true);
+    expect(desktopUnstaged.nodes.some(node => node.props.testID === 'changes-staged-badge')).toBe(false);
+
+    const listNode = desktopUnstaged.nodes.find(node => node.props.testID === 'changes-workspace-list')!;
+    expect(typeof listNode.props.footer).toBe('function');
+
+    const inputNode = desktopUnstaged.nodes.find(node => node.props.testID === 'changes-commit-message')!;
+    expect(inputNode.props.class).toBeUndefined();
+    expect(inputNode.props.style).toMatchObject({
+      borderRadius: 10,
+      borderCurve: 'continuous',
+      backgroundColor: 'rgba(255, 255, 255, 0.065)',
+      borderColor: 'transparent',
+    });
+
+    const generateButton = desktopUnstaged.nodes.find(node => node.props.testID === 'changes-generate')!;
+    const commitButton = desktopUnstaged.nodes.find(node => node.props.testID === 'changes-commit')!;
+    const pushButton = desktopUnstaged.nodes.find(node => node.props.testID === 'changes-commit-sync')!;
+    expect(generateButton.props.style).toMatchObject({ height: 28, borderRadius: 999, opacity: 0.42 });
+    expect(commitButton.props.style).toMatchObject({ height: 28, borderRadius: 999, opacity: 0.42 });
+    expect(pushButton.props.style).toMatchObject({
+      width: 28,
+      height: 28,
+      borderRadius: 999,
+      backgroundColor: 'rgba(255, 255, 255, 0.065)',
+      opacity: 0.48,
+    });
+  } finally { desktopUnstaged.dispose(); }
+
+  const desktopReady = await buildWorkspace({
+    isClean: false, current: 'feat/nsh-desktop', ahead: 0, behind: 0,
+    files: [{ path: 'src/app.ts', index: 'M', working_dir: ' ' }],
+    diffStats: { 'src/app.ts': { insertions: 4, deletions: 1 } },
+  }, [{ name: 'origin' }], { compact: true, bottomInset: 12 }, { platform: { os: 'macos', desktop: true }, draftMessage: 'feat: glass commit dock' });
+  try {
+    expect(desktopReady.nodes.some(node => node.props.testID === 'changes-staged-badge')).toBe(true);
+    const commitButton = desktopReady.nodes.find(node => node.props.testID === 'changes-commit')!;
+    const pushButton = desktopReady.nodes.find(node => node.props.testID === 'changes-commit-sync')!;
+    expect(commitButton.props.style).toMatchObject({
+      height: 28,
+      borderRadius: 999,
+      backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    });
+    expect(pushButton.props.style).toMatchObject({
+      width: 28,
+      height: 28,
+      borderRadius: 999,
+      backgroundColor: '#fafafa',
+    });
+  } finally { desktopReady.dispose(); }
 });

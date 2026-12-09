@@ -109,8 +109,7 @@ function retainRemoteFeed(scope: RuntimeScope, hubId: string, observer: RemoteFe
         if (isCurrent(epoch)) catalogRetry = setTimeout(() => loadCatalog(epoch, Math.min(delay * 2, 30000)), delay);
       });
     };
-    const offEvent = host.on('runtime.event', value => {
-      const event = record(value);
+    const handleFrame = (event: Record<string, unknown>) => {
       if (!matches(event)) return;
       if (event.type === 'reconnected') { resetFeed(); loadCatalog(++connectionEpoch, 1000); return; }
       if (typeof event.data !== 'string') return;
@@ -137,13 +136,20 @@ function retainRemoteFeed(scope: RuntimeScope, hubId: string, observer: RemoteFe
       if (item?.available === false || item?.generation !== undefined && item.generation !== props.generation || item?.scopeGeneration && item.generation === undefined || typeof payload.type !== 'string') return;
       if (active.catalogObservers.size && REMOTE_CATALOG_EVENT.test(payload.type.replace(/\.\d+$/, ''))) invalidateCatalog();
       active.observers.forEach(obs => { if (obs.ready && obs.target.hostId === hostId) obs.callbacks.onEvent({ generation: props.generation as string, payload, ...(typeof props.directory === 'string' ? { directory: props.directory } : {}) }); });
+    };
+    const offEvent = host.on('runtime.event', value => handleFrame(record(value)));
+    // Desktop batches SSE frames into `runtime.events` ({ items, key, expectedHost }).
+    const offEvents = host.on('runtime.events', value => {
+      const envelope = record(value);
+      if (!Array.isArray(envelope.items)) return;
+      for (const item of envelope.items) if (typeof item === 'string') handleFrame({ key: envelope.key, expectedHost: envelope.expectedHost, data: item });
     });
     const offDisconnected = host.on('runtime.disconnected', value => { const e = record(value); if (matches(e)) disconnected(typeof e.reason === 'string' ? e.reason : undefined); });
     remoteFeeds.set(identity, feed = active);
     const started = native('runtime.stream', { expectedHost, key, path: '/api/global/event' });
     void started.catch(() => { if (isCurrent()) disconnected('stream_failed'); });
     active.stop = () => {
-      clearCatalogRetry(); offEvent(); offDisconnected();
+      clearCatalogRetry(); offEvent(); offEvents(); offDisconnected();
       // Stop after admission settles so disposal can also cancel a queued start.
       void started.then(() => native('runtime.stop', { key, expectedHost })).catch(() => {});
     };

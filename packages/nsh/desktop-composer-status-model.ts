@@ -23,6 +23,7 @@ export function createDesktopComposerChanges(options: Options) {
   const workspace = createWorkspaceChangesOwners(
     { kind: 'workspace', directory: options.directory, workspaceDirectories: options.workspaceDirectories, ...(options.remote ? { remote: options.remote } : {}) },
     options.current,
+    { reuseFreshOnResume: true },
   );
   const { directories, owners } = workspace;
   const labels = directories.length > 1 ? buildWorkspaceRepoLabels(directories) : null;

@@ -4,6 +4,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { guard } from 'radashi';
 import path from 'node:path';
 import { Effect } from 'effect';
 import type { NativeEngineService } from '../../core/native-engine.ts';
@@ -90,14 +91,11 @@ export function createRelayHostLock(lockFilePath: string) {
       return (error as NodeJS.ErrnoException).code === 'EPERM';
     }
   };
-  const claim = (): number | null => {
-    try {
+  const claim = (): number | null =>
+    guard(() => {
       const pid = Number((JSON.parse(fs.readFileSync(lockFilePath, 'utf8')) as { pid?: unknown }).pid);
       return Number.isInteger(pid) && pid > 0 ? pid : null;
-    } catch {
-      return null;
-    }
-  };
+    }) ?? null;
   const liveClaimantPid = () => {
     const pid = claim();
     return pid !== null && alive(pid) ? pid : null;

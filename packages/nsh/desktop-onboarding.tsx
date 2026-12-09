@@ -1,6 +1,7 @@
-import { cleanup, Clipboard, effect, openUrl, platform, reduceMotion, signal, Text, View } from 'nsh';
+import { cleanup, Clipboard, createAnimatedValue, effect, Image, lifecycle, openUrl, platform, reduceMotion, signal, Text, View } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { YuriMark } from './branding';
+import { buildDesktopStartupConnectingRingUri } from './desktop-illustrations';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { native } from './runtime';
@@ -171,12 +172,37 @@ export function resolveDesktopStartupStatus(
   }
 }
 
+function createSplashConnectingPulse(delayMs: number) {
+  const opacity = createAnimatedValue(0.6);
+  effect(() => {
+    if (reduceMotion() || lifecycle() !== 'active') {
+      opacity.set(0.6);
+      return;
+    }
+    opacity.set(0.22);
+    void opacity.keyframes([0.22, 0.95, 0.95, 0.22], {
+      duration: 1600,
+      delay: delayMs,
+      easing: 'easeInOut',
+      iterations: 'infinite',
+    });
+    return () => {
+      void opacity.stop();
+    };
+  });
+  return opacity;
+}
+
 export function DesktopStartupSplash(props: {
   statusText?: string;
   detailText?: string;
   actions?: readonly DesktopStartupSplashAction[];
 }) {
   const p = () => desktopPalette();
+  const connecting = () => !!props.statusText && !(props.actions?.length ?? 0);
+  const pulse1 = createSplashConnectingPulse(0);
+  const pulse2 = createSplashConnectingPulse(220);
+  const pulse3 = createSplashConnectingPulse(440);
   return (
     <View
       testID="desktop-startup-splash"
@@ -202,6 +228,30 @@ export function DesktopStartupSplash(props: {
         }}
       />
 
+      {/* Ambient illustrated orbital connecting ring framing the steady 120px mark while connecting */}
+      <If when={connecting()}>
+        <View
+          testID="desktop-startup-splash-connecting-ring"
+          accessible={false}
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            marginLeft: -94,
+            marginTop: -94,
+            width: 188,
+            height: 188,
+            pointerEvents: 'none',
+          }}
+        >
+          <Image
+            accessible={false}
+            src={buildDesktopStartupConnectingRingUri(p())}
+            style={{ width: 188, height: 188 }}
+          />
+        </View>
+      </If>
+
       {/* Electron-aligned centered 120×120 Yuri portrait mark; never shifts when status changes */}
       <YuriMark pixelSize={120} testID="desktop-startup-splash-logo" />
 
@@ -216,7 +266,7 @@ export function DesktopStartupSplash(props: {
             marginTop: 84,
             paddingHorizontal: 24,
             alignItems: 'center',
-            gap: 16,
+            gap: 12,
           }}
         >
           <If when={!!props.statusText}>
@@ -234,6 +284,17 @@ export function DesktopStartupSplash(props: {
             >
               {props.statusText ?? ''}
             </Text>
+          </If>
+          <If when={connecting()}>
+            <View
+              testID="desktop-startup-splash-pulse"
+              accessible={false}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+            >
+              <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: p().primary ?? p().mutedForeground, opacity: pulse1 }} />
+              <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: p().primary ?? p().mutedForeground, opacity: pulse2 }} />
+              <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: p().primary ?? p().mutedForeground, opacity: pulse3 }} />
+            </View>
           </If>
           <If when={!!props.detailText}>
             <Text

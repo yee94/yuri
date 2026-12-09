@@ -26,6 +26,7 @@ export interface ConfigServiceDeps {
   readonly version?: string;
   readonly onShutdown?: () => void | Promise<void>;
   readonly onRetryOpenCode?: () => Promise<boolean>;
+  readonly onSettingsUpdated?: (changes: Settings) => void | Promise<void>;
 }
 
 /**
@@ -101,9 +102,9 @@ export function formatSettingsResponse(settings: Settings): Settings {
     delete result[key];
     if (Object.hasOwn(settings, key)) result[`has${key[0]!.toUpperCase()}${key.slice(1)}`] = Boolean(settings[key]);
   }
-  if (Array.isArray(settings.projects)) {
-    result.projects = settings.projects.filter(isRecord).map((project) => pick(project, PROJECT_FIELDS));
-  }
+  result.projects = Array.isArray(settings.projects)
+    ? settings.projects.filter(isRecord).map((project) => pick(project, PROJECT_FIELDS))
+    : [];
   return result;
 }
 
@@ -291,7 +292,9 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.get('/api/config/settings/bootstrap', route(async () => json(await bootstrap())));
     router.put('/api/config/settings', route(async (ctx) => {
       const changes = sanitizeSettingsUpdate(await body(ctx, 10 * 1024 * 1024));
-      return json(formatSettingsResponse(await settings.persist(changes)));
+      const updated = await settings.persist(changes);
+      await deps.onSettingsUpdated?.(changes);
+      return json(formatSettingsResponse(updated));
     }));
 
     const globalTarget = async (target: string) => {

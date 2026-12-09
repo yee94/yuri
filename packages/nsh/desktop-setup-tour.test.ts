@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import * as radashi from 'radashi';
 import ts from 'typescript';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -111,6 +112,7 @@ function loadPureSetupTourHelpers() {
   vm.runInNewContext(transpiled, {
     exports,
     require(name: string) {
+      if (name === 'radashi') return radashi;
       if (!(name in mocks)) throw new Error(`Unmocked dep: ${name}`);
       return mocks[name];
     },
@@ -188,6 +190,7 @@ function loadTourStageFx() {
   vm.runInNewContext(transpiled, {
     exports,
     require(name: string) {
+      if (name === 'radashi') return radashi;
       if (!(name in mocks)) throw new Error(`Unmocked dep: ${name}`);
       return mocks[name];
     },

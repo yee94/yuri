@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 const MAX_PAIRING_PAYLOAD_LENGTH = 16_384;
 
 // A pairing candidate is one way to reach the host's HTTP API. `type`
@@ -144,14 +145,7 @@ const normalizePairingCandidate = (value: unknown): PairingEndpointCandidate | n
     const hostEncPubJwk = normalizeEcPublicJwk(record.hostEncPubJwk);
     if (!hostEncPubJwk) return null;
     const grant = typeof record.grant === 'string' && record.grant.trim() ? record.grant.trim() : undefined;
-    return {
-      type: 'relay',
-      relayUrl,
-      serverId,
-      hostEncPubJwk,
-      ...(grant ? { grant } : {}),
-      ...(priority === undefined ? {} : { priority }),
-    };
+    return shake({ type: 'relay' as const, relayUrl, serverId, hostEncPubJwk, grant: grant || undefined, priority });
   }
 
   return null;
@@ -175,24 +169,16 @@ const normalizePairingPayload = (value: unknown): PairingConnectionPayload | nul
   }
   const label = typeof record.label === 'string' && record.label.trim() ? record.label.trim() : undefined;
   const fingerprint = typeof record.fingerprint === 'string' && record.fingerprint.trim() ? record.fingerprint.trim() : undefined;
-  return {
-    v: 2,
-    pairingId,
-    secret,
-    ...(label ? { label } : {}),
-    ...(fingerprint ? { fingerprint } : {}),
-    ...(expiresAt ? { expiresAt } : {}),
-    candidates,
-  };
+  return shake({ v: 2 as const, pairingId, secret, label: label || undefined, fingerprint: fingerprint || undefined, expiresAt: expiresAt || undefined, candidates });
 };
 
-export const buildPairingConnectionPayload = (input: Omit<PairingConnectionPayload, 'v'>): PairingConnectionPayload => ({
-  v: 2,
+export const buildPairingConnectionPayload = (input: Omit<PairingConnectionPayload, 'v'>): PairingConnectionPayload => shake({
+  v: 2 as const,
   pairingId: input.pairingId.trim(),
   secret: input.secret.trim(),
-  ...(input.label?.trim() ? { label: input.label.trim() } : {}),
-  ...(input.fingerprint?.trim() ? { fingerprint: input.fingerprint.trim() } : {}),
-  ...(input.expiresAt?.trim() ? { expiresAt: input.expiresAt.trim() } : {}),
+  label: input.label?.trim() || undefined,
+  fingerprint: input.fingerprint?.trim() || undefined,
+  expiresAt: input.expiresAt?.trim() || undefined,
   candidates: input.candidates,
 });
 

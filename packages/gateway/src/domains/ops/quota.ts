@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GatewayRouter } from '../../core/router.ts';
@@ -55,11 +56,7 @@ export function createQuotaService(deps: QuotaServiceDeps) {
 
   const readManaged = (id: string): Record<string, string> | null => {
     if (!isManaged(id)) return null;
-    try {
-      return normalizers[id](JSON.parse(fs.readFileSync(file(id), 'utf8')));
-    } catch {
-      return null;
-    }
+    return guard(() => normalizers[id](JSON.parse(fs.readFileSync(file(id), 'utf8')))) ?? null;
   };
 
   const writeManaged = (id: string, value: Record<string, string>) => {

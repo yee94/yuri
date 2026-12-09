@@ -670,30 +670,79 @@ describe('automatic policies', () => {
   };
   const questionHarness = async () => {
     const posts: unknown[] = [];
+    const published: Array<{ type: string; properties: Record<string, unknown> }> = [];
+    const trackingBus = {
+      publish: (ev: { type: string; properties?: Record<string, unknown> }) => {
+        published.push({ type: ev.type, properties: ev.properties ?? {} });
+        return Effect.succeed({});
+      },
+    } as never;
     const upstream = async (_url: string, options?: { method?: string; body?: unknown }): Promise<UpstreamResult> => {
       if (options?.method === 'POST') posts.push(options.body);
       return { ok: true, status: 200, body: { data: form } };
     };
     const question = makeQuestionAutoDelegate({
       config: buildGatewayConfig({ dataDir: dir }),
-      bus,
+      bus: trackingBus,
       ports: { upstream },
     });
     cleanups.push(async () => question.dispose());
     await question.load();
-    return { question, posts };
+    return { question, posts, published };
   };
 
-  it('replies automatically after 30 seconds', async () => {
-    const { question, posts } = await questionHarness();
+  it('replies automatically after 30 seconds and populates full snapshot contract fields', async () => {
+    const { question, posts, published } = await questionHarness();
     vi.useFakeTimers();
     try {
       await question.handleEvent(event('form.created', { form }));
+      const counting = question.snapshot();
+      expect(typeof counting.epoch).toBe('string');
+      expect(counting.epoch.length).toBeGreaterThan(0);
+      expect(counting.coverage).toEqual({ state: 'ready', failedDirectories: [] });
+      expect(counting.requests[0]).toMatchObject({
+        requestID: 'q1',
+        state: 'counting',
+        pauseReason: null,
+        submittedBy: null,
+        resolution: null,
+      });
+      expect(published.at(-1)).toMatchObject({
+        type: 'yuri:question-auto-delegate-changed',
+        properties: { epoch: counting.epoch, revision: counting.revision },
+      });
       await vi.advanceTimersByTimeAsync(29_999);
       expect(posts).toEqual([]);
       await vi.advanceTimersByTimeAsync(1);
       expect(posts).toEqual([{ answer: { choice: QUESTION_AUTO_DELEGATE_ANSWER } }]);
-      expect(question.snapshot().requests[0]!.state).toBe('settled');
+      expect(question.snapshot().requests[0]).toMatchObject({
+        state: 'settled',
+        submittedBy: 'auto',
+        resolution: 'replied',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses a counting question on interaction and prevents automatic reply', async () => {
+    const { question, posts } = await questionHarness();
+    vi.useFakeTimers();
+    try {
+      expect(question.pause({ requestID: 'missing', reason: 'interaction' }).outcome).toBe('not_found');
+      await question.handleEvent(event('form.created', { form }));
+      const paused = question.pause({ requestID: 'q1', sessionID: 's1', directory: '/repo', reason: 'interaction' });
+      expect(paused.outcome).toBe('paused');
+      expect(paused.snapshot.requests[0]).toMatchObject({
+        requestID: 'q1',
+        state: 'paused',
+        deadlineAt: null,
+        pauseReason: 'interaction',
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(posts).toEqual([]);
+      question.syncEnabled(false);
+      expect(question.snapshot().enabled).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -734,7 +783,16 @@ describe('automatic policies', () => {
     expect((await call('PUT', '/api/permission-auto-accept/sessions/s1', { enabled: false })).body.sessions).toEqual({
       s1: false,
     });
-    expect((await call('GET', '/api/question-auto-delegate')).body).toMatchObject({ enabled: true, delayMs: 30_000 });
+    expect((await call('GET', '/api/question-auto-delegate')).body).toMatchObject({
+      enabled: true,
+      delayMs: 30_000,
+      coverage: { state: 'ready', failedDirectories: [] },
+    });
+    expect(typeof (await call('GET', '/api/question-auto-delegate')).body.epoch).toBe('string');
+    expect((await call('POST', '/api/question-auto-delegate/requests/q1/pause', { reason: 'interaction' })).body).toMatchObject({
+      outcome: 'not_found',
+      snapshot: { enabled: true, delayMs: 30_000 },
+    });
     expect((await call('PUT', '/api/question-auto-delegate', { enabled: false })).body.enabled).toBe(false);
     expect((await call('GET', '/api/question-auto-delegate/requests')).body.requests).toEqual([]);
     expect((await call('POST', '/api/question/q1/reply', {})).status).toBe(400);

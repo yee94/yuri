@@ -1,4 +1,6 @@
 /** Native desktop bridge contract. Credentials, socket bytes and reconnects stay in Swift. */
+import { record as object } from './model';
+
 export type RemoteDesktopInput = { type: 'pointer'; action: 'down' | 'up' | 'move' | 'click' | 'right'; x: number; y: number } | { type: 'scroll'; dx: number; dy: number } | { type: 'text'; text: string } | { type: 'key'; key: string } | { type: 'release' };
 export type RemoteDesktopFrame = { owner: string; id: number; source: string; width: number; height: number };
 export type RemoteDesktopFrameSlot = 0 | 1;
@@ -6,7 +8,6 @@ export type RemoteDesktopFrameBufferState = { slots: readonly [RemoteDesktopFram
 export type RemoteDesktopState = { phase: 'connecting' | 'live' | 'closed' | 'paused'; code?: string; frame?: RemoteDesktopFrame };
 export type RemoteDesktopCall = (name: string, body: Record<string, unknown>) => Promise<unknown>;
 
-const object = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const unit = (v: number) => Number.isFinite(v) && v >= 0 && v <= 1;
 const keys = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete', 'Home', 'End', 'PageUp', 'PageDown']);
 const terminalCodes = new Set(['disabled', 'unsupported', 'helper_unavailable', 'authentication_required', 'permission_denied', 'runtime_changed']);

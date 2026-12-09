@@ -46,7 +46,7 @@ import {
   type ScopeLaneController,
 } from './kit';
 import { onLocalCompatibilityPreferenceSaved } from './local-compatibility-preferences';
-import { list, record, text } from './model';
+import { list, record, text, type ChatTarget, type Connection } from './model';
 import { native } from './runtime';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
@@ -125,6 +125,7 @@ import {
 import { NativeShimmerText } from './text-motion';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { UsageRingGrid } from './usage-ring-grid';
+import { clamp } from 'radashi';
 
 const isMac = () => platform.os === 'macos';
 const isWindows = () => platform.os === 'windows';
@@ -1128,6 +1129,27 @@ function DesktopGitHubControl() {
   );
 }
 
+export function resolveDesktopHeaderRemoteHostLabel(
+  chat: Pick<ChatTarget, 'kind' | 'remote' | 'remoteProject'> | null | undefined,
+  connections: readonly Pick<Connection, 'id' | 'label' | 'sshHostId'>[] = [],
+): string {
+  if (!chat || chat.kind !== 'session' || !chat.remote) return '';
+  const hostId = chat.remote.hostId.trim();
+  const projectHostLabel = chat.remoteProject?.hostLabel?.trim() ?? '';
+  if (hostId) {
+    const matched = connections.find(
+      conn =>
+        conn.id !== 'local' &&
+        (conn.sshHostId === hostId || conn.id === hostId || conn.id === `ssh:${hostId}`),
+    );
+    const connLabel = matched?.label?.trim() ?? '';
+    if (connLabel && connLabel !== hostId) return connLabel;
+    if (projectHostLabel && projectHostLabel !== hostId) return projectHostLabel;
+    if (connLabel) return connLabel;
+  }
+  return projectHostLabel || hostId;
+}
+
 export function DesktopHeader(props: {
   sessionTitle?: string;
   contextUsage?: DesktopContextUsage | null;
@@ -1163,6 +1185,10 @@ export function DesktopHeader(props: {
     if (chat?.title) return chat.title;
     return app.projects().find(item => item.path === activeDir())?.name ?? 'Yuri';
   });
+
+  const remoteHostLabel = computed(() =>
+    resolveDesktopHeaderRemoteHostLabel(activeChat(), app.connections()),
+  );
 
   const headerSessionIdentityKey = computed(() => {
     const chat = activeChat();
@@ -1303,7 +1329,7 @@ export function DesktopHeader(props: {
   // Subtle ContextUsageDisplay ring: 18x18 viewBox, strokeWidth 2, visible track & muted arc matching Electron
   const contextRingSrc = computed(() => {
     const usage = props.contextUsage;
-    const progressPct = !usage || usage.pending ? 0 : Math.max(0, Math.min(100, usage.percentage));
+    const progressPct = !usage || usage.pending ? 0 : clamp(usage.percentage, 0, 100);
     const size = 18, strokeWidth = 2, r = (size - strokeWidth) / 2, c = 2 * Math.PI * r;
     const offset = c * (1 - progressPct / 100);
     const track = p().dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(0, 0, 0, 0.16)';
@@ -1425,6 +1451,50 @@ export function DesktopHeader(props: {
                   }}
                 />
               </View>
+              <If when={!!remoteHostLabel()}>
+                <View
+                  testID="desktop-header-remote-host"
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    flexShrink: 0,
+                    minWidth: 0,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 1,
+                      height: 12,
+                      backgroundColor: desktopGlassDividerColor(),
+                      flexShrink: 0,
+                    }}
+                  />
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      minWidth: 0,
+                      maxWidth: 160,
+                    }}
+                  >
+                    <Icon name="computer" size={12} color={p().mutedForeground} />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color: p().mutedForeground,
+                        flexShrink: 1,
+                        minWidth: 0,
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {remoteHostLabel()}
+                    </Text>
+                  </View>
+                </View>
+              </If>
             </View>
           }
         >
@@ -1507,15 +1577,6 @@ export function DesktopHeader(props: {
             </Scroll>
           </View>
         </Popover>
-
-        <If when={!!activeChat()?.remote}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-            <Icon name="computer" size={12} color={p().mutedForeground} />
-            <Text style={{ fontSize: 12, color: p().mutedForeground, maxWidth: 100, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-              {activeChat()?.remote?.hostId ?? ''}
-            </Text>
-          </View>
-        </If>
       </View>
 
       {/* Top-Right Controls — exact 1:1 order and geometry with Electron Header.tsx:

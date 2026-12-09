@@ -1,3 +1,4 @@
+import { record } from "./wire-guards"
 /**
  * Official OpenCode v2 permission rules: ordered array, last-match wins.
  *
@@ -25,10 +26,6 @@ export type PermissionSavedRule = {
 
 const isEffect = (value: unknown): value is PermissionEffect =>
   value === "allow" || value === "deny" || value === "ask"
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
-}
 
 export function wildcardMatch(value: string, pattern: string): boolean {
   if (pattern === "*") return true

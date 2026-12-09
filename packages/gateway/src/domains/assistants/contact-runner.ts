@@ -1,3 +1,5 @@
+import { clamp, shake } from 'radashi';
+import { errorMessage } from '../../core/values.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -639,7 +641,7 @@ export function createEffectSummaryScheduler(deps: {
       ).pipe(
         Effect.catch((error) =>
           Effect.sync(() => {
-            const msg = error instanceof Error ? error.message : String(error);
+            const msg = errorMessage(error);
             if (!msg.toLowerCase().includes('abort')) {
               console.warn('[assistants] memory summary skipped:', msg);
             }
@@ -1708,7 +1710,7 @@ export function executeHarnessContactTurn(
 
     const listSessionsWork = async (params: Record<string, unknown>, callSignal?: AbortSignal) => {
       const signal = (params.signal as AbortSignal | undefined) ?? callSignal ?? req.signal;
-      const limit = Math.max(1, Math.min(Number(params.limit) || 20, 100));
+      const limit = clamp(Number(params.limit) || 20, 1, 100);
       const query = typeof params.query === 'string' ? params.query.trim().toLowerCase() : '';
       const directory = typeof params.projectPath === 'string' && params.projectPath.trim()
         ? params.projectPath.trim()
@@ -1874,15 +1876,13 @@ export function executeHarnessContactTurn(
             const modelPreferences =
               !target && prefsResult && typeof prefsResult === 'object'
                 ? {
-                    ...(prefsResult.defaultModel !== undefined ? { defaultModel: prefsResult.defaultModel } : {}),
-                    ...(prefsResult.defaultVariant !== undefined ? { defaultVariant: prefsResult.defaultVariant } : {}),
+                    ...shake({ defaultModel: prefsResult.defaultModel, defaultVariant: prefsResult.defaultVariant }),
                     favoriteModels: Array.isArray(prefsResult.favoriteModels) ? prefsResult.favoriteModels.slice(0, 64) : [],
                     recentModels: Array.isArray(prefsResult.recentModels) ? prefsResult.recentModels.slice(0, 16) : [],
                   }
                 : null;
             return {
-              ...(target ? { target } : {}),
-              ...(directory ? { directory } : {}),
+              ...shake({ target, directory }, (value) => !value),
               connectedModels,
               modelCatalogAvailable: loaded.catalogAvailable !== false,
               modelPreferences,
@@ -2254,7 +2254,7 @@ export function executeHarnessContactTurn(
               }
             }
             const includeRuns = params.includeRuns === true || params.includeRuns === 'true';
-            const runsLimit = Math.max(1, Math.min(Number(params.runsLimit) || 20, 50));
+            const runsLimit = clamp(Number(params.runsLimit) || 20, 1, 50);
             const taskIdFilter = typeof params.taskId === 'string' && params.taskId.trim() ? params.taskId.trim() : undefined;
             const projectIdFilter = scope && scoped.length === 1 ? String(scoped[0]!.id) : undefined;
             let recentRuns: Array<Record<string, unknown>> | undefined;
@@ -2262,8 +2262,7 @@ export function executeHarnessContactTurn(
             if (includeRuns && typeof deps.ports.scheduledTasks?.listRuns === 'function') {
               try {
                 const rawRuns = await deps.ports.scheduledTasks.listRuns({
-                  ...(taskIdFilter ? { taskId: taskIdFilter } : {}),
-                  ...(projectIdFilter ? { projectId: projectIdFilter } : {}),
+                  ...shake({ taskId: taskIdFilter, projectId: projectIdFilter }, (value) => !value),
                   limit: runsLimit,
                 });
                 const rows = Array.isArray(rawRuns)
@@ -2425,7 +2424,7 @@ export function executeHarnessContactTurn(
         Effect.sync(() => {
           console.warn(
             '[assistants] resolveCustomizationSkill failed; degrading gracefully:',
-            error instanceof Error ? error.message : String(error),
+            errorMessage(error),
           );
           return deps.ports.customizationSkill ?? null;
         }),

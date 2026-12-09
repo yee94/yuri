@@ -3,6 +3,7 @@
  * so `yuri serve`, `yuri serve --relay-host`, `yuri connect-url`, `yuri update`, and
  * `yuri startup` run cleanly without any legacy Node.js Express server code.
  */
+import { errorMessage } from './core/values.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -536,7 +537,7 @@ export async function checkForUpdates(currentVersion?: string): Promise<{
     return {
       available: false,
       currentVersion: current,
-      error: err instanceof Error ? err.message : String(err),
+      error: errorMessage(err),
     };
   }
 }
@@ -558,7 +559,7 @@ export function executeUpdate(
     });
     return { success: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) };
+    return { success: false, error: errorMessage(err) };
   }
 }
 

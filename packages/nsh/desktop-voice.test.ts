@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import * as radashi from 'radashi';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
@@ -309,6 +310,7 @@ function loadDesktopVoice(options?: {
         },
       };
     }
+    if (id === 'radashi') return radashi;
     throw new Error(`Unexpected require in desktop-voice.test.ts: ${id}`);
   };
 

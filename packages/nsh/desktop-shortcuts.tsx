@@ -101,6 +101,30 @@ export function consumeDesktopWindowFirstSend(
 /** Ordered first 9 logically visible sidebar session rows (for global Mod+1..9 & Cmd-hold badges). */
 export const desktopVisibleSessionSlots = signal<readonly Session[]>([]);
 
+const windowNavigableSessionReaders = new Map<string, () => readonly Session[]>();
+
+/** Registers a window's full logically visible sidebar session reader (unbounded past the 9 shortcut slots). */
+export function registerDesktopNavigableSessions(
+  windowId: string,
+  read: () => readonly Session[],
+): () => void {
+  windowNavigableSessionReaders.set(windowId, read);
+  return () => {
+    if (windowNavigableSessionReaders.get(windowId) === read) {
+      windowNavigableSessionReaders.delete(windowId);
+    }
+  };
+}
+
+/** Reads the window's full ordered sidebar sessions, falling back to `desktopVisibleSessionSlots` when unregistered. */
+export function readDesktopNavigableSessions(windowId?: string): readonly Session[] {
+  if (windowId) {
+    const reader = windowNavigableSessionReaders.get(windowId);
+    if (reader) return reader();
+  }
+  return untracked(desktopVisibleSessionSlots);
+}
+
 /** Tracks whether the bottom terminal dock currently owns keyboard focus (for terminal-scoped shortcuts). */
 export const desktopTerminalFocused = signal(false);
 const desktopTerminalFocusedWindowId = signal<string | null>(null);
@@ -451,6 +475,33 @@ const modHintController = createDelayedModHintController({
   setVisible: next => desktopModHintsVisible.set(next),
 });
 
+type PrimaryModifierListener = (held: boolean) => void;
+const primaryModifierListeners = new Set<PrimaryModifierListener>();
+let primaryModifierHeld = false;
+
+export function isDesktopPrimaryModifierHeld(): boolean {
+  return primaryModifierHeld;
+}
+
+export function subscribeDesktopPrimaryModifier(listener: PrimaryModifierListener): () => void {
+  primaryModifierListeners.add(listener);
+  return () => {
+    primaryModifierListeners.delete(listener);
+  };
+}
+
+function setDesktopPrimaryModifierHeld(held: boolean): void {
+  if (primaryModifierHeld === held) return;
+  primaryModifierHeld = held;
+  for (const listener of [...primaryModifierListeners]) {
+    try {
+      listener(held);
+    } catch {
+      // One modifier listener error must not block others.
+    }
+  }
+}
+
 let nativeModifiersWired = false;
 
 export function notifyDesktopPrimaryModifier(held: boolean): void {
@@ -472,6 +523,7 @@ export function ensureDesktopModifierMonitor(): void {
         if (!payload || typeof payload !== 'object') return;
         const p = payload as Record<string, unknown>;
         const primary = p.primary === true;
+        setDesktopPrimaryModifierHeld(primary);
         const anyOther =
           platform?.os === 'macos'
             ? p.control === true || p.alt === true || p.shift === true

@@ -122,17 +122,23 @@ function NativeReplyOrb(props: { current?: () => boolean; size?: number; color?:
 }
 /** The active page owns one presentation, even when the latest List cell changes. */
 export function createNativeReplyStatusPresentation(read: () => NativeReplyStatus | null, current: () => boolean) {
-  const displayed = signal<NativeReplyStatus | null>(null), paintedLabel = signal(''), motion = createMotion({ initial: { opacity: 1 } }), animate = () => current() && !reduceMotion() && !androidMotionInFlight(), timer = createTimeout();
+  const displayed = signal<NativeReplyStatus | null>(null), paintedLabel = signal(''), animate = () => current() && !reduceMotion() && !androidMotionInFlight(), timer = createTimeout();
+  let motion: ReturnType<typeof createMotion> | null = null;
+  const ensureMotion = () => {
+    if (!motion) motion = createMotion({ initial: { opacity: 1 } });
+    return motion;
+  };
   let generation = 0, fading = false, shownAt = 0;
-  const resetFade = (label: string) => { generation++; fading = false; motion.reset(); paintedLabel.set(label); };
+  const resetFade = (label: string) => { generation++; fading = false; motion?.reset(); paintedLabel.set(label); };
   const fadeToLatest = () => {
     const label = () => displayed()?.label ?? ''; if (fading || paintedLabel() === label()) return;
     fading = true; const id = ++generation;
-    void motion.play({ keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: STATUS_FADE_OUT_MS, easing: 'easeIn' }).then(res => {
+    const activeMotion = ensureMotion();
+    void activeMotion.play({ keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: STATUS_FADE_OUT_MS, easing: 'easeIn' }).then(res => {
       if (id !== generation || !res.finished) return;
       paintedLabel.set(label());
       // Commit the replacement while the persistent label and clock are hidden.
-      return motion.play({ keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: STATUS_FADE_IN_MS, easing: 'easeOut' }).then(r2 => { if (id === generation && r2.finished) { fading = false; fadeToLatest(); } });
+      return activeMotion.play({ keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: STATUS_FADE_IN_MS, easing: 'easeOut' }).then(r2 => { if (id === generation && r2.finished) { fading = false; fadeToLatest(); } });
     });
   };
   const show = (next: NativeReplyStatus, immediate = false) => {
@@ -165,8 +171,8 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
       if (remaining <= 0) show(next); else timer.schedule(() => show(next), remaining);
     }));
   });
-  cleanup(() => { generation++; motion.stop(); });
-  return { displayed, paintedLabel, opacity: motion.opacity };
+  cleanup(() => { generation++; motion?.stop(); });
+  return { displayed, paintedLabel, get opacity() { return ensureMotion().opacity; } };
 }
 export function NativeSessionReplyStatus(props: {
   presentation: ReturnType<typeof createNativeReplyStatusPresentation>;

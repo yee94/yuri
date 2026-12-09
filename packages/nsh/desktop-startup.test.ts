@@ -92,7 +92,10 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
     nsh: {
       cleanup: () => {},
       Clipboard: { writeText: async () => {} },
+      createAnimatedValue: (initial: number) => ({ set: () => {}, keyframes: async () => {}, stop: async () => {}, value: initial }),
       effect: () => {},
+      Image: component('Image'),
+      lifecycle: () => 'active',
       openUrl: async () => {},
       platform: { os: 'macos', desktop: true },
       reduceMotion: () => false,
@@ -102,6 +105,9 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
     },
     'nsh/base': { Button: component('Button'), Input: component('Input'), Tab: component('Tab'), Tabs: component('Tabs') },
     './branding': { YuriMark: component('YuriMark') },
+    './desktop-illustrations': {
+      buildDesktopStartupConnectingRingUri: () => 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E',
+    },
     './Icon': { Icon: component('Icon') },
     './i18n': {
       effectiveLocale: () => locale,

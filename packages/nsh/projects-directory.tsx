@@ -9,7 +9,7 @@ import { getWorkspacePaths, isWorkspaceId, normalizeWorkspacePath } from '../ui/
 import { parseHostCatalog, parseRemoteHost, parseRemoteProject, type HostCatalog, type RemoteHost, type RemoteProject } from '../ui/src/lib/remote-projects/types';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { list, nameOf, projectsFrom, record, text, unwrap, type Project } from './model';
+import { errMsg, list, nameOf, projectsFrom, record, text, unwrap, type Project } from './model';
 import { app, captureHostRequest, epoch } from './state';
 import { bindRemoteRequest, type RemoteRuntimeTarget } from './runtime';
 import { remoteProjectDraft, type RemoteProjectDraftTarget } from './projects-remote-catalog';
@@ -21,7 +21,6 @@ const normalize = (p: string) => normalizePath(p) ?? '';
 const action = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent items-center justify-center disabled:opacity-40', quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justify-center', field = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground android:placeholder:text-foreground/70';
 const isSingleProject = (p: { id: string; paths?: unknown }) => !isWorkspaceId(p.id) && (!Array.isArray(p.paths) || p.paths.length === 1);
 const isAbsoluteDir = (p: string) => /^(\/|[A-Za-z]:\/)/.test(p), canSelectMachine = (h: RemoteHost) => h.available !== false && h.state !== 'unauthorized' && h.state !== 'incompatible' && h.capabilities?.remoteProjects !== false;
-const errMsg = (f: unknown) => f instanceof Error ? f.message : String(f);
 
 export function projectDirectoryLocation(input: string, home: string) {
   const v = input.trim().replace(/\\/g, '/'), abs = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v, sep = abs.lastIndexOf('/');

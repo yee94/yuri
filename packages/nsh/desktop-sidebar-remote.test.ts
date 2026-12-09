@@ -63,15 +63,9 @@ function extractRemoteHelpers(): {
     sessionId: string,
     directory: string,
   ) => boolean;
-  selectVisibleRemoteProjectRows: (
-    rows: readonly RemoteSidebarSessionRow[],
-    visibleLimit: number,
-    runningSessionIds: ReadonlySet<string>,
-    isActive: (row: RemoteSidebarSessionRow) => boolean,
-  ) => RemoteSidebarSessionRow[];
 } {
   const start = remoteSource.indexOf('export function parseRemoteCatalogSnapshot');
-  const end = remoteSource.indexOf('\nfunction remoteProjectIconColor', start);
+  const end = remoteSource.indexOf('\nexport function remoteProjectIconColor', start);
   if (start < 0 || end < 0) throw new Error('Pure remote sidebar helpers not found');
   const snippet = remoteSource.slice(start, end);
   const compiled = ts.transpileModule(snippet, {
@@ -98,7 +92,6 @@ const {
   projectRemoteTaskItems,
   buildRemoteSessionChatTarget,
   isRemoteSessionActive,
-  selectVisibleRemoteProjectRows,
 } = extractRemoteHelpers();
 
 const makeHost = (
@@ -464,6 +457,7 @@ describe('desktop-sidebar-remote ChatTarget construction and active matching', (
         },
         directory: '/srv/api/wt-feature',
         hostLabel: 'Build Box',
+        hubProjectId: 'proj-api',
         project: {
           id: 'remote-proj-api',
           name: 'API Service',
@@ -543,10 +537,17 @@ describe('desktop-sidebar-remote catalog fault isolation and sidebar wiring', ()
     expect(catalog.ready()).toBe(true);
   });
 
-  it('mounts DesktopSidebarRemoteSection inside desktop-sidebar.tsx with backward-compatible wiring', () => {
+  it('interleaves remote projects and tasks directly inside desktop-sidebar.tsx unified List without a split container', () => {
     const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
     expect(sidebarSource).toContain("from './desktop-sidebar-remote'");
-    expect(sidebarSource).toContain('<DesktopSidebarRemoteSection');
+    expect(sidebarSource).toContain("from './desktop-sidebar-model'");
+    expect(sidebarSource).toContain("from './desktop-sidebar-rows'");
+    expect(sidebarSource).toContain('createDesktopRemoteSidebarController(');
+    expect(sidebarSource).toContain('buildUnifiedSidebarRows(');
+    expect(sidebarSource).toContain('<DesktopUnifiedProjectHeaderRow');
+    expect(sidebarSource).toContain('<DesktopUnifiedSessionRow');
+    expect(sidebarSource).toContain('<DesktopUnifiedTaskCardRow');
+    expect(sidebarSource).not.toContain('<DesktopSidebarRemoteSection');
     expect(sidebarSource).toContain('buildRemoteSessionChatTarget(target, entry)');
     expect(sidebarSource).toContain('desktopOpenSession(buildRemoteSessionChatTarget(target, entry))');
     expect(sidebarSource).toContain('onOpenFiles?: (directory: string) => void;');
@@ -554,25 +555,115 @@ describe('desktop-sidebar-remote catalog fault isolation and sidebar wiring', ()
     expect(sidebarSource).toContain('onOpenMiniChat?: (session: Session) => void;');
   });
 
-  it('keeps running and active remote project rows visible past the Show-more fold boundary', () => {
-    const rows = Array.from({ length: 7 }, (_, idx) =>
-      makeRow(`r${idx + 1}`, `Remote ${idx + 1}`, '/srv/api', 700 - idx * 10),
-    );
-    const visible = selectVisibleRemoteProjectRows(
-      rows,
-      5,
-      new Set(['r2', 'r6']),
-      row => row.id === 'r7',
-    );
-    expect(visible.map(r => r.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7']);
+  it('delegates remote project Show-more fold boundary to unified model slice', () => {
+    const modelSource = readFileSync(path.join(root, 'desktop-sidebar-model.ts'), 'utf8');
+    expect(modelSource).toContain('input.remoteVisibleLimitFor(project.id)');
+  });
+});
 
-    const withFoldedIdle = selectVisibleRemoteProjectRows(
-      rows,
-      5,
-      new Set(['r7']),
-      () => false,
-    );
-    expect(withFoldedIdle.map(r => r.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r7']);
-    expect(remoteSource).toContain('selectVisibleRemoteProjectRows(rows, visibleLimit(), runningIds');
+function extractDesktopHeaderRemoteHostLabelHelper(): {
+  resolveDesktopHeaderRemoteHostLabel: (
+    chat: Pick<ChatTarget, 'kind' | 'remote' | 'remoteProject'> | null | undefined,
+    connections?: readonly { id: string; label: string; sshHostId?: string }[],
+  ) => string;
+} {
+  const titlebarSource = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
+  const start = titlebarSource.indexOf('export function resolveDesktopHeaderRemoteHostLabel(');
+  const end = titlebarSource.indexOf('\nexport function DesktopHeader(', start);
+  if (start < 0 || end < 0) throw new Error('resolveDesktopHeaderRemoteHostLabel not found');
+  const compiled = ts.transpileModule(titlebarSource.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports as ReturnType<typeof extractDesktopHeaderRemoteHostLabelHelper>;
+}
+
+describe('DesktopHeader remote host badge inside title capsule', () => {
+  const { resolveDesktopHeaderRemoteHostLabel } = extractDesktopHeaderRemoteHostLabelHelper();
+  const titlebarSource = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
+
+  it('resolves display name from live connections or remoteProject.hostLabel before falling back to hostId', () => {
+    const remote = { hubId: 'hub-1', hostId: 'ssh-1792655683769-7678454724bae', instanceId: 'inst-1' };
+    const project = { id: 'p1', name: 'mmbiz', path: '/data/workspace/mmbiz' };
+
+    // Non-remote chats produce no remote label.
+    expect(resolveDesktopHeaderRemoteHostLabel(null)).toBe('');
+    expect(resolveDesktopHeaderRemoteHostLabel({ kind: 'session' })).toBe('');
+    expect(resolveDesktopHeaderRemoteHostLabel({ kind: 'assistant' })).toBe('');
+
+    // Uses remoteProject.hostLabel for Hub-managed remote hosts not in local connections.
+    expect(
+      resolveDesktopHeaderRemoteHostLabel({
+        kind: 'session',
+        remote,
+        remoteProject: { remote, project, directory: project.path, hostLabel: 'Build Box' },
+      }),
+    ).toBe('Build Box');
+
+    // Prefers live SSH connection display name (covers live renames and restored sessions without remoteProject).
+    const sshConn = {
+      id: `ssh:${remote.hostId}`,
+      sshHostId: remote.hostId,
+      label: '构建机 C++ 模块',
+    };
+    expect(
+      resolveDesktopHeaderRemoteHostLabel(
+        {
+          kind: 'session',
+          remote,
+          remoteProject: { remote, project, directory: project.path, hostLabel: 'Old Name' },
+        },
+        [{ id: 'local', label: 'This Computer' }, sshConn],
+      ),
+    ).toBe('构建机 C++ 模块');
+    expect(
+      resolveDesktopHeaderRemoteHostLabel(
+        { kind: 'session', remote },
+        [{ id: 'local', label: 'This Computer' }, sshConn],
+      ),
+    ).toBe('构建机 C++ 模块');
+
+    // Matches direct/relay connections by id, while never colliding with 'local'.
+    expect(
+      resolveDesktopHeaderRemoteHostLabel(
+        { kind: 'session', remote: { hubId: 'hub-1', hostId: 'conn-mac', instanceId: 'inst-2' } },
+        [{ id: 'conn-mac', label: 'Mac Studio' }],
+      ),
+    ).toBe('Mac Studio');
+    expect(
+      resolveDesktopHeaderRemoteHostLabel(
+        { kind: 'session', remote: { hubId: 'hub-1', hostId: 'local', instanceId: 'inst-2' } },
+        [{ id: 'local', label: 'This Computer' }],
+      ),
+    ).toBe('local');
+
+    // Skips raw-hostId connection label when remoteProject carries a friendlier display name.
+    expect(
+      resolveDesktopHeaderRemoteHostLabel(
+        {
+          kind: 'session',
+          remote,
+          remoteProject: { remote, project, directory: project.path, hostLabel: '构建机 C++ 模块' },
+        },
+        [{ id: `ssh:${remote.hostId}`, sshHostId: remote.hostId, label: remote.hostId }],
+      ),
+    ).toBe('构建机 C++ 模块');
+
+    // Falls back to hostId only when no display name is available.
+    expect(resolveDesktopHeaderRemoteHostLabel({ kind: 'session', remote })).toBe(remote.hostId);
+  });
+
+  it('renders the remote host display name inside desktop-session-title-button rather than outside the capsule', () => {
+    const capsuleStart = titlebarSource.indexOf('testID="desktop-session-title-button"');
+    const popoverContentStart = titlebarSource.indexOf('testID="desktop-session-switcher-popover"');
+    expect(capsuleStart).toBeGreaterThan(-1);
+    expect(popoverContentStart).toBeGreaterThan(capsuleStart);
+
+    const capsuleBlock = titlebarSource.slice(capsuleStart, popoverContentStart);
+    expect(capsuleBlock).toContain('testID="desktop-header-remote-host"');
+    expect(capsuleBlock).toContain('{remoteHostLabel()}');
+    expect(capsuleBlock).toContain('desktopGlassDividerColor()');
+    expect(titlebarSource).not.toContain("{activeChat()?.remote?.hostId ?? ''}");
   });
 });

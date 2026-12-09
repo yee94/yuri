@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
+import { guard } from 'radashi';
 import { getRunDir } from './cli-paths.js';
 
 async function getPidFilePath(port) {
@@ -44,11 +45,7 @@ function removePidFile(pidFilePath) {
 }
 
 function readInstanceOptions(instanceFilePath) {
-  try {
-    return JSON.parse(fs.readFileSync(instanceFilePath, 'utf8'));
-  } catch {
-    return null;
-  }
+  return guard(() => JSON.parse(fs.readFileSync(instanceFilePath, 'utf8'))) ?? null;
 }
 
 function writeInstanceOptions(instanceFilePath, options, onNotice) {

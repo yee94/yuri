@@ -3,6 +3,7 @@ import type { LocationOpencodeService } from '@/lib/opencode/client';
 import type { RuntimeFetchOptions } from '@/lib/runtime-fetch';
 import { hostApiPath, locationCachePartition, locationKey, type HostLocation } from './location';
 import { parseRemoteHost, type HostCatalog, type RemoteHost } from './types';
+import { shake } from 'radashi';
 
 export interface HostRuntimeEntry {
   readonly location: Readonly<HostLocation>;
@@ -220,10 +221,7 @@ export class HostRuntimeRegistry {
     if (generation !== undefined && value.generation !== generation) return false;
     const listeners = this.eventListeners.get(value.hostId);
     if (!listeners?.size) return true;
-    const envelope = {
-      ...(typeof value.directory === 'string' ? { directory: value.directory } : {}),
-      payload: value.payload,
-    };
+    const envelope = shake({ directory: typeof value.directory === 'string' ? value.directory : undefined, payload: value.payload });
     for (const listener of listeners) listener(envelope);
     return true;
   }

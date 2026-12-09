@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { computed, effect, Keyboard, keyboardFrame, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
@@ -38,7 +39,7 @@ export function createDraftBranchCatalog(owner: NativeNewSessionOwner, root: str
     const data = record(raw);
     if (!Array.isArray(data.all) || !data.all.every(v => typeof v === 'string') || typeof data.current !== 'string') throw new Error('invalid-branch-catalog');
     const recency = Object.fromEntries(Object.entries(record(data.branches)).flatMap(([name, details]) => { const ts = record(details).lastUsedAt; return typeof ts === 'number' && ts > 0 ? [[name, { lastUsedAt: ts }]] : []; }));
-    return { all: [...new Set(data.all.filter(v => v && !v.startsWith('-') && !/^remotes\/.+\/HEAD$/.test(v)))], current: data.current.trim(), recency, canCreateWithoutCheckout: data.supportsCreateWithoutCheckout === true };
+    return { all: unique(data.all.filter(v => v && !v.startsWith('-') && !/^remotes\/.+\/HEAD$/.test(v))), current: data.current.trim(), recency, canCreateWithoutCheckout: data.supportsCreateWithoutCheckout === true };
   };
   async function refreshCurrent() {
     const op = owner.captureOperation();
@@ -62,7 +63,7 @@ export function createDraftBranchCatalog(owner: NativeNewSessionOwner, root: str
     if (op.current() && active()) target.set(v);
   };
   const refreshWorktrees = () => refreshList('worktrees', '/api/git/worktrees', 'invalid-worktree-catalog', rows => rows.map(i => ({ path: normalizeWorkspacePath(text(i.path)), branch: text(i.branch).trim(), name: text(i.name) })).filter(i => !!i.path), worktrees);
-  const refreshRemotes = () => refreshList('remotes', '/api/git/remotes', 'invalid-remote-catalog', rows => [...new Set(rows.map(i => text(i.name)).filter(name => name && !name.startsWith('-')))], remotes);
+  const refreshRemotes = () => refreshList('remotes', '/api/git/remotes', 'invalid-remote-catalog', rows => unique(rows.map(i => text(i.name)).filter(name => name && !name.startsWith('-'))), remotes);
   return { root, rootBranches, currentBranches, branch, chipError, worktrees, remotes, refreshBranches, refreshRemotes, refreshWorktrees };
 }
 

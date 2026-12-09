@@ -810,7 +810,7 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
 /**
  * Floating macOS 26 Liquid Glass composer card for active chat and new-session draft.
  */
-export function desktopGlassComposerStyle(radius = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
+export function desktopGlassComposerStyle(radius: number = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
   const p = desktopPalette();
   if (isMacDesktop()) {
     return {

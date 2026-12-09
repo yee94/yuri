@@ -2,6 +2,7 @@
  * Layer 3: dispatches one relay connection's decrypted tunnel frames to the loopback origin.
  * It NEVER injects credentials; every stream is admitted by `authorizeRequest` first.
  */
+import { guard, sleep } from 'radashi';
 import { Effect } from 'effect';
 import type { NativeEngineService } from '../../core/native-engine.ts';
 import { isAllowedWsPath } from '../../core/router.ts';
@@ -40,11 +41,7 @@ const isImmediateWsPath = (pathname: string): boolean =>
 function tunnelPathname(path: unknown): string | null {
   if (typeof path !== 'string' || !path.startsWith('/') || /[?#\\\r\n\t]/.test(path)) return null;
   if (path.split('/').some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) return null;
-  try {
-    return new URL(`http://127.0.0.1${path}`).pathname;
-  } catch {
-    return null;
-  }
+  return guard(() => new URL(`http://127.0.0.1${path}`).pathname) ?? null;
 }
 
 export function isTunnelHttpPathAllowed(path: unknown): boolean {
@@ -139,7 +136,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
     let offset = 0;
     do {
       while (!closed && (deps.getBufferedAmount?.() ?? 0) > BACKPRESSURE_LIMIT_BYTES && isAlive()) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await sleep(20);
       }
       if (closed || !isAlive()) return;
       const end = Math.min(offset + MAX_PAYLOAD_BYTES, bytes.length);

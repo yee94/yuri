@@ -1,4 +1,5 @@
 import { batch, cleanup, effect, host, lifecycle, locale, platform, signal, Storage, untracked, type Accessor, type Signal } from 'nsh';
+import { getOrInsertComputed, shake } from 'radashi';
 import { createStore } from './kit/store';
 const isDesktopLifecycle = () => {
   if (host?.params?.desktop === true) return true;
@@ -56,7 +57,7 @@ const contactLanguage = () => {
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -65,7 +66,6 @@ import { compareContactMessageKeyset, isContactVisiblePart } from '../ui/src/que
 import { parseAssistantReadPosition, parseAssistantReadResponse, type AssistantReadPosition } from '../ui/src/queries/assistantDTO';
 
 type SignalStore<T extends Record<string, unknown>> = { readonly [K in keyof T]: Signal<T[K]> };
-const errText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const isLocalFile = (file: Attachment | CompiledFile): file is { kind?: 'session'; uri: string; name?: string } => file.kind !== 'contact' && localAttachmentURI(file.uri);
 const normalizeSlash = (value: string) => value.replace(/^(\s*)\/\u2003/, '$1/');
@@ -605,7 +605,7 @@ export async function refresh() {
     if (started !== generation) return;
     for (const d of domains) if (catalogDomainRevisions[d] !== revisions[d]) status[d] = 'unknown';
     const failed = results.find(r => r.status === 'rejected');
-    if (catalogCurrent()) notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: !dirtyDomains.size && domains.every(d => status[d] === 'complete'), domains: { ...status }, error: failed?.status === 'rejected' ? errText(failed.reason) : null, ...(sessionIssues ? { sessionIssues } : {}) });
+    if (catalogCurrent()) notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: !dirtyDomains.size && domains.every(d => status[d] === 'complete'), domains: { ...status }, error: failed?.status === 'rejected' ? errMsg(failed.reason) : null, ...(sessionIssues ? { sessionIssues } : {}) });
     if (connectivityCurrent()) {
       const settings = results[selected.indexOf('projects')], settingsStatus = settings?.status === 'rejected' ? (settings.reason as { status?: unknown } | null)?.status : undefined;
       batch(() => {
@@ -956,7 +956,7 @@ export function createChat(target: ChatTarget, dependencies: {
 
   let cancelActivityFill: ((clear?: boolean) => void) | undefined;
   const streamingParts = new Map<string, Set<number>>(), endedParts = new Map<string, Set<number>>();
-  const addOrdinal = (map: Map<string, Set<number>>, key: string, ordinal: number) => (map.get(key) ?? (map.set(key, new Set()), map.get(key)!)).add(ordinal);
+  const addOrdinal = (map: Map<string, Set<number>>, key: string, ordinal: number) => getOrInsertComputed(map, key, () => new Set<number>()).add(ordinal);
   function clearStreamingSelection(forgetEnded = true) {
     if (forgetEnded) endedParts.clear();
     else for (const [msgID, parts] of streamingParts) parts.forEach(o => addOrdinal(endedParts, msgID, o));
@@ -1335,7 +1335,7 @@ export function createChat(target: ChatTarget, dependencies: {
   }
   chatAuthorityRetirements.add(retireAuthority); chatOperationResumptions.add(rebuildOperationLane);
 
-  const fail = (failure: unknown) => { if (current()) pub.error.set(errText(failure)); };
+  const fail = (failure: unknown) => { if (current()) pub.error.set(errMsg(failure)); };
   const activityFill = createActivityMaterializer({
     current: () => isSession && foreground(),
     message: msgID => streaming.has(msgID) || priv.streamingIDs().has(msgID) ? undefined : visibleMessages().find(m => m.id === msgID),
@@ -1460,7 +1460,7 @@ export function createChat(target: ChatTarget, dependencies: {
     const fg = () => laneForeground(lane), revision = historyRevision;
     let page: ReturnType<typeof messagesFrom>;
     try { page = messagesFrom(await lane.request(`${scoped('message')}&limit=20&order=desc`), false); }
-    catch (failure) { if (fg() && revision === historyRevision) recordHistoryReadFailure(errText(failure)); throw failure; }
+    catch (failure) { if (fg() && revision === historyRevision) recordHistoryReadFailure(errMsg(failure)); throw failure; }
     if (!fg() || revision !== historyRevision) throw new Error('Session history source changed');
     commitHistoryPage(page, { older: false, reset: false, replacing: true, streamAtStart: streamRevision });
     rememberHistory();
@@ -1549,12 +1549,8 @@ export function createChat(target: ChatTarget, dependencies: {
       shellID,
       command: text(shell.command) || existing?.projectionInfo?.command,
       status: text(shell.status) || (starting ? 'running' : 'exited'),
-      ...(shell.exit !== undefined ? { exit: shell.exit } : {}),
-      ...(event.body.output !== undefined ? { output: event.body.output } : existing?.projectionInfo?.output !== undefined ? { output: existing.projectionInfo.output } : {}),
-      time: {
-        ...(created !== undefined ? { created } : {}),
-        ...(ended && event.created !== undefined ? { completed: event.created } : {}),
-      },
+      ...shake({ exit: shell.exit, output: event.body.output !== undefined ? event.body.output : existing?.projectionInfo?.output }),
+      time: shake({ created, completed: ended ? event.created : undefined }),
     });
     if (message) {
       invalidateHistoryValidation();
@@ -1767,7 +1763,7 @@ export function createChat(target: ChatTarget, dependencies: {
         if (!older && isAssistant) assistantReadPage = page;
         if (!historyReadFailed) { rememberHistory(); if (!older) historyValidation = { revision: validationAtStart, at: Date.now() }; }
       } catch (failure) {
-        if (valid()) { const msg = errText(failure); batch(() => { recordHistoryReadFailure(msg, older); if (initialFill?.generation === pub.historyGeneration() && initialFill.hasAuthoredUser) finishInitialHistory(); }); snapshotCommitted(msg); }
+        if (valid()) { const msg = errMsg(failure); batch(() => { recordHistoryReadFailure(msg, older); if (initialFill?.generation === pub.historyGeneration() && initialFill.hasAuthoredUser) finishInitialHistory(); }); snapshotCommitted(msg); }
         throw failure;
       }
     }) : historyRead;
@@ -1802,7 +1798,7 @@ export function createChat(target: ChatTarget, dependencies: {
       ]);
       if (valid() && assistantReadPage && assistantReadSnapshot && assistantReadPage.generation === contactGeneration) void confirmAssistantRead(lane, assistantReadPage, assistantReadSnapshot);
       if (valid() && historyValidation?.revision === historyValidationRevision && laneForeground(lane) && !pub.olderLoading() && !initialHistoryPending() && !pendingRefresh.has('messages')) rememberHistory(historyValidation.at);
-      if (valid() && (errors.length || pub.error() === errorAtStart)) pub.error.set(errors.length ? errors.map(errText).join('\n') : pub.executionError());
+      if (valid() && (errors.length || pub.error() === errorAtStart)) pub.error.set(errors.length ? errors.map(errMsg).join('\n') : pub.executionError());
     })();
     flightDomains = selected; flightActivation = activation; flight = work;
     try { await work; }
@@ -1878,7 +1874,7 @@ export function createChat(target: ChatTarget, dependencies: {
       try { await durable.whenReady(); return curr() && !subagentPromptReadOnly() ? await work(lane) : false; }
       catch (f) {
         if (curr()) {
-          pub.queueError.set(errText(f));
+          pub.queueError.set(errMsg(f));
           dependencies.onQueueError?.(queueEdit() ? 'unknown' : 'failed');
         }
         return false;

@@ -114,17 +114,16 @@ run('xcrun', ['actool', brandCatalog, '--compile', staging, '--platform', sdkNam
 await rm(brandCatalog, { recursive: true });
 run('xcrun', ['ibtool', '--compile', path.join(staging, 'LaunchScreen.storyboardc'), path.join(packageRoot, 'ios/LaunchScreen.storyboard'), '--minimum-deployment-target', '15.0', '--target-device', 'iphone', '--target-device', 'ipad', '--module', 'YuriNative', '--errors', '--warnings', '--notices']);
 const sources = (await readdir(path.join(packageRoot, 'ios'))).filter(name => name.endsWith('.swift')).sort().map(name => path.join(packageRoot, 'ios', name));
-sources.push(path.join(workspaceRoot, 'packages/mobile/ios/App/App/YuriViewExportRenderer.swift'));
-const sharedIOS = path.join(workspaceRoot, 'packages/mobile/ios/App');
-const activityAttributes = path.join(sharedIOS, 'YuriWidget/YuriActivityAttributes.swift');
-sources.push(activityAttributes, path.join(sharedIOS, 'App/YuriLiveActivityManager.swift'));
+const widgetIOS = path.join(packageRoot, 'ios/LiveActivityWidget');
+const activityAttributes = path.join(widgetIOS, 'YuriActivityAttributes.swift');
+sources.push(activityAttributes);
 const widgetBundleID = 'com.yee94.yuri.nsh.LiveActivity';
 const widget = path.join(staging, 'PlugIns', 'YuriLiveActivity.appex');
 await mkdir(widget, { recursive: true });
 run('xcrun', ['--sdk', sdkName, 'swiftc', '-parse-as-library', '-application-extension', '-O', '-sdk', sdk,
   '-target', `arm64-apple-ios17.0${device ? '' : '-simulator'}`, '-module-name', 'YuriLiveActivityWidget', '-D', 'YURI_NSH_ACTIVITY_WIDGET',
   '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
-  activityAttributes, path.join(sharedIOS, 'YuriWidget/YuriLiveActivity.swift'), path.join(packageRoot, 'ios/LiveActivityWidget/Widget.swift'),
+  activityAttributes, path.join(widgetIOS, 'YuriLiveActivity.swift'), path.join(widgetIOS, 'Widget.swift'),
   '-o', path.join(widget, 'YuriLiveActivity')]);
 const widgetInfo = path.join(widget, 'Info.plist');
 await writeFile(widgetInfo, JSON.stringify({

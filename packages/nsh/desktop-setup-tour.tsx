@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import {
   Canvas,
   cleanup,
@@ -182,7 +183,7 @@ const EGO_LITE_URL = 'https://lite.ego.app/';
 const CUE_URL = 'https://usecue.dev/';
 const VOLCENGINE_SPEECH_CONSOLE_URL = 'https://console.volcengine.com/speech/new';
 const OPENAI_API_KEYS_URL = 'https://platform.openai.com/api-keys';
-const RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/main/packages/relay-server';
+const RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/main/packages/relay-native';
 const RELEASES_URL = 'https://github.com/yee94/yuri/releases';
 
 const PROVIDER_CONSOLE_URLS: Readonly<Record<string, string>> = {
@@ -542,14 +543,14 @@ function DesktopTourPairingPanel(props: {
         const includeDirect = effectiveRelay ? Boolean(lan) : true;
 
         const created = settingsObject(
-          await lane.request('/api/client-auth/pairing/sessions', 'POST', {
+          await lane.request('/api/client-auth/pairing/sessions', 'POST', shake({
             label,
             allowedClientKinds: ['mobile', 'desktop'],
-            ...(serverUrl ? { serverUrl } : {}),
+            serverUrl: serverUrl || undefined,
             includeRelay: effectiveRelay,
             includeDirect,
             ...(effectiveRelay && relayUrl ? { relayUrl } : {}),
-          }),
+          })),
         );
         if (flightId !== myFlight || !lane.current()) return;
 

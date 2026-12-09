@@ -49,6 +49,7 @@ import {
   syncCompactionBarrierFromInbox,
 } from "./session-compaction-api"
 import { fetchSessionProjectionPage } from "./session-projection-api"
+import { record, asString } from "./wire-guards"
 
 export type SessionInboxDelivery = "steer" | "queue"
 
@@ -126,14 +127,6 @@ const isJsonContentType = (value: string | null): boolean => {
 const isHtmlContentType = (value: string | null): boolean => {
   if (!value) return false
   return value.toLowerCase().includes("text/html")
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined
 }
 
 function asNumber(value: unknown): number | undefined {

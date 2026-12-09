@@ -1,3 +1,5 @@
+import { shake } from 'radashi';
+import { errorMessage } from './core/values.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -880,7 +882,7 @@ async function startNodeListener(
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+        res.end(JSON.stringify({ error: errorMessage(err) }));
       } else {
         res.end();
       }
@@ -1019,7 +1021,7 @@ export async function startGatewayServer(
 
   // Automatically migrate existing Electron Yuri + OpenCode state on first launch (idempotent, read-only on sources).
   await runLegacyMigration(config, options.legacyMigrationSources).catch((err) => {
-    console.warn('[gateway] legacy migration skipped due to error:', err instanceof Error ? err.message : String(err));
+    console.warn('[gateway] legacy migration skipped due to error:', errorMessage(err));
   });
 
   // Hoisted mutable refs to avoid any TDZ or startup ordering hazards
@@ -1372,8 +1374,7 @@ export async function startGatewayServer(
             | null;
           if (!saved || typeof saved !== 'object') return null;
           return {
-            ...(saved.defaultModel !== undefined ? { defaultModel: saved.defaultModel } : {}),
-            ...(saved.defaultVariant !== undefined ? { defaultVariant: saved.defaultVariant } : {}),
+            ...shake({ defaultModel: saved.defaultModel, defaultVariant: saved.defaultVariant }),
             ...(Array.isArray(saved.favoriteModels) ? { favoriteModels: saved.favoriteModels } : {}),
             ...(Array.isArray(saved.recentModels) ? { recentModels: saved.recentModels } : {}),
           };
@@ -2106,6 +2107,12 @@ export async function startGatewayServer(
         );
         defaultOpenCodeReady = probe.available && probe.ready;
         return defaultOpenCodeReady;
+      },
+      onSettingsUpdated: async (changes) => {
+        await options.workspaceOptions?.config?.onSettingsUpdated?.(changes);
+        if (typeof changes.questionAutoDelegateEnabled === 'boolean') {
+          services.assistants.policies.question.syncEnabled(changes.questionAutoDelegateEnabled);
+        }
       },
     },
     runtimeRequest: async (runtimePath, init) => {

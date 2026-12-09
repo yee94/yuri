@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { clamp } from 'radashi';
 import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -801,7 +802,7 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     remove('worktrees', removeWorktree);
 
     get('log', async (directory, ctx) => {
-      const maxCount = Math.min(1000, Math.max(1, Number.parseInt(ctx.query.get('maxCount') ?? '', 10) || 50));
+      const maxCount = clamp(Number.parseInt(ctx.query.get('maxCount') ?? '', 10) || 50, 1, 1000);
       const args = ['log', `--max-count=${maxCount}`, '--date=iso', '--pretty=format:%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%D', '--shortstat'];
       if (ctx.query.get('all') === 'true') args.push('--all', '--topo-order');
       const from = text(ctx.query.get('from'));

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { clamp } from 'radashi';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -558,7 +559,7 @@ export function createFsService({ config, native, settings, now = () => Date.now
         text(ctx.query.get('path')) ||
         os.homedir();
       const root = await fsp.realpath(await authorizeRead(ctx, requested));
-      const limit = Math.min(1000, Math.max(1, Number(ctx.query.get('limit')) || 100));
+      const limit = clamp(Number(ctx.query.get('limit')) || 100, 1, 1000);
       const query = text(ctx.query.get('query'));
       if (ctx.query.get('content') === 'true') {
         const matches = await Effect.runPromise(native.fsSearchContent({

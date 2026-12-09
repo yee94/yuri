@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import { projectTurnRecords } from '../ui/src/components/chat/lib/turns/projectTurnRecords';
 import {
   type AssistantTpsInput,
@@ -597,14 +598,14 @@ export function formatDesktopContextDateTime(
   if (!timestamp || !Number.isFinite(timestamp) || timestamp <= 0) return null;
   const hour12 = preference === '12h' ? true : preference === '24h' ? false : undefined;
   try {
-    return new Intl.DateTimeFormat(locale, {
+    return new Intl.DateTimeFormat(locale, shake({
       month: 'short',
       day: 'numeric',
       year: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
-      ...(hour12 !== undefined ? { hour12 } : {}),
-    }).format(new Date(timestamp));
+      hour12,
+    })).format(new Date(timestamp));
   } catch {
     return new Date(timestamp).toLocaleString();
   }

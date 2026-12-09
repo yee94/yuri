@@ -1,3 +1,5 @@
+import { guard } from 'radashi';
+
 import type { Part } from '@/lib/opencode/v2-types';
 import type { MessageRecord } from '@/lib/messageCompletion';
 
@@ -12,15 +14,10 @@ const asTaskAgentSource = (value: unknown): Record<string, unknown> | undefined 
     if (typeof value !== 'string') return undefined;
     const trimmed = value.trim();
     if (!trimmed.startsWith('{')) return undefined;
-    try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed as Record<string, unknown>;
-        }
-    } catch {
-        return undefined;
-    }
-    return undefined;
+    const parsed = guard(() => JSON.parse(trimmed) as unknown);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined;
 };
 
 /** 从 task input / metadata / 子会话解析子 Agent 名（OpenCode 子 Agent 不一定在主选择器里） */

@@ -45,7 +45,7 @@ import { t } from './i18n';
 import { createKeySet, createQuery, createScopeLane, createStore, createTimeout, queryClient } from './kit';
 import { list, record, text } from './model';
 import { projectChevronStyle } from './projects-collapsible';
-import { native } from './runtime';
+import { native, type RemoteRuntimeTarget } from './runtime';
 import { app } from './state';
 import { isDesktopLocalMachineConnection } from './desktop-file-preview';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
@@ -187,9 +187,9 @@ function FilesHeaderIconButton(props: {
   );
 }
 
-export function DesktopFilesTreePane(props: { directory: string }) {
+export function DesktopFilesTreePane(props: { directory: string; remote?: RemoteRuntimeTarget }) {
   const p = () => desktopPalette();
-  const lane = createScopeLane({ requireLifecycleActive: false });
+  const lane = createScopeLane({ requireLifecycleActive: false, remote: props.remote });
   const searchTimer = createTimeout();
   const [tree, setTree] = createStore<{
     expandedChildren: Map<string, FsEntry[]>;
@@ -447,6 +447,7 @@ export function DesktopFilesTreePane(props: { directory: string }) {
       title: title || basename(filePath),
       directory: props.directory,
       path: filePath,
+      ...(props.remote ? { remote: props.remote } : {}),
     });
   }
 

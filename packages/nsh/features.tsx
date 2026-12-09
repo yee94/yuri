@@ -1,3 +1,5 @@
+import { unique } from 'radashi';
+import { errMsg } from './model';
 import { cleanup, computed, effect, lifecycle, locale, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import { AlertDialog, Button, TimeField } from "nsh/base";
 import { showNativeConfirm } from './confirm-dialog';
@@ -33,7 +35,6 @@ const isDesktop = () => platform?.desktop === true;
 const scheduleKinds = ['daily', 'weekly', 'once', 'cron'] as const;
 const weekdayShortKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
-const errMsg = (e: unknown) => e instanceof Error ? e.message : String(e);
 const badEnvelope = (v: Row) => v.ok === false || v.failed === true || v.partial === true;
 const activeLocale = () => language() === 'system' ? locale() : language();
 const requireTrue = (cond: unknown, key: Key) => { if (!cond) throw new Error(t(key)); };
@@ -352,7 +353,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
   };
 
   const today = new Date(), rawTimes = Array.isArray(schedule.times) ? schedule.times : [schedule.time];
-  const validTimes = [...new Set(rawTimes.filter((v): v is string => typeof v === 'string' && timePattern.test(v)))].sort(), initialTimes = validTimes.length ? validTimes : ['09:00'];
+  const validTimes = unique(rawTimes.filter((v): v is string => typeof v === 'string' && timePattern.test(v))).sort(), initialTimes = validTimes.length ? validTimes : ['09:00'];
   const form = createForm({
     projectID: taskEditorProject(props.item, creationContext, app.projects()), name: text(task.name), prompt: text(execution.prompt), enabled: task.enabled !== false, goalEnabled: execution.goalEnabled === true,
     kind: text(schedule.kind) || "daily", timezone: text(schedule.timezone) || new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
@@ -441,7 +442,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     }
     requireTrue(f.times().length && !f.times().some(v => !timePattern.test(v)), "sessions.scheduledTasks.editor.validation.atLeastOneTime");
     requireTrue(f.kind() !== "weekly" || f.weekdays().length, "sessions.scheduledTasks.editor.validation.atLeastOneWeekday");
-    return { ...common, times: [...new Set(f.times())].sort(), ...(f.kind() === "weekly" ? { weekdays: [...new Set(f.weekdays())].sort((a, b) => a - b) } : {}) };
+    return { ...common, times: unique(f.times()).sort(), ...(f.kind() === "weekly" ? { weekdays: unique(f.weekdays()).sort((a, b) => a - b) } : {}) };
   }
 
   async function save() {

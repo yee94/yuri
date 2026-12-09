@@ -1,10 +1,11 @@
+import { errMsg } from './model';
 import { CronExpressionParser } from './features-cron-parser.js';
 
 /** Same parser and options as Web lib/cron.ts; only its Node-only barrel is avoided. */
 export function isValidCronExpression(expression: string): { valid: boolean; error?: string } {
   if (!expression.trim()) return { valid: false, error: 'required' };
   try { CronExpressionParser.parse(expression); return { valid: true }; }
-  catch (error) { return { valid: false, error: error instanceof Error ? error.message : String(error) }; }
+  catch (error) { return { valid: false, error: errMsg(error) }; }
 }
 
 export function getNextRuns(expression: string, timezone: string, count = 4): Date[] {

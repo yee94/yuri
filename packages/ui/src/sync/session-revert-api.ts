@@ -14,6 +14,7 @@
 import { runtimeFetch } from "../lib/runtime-fetch"
 import type { HostRuntimeEntry } from '@/lib/remote-projects/registry'
 import type { Session } from "../lib/opencode/v2-types"
+import { record, asString } from "./wire-guards"
 
 export const SESSION_REVERT_BUSY_CODE = "session-revert-busy"
 
@@ -35,14 +36,6 @@ export type PostSessionRevertStageInput = SessionRevertInput & {
 const isHtmlContentType = (value: string | null): boolean => {
   if (!value) return false
   return value.toLowerCase().includes("text/html")
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined
 }
 
 function throwHttp(label: string, status: number, detail?: string): never {

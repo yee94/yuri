@@ -91,6 +91,55 @@ export function NativeFailedUserActions(props: { message: () => Message; editDis
   </View></View>;
 }
 
+type HistoryActionIconName = 'arrow-go-back' | 'edit' | 'git-branch' | 'file-copy' | 'check';
+
+function HistoryActionButton(p: {
+  kind: 'copy' | 'revert' | 'edit' | 'fork';
+  desktop?: boolean;
+  actionClass: string;
+  actionStyle?: ViewStyle;
+  hoverStyle: () => ViewStyle | undefined;
+  activeStyle: () => ViewStyle | undefined;
+  hitSlop: number;
+  iconSize: number;
+  footerColor: () => string;
+  testID: () => string;
+  icon: () => HistoryActionIconName;
+  label: () => string;
+  disabled: () => boolean;
+  confirmed: () => boolean;
+  spinning: () => boolean;
+  onPress: () => void;
+}) {
+  const color = () => (p.desktop && p.confirmed() ? desktopPalette().success : p.footerColor());
+  return (
+    <Button
+      testID={p.testID()}
+      class={p.actionClass}
+      style={p.actionStyle}
+      hoverStyle={p.hoverStyle()}
+      activeStyle={p.activeStyle()}
+      hitSlop={p.hitSlop}
+      accessibilityLabel={p.label()}
+      disabled={p.disabled()}
+      onPress={p.onPress}
+    >
+      <If
+        when={p.spinning()}
+        else={
+          <If when={p.desktop === true && p.kind === 'copy'} else={<Icon name={p.icon()} size={p.iconSize} color={color()} />}>
+            <DesktopConfirmPop active={p.confirmed}>
+              <Icon name={p.icon()} size={p.iconSize} color={color()} />
+            </DesktopConfirmPop>
+          </If>
+        }
+      >
+        <DesktopSpinner size={14} color={p.footerColor()} />
+      </If>
+    </Button>
+  );
+}
+
 /** Keep mounted with the chat (not inside the hidden reverted tail) to retain redo. */
 export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; startedAt?: number; timestamp?: string; timestampVisible?: boolean; backgroundCount?: number; current?: () => boolean; speech?: NativeSpeech; provisional?: boolean; concealed?: boolean; desktop?: boolean; class?: string; style?: ViewStyle }) {
   const binding = computed(() => { const options = props.history.props(props.message); return { options, scope: options.scope, actions: createTranscriptActions(options) }; });
@@ -111,33 +160,21 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   const actionActiveStyle = () => (props.desktop ? DESKTOP_ICON_SPRING_ACTIVE_STYLE : undefined);
   const showSpinner = (kind: 'copy' | 'revert' | 'edit' | 'fork') => props.desktop === true && pending() && (pendingAction() === kind || pendingAction() === null);
   // Virtualization/revert may remove this row while the page-owned operation settles.
-  const disabled = () => pending() || !binding().actions.current() || binding().actions.pending();
+  // For desktop warm-retained chats, visual button disablement avoids flipping every hidden row
+  // on every session switch while `perform()` still strictly enforces `captured.scope.current()`.
+  const actionDisabled = () => pending() || !binding().actions.current() || binding().actions.pending();
+  const disabled = () =>
+    props.desktop === true
+      ? pending() || binding().actions.pending() || (props.history.displayCurrent ? !props.history.displayCurrent() : !binding().actions.current())
+      : actionDisabled();
   effect(() => { binding(); pending.set(false); pendingAction.set(null); }); effect(() => { message().id; copied.set(false); });
   async function perform(kind: HistoryNoticeAction, work: (captured: ReturnType<typeof binding>) => Promise<void>, captured = binding()) {
-    if (disabled() || !captured.scope.current()) return; pending.set(true);
+    if (actionDisabled() || !captured.scope.current()) return; pending.set(true);
     if (kind === 'copy' || kind === 'revert' || kind === 'edit' || kind === 'fork') pendingAction.set(kind);
     try { await work(captured); } catch (failure) { if (captured.scope.current()) captured.options.onError(failure, kind); } finally { if (alive() && captured === binding()) { pending.set(false); pendingAction.set(null); } }
   }
-  const renderAction = (p: { kind: 'copy' | 'revert' | 'edit' | 'fork'; testID: string; icon: 'arrow-go-back' | 'edit' | 'git-branch' | 'file-copy' | 'check'; label: string; disabled?: boolean; onPress: () => void }) => {
-    const confirmed = () => p.kind === 'copy' && copied();
-    const color = () => (props.desktop && confirmed() ? desktopPalette().success : footerColor());
-    return (
-      <Button testID={p.testID} class={actionClass} style={actionStyle} hoverStyle={actionHoverStyle()} activeStyle={actionActiveStyle()} hitSlop={actionHitSlop} accessibilityLabel={p.label} disabled={p.disabled} onPress={p.onPress}>
-        <If
-          when={showSpinner(p.kind)}
-          else={
-            <If when={props.desktop === true && p.kind === 'copy'} else={<Icon name={p.icon} size={iconSize} color={color()} />}>
-              <DesktopConfirmPop active={confirmed}>
-                <Icon name={p.icon} size={iconSize} color={color()} />
-              </DesktopConfirmPop>
-            </If>
-          }
-        >
-          <DesktopSpinner size={14} color={footerColor()} />
-        </If>
-      </Button>
-    );
-  };
+  const copyConfirmed = () => copied();
+  const neverConfirmed = () => false;
   const isUser = () => message().role === 'user', isShellUser = () => isUser() && message().projectionInfo?.nativeType === 'shell', isSession = () => options().target.kind === 'session';
   const isEditCommitting = () => isSession() && isUser() && props.history.committingEdit?.() === message().id;
   const isEditStaged = () => isSession() && isUser() && !isEditCommitting() && props.history.stagedEdit?.() === message().id;
@@ -148,15 +185,110 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
       <If when={isEditStaged()}><View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5"><Icon name="edit" size={actionIconSize()} color={token('primary')} /><Text class="text-xs text-primary">{t('chat.messageBody.actions.editStaged')}</Text><ActionIcon testID={`history-edit-cancel-${message().id}`} icon="close" label={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }} /></View></If>
       <If when={!isEditCommitting() && !isEditStaged()}>
         <If when={isSession() && isUser() && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
-        <If when={!isUser() && !!(message().text || message().error)}>{renderAction({ kind: 'copy', testID: `history-copy-${message().id}`, icon: copied() ? 'check' : 'file-copy', label: t(copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage'), disabled: disabled() || !!props.concealed || !hasVisibleText(message().text), onPress: () => { const reply = message().text; if (hasVisibleText(reply)) void perform('copy', async c => { await Clipboard.writeText(reply); if (c.scope.current()) copied.set(true); }); } })}</If>
+        <If when={!isUser() && !!(message().text || message().error)}>
+          <HistoryActionButton
+            kind="copy"
+            desktop={props.desktop}
+            actionClass={actionClass}
+            actionStyle={actionStyle}
+            hoverStyle={actionHoverStyle}
+            activeStyle={actionActiveStyle}
+            hitSlop={actionHitSlop}
+            iconSize={iconSize}
+            footerColor={footerColor}
+            testID={() => `history-copy-${message().id}`}
+            icon={() => (copied() ? 'check' : 'file-copy')}
+            label={() => t(copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage')}
+            disabled={() => disabled() || !!props.concealed || !hasVisibleText(message().text)}
+            confirmed={copyConfirmed}
+            spinning={() => showSpinner('copy')}
+            onPress={() => { const reply = message().text; if (hasVisibleText(reply)) void perform('copy', async c => { await Clipboard.writeText(reply); if (c.scope.current()) copied.set(true); }); }}
+          />
+        </If>
         <If when={!isUser() && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
         <If when={isSession()}>
-          <If when={isUser()}>{renderAction({ kind: 'revert', testID: `history-revert-${message().id}`, icon: 'arrow-go-back', label: t('chat.messageBody.actions.revert'), disabled: historyDisabled() || options().scope.busy(), onPress: () => { if (!props.provisional) void perform('revert', c => c.actions.revert(true)); } })}</If>
-          <If when={isUser() && !isShellUser() && !!options().onEditDraft}>{renderAction({ kind: 'edit', testID: `history-edit-${message().id}`, icon: 'edit', label: t('chat.messageBody.actions.edit'), disabled: historyDisabled() || options().canEditDraft?.() === false, onPress: () => { if (!props.provisional) void perform('edit', c => c.actions.edit()); } })}</If>
-          <If when={!!options().onOpenChat}>{renderAction({ kind: 'fork', testID: `history-fork-${message().id}`, icon: 'git-branch', label: t('chat.messageBody.actions.fork'), disabled: historyDisabled(), onPress: () => { if (!props.provisional) void perform('fork', c => c.actions.fork()); } })}</If>
+          <If when={isUser()}>
+            <HistoryActionButton
+              kind="revert"
+              desktop={props.desktop}
+              actionClass={actionClass}
+              actionStyle={actionStyle}
+              hoverStyle={actionHoverStyle}
+              activeStyle={actionActiveStyle}
+              hitSlop={actionHitSlop}
+              iconSize={iconSize}
+              footerColor={footerColor}
+              testID={() => `history-revert-${message().id}`}
+              icon={() => 'arrow-go-back'}
+              label={() => t('chat.messageBody.actions.revert')}
+              disabled={() => historyDisabled() || options().scope.busy()}
+              confirmed={neverConfirmed}
+              spinning={() => showSpinner('revert')}
+              onPress={() => { if (!props.provisional) void perform('revert', c => c.actions.revert(true)); }}
+            />
+          </If>
+          <If when={isUser() && !isShellUser() && !!options().onEditDraft}>
+            <HistoryActionButton
+              kind="edit"
+              desktop={props.desktop}
+              actionClass={actionClass}
+              actionStyle={actionStyle}
+              hoverStyle={actionHoverStyle}
+              activeStyle={actionActiveStyle}
+              hitSlop={actionHitSlop}
+              iconSize={iconSize}
+              footerColor={footerColor}
+              testID={() => `history-edit-${message().id}`}
+              icon={() => 'edit'}
+              label={() => t('chat.messageBody.actions.edit')}
+              disabled={() => historyDisabled() || options().canEditDraft?.() === false}
+              confirmed={neverConfirmed}
+              spinning={() => showSpinner('edit')}
+              onPress={() => { if (!props.provisional) void perform('edit', c => c.actions.edit()); }}
+            />
+          </If>
+          <If when={!!options().onOpenChat}>
+            <HistoryActionButton
+              kind="fork"
+              desktop={props.desktop}
+              actionClass={actionClass}
+              actionStyle={actionStyle}
+              hoverStyle={actionHoverStyle}
+              activeStyle={actionActiveStyle}
+              hitSlop={actionHitSlop}
+              iconSize={iconSize}
+              footerColor={footerColor}
+              testID={() => `history-fork-${message().id}`}
+              icon={() => 'git-branch'}
+              label={() => t('chat.messageBody.actions.fork')}
+              disabled={historyDisabled}
+              confirmed={neverConfirmed}
+              spinning={() => showSpinner('fork')}
+              onPress={() => { if (!props.provisional) void perform('fork', c => c.actions.fork()); }}
+            />
+          </If>
         </If>
-        <If when={isUser() && !!(message().text || message().error)}>{renderAction({ kind: 'copy', testID: `history-copy-${message().id}`, icon: copied() ? 'check' : 'file-copy', label: t(copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage'), disabled: disabled() || !!props.concealed, onPress: () => { void perform('copy', async c => { const msg = message(); const copiedText = nativeUserCopyText(msg) || msg.error; if (isSession()) { try { const restored = restoreNativeComposer({ ...composerSourceFromMessage(record(msg.contextRaw), msg), files: nativeEditFiles(msg.files.filter(f => f.slim !== true)), directory: c.options.target.directory, sessions: c.options.sessions?.() }); stashCopiedMessageForComposer(copiedText, restored); } catch { /* Plain text copy still succeeds if an attachment is non-restorable. */ } } await Clipboard.writeText(copiedText); if (c.scope.current()) copied.set(true); }); } })}</If>
-        <If when={!isUser()}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} timestamp={props.timestamp} timestampVisible={props.timestampVisible} backgroundCount={props.backgroundCount} current={props.current} /></If>
+        <If when={isUser() && !!(message().text || message().error)}>
+          <HistoryActionButton
+            kind="copy"
+            desktop={props.desktop}
+            actionClass={actionClass}
+            actionStyle={actionStyle}
+            hoverStyle={actionHoverStyle}
+            activeStyle={actionActiveStyle}
+            hitSlop={actionHitSlop}
+            iconSize={iconSize}
+            footerColor={footerColor}
+            testID={() => `history-copy-${message().id}`}
+            icon={() => (copied() ? 'check' : 'file-copy')}
+            label={() => t(copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage')}
+            disabled={() => disabled() || !!props.concealed}
+            confirmed={copyConfirmed}
+            spinning={() => showSpinner('copy')}
+            onPress={() => { void perform('copy', async c => { const msg = message(); const copiedText = nativeUserCopyText(msg) || msg.error; if (isSession()) { try { const restored = restoreNativeComposer({ ...composerSourceFromMessage(record(msg.contextRaw), msg), files: nativeEditFiles(msg.files.filter(f => f.slim !== true)), directory: c.options.target.directory, sessions: c.options.sessions?.() }); stashCopiedMessageForComposer(copiedText, restored); } catch { /* Plain text copy still succeeds if an attachment is non-restorable. */ } } await Clipboard.writeText(copiedText); if (c.scope.current()) copied.set(true); }); }}
+          />
+        </If>
+        <If when={!isUser() && (!!nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps) || !!props.duration || (!!props.timestamp && props.timestampVisible !== false) || (props.backgroundCount ?? 0) > 0)}><NativeTurnMetrics messageID={message().id} tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} startedAt={props.startedAt} timestamp={props.timestamp} timestampVisible={props.timestampVisible} backgroundCount={props.backgroundCount} current={props.current} /></If>
       </If>
     </View>
   </View>;
@@ -255,6 +387,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     <If when={!committingEdit() && (!!revert() || uncertain())}><NativeRevertIndicator revert={revert} items={revertedItems} fileSummary={revertFileSummary} busy={() => pending() || chat.busy() || chat.sending()} collapsed={dockCollapsed} onToggleCollapsed={() => dockCollapsed.set(!dockCollapsed())} onRedo={() => { void runBarAction('redo', () => tailActions().redo()); }} onFork={item => { void runBarAction('fork', () => createTranscriptActions(props(() => item.message)).fork()); }} onRestore={messageID => { const items = revertedItems(), next = items[items.findIndex(i => i.id === messageID) + 1]; void runBarAction('redo', () => next ? tailActions().revertTo(next.id, true) : tailActions().redo()); }} /></If>
     <If when={!input.onNotify}><NativeToast testID="history-action-toast" active={current()} message={notice()} /></If>
   </>;
+  const displayCurrent = () => alive && input.current() && (platform?.desktop === true ? lifecycle() !== 'background' : lifecycle() === 'active');
   // Capture the page-operation at invocation, never manufacture a selected tail row.
-  return { props, Indicator, sessionActions: { undo: () => tailActions().undoTurn(), redo: () => tailActions().redoTurn(), fork: () => tailActions().forkSession() }, sessionReceipt, stagedEdit, committingEdit, cancelEdit };
+  return { props, displayCurrent, Indicator, sessionActions: { undo: () => tailActions().undoTurn(), redo: () => tailActions().redoTurn(), fork: () => tailActions().forkSession() }, sessionReceipt, stagedEdit, committingEdit, cancelEdit };
 }

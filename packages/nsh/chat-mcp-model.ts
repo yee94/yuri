@@ -1,3 +1,5 @@
+import { unique } from 'radashi';
+import { errMsg, strictRecord } from './model';
 import { createSettingsLaneOwner, scopedSettingsPath, type SettingsRequestLane } from './settings-protocol';
 
 export type ChatMcpStatus = { status: string; error?: string };
@@ -9,9 +11,9 @@ export function createChatMcpModel(directory: string, changed: (value: ChatMcpSn
   transport.replaceLane(null);
   let configs: string[] = [], statuses: Record<string, ChatMcpStatus> = {}, configReady = false, statusReady = false, errors: string[] = [], actionError = '', loading = false, serial = 0;
   const busy = new Set<string>(), uncertain = new Map<string, { connected: boolean; acknowledged: boolean }>(), location = `?location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
-  const snapshot = (): ChatMcpSnapshot => ({ names: [...new Set([...configs, ...Object.keys(statuses)])].sort((a, b) => a.localeCompare(b)), statuses, loading, ready: configReady && statusReady, statusReady, errors: actionError ? [...errors, actionError] : errors, busy: [...busy], unconfirmed: [...uncertain.keys()] });
-  const publish = () => changed(snapshot()), fail = (r: unknown) => r instanceof Error ? r.message : String(r);
-  const object = (v: unknown): Record<string, unknown> => { if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid MCP response'); return v as Record<string, unknown>; };
+  const snapshot = (): ChatMcpSnapshot => ({ names: unique([...configs, ...Object.keys(statuses)]).sort((a, b) => a.localeCompare(b)), statuses, loading, ready: configReady && statusReady, statusReady, errors: actionError ? [...errors, actionError] : errors, busy: [...busy], unconfirmed: [...uncertain.keys()] });
+  const publish = () => changed(snapshot()), fail = errMsg;
+  const object = (v: unknown) => strictRecord(v, 'Invalid MCP response');
   async function refresh() {
     const lane = transport.capture(); if (!lane?.current() || loading) return;
     const version = ++serial, current = () => version === serial && lane.current();

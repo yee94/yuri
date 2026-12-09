@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -78,11 +79,7 @@ export function quotaResult(providerId: string, providerName: string, fields: Js
 }
 
 const readJson = (file: string): Json | null => {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as Json;
-  } catch {
-    return null;
-  }
+  return guard(() => JSON.parse(fs.readFileSync(file, 'utf8')) as Json) ?? null;
 };
 
 async function getJson(deps: QuotaDeps, url: string, init: RequestInit = {}): Promise<Json> {
@@ -271,13 +268,11 @@ function glm(deps: QuotaDeps, id: string, name: string, aliases: string[], url: 
 
 function minimax(deps: QuotaDeps, id: string, name: string, tokenPlanUrl: string, codingPlanUrl: string) {
   const read = async (url: string, key: string) => {
-    try {
+    return (await guard(async () => {
       const payload = await getJson(deps, url, bearer(key));
       if (payload.base_resp && payload.base_resp.status_code !== 0) return null;
       return Array.isArray(payload.model_remains) && payload.model_remains.length ? payload : null;
-    } catch {
-      return null;
-    }
+    })) ?? null;
   };
   return keyedProvider(deps, id, name, [id], apiKey, async (key) => {
     let tokenPlan = true;

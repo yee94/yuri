@@ -11,6 +11,7 @@ import { parseDraftComposerDocument, parseDraftMentions, type DraftComposerDocum
 import { serializeComposerDocument } from '@/composer/document';
 import { describeComposerDocumentResources } from '@/composer/extensions';
 import { DEFAULT_FOLLOW_UP_BEHAVIOR, normalizeFollowUpBehavior, type FollowUpBehavior } from '@/lib/followUpBehavior';
+import { sum } from 'radashi';
 
 export { DEFAULT_FOLLOW_UP_BEHAVIOR, isFollowUpBehavior, normalizeFollowUpBehavior, type FollowUpBehavior } from '@/lib/followUpBehavior';
 export type QueueItemStatus = 'queued' | 'sending' | 'retrying' | 'reconciling' | 'unresolved' | 'failed';
@@ -516,5 +517,5 @@ export const prepareLegacyQueuesForCutover = (transportIdentity: string, resolve
     }
     return { queuedMessages: next };
   });
-  return { ok: true, moved: plan.reduce((count, entry) => count + entry.items.length, 0) };
+  return { ok: true, moved: sum(plan, (entry) => entry.items.length) };
 };

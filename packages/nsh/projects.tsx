@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
@@ -10,7 +11,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { androidFlatSurface } from './glass-surface';
 import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
-import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
+import { errMsg, activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
 import { query, sessionPath } from './runtime';
 import { app, captureHostRequest, createSession, epoch, invalidateSessionHistoryValidation, sessionWork } from './state';
 import { createReadSWR } from './read-swr';
@@ -186,7 +187,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
   });
 
   const current = () => alive && ops.current(), scope = () => { const lane = ops.capture(); return () => alive && lane.current(); };
-  const fail = (f: unknown) => { if (current()) error.set(f instanceof Error ? f.message : String(f)); };
+  const fail = (f: unknown) => { if (current()) error.set(errMsg(f)); };
   ops.onRetire(() => { searchRev++; swr.suspend(); flights.clear(); treeOrderFlights.clear(); taskGitFlights.clear(); dismissArchiveUndo(); loading.set(false); searching.set(false); pendingSet.clear(); });
 
   async function runLane<T>(work: (req: ScopeLaneRequest, valid: () => boolean) => Promise<T>, onError = fail): Promise<T | undefined> {
@@ -555,7 +556,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
     const res = record(unwrap(await req('/api/config/settings', 'PUT', { projects, ...(activeProjectId ? { activeProjectId } : {}) }))); if (!Array.isArray(res.projects)) throw new Error('Invalid saved project catalog');
     if (valid()) { app.projects.set(projectsFrom(res)); notice.set(kind === 'close' ? t('mobile.sessions.toast.projectRemoved', { label }) : ''); return true; }
   });
-  const syncProject = (p: Project) => runLane(async (req, valid) => { await loadWorktrees(p); if (!valid()) return; await req('/api/yuri/session-index/sync', 'POST', { directories: [...new Set([p.path, ...(worktrees()[p.path] ?? []).map(w => w.path)])] }); if (valid()) await refresh(); });
+  const syncProject = (p: Project) => runLane(async (req, valid) => { await loadWorktrees(p); if (!valid()) return; await req('/api/yuri/session-index/sync', 'POST', { directories: unique([p.path, ...(worktrees()[p.path] ?? []).map(w => w.path)]) }); if (valid()) await refresh(); });
   async function removeWorktree(project: Project, tree: Worktree, deleteLocalBranch: boolean, deleteRemoteBranch = false) {
     const lane = ops.capture(); if (!current() || normalizePath(tree.path) === normalizePath(project.path) || pendingSet.peekHas(tree.path)) return;
     const connID = app.connection()?.id; if (!connID) { fail(new Error('Worktree deletion requires a selected connection')); return; }
@@ -997,7 +998,7 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
       return { key: taskArchiveKey(row), project, checkout, linkedBranch, rootPath };
     });
   });
-  const branchDemand = computed(() => !props.active ? '' : JSON.stringify([...new Set(taskProjects().flatMap(({ rootPath }) => rootPath ? [rootPath] : []))].sort()));
+  const branchDemand = computed(() => !props.active ? '' : JSON.stringify(unique(taskProjects().flatMap(({ rootPath }) => rootPath ? [rootPath] : [])).sort()));
   effect(() => { const d = branchDemand(); props.archiveRefresh; if (d && taskLane.current()) untracked(() => { (JSON.parse(d) as string[]).forEach(dir => { void controller.loadTaskProjectGit(dir); }); }); });
   const metadata = computed(() => new Map(taskProjects().map(({ key, project, checkout, linkedBranch, rootPath }) => {
     const status = rootPath ? controller.taskProjectGit(rootPath) : undefined, cand = (linkedBranch ?? status?.branch)?.trim();

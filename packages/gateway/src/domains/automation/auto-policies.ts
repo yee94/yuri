@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { shake, sleep } from 'radashi';
 import { Context, Effect, Layer, Stream } from 'effect';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
 import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
@@ -37,10 +39,7 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
   /** Read on every decision: a failed read throws, so nothing is approved from a guessed policy. */
   const policy = async (): Promise<Record<string, boolean>> => {
     const stored = record(record((await settings.read())[PERMISSION_KEY]).sessions);
-    return Object.fromEntries(Object.entries(stored).filter(([, value]) => typeof value === 'boolean')) as Record<
-      string,
-      boolean
-    >;
+    return shake(stored, (value) => typeof value !== 'boolean') as Record<string, boolean>;
   };
 
   const remember = (info: unknown, directory?: string) => {
@@ -78,7 +77,7 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
     if (existing) return existing;
     const work = (async () => {
       for (const delay of retryDelaysMs) {
-        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        if (delay > 0) await sleep(delay);
         try {
           if (!(await isAutoAccepting(sessionID, directory))) return false;
           const result = await upstream(
@@ -145,6 +144,8 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
 }
 
 type QuestionState = 'counting' | 'paused' | 'disabled' | 'submitting' | 'uncertain' | 'settled';
+type QuestionPauseReason = 'interaction' | 'user' | 'goal' | null;
+type QuestionResolution = 'replied' | 'rejected' | 'external' | null;
 
 interface QuestionEntry {
   requestID: string;
@@ -153,7 +154,9 @@ interface QuestionEntry {
   questionCount: number;
   state: QuestionState;
   deadlineAt: number | null;
+  pauseReason: QuestionPauseReason;
   submittedBy: 'manual' | 'auto' | null;
+  resolution: QuestionResolution;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -166,10 +169,18 @@ export interface QuestionSubmission {
   readonly answers?: unknown;
 }
 
+export interface QuestionPauseInput {
+  readonly requestID: string;
+  readonly sessionID?: string;
+  readonly directory?: string;
+  readonly reason?: unknown;
+}
+
 export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?: number; clock?: () => number }) {
   const { config, bus, ports = {}, delayMs = QUESTION_AUTO_DELEGATE_DELAY_MS, clock = Date.now } = options;
   const settings = createSettingsStore(config);
   const requests = new Map<string, QuestionEntry>();
+  const epoch = `qad-${crypto.randomUUID()}`;
   let enabled = false;
   let ready = false;
   let revision = 0;
@@ -177,15 +188,19 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
 
   const publicEntry = ({ timer: _timer, ...entry }: QuestionEntry) => entry;
   const snapshot = () => ({
+    epoch,
     revision,
     serverNow: clock(),
     enabled: ready && enabled,
     delayMs,
+    coverage: { state: 'ready' as const, failedDirectories: [] as string[] },
     requests: [...requests.values()].map(publicEntry),
   });
   const bump = () => {
     revision += 1;
-    Effect.runFork(bus.publish({ type: 'yuri:question-auto-delegate', properties: { revision }, persist: false }));
+    Effect.runFork(
+      bus.publish({ type: 'yuri:question-auto-delegate-changed', properties: { epoch, revision }, persist: false }),
+    );
   };
   const disarm = (entry: QuestionEntry) => {
     if (entry.timer) clearTimeout(entry.timer);
@@ -197,6 +212,7 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
   const arm = (entry: QuestionEntry) => {
     disarm(entry);
     if (entry.state !== 'counting' && entry.state !== 'disabled') return;
+    entry.pauseReason = null;
     entry.state = ready && !enabled ? 'disabled' : 'counting';
     if (disposed || !ready || !enabled || !entry.directory || !ports.upstream) return;
     entry.deadlineAt = clock() + delayMs;
@@ -219,7 +235,9 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
         questionCount,
         state: 'counting',
         deadlineAt: null,
+        pauseReason: null,
         submittedBy: null,
+        resolution: null,
         timer: null,
       };
       requests.set(requestID, entry);
@@ -240,9 +258,33 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     bump();
   };
 
-  const settle = (entry: QuestionEntry) => {
+  const settle = (entry: QuestionEntry, resolution: QuestionResolution) => {
     disarm(entry);
     entry.state = 'settled';
+    if (!entry.resolution && resolution) entry.resolution = resolution;
+  };
+
+  const pause = (input: QuestionPauseInput) => {
+    const requestID = requireText(input.requestID, 'requestID');
+    const reason: QuestionPauseReason =
+      input.reason === 'user' || input.reason === 'goal' || input.reason === 'interaction'
+        ? input.reason
+        : 'interaction';
+    const entry = requests.get(requestID);
+    if (!entry) return { outcome: 'not_found' as const, snapshot: snapshot() };
+    if (entry.state === 'submitting' || entry.state === 'uncertain') {
+      return { outcome: 'claimed' as const, snapshot: snapshot() };
+    }
+    if (entry.state === 'settled') return { outcome: 'settled' as const, snapshot: snapshot() };
+    if (entry.state === 'paused') return { outcome: 'paused' as const, snapshot: snapshot() };
+    if (!ready || !enabled || entry.state === 'disabled') {
+      return { outcome: 'disabled' as const, snapshot: snapshot() };
+    }
+    disarm(entry);
+    entry.state = 'paused';
+    entry.pauseReason = reason;
+    bump();
+    return { outcome: 'paused' as const, snapshot: snapshot() };
   };
 
   const formPath = (entry: QuestionEntry) =>
@@ -341,7 +383,8 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
 
     // An authoritative settle event that arrived meanwhile wins over a slow POST result.
     if ((entry.state as QuestionState) !== 'settled') {
-      if (result.ok || result.status === 404) settle(entry);
+      if (result.ok) settle(entry, input.kind === 'reject' ? 'rejected' : 'replied');
+      else if (result.status === 404) settle(entry, 'external');
       else if (result.notSent || [400, 409, 422].includes(result.status)) {
         entry.state = 'paused';
         entry.submittedBy = null;
@@ -375,6 +418,11 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     return snapshot();
   };
 
+  const syncEnabled = (value: boolean) => {
+    if (ready && enabled === value) return;
+    applyEnabled(value);
+  };
+
   const handleEvent = async (event: CanonicalEvent) => {
     const properties = record(event.properties);
     const directory = event.directory && event.directory !== 'global' ? event.directory : '';
@@ -391,7 +439,9 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     if (!resolved) return;
     const entry = requests.get(str(properties.requestID) || str(properties.formID) || str(properties.id));
     if (!entry) return;
-    settle(entry);
+    const resolution: QuestionResolution =
+      event.type === 'form.cancelled' || event.type === 'question.rejected' ? 'rejected' : 'replied';
+    settle(entry, resolution);
     bump();
   };
 
@@ -399,6 +449,8 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     load,
     snapshot,
     setEnabled,
+    syncEnabled,
+    pause,
     submit,
     handleEvent,
     dispose: () => {

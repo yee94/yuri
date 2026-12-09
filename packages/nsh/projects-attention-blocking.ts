@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { record, rowsFrom, text, type RuntimeEvent } from './model';
 
 type Domain = 'questions' | 'permissions';
@@ -33,7 +34,7 @@ export function createProjectsBlocking(changed: (snapshot: ProjectsBlockingSnaps
       touch(d, dom, sid); const ids = bucket[dom].bySession[sid]; if (!ids) continue;
       const bySession = { ...bucket[dom].bySession }; delete bySession[sid]; put(d, dom, { ...bucket[dom], bySession });
       const target = snapshot[dest]?.[dom] ?? unknownDomain;
-      put(dest, dom, { ...target, bySession: { ...target.bySession, [sid]: [...new Set([...(target.bySession[sid] ?? []), ...ids])] } }); touch(dest, dom, sid);
+      put(dest, dom, { ...target, bySession: { ...target.bySession, [sid]: unique([...(target.bySession[sid] ?? []), ...ids]) } }); touch(dest, dom, sid);
     }
   }
   function accept(event: RuntimeEvent, knownDirectory?: string) {
@@ -86,7 +87,7 @@ export function createProjectsBlocking(changed: (snapshot: ProjectsBlockingSnaps
       if (c.revision <= started && !unknownSessions.has(c.sessionID) && !bySession[c.sessionID]?.includes(c.id)) { c.pending = false; if (sessionDirs.get(c.sessionID) === dir) resolvedReqs.add(keyOf(dom, c.sessionID, c.id)); }
       if ((c.pending && c.revision <= started) || unknownSessions.has(c.sessionID)) continue;
       if (sessionDirs.has(c.sessionID) && sessionDirs.get(c.sessionID) !== dir) { delete bySession[c.sessionID]; continue; }
-      const ids = bySession[c.sessionID] ?? [], next = c.pending ? [...new Set([...ids, c.id])] : ids.filter(i => i !== c.id);
+      const ids = bySession[c.sessionID] ?? [], next = c.pending ? unique([...ids, c.id]) : ids.filter(i => i !== c.id);
       if (next.length) bySession[c.sessionID] = next; else delete bySession[c.sessionID];
     }
     const same = old.known && unknownSessions.size === old.unknownSessions.size && [...unknownSessions].every(i => old.unknownSessions.has(i)) && Object.keys(bySession).length === Object.keys(old.bySession).length && Object.entries(bySession).every(([id, ids]) => ids.length === old.bySession[id]?.length && ids.every(i => old.bySession[id]!.includes(i)));
@@ -99,7 +100,7 @@ export function createProjectsBlocking(changed: (snapshot: ProjectsBlockingSnaps
     const next = (async () => {
       do {
         again = false; const invStart = revision; let dirs: string[];
-        try { const res = await send('/api/debug/location'); if (!valid()) return; if (!Array.isArray(res) || res.some(r => !text(record(r).directory))) throw new Error('Invalid live Location inventory'); dirs = [...new Set(res.map(r => normDir(text(record(r).directory))))]; }
+        try { const res = await send('/api/debug/location'); if (!valid()) return; if (!Array.isArray(res) || res.some(r => !text(record(r).directory))) throw new Error('Invalid live Location inventory'); dirs = unique(res.map(r => normDir(text(record(r).directory)))); }
         catch { if (valid()) for (const d of Object.keys(snapshot)) for (const dom of domains) failed(d, dom, invStart); return; }
         const live = new Set(dirs);
         for (const d of Object.keys(snapshot)) if (!live.has(d) && domains.every(dom => (touched.get(keyOf(d, dom, '*')) ?? 0) <= invStart && Object.keys(snapshot[d]![dom].bySession).every(id => (touched.get(keyOf(d, dom, id)) ?? 0) <= invStart))) removeDir(d);

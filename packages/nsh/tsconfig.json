@@ -11,5 +11,5 @@
     }
   },
   "include": ["*.ts", "*.tsx", "kit/*.ts", "kit/*.tsx", "../ui/src/types/desktop.d.ts"],
-  "exclude": ["*.test.ts", "*.test.tsx", "kit/*.test.ts", "kit/test-signals.ts", "vitest.config.ts", "tests", "gui-plugin-entry.ts", "gui-plugin-factory.ts"]
+  "exclude": ["*.test.ts", "*.test.tsx", "kit/*.test.ts", "kit/test-signals.ts", "vitest.config.ts", "vitest.radashi-setup.ts", "tests", "gui-plugin-entry.ts", "gui-plugin-factory.ts"]
 }

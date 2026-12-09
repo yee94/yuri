@@ -1,6 +1,7 @@
 /** Web Push, APNs and Live Activity registrations, scoped to the registering UI session. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { shake } from 'radashi';
 import webPush from 'web-push';
 import { writeFileAtomic, type SettingsFile } from '../auth/settings-file.ts';
 
@@ -55,7 +56,7 @@ export function createPushStore(dataDir: string, settings: SettingsFile) {
   const drop = (sessions: BySession, token: string, key: string, value: string) => {
     sessions[token] = (sessions[token] ?? []).filter((item) => item[key] !== value);
   };
-  const defined = (entry: Entry) => Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined));
+  const defined = (entry: Entry) => shake(entry);
 
   const vapidKeys = async (): Promise<{ publicKey: string; privateKey: string }> => {
     const read = (value: Record<string, unknown>) => {

@@ -1,3 +1,4 @@
+import { guard, shake } from 'radashi';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,7 @@ import { Effect, Exit, Scope, Semaphore } from 'effect';
 import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
+import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
 import { openCodeSessionHandle, runtimeError, stripHopByHopHeaders } from './shared.ts';
 import { discoverOpenCodeBinary } from './opencode-managed.ts';
 
@@ -84,9 +86,6 @@ export interface OpenCodeSharedServiceDriverOptions {
   readonly reconnectBackoffMs?: ReadonlyArray<number>;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
 const nonEmpty = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
@@ -111,12 +110,8 @@ export function normalizeServiceEndpoint(
   endpoint: Endpoint,
   options: { readonly allowNonLoopback?: boolean } = {},
 ): { readonly origin: string; readonly port: number | null; readonly endpoint: Endpoint; readonly loopback: boolean } | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(endpoint.url);
-  } catch {
-    return null;
-  }
+  const parsed: URL | undefined = guard((): URL => new URL(endpoint.url));
+  if (parsed === undefined) return null;
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   if (parsed.username || parsed.password) return null;
   const loopback = isLoopbackHostname(parsed.hostname);
@@ -203,7 +198,7 @@ export function sharedServiceRequestHeaders(input: Headers, endpoint: Endpoint):
 const normalizeDir = (value: unknown): string | undefined => {
   const raw = nonEmpty(value);
   if (!raw || raw === 'global') return undefined;
-  return raw.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return trimTrailingSlashes(raw);
 };
 
 /**
@@ -816,9 +811,7 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
                   location: { directory: spec.directory },
-                  ...(spec.title ? { title: spec.title } : {}),
-                  ...(spec.agent ? { agent: spec.agent } : {}),
-                  ...(spec.metadata ? { metadata: spec.metadata } : {}),
+                  ...shake({ title: spec.title, agent: spec.agent, metadata: spec.metadata }, (value) => !value),
                   ...(spec.model ? { model: { providerID, id: model.join('/') } } : {}),
                 }),
               },

@@ -6,6 +6,7 @@ import { parseQuestionOutput } from '../ui/src/sync/recover-pending-questions';
 import { isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
 import { isTaskToolName, normalizeTaskToolName, normalizeTaskSummaryEntries, prepareTaskOutputForDisplay, readTaskSessionIdFromOutput, readTaskSessionIdFromRecord, resolveTaskAgentName } from '../ui/src/components/chat/message/parts/taskToolModel';
 import { formatShellCommandFirstLinePreview, readMetadataExitCode } from '../ui/src/components/chat/message/parts/shellOutputModel';
+import { getToolPartLineDiffTotals } from '../ui/src/components/chat/message/parts/toolDiffUtils';
 
 export type NativeToolFile = { path: string; patch: string; before?: string; after?: string; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type NativeToolField = { key: string; value: string };
@@ -173,6 +174,13 @@ export function nativeQuestionBody(details: ReturnType<typeof nativeToolDetails>
   return items.length ? { kind: 'questions', items } : { kind: 'awaiting' };
 }
 const displayCount = (v: number | undefined): number | null => { const n = finiteNum(v); return n !== undefined ? Math.max(0, Math.trunc(n)) : null; }, combineCount = (a: number | null, b: number | null) => a === null ? b : b === null ? a : a + b;
+/** Shared O(1)-cached per-tool line diff totals for NSH rows, matching Web ToolPart and group headers. */
+export function nativeToolLineDiffTotals(tool: Row, normalizedName: string): { added: number; removed: number; showZero: boolean } | undefined {
+  if (!DIFF_FILE_TOOLS.has(normalizedName)) return undefined;
+  const totals = getToolPartLineDiffTotals(tool);
+  if (totals.added === 0 && totals.removed === 0) return undefined;
+  return { added: totals.added, removed: totals.removed, showZero: !WRITE_TOOLS.has(normalizedName) };
+}
 /** Same per-file basename row as Web `getMultiFileDescription`. Empty means the single-line description and total stay. */
 export function nativeMultiFileEntries(details: ReturnType<typeof nativeToolDetails>): NativeMultiFileEntry[] {
   if (details.name !== 'apply_patch' || details.files.length <= 1) return [];

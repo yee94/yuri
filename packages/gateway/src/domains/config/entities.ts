@@ -1,6 +1,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
+import { mapValues } from 'radashi';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { fail, isRecord, text, type Body } from '../workspace/http.ts';
 import { writeFileAtomic } from './settings-store.ts';
@@ -203,10 +204,9 @@ const maskMcp = (value: Body): Body => {
 };
 
 const restoreMasked = (next: Body, stored: Body): Body =>
-  Object.fromEntries(Object.entries(next).map(([key, value]) => [
-    key,
+  mapValues(next, (value, key) =>
     value === MASK ? stored[key] : isRecord(value) ? restoreMasked(value, isRecord(stored[key]) ? (stored[key] as Body) : {}) : value,
-  ]));
+  ) as Body;
 
 async function mcpEntries(roots: ConfigRoots) {
   const entries = new Map<string, { path: string; keys: string[]; scope: Scope; value: Body }>();

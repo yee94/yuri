@@ -16,6 +16,7 @@ import {
   normalizeProjectionToolName,
   normalizeSessionProjectionMessage,
 } from "./session-projection-api"
+import { asString } from "./wire-guards"
 
 export type TranscriptEventDraft = {
   message: Record<string, Message[]>
@@ -496,10 +497,6 @@ export function applyTranscriptDirectoryEvent(
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   return value as Record<string, unknown>
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined
 }
 
 function projectionPartID(messageID: string, type: string, ordinal: number): string {

@@ -399,6 +399,12 @@ export type DesktopPanelMotionOptions = {
   maxSize: number;
   durationMs?: number;
   skipAnimation?: () => boolean;
+  /**
+   * When true, keeps the inner content laid out at its last open size under
+   * `visibility: 'hidden'` once settled closed instead of dropping to `display: 'none'`.
+   * Avoids full native re-layout of heavy retained subtrees (e.g. DiffView) on reopen.
+   */
+  preserveLayoutWhenClosed?: boolean;
 };
 
 export type DesktopPanelMotion = {
@@ -477,7 +483,7 @@ export function createDesktopPanelMotion(options: DesktopPanelMotionOptions): De
         if (!nextOpen) {
           lockSize = measuredSize > 0 ? measuredSize : options.size();
         } else if (!nextExpanded) {
-          lockSize = options.size();
+          lockSize = options.preserveLayoutWhenClosed && measuredSize > 0 ? measuredSize : options.size();
         }
       }
 
@@ -547,6 +553,28 @@ export function createDesktopPanelMotion(options: DesktopPanelMotionOptions): De
     }),
     contentStyle: () => {
       if (settledClosed()) {
+        if (options.preserveLayoutWhenClosed) {
+          const preserved = measuredSize > 0 ? measuredSize : options.size();
+          return options.axis === 'horizontal'
+            ? {
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: 0,
+                width: preserved,
+                visibility: 'hidden',
+                pointerEvents: 'none',
+              }
+            : {
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                height: preserved,
+                visibility: 'hidden',
+                pointerEvents: 'none',
+              };
+        }
         return { display: 'none' };
       }
       const locked = frozenSize();
@@ -637,8 +665,16 @@ export function DesktopModalOverlay(props: {
   children: JSX.Element | (() => JSX.Element);
 }) {
   const p = () => desktopPalette();
-  const backdropMotion = createMotion({ initial: { opacity: 0 } });
-  const cardMotion = createMotion({ initial: { opacity: 0, scale: 0.96, translateY: 6 } });
+  let backdropMotion: ReturnType<typeof createMotion> | null = null;
+  let cardMotion: ReturnType<typeof createMotion> | null = null;
+  const ensureBackdropMotion = () => {
+    if (!backdropMotion) backdropMotion = createMotion({ initial: { opacity: 0 } });
+    return backdropMotion;
+  };
+  const ensureCardMotion = () => {
+    if (!cardMotion) cardMotion = createMotion({ initial: { opacity: 0, scale: 0.96, translateY: 6 } });
+    return cardMotion;
+  };
 
   effect(() => {
     if (!props.open()) return;
@@ -650,84 +686,86 @@ export function DesktopModalOverlay(props: {
     open: props.open,
     exitFallbackMs: 200,
     onReset: () => {
-      backdropMotion.reset();
-      cardMotion.reset();
+      ensureBackdropMotion().reset();
+      ensureCardMotion().reset();
     },
     onEnter: () => {
-      void backdropMotion.play(
+      void ensureBackdropMotion().play(
         { keyframes: [{ opacity: 0 }, { opacity: 1 }] },
         { duration: 150, easing: 'easeOut' },
       );
-      void cardMotion.play(
+      void ensureCardMotion().play(
         { keyframes: [{ opacity: 0, scale: 0.96, translateY: 6 }, { opacity: 1, scale: 1, translateY: 0 }] },
         { spring: { stiffness: 420, damping: 32, mass: 1 } },
       );
     },
     onExit: () =>
       Promise.all([
-        backdropMotion.play(
+        ensureBackdropMotion().play(
           { keyframes: [{ opacity: 1 }, { opacity: 0 }] },
           { duration: 130, easing: 'easeIn' },
         ),
-        cardMotion.play(
+        ensureCardMotion().play(
           { keyframes: [{ opacity: 1, scale: 1, translateY: 0 }, { opacity: 0, scale: 0.97, translateY: 4 }] },
           { duration: 130, easing: 'easeIn' },
         ),
       ]),
     onCleanup: () => {
-      backdropMotion.stop();
-      cardMotion.stop();
+      backdropMotion?.stop();
+      cardMotion?.stop();
     },
   });
 
   return (
     <If when={mounted()}>
-      <View
-        testID={props.testID}
-        style={{
-          position: 'absolute',
-          top: 0,
-          right: 0,
-          bottom: 0,
-          left: 0,
-          zIndex: props.zIndex ?? 80,
-          alignItems: 'center',
-          justifyContent: props.alignTop ? 'flex-start' : 'center',
-          padding: props.padding ?? 28,
-          paddingTop: props.alignTop ? 64 : props.padding ?? 28,
-          pointerEvents: props.open() ? 'auto' : 'none',
-        }}
-      >
+      {() => (
         <View
+          testID={props.testID}
           style={{
-            ...backdropMotion.style,
             position: 'absolute',
             top: 0,
             right: 0,
             bottom: 0,
             left: 0,
-            backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
-          }}
-        >
-          <Button
-            accessibilityLabel={t('dialog.common.actions.close')}
-            style={{ width: '100%', height: '100%' }}
-            onPress={props.onClose}
-          />
-        </View>
-        <View
-          style={{
-            ...cardMotion.style,
-            width: '100%',
-            height: props.alignTop ? undefined : '100%',
+            zIndex: props.zIndex ?? 80,
             alignItems: 'center',
             justifyContent: props.alignTop ? 'flex-start' : 'center',
-            pointerEvents: 'box-none',
+            padding: props.padding ?? 28,
+            paddingTop: props.alignTop ? 64 : props.padding ?? 28,
+            pointerEvents: props.open() ? 'auto' : 'none',
           }}
         >
-          {typeof props.children === 'function' ? props.children() : props.children}
+          <View
+            style={{
+              ...ensureBackdropMotion().style,
+              position: 'absolute',
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
+            }}
+          >
+            <Button
+              accessibilityLabel={t('dialog.common.actions.close')}
+              style={{ width: '100%', height: '100%' }}
+              onPress={props.onClose}
+            />
+          </View>
+          <View
+            style={{
+              ...ensureCardMotion().style,
+              width: '100%',
+              height: props.alignTop ? undefined : '100%',
+              alignItems: 'center',
+              justifyContent: props.alignTop ? 'flex-start' : 'center',
+              pointerEvents: 'box-none',
+            }}
+          >
+            {typeof props.children === 'function' ? props.children() : props.children}
+          </View>
         </View>
-      </View>
+      )}
     </If>
   );
 }
@@ -743,20 +781,27 @@ export function DesktopFadeSlide(props: {
   const offset = props.offsetY ?? 6;
   const initiallyOpen = untracked(props.open);
   const skipInitial = initiallyOpen && (untracked(reduceMotion) || Boolean(props.skipAnimation?.()));
-  const motion = createMotion({
-    initial: skipInitial ? { opacity: 1, translateY: 0 } : { opacity: 0, translateY: offset },
-  });
+  let motion: ReturnType<typeof createMotion> | null = null;
+  const ensureMotion = () => {
+    if (!motion) {
+      motion = createMotion({
+        initial: skipInitial ? { opacity: 1, translateY: 0 } : { opacity: 0, translateY: offset },
+      });
+    }
+    return motion;
+  };
   const mounted = createPresenceMotion({
     open: props.open,
     initialOpen: initiallyOpen,
     skipAnimation: props.skipAnimation,
     exitFallbackMs: 180,
     onReset: () => {
-      motion.stop();
-      motion.reset();
+      const m = ensureMotion();
+      m.stop();
+      m.reset();
     },
     onEnter: () => {
-      void motion.play(
+      void ensureMotion().play(
         {
           keyframes: [
             { opacity: 0, translateY: offset },
@@ -767,7 +812,7 @@ export function DesktopFadeSlide(props: {
       );
     },
     onExit: () =>
-      motion.play(
+      ensureMotion().play(
         {
           keyframes: [
             { opacity: 1, translateY: 0 },
@@ -776,14 +821,16 @@ export function DesktopFadeSlide(props: {
         },
         { duration: 120, easing: 'easeIn' },
       ),
-    onCleanup: () => motion.stop(),
+    onCleanup: () => motion?.stop(),
   });
 
   return (
     <If when={mounted()}>
-      <View style={{ ...motion.style, pointerEvents: props.open() ? 'auto' : 'none', ...props.style }}>
-        {typeof props.children === 'function' ? props.children() : props.children}
-      </View>
+      {() => (
+        <View style={{ ...ensureMotion().style, pointerEvents: props.open() ? 'auto' : 'none', ...props.style }}>
+          {typeof props.children === 'function' ? props.children() : props.children}
+        </View>
+      )}
     </If>
   );
 }
@@ -798,13 +845,17 @@ export function DesktopTraySlide(props: {
   children: JSX.Element | (() => JSX.Element);
 }) {
   const offset = props.offsetY ?? 16;
-  const motion = createMotion({ initial: { opacity: 0, translateY: offset } });
+  let motion: ReturnType<typeof createMotion> | null = null;
+  const ensureMotion = () => {
+    if (!motion) motion = createMotion({ initial: { opacity: 0, translateY: offset } });
+    return motion;
+  };
   const mounted = createPresenceMotion({
     open: props.open,
     exitFallbackMs: 160,
-    onReset: () => motion.reset(),
+    onReset: () => ensureMotion().reset(),
     onEnter: () => {
-      void motion.play(
+      void ensureMotion().play(
         {
           keyframes: [
             { opacity: 0, translateY: offset },
@@ -815,7 +866,7 @@ export function DesktopTraySlide(props: {
       );
     },
     onExit: () =>
-      motion.play(
+      ensureMotion().play(
         {
           keyframes: [
             { opacity: 1, translateY: 0 },
@@ -824,30 +875,26 @@ export function DesktopTraySlide(props: {
         },
         { duration: 120, easing: 'easeIn' },
       ),
-    onCleanup: () => motion.stop(),
+    onCleanup: () => motion?.stop(),
   });
 
   return (
     <If when={mounted()}>
-      <View style={{ ...motion.style, width: '100%', zIndex: 0, pointerEvents: props.open() ? 'auto' : 'none' }}>
-        {typeof props.children === 'function' ? props.children() : props.children}
-      </View>
+      {() => (
+        <View style={{ ...ensureMotion().style, width: '100%', zIndex: 0, pointerEvents: props.open() ? 'auto' : 'none' }}>
+          {typeof props.children === 'function' ? props.children() : props.children}
+        </View>
+      )}
     </If>
   );
 }
 
-/**
- * Short spring confirmation pop when an icon flips into a confirmed state (e.g. copy -> check).
- */
-export function DesktopConfirmPop(props: { active: () => boolean; children: JSX.Element }) {
+function DesktopConfirmPopAnimated(props: { active: () => boolean; children: JSX.Element }) {
   const motion = createMotion();
-  let wasActive = untracked(props.active);
+  let wasActive = false;
 
-  effect(() => {
-    const active = props.active();
-    const entered = active && !wasActive;
-    wasActive = active;
-    if (!entered || reduceMotion()) return;
+  const playPop = () => {
+    if (reduceMotion()) return;
     void motion.play(
       {
         keyframes: [
@@ -858,10 +905,42 @@ export function DesktopConfirmPop(props: { active: () => boolean; children: JSX.
       },
       { duration: 240, easing: 'easeOut' },
     );
+  };
+
+  effect(() => {
+    const active = props.active();
+    const entered = active && !wasActive;
+    wasActive = active;
+    if (entered) playPop();
   });
 
   cleanup(() => motion.stop());
   return <View style={motion.style}>{props.children}</View>;
+}
+
+/**
+ * Short spring confirmation pop when an icon flips into a confirmed state (e.g. copy -> check).
+ * Defers native `createMotion()` allocation until confirmation is actually triggered so idle
+ * list rows (e.g. transcript copy buttons) incur zero animation-node overhead at mount time.
+ */
+export function DesktopConfirmPop(props: { active: () => boolean; children: JSX.Element }) {
+  const armed = signal(untracked(props.active));
+  let wasActive = untracked(props.active);
+
+  effect(() => {
+    const active = props.active();
+    const entered = active && !wasActive;
+    wasActive = active;
+    if (entered && !untracked(armed) && !untracked(reduceMotion)) {
+      armed.set(true);
+    }
+  });
+
+  return (
+    <If when={armed()} else={props.children}>
+      <DesktopConfirmPopAnimated active={props.active}>{props.children}</DesktopConfirmPopAnimated>
+    </If>
+  );
 }
 
 /**
@@ -918,8 +997,7 @@ export type DesktopToastMessage = {
   countdown?: { deadline: number; duration: number };
 };
 
-/** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit and horizontal swipe dismiss. */
-export function DesktopToastHost(props: {
+function DesktopToastHostMounted(props: {
   testID?: string;
   message: DesktopToastMessage | null;
   onDismiss?: () => void;
@@ -1087,6 +1165,31 @@ export function DesktopToastHost(props: {
           </View>
         </View>
       </View>
+    </If>
+  );
+}
+
+/** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit and horizontal swipe dismiss. */
+export function DesktopToastHost(props: {
+  testID?: string;
+  message: DesktopToastMessage | null;
+  onDismiss?: () => void;
+}) {
+  const isOpen = () => Boolean(props.message && props.message.title.trim());
+  if (untracked(isOpen)) {
+    return DesktopToastHostMounted(props);
+  }
+  const armed = signal(false);
+  effect(() => {
+    if (isOpen() && !untracked(armed)) armed.set(true);
+  });
+  return (
+    <If when={armed()}>
+      <DesktopToastHostMounted
+        testID={props.testID}
+        message={props.message}
+        onDismiss={props.onDismiss}
+      />
     </If>
   );
 }

@@ -65,7 +65,7 @@ const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram(roots, options, co
 if (diagnostics.length) throw Error(ts.formatDiagnostics(diagnostics, { getCanonicalFileName: file => file, getCurrentDirectory: () => stage.cwd, getNewLine: () => '\n' }));
 // Compile actual production declarations; RuntimeBridge is linked but never constructed.
 const swiftSources = (await readdir(path.join(root, 'ios'))).filter(file => file.endsWith('.swift') && file !== 'main.swift').sort().map(file => 'packages/nsh/ios/' + file);
-swiftSources.push('packages/mobile/ios/App/App/YuriViewExportRenderer.swift', 'packages/nsh/tests/resource-page-uikit/SyntheticHost.swift', 'packages/nsh/tests/resource-page-uikit/uikit-main.swift');
+swiftSources.push('packages/nsh/ios/YuriViewExportRenderer.swift', 'packages/nsh/tests/resource-page-uikit/SyntheticHost.swift', 'packages/nsh/tests/resource-page-uikit/uikit-main.swift');
 for (const source of swiftSources) await freeze(source);
 for (const source of ['packages/nsh/tests/resource-page-uikit/README.md', 'packages/nsh/tests/resource-page-uikit/check-gui-unmatched.mjs', 'packages/nsh/tests/resource-page-uikit/wire.test.ts', 'packages/nsh/tests/resource-page-uikit/wire-contract.swift', 'packages/nsh/tests/resource-page-uikit/vitest.config.ts', 'packages/nsh/scripts/build-gui-plugin-preview.mjs', 'packages/nsh/scripts/build-resource-page-uikit.mjs', 'packages/nsh/scripts/stage-native-application.mjs']) await freeze(source);
 for (const source of ['gui-plugin-browser.ts', 'gui-plugin-factory.ts', 'gui-plugin-browser.test.tsx', 'gui-plugin-artifact.test.tsx', 'gui-plugin-browser.tsconfig.json', 'GUI-PLUGIN-CONTRACT.md']) await freeze('packages/nsh/' + source);

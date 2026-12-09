@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import * as radashi from 'radashi';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -431,6 +432,7 @@ describe('Desktop NSH session switch composer focus', () => {
           };
         }
         if (id === './desktop-shortcuts') return shortcuts;
+        if (id === 'radashi') return radashi;
         throw new Error(`Unexpected desktop-terminal-dock require: ${id}`);
       },
       { exports: dockExports },

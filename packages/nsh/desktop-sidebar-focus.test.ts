@@ -3,8 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  collectDesktopSidebarNavigableSessions,
   FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
   isRowFullyVisibleInViewport,
+  resolveDesktopAdjacentSession,
   resolveDesktopSidebarFocusPlan,
   resolveDesktopSidebarSessionReorderTarget,
   resolveRemoteSidebarFocusPlan,
@@ -449,10 +451,8 @@ describe('desktop sidebar focus wiring alignment', () => {
     expect(sidebarSource).toContain("from './desktop-sidebar-focus'");
     expect(sidebarSource).toContain('resolveDesktopSidebarFocusPlan(');
     expect(sidebarSource).toContain('scrollDesktopSidebarListRowIntoView(');
-    expect(sidebarSource).toContain('focusRevision={() => desktopState.sidebarFocusRevision()}');
-
-    expect(remoteSource).toContain('resolveRemoteSidebarFocusPlan(');
-    expect(remoteSource).toContain('scrollDesktopSidebarScrollRowIntoView(');
+    expect(sidebarSource).toContain('if (chat?.kind === \'session\' && chat.remote)');
+    expect(sidebarSource).toContain('remoteSidebar.bumpVisibleLimit(pid, idx + 1)');
   });
 
   it('wires Mod+Shift+Up/Down session reorder across app shortcuts, local sidebar, remote sidebar, and help dialog', () => {
@@ -464,16 +464,93 @@ describe('desktop sidebar focus wiring alignment', () => {
     expect(appSource).toContain("['move_session_up', 'move-session-up']");
     expect(appSource).toContain("['move_session_down', 'move-session-down']");
     expect(appSource).toContain('canMoveFocusedSession');
+    expect(appSource).toContain("{ when: 'always', overFocused: true, repeat: true }");
+    expect(appSource).toContain("{ when: 'always', overFocused: true, repeat: true, scope: 'window' }");
+    expect(appSource).toContain('readDesktopNavigableSessions(props.windowId)');
+    expect(appSource).toContain('resolveDesktopAdjacentSession(sessions, activeId, delta)');
 
+    expect(sidebarSource).toContain('collectDesktopSidebarNavigableSessions(');
+    expect(sidebarSource).toContain('registerDesktopNavigableSessions(desktopWindow.windowId');
+    expect(sidebarSource).toContain('pendingSessionOrderWrites === 0 && seqAtStart === sessionOrderWriteSeq');
     expect(sidebarSource).toContain('resolveDesktopSidebarSessionReorderTarget(');
     expect(sidebarSource).toContain("cmd !== 'move-session-up' && cmd !== 'move-session-down'");
-    expect(sidebarSource).toContain('windowId={desktopWindow.windowId}');
+    expect(sidebarSource).toContain('resolveAdjacentSessionReorder(');
+    expect(sidebarSource).toContain('remoteSidebar.commitProjectSessionOrder(');
 
-    expect(remoteSource).toContain("cmd !== 'move-session-up' && cmd !== 'move-session-down'");
-    expect(remoteSource).toContain('resolveAdjacentSessionReorder(');
+    expect(remoteSource).toContain('if (!op.current() || mySeq !== remoteOrderWriteSeq) return;');
 
     expect(paletteSource).toContain("actionCombos('move_session_up')");
     expect(paletteSource).toContain("actionCombos('move_session_down')");
+  });
+});
+
+describe('collectDesktopSidebarNavigableSessions & resolveDesktopAdjacentSession', () => {
+  it('collects all logically visible sessions past the 9-slot shortcut cap in visual order with deduplication', () => {
+    const sessions = Array.from({ length: 15 }, (_, idx) => ({ id: `ses-${idx + 1}` }));
+    const items = [
+      { kind: 'section-header' },
+      { kind: 'project-session', session: sessions[0] },
+      { kind: 'project-session', session: sessions[1] },
+      { kind: 'project-header' },
+      // Duplicate of pinned ses-1 should not appear twice
+      { kind: 'project-session', session: sessions[0] },
+      ...sessions.slice(2).map(session => ({ kind: 'project-session', session })),
+      { kind: 'show-more' },
+    ];
+
+    const collected = collectDesktopSidebarNavigableSessions({
+      items,
+      view: 'projects',
+      settledShelfOpen: true,
+      settledSessions: [{ id: 'settled-ignored-in-projects' }],
+    });
+
+    expect(collected.map(s => s.id)).toEqual(sessions.map(s => s.id));
+    expect(collected).toHaveLength(15);
+  });
+
+  it('appends open settled task sessions beyond the 9th row in tasks view and omits them when closed', () => {
+    const active = Array.from({ length: 10 }, (_, idx) => ({ id: `task-${idx + 1}` }));
+    const settled = [{ id: 'settled-1' }, { id: 'settled-2' }];
+    const items = active.map(session => ({ kind: 'task-card', session }));
+
+    expect(
+      collectDesktopSidebarNavigableSessions({
+        items,
+        view: 'tasks',
+        settledShelfOpen: false,
+        settledSessions: settled,
+      }).map(s => s.id),
+    ).toEqual(active.map(s => s.id));
+
+    expect(
+      collectDesktopSidebarNavigableSessions({
+        items,
+        view: 'tasks',
+        settledShelfOpen: true,
+        settledSessions: settled,
+      }).map(s => s.id),
+    ).toEqual([...active, ...settled].map(s => s.id));
+  });
+
+  it('steps past the 9th and 10th sessions without wrapping early and wraps only at true list bounds', () => {
+    const sessions = Array.from({ length: 14 }, (_, idx) => ({ id: `ses-${idx + 1}` }));
+
+    // Stepping down from 9th lands on 10th (never wraps back to 1st)
+    expect(resolveDesktopAdjacentSession(sessions, 'ses-9', 1)?.id).toBe('ses-10');
+    expect(resolveDesktopAdjacentSession(sessions, 'ses-10', 1)?.id).toBe('ses-11');
+    expect(resolveDesktopAdjacentSession(sessions, 'ses-10', -1)?.id).toBe('ses-9');
+    expect(resolveDesktopAdjacentSession(sessions, 'ses-13', 1)?.id).toBe('ses-14');
+
+    // Wraps only at true list boundaries
+    expect(resolveDesktopAdjacentSession(sessions, 'ses-14', 1)?.id).toBe('ses-1');
+    expect(resolveDesktopAdjacentSession(sessions, 'ses-1', -1)?.id).toBe('ses-14');
+
+    // Unknown or missing active session starts from head (+1) or tail (-1)
+    expect(resolveDesktopAdjacentSession(sessions, null, 1)?.id).toBe('ses-1');
+    expect(resolveDesktopAdjacentSession(sessions, null, -1)?.id).toBe('ses-14');
+    expect(resolveDesktopAdjacentSession(sessions, 'unlisted', 1)?.id).toBe('ses-1');
+    expect(resolveDesktopAdjacentSession([], 'ses-1', 1)).toBeNull();
   });
 });
 

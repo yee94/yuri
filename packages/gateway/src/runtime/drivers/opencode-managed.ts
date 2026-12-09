@@ -1,3 +1,4 @@
+import { sleep } from 'radashi';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -6,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Effect, Scope } from 'effect';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
+import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
 import type { BuiltinServerHandler } from './opencode-builtin.ts';
 import { stripHopByHopHeaders } from './shared.ts';
 
@@ -34,9 +36,6 @@ const HIGH_FREQ_DELTA_TYPES = new Set([
   'message.part.delta',
 ]);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
 const str = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
@@ -45,7 +44,7 @@ const baseEventType = (type: string): string => type.replace(/\.\d+$/, '');
 const normalizeDir = (value: unknown): string | undefined => {
   const raw = str(value);
   if (!raw || raw === 'global') return undefined;
-  return raw.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return trimTrailingSlashes(raw);
 };
 
 export function parseOpenCodeMajorVersion(output: string): { version: string; major: number } | null {
@@ -312,7 +311,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
       } catch {
         // Still booting
       }
-      await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_INTERVAL_MS));
+      await sleep(HEALTH_POLL_INTERVAL_MS);
     }
     throw new Error(`Managed OpenCode server did not become ready within ${STARTUP_TIMEOUT_MS}ms at ${baseUrl}`);
   };
@@ -427,7 +426,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
         if (sseController === ac) sseController = null;
       }
       if (closed) break;
-      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      await sleep(backoffMs);
       backoffMs = Math.min(SSE_RECONNECT_MAX_MS, backoffMs * 2);
     }
   };

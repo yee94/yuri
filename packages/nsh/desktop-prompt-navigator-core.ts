@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import type { Part } from '../ui/src/lib/opencode/v2-types';
 import { getFullText } from '../ui/src/components/chat/lib/messagePreview';
 import { findShellCommandForMessage, isUserShellMarkerMessage } from '../ui/src/components/chat/lib/shellBridge';
@@ -193,15 +194,15 @@ export function buildDesktopPromptNavigatorModel(
     const sourceParts = sourcePartsByTurnId.get(turnId) ?? parts;
     const rawText = getFullText(parts);
     const replyPreview = replies.get(turnId);
-    const promptEntry: DesktopPromptEntry = {
+    const promptEntry: DesktopPromptEntry = shake({
       turnId,
       rowKey,
       parts,
       sourceParts,
       rawText,
       plainPreview: buildPlainPreview(sourceParts, rawText, sessions),
-      ...(replyPreview ? { replyPreview } : {}),
-    };
+      replyPreview: replyPreview || undefined,
+    });
     entries.push(promptEntry);
     entryByTurnId.set(turnId, promptEntry);
   }

@@ -5,7 +5,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { app, sessionWork } from './state';
-import { CODE_EXEC_TOOLS, DIFF_FILE_TOOLS, DIRECT_FILE_TOOLS, SHELL_TOOLS, TODO_TOOLS, isFileSearchToolName, isPathToolName, isWebMarkdownToolName, nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeSearchOutput, nativeToolDescription, nativeToolDescriptionIsPath, nativeToolDetails, nativeToolDuration, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
+import { CODE_EXEC_TOOLS, DIFF_FILE_TOOLS, DIRECT_FILE_TOOLS, SHELL_TOOLS, TODO_TOOLS, isFileSearchToolName, isPathToolName, isWebMarkdownToolName, nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeSearchOutput, nativeToolDescription, nativeToolDescriptionIsPath, nativeToolDetails, nativeToolDuration, nativeToolLineDiffTotals, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { getSkillNameFromToolPart } from '../ui/src/components/chat/message/parts/skillToolGrouping';
 import { parseShellOutput } from '../ui/src/components/chat/message/parts/shellOutputModel';
@@ -120,7 +120,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const filePath = () => { const d = details(); return d.name === 'lsp' || d.name === 'skill' || isTodo() ? '' : d.path || (d.files.length === 1 ? d.files[0].path : ''); };
   const descriptionText = () => skillName() || nativeToolDescription(details(), props.target.directory);
   const descriptionIsPath = () => !skillName() && nativeToolDescriptionIsPath(details());
-  const totals = computed(() => { const f = details().files; return f.some(x => x.additions !== undefined || x.deletions !== undefined) ? { added: f.reduce((s, x) => s + (x.additions ?? 0), 0), removed: f.reduce((s, x) => s + (x.deletions ?? 0), 0) } : undefined; });
+  const totals = computed(() => nativeToolLineDiffTotals(props.tool, details().name));
   const directFile = () => {
     if (props.target.remote || !props.onOpenFile || props.target.kind !== 'session') return undefined;
     const d = details();
@@ -182,7 +182,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
             <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
               <If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If>
               <If when={!!descriptionText()}><NativeFadeInText class="text-muted-foreground min-w-0" style={{ ...rowStyle(), color: descriptionColor(), flexShrink: 1, numberOfLines: 1, textOverflow: descriptionIsPath() ? 'ellipsis-middle' : 'ellipsis' }} text={descriptionText()} current={current} /></If>
-              <If when={!!totals()}><NativeDiffCounts added={totals()!.added} removed={totals()!.removed} showZero /></If>
+              <If when={!!totals()}><NativeDiffCounts added={totals()!.added} removed={totals()!.removed} showZero={totals()!.showZero} /></If>
               <If when={details().todos.length > 0}><Text testID={`tool-todo-count-${toolID()}`} class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), fontVariant: ['tabular-nums'], flexShrink: 0 }}>{todoDone()}/{details().todos.length}</Text></If>
             </View>
           }>

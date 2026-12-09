@@ -7,7 +7,7 @@ const replySpring = REPLY_MOTION_SPRING;
 /** The reply status is in the footer, after every transcript row. */
 const tailKey = '\u0000session-reply-tail';
 
-type Row = { key: string; value: ReturnType<typeof createAnimatedValue>; bias: number; translationPaused?: () => boolean };
+type Row = { key: string; value: ReturnType<typeof createAnimatedValue>; bias: number; moved: boolean; translationPaused?: () => boolean };
 type LayoutChange = { netDelta: number; scrollDelta: number };
 export type TranscriptScrollFrame = { offset: number; contentHeight: number; viewportHeight: number };
 /** A tracked box that keeps a footprint for a reader away from the latest end. */
@@ -19,20 +19,24 @@ type Holder = { relax: () => void; release: (animated: boolean) => void };
  * Metrics describe the last measured List layout before the pending batch commits.
  * `hold` reports a reader away from the latest end: while motion is off for them, tracked boxes keep their footprint.
  */
-export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: string) => number | undefined, metrics?: () => TranscriptViewport | null, hold?: () => boolean) {
+export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: string) => number | undefined, metrics?: () => TranscriptViewport | null, hold?: () => boolean, retainBindings?: () => boolean) {
   const active = () => enabled() && !reduceMotion();
   // A tail that shrinks under a released reader (a reasoning block or Activity folding, the streaming floor or reply
   // status going away) would let the List clamp them to the end. Its footprint stays until they follow again.
   const holding = () => !enabled() && hold?.() === true;
-  // A held reader's rows stay bound to their translation so a release can compensate the List's clamp without a late rebind.
-  const bindable = () => active() || holding() && !reduceMotion(), position = (key: string) => key === tailKey ? Infinity : indexOf(key);
+  // A held reader's rows (or warm-retained desktop chats paused in background) stay bound to their translation so
+  // resuming never tears down and re-creates dozens of native AnimatedValues in a single switch frame.
+  const bindable = () => active() || (holding() || retainBindings?.() === true) && !reduceMotion(), position = (key: string) => key === tailKey ? Infinity : indexOf(key);
   const rows = new Map<string, Row>(), holders = new Set<Holder>(), launching = new Set<Row>(), pending = new Map<string, { delta: number; apply: () => void }>(), observers = new Set<{ key: string; listener: (delta: number, change: LayoutChange) => void }>();
   let scrollFrame: TranscriptScrollFrame | undefined, measuredViewport: TranscriptViewport | undefined, estimatedViewport: TranscriptViewport | undefined, dragging = false, dragMoved = false, releasing = false, frame: number | undefined, launch: number | undefined;
 
   function cancel() {
     if (frame !== undefined) cancelAnimationFrame(frame); if (launch !== undefined) cancelAnimationFrame(launch);
     frame = launch = undefined; pending.clear(); launching.clear(); measuredViewport = estimatedViewport = undefined;
-    for (const row of rows.values()) { row.bias = 0; row.value.setOffset(0); row.value.set(0); }
+    for (const row of rows.values()) {
+      if (!row.moved && row.bias === 0) continue;
+      row.bias = 0; row.moved = false; row.value.setOffset(0); row.value.set(0);
+    }
   }
   effect(() => { if (!active()) untracked(cancel); }); cleanup(cancel);
   function flush() {
@@ -52,7 +56,7 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
         if (row.translationPaused?.()) continue;
         const delta = upward(row.key);
         // Adds the displacement to the shown position without resetting its sampled value or speed.
-        if (Math.abs(delta) >= .5) { row.bias += delta; row.value.setOffset(row.bias); launching.add(row); }
+        if (Math.abs(delta) >= .5) { row.bias += delta; row.moved = true; row.value.setOffset(row.bias); launching.add(row); }
       }
       const change = { netDelta, scrollDelta };
       for (const { key, listener } of observers) if (position(key) !== undefined) listener(upward(key), change);
@@ -94,7 +98,7 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
     /** Reads the displacement shown for `key`'s content, for diagnostics and fixtures. */
     displacement: async (key: string) => { const r = rows.get(key); return r && active() ? r.value.getValue() : 0; },
     /** Registers a mounted box; its values stay bound for its lifetime. */
-    register(key: string, translationPaused?: () => boolean) { const row = { key, value: createAnimatedValue(0), bias: 0, translationPaused }; rows.set(key, row); return { translateY: row.value, dispose() { if (rows.get(key) === row) rows.delete(key); launching.delete(row); void row.value.stop().catch(() => {}); } }; },
+    register(key: string, translationPaused?: () => boolean) { const row: Row = { key, value: createAnimatedValue(0), bias: 0, moved: false, translationPaused }; rows.set(key, row); return { translateY: row.value, dispose() { if (rows.get(key) === row) rows.delete(key); launching.delete(row); void row.value.stop().catch(() => {}); } }; },
     /** Reports the signed upward movement of the untransformed row top, even when only its surrounding footprint changes. */
     observe(key: string, listener: (delta: number, change: LayoutChange) => void) { const e = { key, listener }; observers.add(e); return () => { observers.delete(e); }; },
     schedule(key: string, delta: number, apply: () => void) { pending.set(key, { delta, apply }); frame ??= requestAnimationFrame(flush); },

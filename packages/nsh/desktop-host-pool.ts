@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import * as nshModule from 'nsh';
 import { batch, host, signal, untracked, type Accessor, type Context, type JSX, type Signal } from 'nsh';
 import { buildSessionWorkspaceMetadataPatch } from '../ui/src/lib/workspacePaths';
@@ -21,6 +22,7 @@ import {
   type Session,
 } from './model';
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
+import { onQuestionDelegateEvent } from './question-delegate-store';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues } from './session-catalog';
@@ -153,7 +155,7 @@ function readSessionMovePayload(event: RuntimeEvent): { sessionID: string; direc
   const directory = text(record(event.body.location).directory) || text(event.body.directory) || text(info.directory) || event.directory;
   if (!sessionID || !directory) return null;
   const projectID = text(event.body.projectID) || text(info.projectID) || undefined;
-  return { sessionID, directory, ...(projectID ? { projectID } : {}) };
+  return shake({ sessionID, directory, projectID: projectID || undefined });
 }
 
 function parseSnapshot(value: unknown): {
@@ -664,14 +666,14 @@ function createDesktopHostPool() {
       selected.forEach(d => {
         status[d] = 'pending';
       });
-      notificationCatalogAuthority.set({
+      notificationCatalogAuthority.set(shake({
         scope,
         refreshGeneration: turn,
         complete: false,
         domains: { ...status },
         error: null,
-        ...(sessionIssues ? { sessionIssues } : {}),
-      });
+        sessionIssues: sessionIssues || undefined,
+      }));
 
       const aliveScope = () =>
         !disposed &&
@@ -817,14 +819,14 @@ function createDesktopHostPool() {
         }
         const failed = results.find(r => r.status === 'rejected');
         if (catalogCurrent()) {
-          notificationCatalogAuthority.set({
+          notificationCatalogAuthority.set(shake({
             scope,
             refreshGeneration: turn,
             complete: !dirtyDomains.size && DOMAINS.every(d => status[d] === 'complete'),
             domains: { ...status },
             error: failed?.status === 'rejected' ? errText(failed.reason) : null,
-            ...(sessionIssues ? { sessionIssues } : {}),
-          });
+            sessionIssues: sessionIssues || undefined,
+          }));
         }
         if (connectivityCurrent()) {
           const settings = results[selected.indexOf('projects')];
@@ -868,7 +870,7 @@ function createDesktopHostPool() {
     async function createSession(project: Project): Promise<ChatTarget> {
       const started = untracked(epochSig);
       const metadata = buildSessionWorkspaceMetadataPatch(project.id);
-      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', { location: { directory: project.path }, ...(metadata ? { metadata } : {}) })));
+      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', shake({ location: { directory: project.path }, metadata: metadata || undefined }))));
       if (disposed || started !== untracked(epochSig)) throw new Error('Connection changed');
       if (!text(value.id)) throw new Error('Server returned no session ID');
       return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
@@ -1202,6 +1204,10 @@ function createDesktopHostPool() {
         if (isProjectsAttentionEvent(attentionEvent)) {
           activeAttention.accept(activeAttentionScope, attentionEvent);
         }
+      }
+
+      if (event.key === 'global') {
+        runWithHostRuntime(instance, () => onQuestionDelegateEvent(event));
       }
 
       if (eventSubscribers.size > 0) {

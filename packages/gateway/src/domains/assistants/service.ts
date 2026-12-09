@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Context, Effect, Exit, Fiber, Layer, Scope, Stream } from 'effect';
@@ -227,11 +228,9 @@ export function makeAssistantsService(
       fs.statSync(real).isDirectory() &&
       roots.some((root) => {
         let base = path.resolve(root);
-        try {
-          base = fs.realpathSync(base);
-        } catch {
-          return false;
-        }
+        const resolvedBase = guard(() => fs.realpathSync(base));
+        if (resolvedBase === undefined) return false;
+        base = resolvedBase;
         return real === base || real.startsWith(base.endsWith(path.sep) ? base : `${base}${path.sep}`);
       });
     if (!contained) throw httpError(403, 'workspace_forbidden', 'workspacePath is outside the allowed roots');

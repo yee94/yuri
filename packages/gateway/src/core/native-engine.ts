@@ -1,3 +1,4 @@
+import { errorMessage } from './values.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1119,7 +1120,7 @@ function createRustFfiEngine(ffi: BunFfiBindings, sidecar: RustNdjsonSidecar | n
             try {
               return mapStat(await sidecar.call('fs-stat', { path: targetPath }));
             } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
+              const msg = errorMessage(err);
               if (msg.includes('No such file') || msg.includes('os error 2')) {
                 return { exists: false, isDirectory: false, isFile: false, size: 0, mtimeMs: 0, isBinary: false };
               }
@@ -1138,7 +1139,7 @@ function createRustFfiEngine(ffi: BunFfiBindings, sidecar: RustNdjsonSidecar | n
             try {
               return mapGitStatus(await sidecar.call('git-status', { dir }));
             } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
+              const msg = errorMessage(err);
               if (isNonGitDirectoryError(msg)) {
                 return mapGitStatus({ error: msg });
               }

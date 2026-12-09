@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -30,11 +31,7 @@ export const openCodeClient = (upstream: SessionUpstreamService): OpenCodeClient
 export const isLocalUpstream = (upstream: SessionUpstreamService): boolean => {
   const base = upstream.apiBaseUrl();
   if (!base) return true;
-  try {
-    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(base).hostname);
-  } catch {
-    return false;
-  }
+  return guard(() => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(base).hostname)) ?? false;
 };
 
 export const sha256 = (value: string): string => crypto.createHash('sha256').update(value).digest('hex');

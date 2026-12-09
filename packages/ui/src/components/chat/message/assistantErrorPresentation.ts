@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import type { IconName } from '@/components/icon/icons';
 import type { I18nKey } from '../../../lib/i18n/messages/en';
 import { isLikelyProviderAuthFailure } from '../../../lib/messages/providerAuthError';
@@ -53,8 +54,7 @@ export function resolveAssistantErrorPresentation(
     const detail = [type && type !== 'unknown' && type !== 'error' ? type : undefined, status].filter((part) => part !== undefined).join(' · ') || undefined;
     const result = (key: I18nKey, icon: IconName, variant: AssistantErrorVariant = 'error', knownMessage = false): AssistantErrorPresentation => ({
         text: t(key), icon, variant,
-        ...(message && !knownMessage ? { rawMessage: message } : {}),
-        ...(detail ? { detail } : {}),
+        ...shake({ rawMessage: knownMessage ? undefined : message, detail }, (value) => !value),
     });
 
     if (name === 'SessionRetry') return result('chat.response.retrying', 'refresh', 'info');

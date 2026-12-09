@@ -29,6 +29,62 @@ export type DesktopSidebarFocusPlan =
   | Readonly<{ kind: 'scroll-main'; key: string; index: number }>
   | Readonly<{ kind: 'scroll-settled'; key: string; index: number }>;
 
+export type DesktopSidebarNavigableItem<T extends Readonly<{ id: string }>> = Readonly<{
+  kind: string;
+  session?: T;
+}>;
+
+/**
+ * Collects all logically visible sidebar sessions in visual top-to-bottom order
+ * (pinned, visible project/task rows, and open settled tasks), deduplicated by ID
+ * without the 9-slot Mod+1..9 cap.
+ */
+export function collectDesktopSidebarNavigableSessions<T extends Readonly<{ id: string }>>(input: {
+  items: readonly DesktopSidebarNavigableItem<T>[];
+  view: 'projects' | 'tasks';
+  settledShelfOpen: boolean;
+  settledSessions: readonly T[];
+}): T[] {
+  const result: T[] = [];
+  const seen = new Set<string>();
+  const push = (session: T | undefined) => {
+    if (!session || seen.has(session.id)) return;
+    seen.add(session.id);
+    result.push(session);
+  };
+  for (const item of input.items) {
+    if (item.kind === 'project-session' || item.kind === 'task-card') {
+      push(item.session);
+    }
+  }
+  if (input.view === 'tasks' && input.settledShelfOpen) {
+    for (const session of input.settledSessions) {
+      push(session);
+    }
+  }
+  return result;
+}
+
+/**
+ * Steps to the adjacent session in the full ordered list, wrapping only at the true
+ * start/end of all logically visible sessions.
+ */
+export function resolveDesktopAdjacentSession<T extends Readonly<{ id: string }>>(
+  sessions: readonly T[],
+  activeSessionId: string | null,
+  delta: -1 | 1,
+): T | null {
+  if (sessions.length === 0) return null;
+  const currentIdx = activeSessionId ? sessions.findIndex(s => s.id === activeSessionId) : -1;
+  const nextIdx =
+    currentIdx < 0
+      ? delta > 0
+        ? 0
+        : sessions.length - 1
+      : (currentIdx + delta + sessions.length) % sessions.length;
+  return sessions[nextIdx] ?? null;
+}
+
 export type DesktopSidebarReorderItem = Readonly<{
   kind: string;
   key: string;

@@ -1,5 +1,5 @@
 import { changeGroups, type ChangesReader } from './chat-changes-model';
-import { record } from './model';
+import { errMsg, record } from './model';
 import { nativeMagicDefaults } from './settings-magic-defaults';
 import { parseMagicOverrides } from './settings-magic-state';
 
@@ -88,7 +88,7 @@ export function createChangesGeneration(reader: ChangesReader, call: Call, curre
         const highlights = Array.isArray(structured.highlights) ? structured.highlights.filter((v): v is string => typeof v === 'string').map(v => v.trim()).filter(Boolean).slice(0, 3) : [];
         if (edits !== draft.revision()) return false;
         draft.replace(subject, highlights); notify(); return true;
-      } catch (cause) { if (valid()) update({ error: cause instanceof Error ? cause.message : String(cause) }); return false; }
+      } catch (cause) { if (valid()) update({ error: errMsg(cause) }); return false; }
       finally { if (valid()) update({ pending: false }); }
     },
     cancel() { alive = false; serial++; update({ pending: false }); },

@@ -1,3 +1,5 @@
+import { shake } from 'radashi';
+import { errorMessage } from '../../core/values.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Context, Effect, Layer, Stream } from 'effect';
@@ -308,7 +310,7 @@ export const createSessionTitles = (options: {
   };
 
   const warn = (message: string) => (error: unknown) => {
-    console.warn(`[session-title] ${message}:`, error instanceof Error ? error.message : String(error));
+    console.warn(`[session-title] ${message}:`, errorMessage(error));
   };
 
   const generate = async (
@@ -601,10 +603,7 @@ export const createConversations = (options: {
     try {
       session = (await client.session.create({
         location: { directory: body.directory.trim() },
-        ...(body.title ? { title: body.title } : {}),
-        ...(body.parentID ? { parentID: body.parentID } : {}),
-        ...(body.agent ? { agent: body.agent } : {}),
-        ...(body.metadata ? { metadata: body.metadata } : {}),
+        ...shake({ title: body.title, parentID: body.parentID, agent: body.agent, metadata: body.metadata }, (value) => !value),
         model: { id: body.model.modelID, providerID: body.model.providerID, ...(body.variant ? { variant: body.variant } : {}) },
       }, { signal: AbortSignal.timeout(30_000) })) as Json;
     } catch (error) {

@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { record } from './model';
 
 const endpoint = '/api/yuri/session-unread', bridgeMs = 15_000, isRev = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -22,7 +23,7 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
   const pendingOpens = new Set<string>(), bridge = new Map<string, { count: number; revision: number; expiresAt: number }>(), clearing = new Map<string, number>(), writes = new Map<string, Promise<void>>();
   const isViewed = (id: string) => input.isViewed ? input.isViewed(id) : input.viewed() === id;
   const current = () => !disposed && input.current(), count = (id: string) => { const r = snapshot?.sessions.get(id); return Math.max(r && clearing.get(id) !== r.revision ? r.unreadCount : 0, bridge.get(id)?.count ?? 0); };
-  const project = () => { const next = Object.fromEntries([...new Set([...(snapshot?.sessions.keys() ?? []), ...bridge.keys()])].map(id => [id, count(id)] as const).filter(([, v]) => v > 0)); if (Object.keys(next).length !== Object.keys(counts).length || Object.entries(next).some(([id, v]) => counts[id] !== v)) input.publish(counts = next); };
+  const project = () => { const next = Object.fromEntries(unique([...(snapshot?.sessions.keys() ?? []), ...bridge.keys()]).map(id => [id, count(id)] as const).filter(([, v]) => v > 0)); if (Object.keys(next).length !== Object.keys(counts).length || Object.entries(next).some(([id, v]) => counts[id] !== v)) input.publish(counts = next); };
   const projectSession = (id: string) => { const next = count(id); if ((counts[id] ?? 0) === next) return; const p = { ...counts, [id]: next }; if (!next) delete p[id]; input.publish(counts = p); };
   function updateBridge() {
     clearTimeout(expiry); expiry = undefined; if (legacy || disposed) return;

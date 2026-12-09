@@ -4,7 +4,7 @@ import { showNativeConfirm } from './confirm-dialog';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
 import { Icon } from './Icon';
-import { text, type ChatTarget, type Row } from './model';
+import { errMsg, text, type ChatTarget, type Row } from './model';
 import { app, epoch } from './state';
 import { createInterval, createRuntimeEvent, createScopeLane } from './kit';
 import { createReadSWR } from './read-swr';
@@ -50,7 +50,7 @@ export function AssistantHome(props: AssistantHomeProps) {
         capability.set(cap); enabled.set(snapshot.enabled === true); app.bots.set(snapshotBots(snapshot)); error.set('');
         return true;
       } catch (failure) {
-        if (current()) error.set(failure instanceof Error ? failure.message : String(failure));
+        if (current()) error.set(errMsg(failure));
         return false;
       } finally { if (current()) loading.set(false); }
     }, force);
@@ -62,7 +62,7 @@ export function AssistantHome(props: AssistantHomeProps) {
     if (busy() || !lane.current()) return;
     const cap = capture(); busy.set(true); error.set('');
     try { await work(cap); }
-    catch (f) { if (cap.current()) error.set(f instanceof Error ? f.message : String(f)); }
+    catch (f) { if (cap.current()) error.set(errMsg(f)); }
     finally { if (cap.current()) busy.set(false); }
   }
   async function remove(bot: Row) {

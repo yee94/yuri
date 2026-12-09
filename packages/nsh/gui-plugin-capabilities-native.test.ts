@@ -11,7 +11,7 @@ it.skipIf(process.platform !== 'darwin')('production resource resolver reuses ex
   const directory = mkdtempSync(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'gui-capabilities-'));
   try {
     const source = path.join(directory, 'Fixture.swift'), binary = path.join(directory, 'fixture');
-    const renderer = readFileSync(path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift'), 'utf8');
+    const renderer = readFileSync(path.join(root, 'ios/YuriViewExportRenderer.swift'), 'utf8');
     const requestTypes = renderer.slice(renderer.indexOf('struct YuriViewExportError'), renderer.indexOf('/// A task-owned renderer'));
     writeFileSync(source, `import Foundation
 ${requestTypes}
@@ -113,6 +113,6 @@ ${requestTypes}
 it.skipIf(process.platform !== 'darwin')('GUI device integration and existing mobile renderer typecheck against the real iOS SDK without an engine', () => {
   const sdk = spawnSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], { encoding: 'utf8' });
   expect(sdk.status, sdk.stderr).toBe(0);
-  const result = spawnSync('xcrun', ['--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-swift-version', '5', '-target', 'arm64-apple-ios16.0-simulator', '-sdk', sdk.stdout.trim(), ...sources, path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift'), path.join(root, 'tests/gui-wk-boundary/GuiPluginWKBoundaryFixture.swift')], { encoding: 'utf8', timeout: 60000 });
+  const result = spawnSync('xcrun', ['--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-swift-version', '5', '-target', 'arm64-apple-ios16.0-simulator', '-sdk', sdk.stdout.trim(), ...sources, path.join(root, 'ios/YuriViewExportRenderer.swift'), path.join(root, 'tests/gui-wk-boundary/GuiPluginWKBoundaryFixture.swift')], { encoding: 'utf8', timeout: 60000 });
   expect(result.status, result.stdout + result.stderr).toBe(0);
 });

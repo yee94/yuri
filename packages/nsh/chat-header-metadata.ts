@@ -1,5 +1,5 @@
 import { scanContextTokenBaseline } from '../ui/src/sync/context-token-baseline';
-import { record, text, unwrap, type ChatTarget, type Row } from './model';
+import { errMsg, record, text, unwrap, type ChatTarget, type Row } from './model';
 
 export type ChatHeaderMetadata = { loading: boolean; errors: string[]; title?: string; branch?: string; repository?: boolean; dirty?: boolean; changedFiles?: number; model?: string; tokens?: number; limit?: number; pending?: boolean; contextStale?: boolean };
 export const chatHeaderContextRatio = ({ tokens, limit, pending, contextStale }: ChatHeaderMetadata) => tokens !== undefined && limit !== undefined && !pending && !contextStale ? tokens / limit : undefined;
@@ -72,7 +72,7 @@ export function createChatHeaderMetadata(options: { target: ChatTarget; current:
           next.limit = modelVal instanceof Map ? modelVal.get(JSON.stringify([ref.providerID, ref.id ?? ref.modelID])) : undefined;
           next.pending = baseline !== null && 'compacted' in baseline;
           next.tokens = baseline && !('compacted' in baseline) ? baseline.totalTokens : undefined;
-        } catch (c) { next.contextStale = true; next.errors.push(c instanceof Error ? c.message : String(c)); }
+        } catch (c) { next.contextStale = true; next.errors.push(errMsg(c)); }
       }
       publish(next);
     })();

@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import { record, text, unwrap } from './model';
 
 export type ShellLogStatus = 'running' | 'exited' | 'cancelled' | 'error' | 'unavailable';
@@ -547,7 +548,7 @@ export function createDesktopShellLogStream(options: {
   };
 
   const emitMeta = (error?: string) => {
-    options.onMeta({
+    options.onMeta(shake({
       status,
       command,
       cwd,
@@ -558,8 +559,8 @@ export function createDesktopShellLogStream(options: {
       cursor,
       size,
       truncated,
-      ...(error ? { error } : {}),
-    });
+      error: error || undefined,
+    }));
   };
 
   const schedule = (delayMs: number, runEpoch: number) => {

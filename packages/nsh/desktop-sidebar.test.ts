@@ -9,6 +9,7 @@ import { record, sessionActivityAt, text, type Session } from './model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
+const rowsSource = readFileSync(path.join(root, 'desktop-sidebar-rows.tsx'), 'utf8');
 
 function extractPartitionHelpers(): {
   partitionDesktopTaskSessions: (input: {
@@ -563,10 +564,11 @@ describe('desktop sidebar hover action alpha fade mask', () => {
 
   it('wires hoverActionMask and slot badge mask across all rows and avoids opaque sidebar paint overlays', () => {
     expect(sidebarSource).not.toContain('compositeOverSidebar');
-    expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 6)');
+    expect(rowsSource).not.toContain('compositeOverSidebar');
+    expect(rowsSource).toContain('...props.env.sessionOverlayMask(showHoverActions(), slot() !== null, actionCount(), 8, 8)');
+    expect(rowsSource).toContain('...props.env.sessionOverlayMask(showHoverActions(), slot() !== null, actionCount(), 8, 6)');
+    expect(rowsSource).toContain('...props.env.hoverActionMask(showHoverActions(), actionCount(), 6)');
     expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 10, 6)');
-    expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 8)');
-    expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 2, 6)');
   });
 });
 
@@ -574,44 +576,29 @@ describe('desktop sidebar session unread dot alignment with Electron', () => {
   it('uses Electron blue sessionUnread (8x8) for local and remote task/session rows instead of red assistant unreadBadge', () => {
     const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
 
-    // Local task card & project session rows use p().sessionUnread (8x8 blue dot)
-    const taskDotIdx = sidebarSource.indexOf('testID={`desktop-task-unread-dot-${sessionId()}`}');
-    expect(taskDotIdx).toBeGreaterThan(-1);
-    const taskDotBlock = sidebarSource.slice(taskDotIdx, taskDotIdx + 260);
-    expect(taskDotBlock).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
-    expect(taskDotBlock).not.toContain('unreadBadge');
-
-    const sessionDotIdx = sidebarSource.indexOf('testID={`desktop-session-unread-dot-${sessionId()}`}');
-    expect(sessionDotIdx).toBeGreaterThan(-1);
-    const sessionDotBlock = sidebarSource.slice(sessionDotIdx, sessionDotIdx + 260);
-    expect(sessionDotBlock).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
-    expect(sessionDotBlock).not.toContain('unreadBadge');
+    // Unified rows (local + remote) live in desktop-sidebar-rows.tsx and use p().sessionUnread (8x8 blue dot)
+    for (const marker of [
+      'desktop-task-unread-dot-${sessionId()}',
+      'desktop-remote-task-unread-dot-${sessionId()}',
+      'desktop-session-unread-dot-${sessionId()}',
+      'desktop-remote-session-unread-dot-${sessionId()}',
+    ]) {
+      const idx = rowsSource.indexOf(marker);
+      expect(idx).toBeGreaterThan(-1);
+      const block = rowsSource.slice(idx, idx + 400);
+      expect(block).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
+      expect(block).not.toContain('unreadBadge');
+    }
+    expect(rowsSource).not.toContain('unreadBadge');
+    expect(remoteSource).not.toContain('unreadBadge');
 
     // Only the assistant footer counter pill should still reference p().unreadBadge in desktop-sidebar.tsx
     expect(sidebarSource.match(/p\(\)\.unreadBadge/g)).toHaveLength(1);
 
-    // Remote project session row & remote task card use p().sessionUnread (8x8 blue dot) and never p().unreadBadge
-    expect(remoteSource).not.toContain('unreadBadge');
-    const remoteSessionDotIdx = remoteSource.indexOf('testID={`desktop-remote-session-unread-dot-${row().id}`}');
-    expect(remoteSessionDotIdx).toBeGreaterThan(-1);
-    const remoteSessionDotEnd = remoteSource.indexOf('/>', remoteSessionDotIdx);
-    const remoteSessionDotBlock = remoteSource.slice(remoteSessionDotIdx, remoteSessionDotEnd);
-    expect(remoteSessionDotBlock).toContain('width: 8');
-    expect(remoteSessionDotBlock).toContain('height: 8');
-    expect(remoteSessionDotBlock).toContain('borderRadius: 4');
-    expect(remoteSessionDotBlock).toContain('backgroundColor: p().sessionUnread');
-
-    const remoteTaskDotIdx = remoteSource.indexOf('testID={`desktop-remote-task-unread-dot-${task().session.id}`}');
-    expect(remoteTaskDotIdx).toBeGreaterThan(-1);
-    const remoteTaskDotEnd = remoteSource.indexOf('/>', remoteTaskDotIdx);
-    const remoteTaskDotBlock = remoteSource.slice(remoteTaskDotIdx, remoteTaskDotEnd);
-    expect(remoteTaskDotBlock).toContain('width: 8');
-    expect(remoteTaskDotBlock).toContain('height: 8');
-    expect(remoteTaskDotBlock).toContain('borderRadius: 4');
-    expect(remoteTaskDotBlock).toContain('backgroundColor: p().sessionUnread');
-    // Remote task unread dot sits before task().projectLabel in line 1, matching Electron RemoteProjectRows
-    const remoteProjectLabelIdx = remoteSource.indexOf('{task().projectLabel}', remoteTaskDotIdx);
-    expect(remoteProjectLabelIdx).toBeGreaterThan(remoteTaskDotIdx);
+    // Task unread dot sits before projectLabel in line 1, matching Electron RemoteProjectRows
+    const taskDotIdx = rowsSource.indexOf('desktop-remote-task-unread-dot-${sessionId()}');
+    const projectLabelIdx = rowsSource.indexOf('{projectLabel()}', taskDotIdx);
+    expect(projectLabelIdx).toBeGreaterThan(taskDotIdx);
   });
 });
 
@@ -721,10 +708,13 @@ describe('desktop sidebar project tree always-visible fold boundary', () => {
   });
 
   it('wires selectVisibleProjectSessions into sidebarItems with running, pending-request, and active session ids', () => {
+    const modelSource = readFileSync(path.join(root, 'desktop-sidebar-model.ts'), 'utf8');
     expect(sidebarSource).toContain('alwaysVisibleProjectSessionIds');
     expect(sidebarSource).toContain('for (const id of runningSessionIds()) set.add(id);');
     expect(sidebarSource).toContain('for (const id of pendingRequestSessionIds()) set.add(id);');
-    expect(sidebarSource).toContain('selectVisibleProjectSessions(sessions, limits[project.id] ?? 5, alwaysVisible!)');
+    expect(sidebarSource).toContain('alwaysVisibleLocalIds: q ? null : alwaysVisibleProjectSessionIds()');
+    expect(modelSource).toContain('alwaysVisibleLocalIds');
+    expect(modelSource).toContain('input.alwaysVisibleLocalIds?.has(s.id)');
   });
 });
 
@@ -746,8 +736,9 @@ describe('smart-title generation shimmer parity across NSH desktop, mobile, and 
 
     // Desktop titlebar & remote sidebar reuse shared helper and NativeShimmerText.
     expect(titlebarSource).toContain("from './session-title-generation'");
-    expect(remoteSource).toContain("from './session-title-generation'");
-    expect(remoteSource).toContain('<NativeShimmerText');
+    expect(rowsSource).toContain("from './session-title-generation'");
+    expect(rowsSource).toContain('<NativeShimmerText');
+    expect(remoteSource).not.toContain('unreadBadge');
 
     // Mobile task card, local projects, and remote projects all wire title shimmer.
     expect(taskCardSource).toContain('titleGenerating?: boolean');
@@ -762,8 +753,9 @@ describe('smart-title generation shimmer parity across NSH desktop, mobile, and 
 
 describe('cross-device task session order persistence and desktop pool sync', () => {
   it('persists __tasks__ drag reorder via commitSessionOrder and keys reset on connectionIdentity', () => {
-    expect(sidebarSource).toContain('orderTaskSessions(taskBuckets().active, sidebar.sessionOrder())');
-    expect(sidebarSource).toContain('commitSessionOrder(\n              TASK_SESSION_ORDER_SCOPE,');
+    expect(readFileSync(path.join(root, 'desktop-sidebar-model.ts'), 'utf8')).toContain('orderTaskSessions(combined, input.sessionOrder');
+    expect(sidebarSource).toContain('sessionOrder: sidebar.sessionOrder()');
+    expect(sidebarSource).toContain('commitSessionOrder(\n                TASK_SESSION_ORDER_SCOPE,');
     expect(sidebarSource).not.toContain('taskTransientOrder');
     expect(sidebarSource).toContain('const connectionIdentity = computed(');
     expect(sidebarSource).toContain('connectionIdentity();');
@@ -787,8 +779,9 @@ describe('project context menu and Liquid Glass project settings parity', () => 
 
     const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
     expect(remoteSource).toContain('function showRemoteProjectContextMenu(');
-    expect(remoteSource).toContain('showRemoteProjectContextMenu(entry(), e.pagePosition)');
-    expect(remoteSource).toContain('testID={`desktop-remote-project-menu-${projectId()}`}');
+    expect(remoteSource).toContain('showProjectContextMenu: showRemoteProjectContextMenu');
+    expect(sidebarSource).toContain('remoteSidebar.showProjectContextMenu(origin.entry, origin.status, at)');
+    expect(rowsSource).toContain('testID={isRemote() ? `desktop-remote-project-menu-${projectId()}` : undefined}');
     expect(remoteSource).toContain('closeRemoteProject(entry)');
 
     const settingsWindowSource = readFileSync(path.join(root, 'desktop-settings-window.tsx'), 'utf8');

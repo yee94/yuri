@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -5,8 +6,9 @@ import path from 'node:path';
 import { cleanupSupersededContactErrors, ensureAssistantSchema } from '../domains/assistants/schema.ts';
 import type { GatewayConfigData } from './config.ts';
 import { openSqliteDb, type SqliteDb } from './sqlite.ts';
+import { errorMessage, isRecord, trimTrailingSlashes } from './values.ts';
 
-export const LEGACY_MIGRATION_VERSION = 4;
+export const LEGACY_MIGRATION_VERSION = 5;
 /** Highest version reachable without the production-only assistant migration added in v4. */
 const PRE_ASSISTANT_MIGRATION_VERSION = 3;
 const MARKER_FILENAME = '.yuri-legacy-migration-v1.json';
@@ -50,6 +52,8 @@ export interface LegacyMigrationSummary {
   readonly auxFilesCopied: string[];
   readonly assistantDbMerged?: boolean;
   readonly assistantAttachmentsCopied?: boolean;
+  readonly remoteHostsMigrated?: boolean;
+  readonly remoteProjectsMigrated?: number;
 }
 
 interface RawSessionV2Row {
@@ -74,12 +78,9 @@ interface RawSessionV2Row {
   idle_outcome: string | null;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
 const normalizeDir = (value: unknown): string | null => {
   if (typeof value !== 'string' || !value.trim()) return null;
-  return value.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return trimTrailingSlashes(value.trim());
 };
 
 const safeJsonParse = <T = unknown>(raw: string | null | undefined): T | undefined => {
@@ -145,24 +146,20 @@ function writeJsonAtomicSync(targetPath: string, payload: unknown, mode = 0o600)
 
 function copyDirIfMissing(srcDir: string, dstDir: string): boolean {
   if (!fs.existsSync(srcDir) || fs.existsSync(dstDir)) return false;
-  try {
+  return guard(() => {
     fs.cpSync(srcDir, dstDir, { recursive: true, errorOnExist: false });
     return true;
-  } catch {
-    return false;
-  }
+  }) ?? false;
 }
 
 function copyFileIfMissing(srcFile: string, dstFile: string, mode?: number): boolean {
   if (!fs.existsSync(srcFile) || fs.existsSync(dstFile)) return false;
-  try {
+  return guard(() => {
     fs.mkdirSync(path.dirname(dstFile), { recursive: true });
     fs.copyFileSync(srcFile, dstFile);
     if (mode !== undefined) fs.chmodSync(dstFile, mode);
     return true;
-  } catch {
-    return false;
-  }
+  }) ?? false;
 }
 
 /**
@@ -611,6 +608,209 @@ async function migrateScheduledTasks(
   } finally {
     dstDb?.close();
   }
+}
+
+async function openLegacySourceSqlite(dbPath: string): Promise<SqliteDb> {
+  try {
+    const db = await openSqliteDb(dbPath, { readonly: true, foreignKeys: false });
+    try {
+      // Force SQLite to open the header/WAL index immediately so WAL-without-shm fails here.
+      db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+      return db;
+    } catch (err) {
+      db.close();
+      throw err;
+    }
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    const msg = errorMessage(err);
+    if (code === 'SQLITE_CANTOPEN' || msg.includes('unable to open database file')) {
+      const db = await openSqliteDb(dbPath, {
+        readonly: false,
+        create: false,
+        foreignKeys: false,
+        wal: false,
+      });
+      try {
+        db.exec('PRAGMA query_only = ON');
+        db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+        return db;
+      } catch (retryErr) {
+        db.close();
+        throw retryErr;
+      }
+    }
+    throw err;
+  }
+}
+
+async function migrateRemoteHostsDb(
+  candidateSrcPaths: readonly string[],
+  dstRemoteHostsDbPath: string,
+  devMode: boolean,
+): Promise<{ migrated: boolean; remoteProjectsMigrated: number }> {
+  const uniqueSources = candidateSrcPaths.filter(
+    (candidate, idx, arr) =>
+      fs.existsSync(candidate) &&
+      !sameResolvedPath(candidate, dstRemoteHostsDbPath) &&
+      arr.findIndex((p) => sameResolvedPath(p, candidate)) === idx,
+  );
+  if (uniqueSources.length === 0) {
+    return { migrated: true, remoteProjectsMigrated: 0 };
+  }
+
+  let dstDb: SqliteDb | null = null;
+  let remoteProjectsMigrated = 0;
+  let failed = false;
+  try {
+    fs.mkdirSync(path.dirname(dstRemoteHostsDbPath), { recursive: true });
+    dstDb = await openSqliteDb(dstRemoteHostsDbPath, { foreignKeys: false });
+    dstDb.exec(`
+      CREATE TABLE IF NOT EXISTS remote_project (id TEXT PRIMARY KEY, host_id TEXT NOT NULL, path TEXT NOT NULL,
+        remote_project_id TEXT NOT NULL, metadata TEXT NOT NULL, state TEXT NOT NULL, added_at INTEGER NOT NULL, paths TEXT);
+      CREATE UNIQUE INDEX IF NOT EXISTS remote_project_single_path ON remote_project(host_id, path) WHERE paths IS NULL;
+      CREATE TABLE IF NOT EXISTS remote_host_authority (host_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS remote_hub_identity (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS remote_host_receipt (host_id TEXT PRIMARY KEY, connected_at INTEGER, synced_at INTEGER,
+        error_code TEXT, error_message TEXT);
+      CREATE TABLE IF NOT EXISTS remote_host_display (id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS remote_organization (host_id TEXT NOT NULL, kind TEXT NOT NULL, snapshot TEXT NOT NULL,
+        PRIMARY KEY(host_id, kind));
+    `);
+
+    const insertProject = dstDb.prepare(
+      `INSERT OR IGNORE INTO remote_project
+         (id, host_id, path, remote_project_id, metadata, state, added_at, paths)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insertDisplay = dstDb.prepare(
+      'INSERT OR IGNORE INTO remote_host_display (id, name, source) VALUES (?, ?, ?)',
+    );
+    const insertOrg = dstDb.prepare(
+      'INSERT OR IGNORE INTO remote_organization (host_id, kind, snapshot) VALUES (?, ?, ?)',
+    );
+    const insertAuthority = dstDb.prepare(
+      'INSERT OR IGNORE INTO remote_host_authority (host_id, instance_id) VALUES (?, ?)',
+    );
+    const insertHubId = dstDb.prepare(
+      'INSERT INTO remote_hub_identity (id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM remote_hub_identity)',
+    );
+
+    const targetDb = dstDb;
+    for (const srcPath of uniqueSources) {
+      let srcDb: SqliteDb | null = null;
+      try {
+        srcDb = await openLegacySourceSqlite(srcPath);
+        const projects = tableExists(srcDb, 'remote_project')
+          ? srcDb
+              .prepare(
+                `SELECT id, host_id, path, remote_project_id, metadata, state, added_at, paths
+                 FROM remote_project`,
+              )
+              .all<{
+                id: string;
+                host_id: string;
+                path: string;
+                remote_project_id: string;
+                metadata: string;
+                state: string;
+                added_at: number;
+                paths: string | null;
+              }>()
+          : [];
+        const displays = tableExists(srcDb, 'remote_host_display')
+          ? srcDb
+              .prepare('SELECT id, name, source FROM remote_host_display')
+              .all<{ id: string; name: string; source: string }>()
+          : [];
+        const orgs = tableExists(srcDb, 'remote_organization')
+          ? srcDb
+              .prepare('SELECT host_id, kind, snapshot FROM remote_organization')
+              .all<{ host_id: string; kind: string; snapshot: string }>()
+          : [];
+        const authorities = tableExists(srcDb, 'remote_host_authority')
+          ? srcDb
+              .prepare('SELECT host_id, instance_id FROM remote_host_authority')
+              .all<{ host_id: string; instance_id: string }>()
+          : [];
+        const hubRow =
+          !devMode && tableExists(srcDb, 'remote_hub_identity')
+            ? srcDb.prepare('SELECT id FROM remote_hub_identity LIMIT 1').get<{ id: string }>()
+            : undefined;
+
+        targetDb.transaction(() => {
+          if (hubRow?.id) {
+            insertHubId.run(hubRow.id);
+          }
+          for (const row of projects) {
+            const res = insertProject.run(
+              row.id,
+              row.host_id,
+              row.path,
+              row.remote_project_id,
+              row.metadata,
+              row.state,
+              row.added_at,
+              row.paths ?? null,
+            );
+            remoteProjectsMigrated += Number(res.changes ?? 0);
+          }
+          for (const row of displays) {
+            insertDisplay.run(row.id, row.name, row.source);
+          }
+          for (const row of orgs) {
+            insertOrg.run(row.host_id, row.kind, row.snapshot);
+          }
+          for (const row of authorities) {
+            insertAuthority.run(row.host_id, row.instance_id);
+          }
+        });
+      } catch (err) {
+        failed = true;
+        console.warn(`[legacy-migration] remote-hosts merge failed (${srcPath}): ${errorMessage(err)}`);
+      } finally {
+        srcDb?.close();
+      }
+    }
+    return { migrated: !failed, remoteProjectsMigrated };
+  } catch (err) {
+    console.warn(`[legacy-migration] remote-hosts migration failed: ${errorMessage(err)}`);
+    return { migrated: false, remoteProjectsMigrated };
+  } finally {
+    dstDb?.close();
+  }
+}
+
+/**
+ * Dev mode generates its own Hub identity instead of copying the production one, so a migrated
+ * `hubProjectLayout` would carry the legacy hubId and be discarded by the client. Re-key it to
+ * the destination hubId while keeping `order` / `collapsed` intact.
+ */
+async function alignHubProjectLayoutHubId(settingsPath: string, remoteHostsDbPath: string): Promise<boolean> {
+  if (!fs.existsSync(settingsPath)) return false;
+  const settings = safeJsonParse<Record<string, unknown>>(fs.readFileSync(settingsPath, 'utf8'));
+  if (!isRecord(settings) || !isRecord(settings.hubProjectLayout)) return false;
+  const layout = settings.hubProjectLayout;
+
+  let db: SqliteDb | null = null;
+  let hubId = '';
+  try {
+    fs.mkdirSync(path.dirname(remoteHostsDbPath), { recursive: true });
+    db = await openSqliteDb(remoteHostsDbPath, { foreignKeys: false });
+    db.exec('CREATE TABLE IF NOT EXISTS remote_hub_identity (id TEXT PRIMARY KEY)');
+    db.prepare('INSERT INTO remote_hub_identity (id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM remote_hub_identity)').run(
+      crypto.randomUUID(),
+    );
+    hubId = db.prepare('SELECT id FROM remote_hub_identity LIMIT 1').get<{ id: string }>()?.id ?? '';
+  } catch (err) {
+    console.warn(`[legacy-migration] hub layout alignment skipped: ${errorMessage(err)}`);
+    return false;
+  } finally {
+    db?.close();
+  }
+  if (!hubId || layout.hubId === hubId) return false;
+  writeJsonAtomicSync(settingsPath, { ...settings, hubProjectLayout: { ...layout, hubId } }, 0o600);
+  return true;
 }
 
 async function migrateSessionIndexState(
@@ -1223,9 +1423,13 @@ export async function runLegacyMigration(
     if (!config.devMode && priorMarker?.devMode === true && !priorMarker.summary?.assistantDbMerged) {
       priorVersion = Math.min(priorVersion, PRE_ASSISTANT_MIGRATION_VERSION);
     }
+    const remoteHostsUpToDate = priorMarker?.summary?.remoteHostsMigrated === true;
     const devUpToDate =
-      config.devMode && priorMarker?.devMode === true && priorVersion >= PRE_ASSISTANT_MIGRATION_VERSION;
-    if (priorVersion >= LEGACY_MIGRATION_VERSION || devUpToDate) {
+      config.devMode &&
+      priorMarker?.devMode === true &&
+      priorVersion >= PRE_ASSISTANT_MIGRATION_VERSION &&
+      remoteHostsUpToDate;
+    if ((priorVersion >= LEGACY_MIGRATION_VERSION && remoteHostsUpToDate) || devUpToDate) {
       return empty('already-migrated');
     }
   }
@@ -1256,6 +1460,10 @@ export async function runLegacyMigration(
     path.join(sources.yuriConfigDir, 'content-search.sqlite'),
     ...(sameAsElectronAppData ? [path.join(sources.electronAppDataDir, 'content-search.sqlite')] : []),
   ].filter((candidate, idx, arr) => arr.findIndex((p) => sameResolvedPath(p, candidate)) === idx);
+  const remoteHostsSources = [
+    path.join(sources.yuriConfigDir, 'remote-hosts.sqlite'),
+    path.join(sources.electronAppDataDir, 'remote-hosts.sqlite'),
+  ];
 
   // Upgrade path for installations that completed v1/v2 migration before newer assets existed:
   // v1 -> v2: backfill missing 30-day sessions and migrate Electron content-search.sqlite via INSERT OR IGNORE.
@@ -1317,6 +1525,19 @@ export async function runLegacyMigration(
       auxFilesCopied.push('prompt-attachments/');
     }
 
+    const remoteHostsResult =
+      prev.remoteHostsMigrated === true
+        ? {
+            migrated: true,
+            remoteProjectsMigrated:
+              typeof prev.remoteProjectsMigrated === 'number' ? prev.remoteProjectsMigrated : 0,
+          }
+        : await migrateRemoteHostsDb(remoteHostsSources, config.remoteHostsDbPath, config.devMode);
+    if (config.devMode) await alignHubProjectLayoutHubId(config.settingsPath, config.remoteHostsDbPath);
+    if (remoteHostsResult.remoteProjectsMigrated > 0 && !auxFilesCopied.includes('remote-hosts.sqlite')) {
+      auxFilesCopied.push('remote-hosts.sqlite');
+    }
+
     const summary: LegacyMigrationSummary = {
       ran: true,
       settingsMigrated: Boolean(prev.settingsMigrated),
@@ -1334,6 +1555,10 @@ export async function runLegacyMigration(
       assistantDbMerged: assistantData?.assistantDbMerged ?? prev.assistantDbMerged ?? false,
       assistantAttachmentsCopied:
         assistantData?.assistantAttachmentsCopied ?? prev.assistantAttachmentsCopied ?? false,
+      remoteHostsMigrated: remoteHostsResult.migrated,
+      remoteProjectsMigrated:
+        (typeof prev.remoteProjectsMigrated === 'number' ? prev.remoteProjectsMigrated : 0) +
+        (prev.remoteHostsMigrated === true ? 0 : remoteHostsResult.remoteProjectsMigrated),
     };
 
     writeJsonAtomicSync(
@@ -1485,6 +1710,17 @@ export async function runLegacyMigration(
     builtinDbPath,
   );
 
+  // 9. Remote projects & hub metadata (remote-hosts.sqlite)
+  const remoteHostsResult = await migrateRemoteHostsDb(
+    remoteHostsSources,
+    config.remoteHostsDbPath,
+    config.devMode,
+  );
+  if (config.devMode) await alignHubProjectLayoutHubId(config.settingsPath, config.remoteHostsDbPath);
+  if (remoteHostsResult.remoteProjectsMigrated > 0 && !auxFilesCopied.includes('remote-hosts.sqlite')) {
+    auxFilesCopied.push('remote-hosts.sqlite');
+  }
+
   const summary: LegacyMigrationSummary = {
     ran: true,
     settingsMigrated: settingsResult.migrated,
@@ -1499,6 +1735,8 @@ export async function runLegacyMigration(
     auxFilesCopied,
     assistantDbMerged: assistantData?.assistantDbMerged ?? false,
     assistantAttachmentsCopied: assistantData?.assistantAttachmentsCopied ?? false,
+    remoteHostsMigrated: remoteHostsResult.migrated,
+    remoteProjectsMigrated: remoteHostsResult.remoteProjectsMigrated,
   };
 
   writeJsonAtomicSync(

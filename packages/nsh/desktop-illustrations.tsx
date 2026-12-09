@@ -122,6 +122,68 @@ export function buildDesktopDictationRingArtworkUri(options: {
   return 'data:image/svg+xml,' + encodeURIComponent(svg);
 }
 
+/**
+ * Illustrated client-to-host connection bridge SVG (240×160) shared by global
+ * connecting/loading states across Desktop Chat, Sidebar, and Pickers.
+ * Animated signal beads are layered natively on top via `createAnimatedValue`
+ * so motion runs at 60fps and respects `reduceMotion()`.
+ */
+export function buildDesktopConnectingArtworkUri(
+  palette: Pick<DesktopPalette, 'mutedForeground' | 'muted' | 'card' | 'border' | 'primary'>,
+): string {
+  const fg = palette.mutedForeground;
+  const muted = palette.muted;
+  const card = palette.card;
+  const border = palette.border;
+  const accent = palette.primary;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160" fill="none">` +
+    `<circle cx="120" cy="82" r="56" fill="${muted}" opacity="0.78"/>` +
+    `<circle cx="120" cy="82" r="68" stroke="${fg}" stroke-opacity="0.1" stroke-width="1.25" stroke-dasharray="4 6"/>` +
+    // Left node: local client window card
+    `<rect x="24" y="48" width="68" height="58" rx="12" fill="${card}" stroke="${border}" stroke-width="1.75"/>` +
+    `<rect x="31" y="55" width="54" height="44" rx="7" stroke="${fg}" stroke-opacity="0.22" stroke-width="1.25" stroke-dasharray="3 4"/>` +
+    `<circle cx="40" cy="64" r="2.2" fill="${fg}" opacity="0.28"/>` +
+    `<circle cx="48" cy="64" r="2.2" fill="${fg}" opacity="0.2"/>` +
+    `<rect x="38" y="74" width="34" height="5" rx="2.5" fill="${fg}" opacity="0.2"/>` +
+    `<rect x="38" y="84" width="24" height="5" rx="2.5" fill="${fg}" opacity="0.13"/>` +
+    // Right node: remote / host server stack
+    `<rect x="148" y="42" width="68" height="30" rx="10" fill="${card}" stroke="${border}" stroke-width="1.75"/>` +
+    `<circle cx="161" cy="57" r="3.5" fill="${accent}" opacity="0.45"/>` +
+    `<rect x="171" y="54.5" width="32" height="5" rx="2.5" fill="${fg}" opacity="0.22"/>` +
+    `<rect x="148" y="80" width="68" height="30" rx="10" fill="${card}" stroke="${border}" stroke-width="1.75"/>` +
+    `<circle cx="161" cy="95" r="3.5" fill="${fg}" opacity="0.24"/>` +
+    `<rect x="171" y="92.5" width="26" height="5" rx="2.5" fill="${fg}" opacity="0.16"/>` +
+    // Curved dashed link bridge
+    `<path d="M94 77Q120 62 146 77" stroke="${fg}" stroke-opacity="0.3" stroke-width="1.75" stroke-dasharray="4 5" stroke-linecap="round"/>` +
+    // Subtle decorative sparks echoing Electron / ModelPicker empty illustrations
+    `<path d="M120 26v8m-4-4h8" stroke="${fg}" stroke-opacity="0.28" stroke-width="1.75" stroke-linecap="round"/>` +
+    `<circle cx="52" cy="30" r="2.5" fill="${fg}" opacity="0.2"/>` +
+    `<circle cx="192" cy="126" r="3" fill="${fg}" opacity="0.18"/>` +
+    '</svg>';
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+
+/**
+ * Delicate concentric orbital ring SVG (188×188) framing the centered YuriMark
+ * on the global startup / remote-connecting splash screen.
+ */
+export function buildDesktopStartupConnectingRingUri(
+  palette: Pick<DesktopPalette, 'mutedForeground' | 'primary'>,
+): string {
+  const fg = palette.mutedForeground;
+  const accent = palette.primary;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="188" height="188" viewBox="0 0 188 188" fill="none">` +
+    `<circle cx="94" cy="94" r="88" stroke="${fg}" stroke-opacity="0.12" stroke-width="1" stroke-dasharray="4 7"/>` +
+    `<circle cx="94" cy="94" r="76" stroke="${fg}" stroke-opacity="0.18" stroke-width="1.25"/>` +
+    `<circle cx="94" cy="94" r="76" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.75" stroke-dasharray="34 444" stroke-linecap="round" transform="rotate(-118 94 94)"/>` +
+    `<circle cx="170" cy="70" r="2.5" fill="${fg}" opacity="0.28"/>` +
+    `<circle cx="24" cy="126" r="2" fill="${fg}" opacity="0.22"/>` +
+    '</svg>';
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+
 function createPreviewLinePulse(delayMs: number) {
   const opacity = createAnimatedValue(0.65);
   effect(() => {
@@ -469,6 +531,136 @@ export function DesktopChatEmptyState(props: {
           </If>
         </View>
       </If>
+    </View>
+  );
+}
+
+/**
+ * Global illustrated connecting / initial-loading state shared across Desktop
+ * Chat, Sidebar, and Pickers. Renders a theme-adaptive client↔host bridge SVG
+ * with 3 staggered native signal pulse beads (respecting `reduceMotion()`).
+ */
+export function DesktopConnectingState(props: {
+  testID?: string;
+  artworkTestID?: string;
+  title?: string;
+  description?: string;
+  size?: 'default' | 'compact';
+  overlay?: boolean;
+  bottomInset?: number;
+  rightReserve?: number;
+  style?: ViewStyle;
+}) {
+  const p = () => desktopPalette();
+  const compact = () => props.size === 'compact';
+  const artW = () => (compact() ? 114 : 150);
+  const artH = () => (compact() ? 76 : 100);
+  const beadSize = () => (compact() ? 4.5 : 5.5);
+  const pulse1 = createPreviewLinePulse(0);
+  const pulse2 = createPreviewLinePulse(220);
+  const pulse3 = createPreviewLinePulse(440);
+
+  const containerStyle = (): ViewStyle =>
+    props.overlay
+      ? {
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: props.rightReserve ?? 0,
+          bottom: 0,
+          alignItems: 'center',
+          justifyContent: 'center',
+          paddingHorizontal: 24,
+          paddingBottom: (props.bottomInset ?? 0) + 24,
+          pointerEvents: 'box-none',
+          ...props.style,
+        }
+      : {
+          flex: compact() ? undefined : 1,
+          width: '100%',
+          alignItems: 'center',
+          justifyContent: 'center',
+          paddingHorizontal: compact() ? 14 : 24,
+          paddingVertical: compact() ? 20 : 28,
+          ...props.style,
+        };
+
+  return (
+    <View testID={props.testID ?? 'desktop-connecting-state'} style={containerStyle()}>
+      <View style={{ width: '100%', maxWidth: compact() ? 260 : 340, alignItems: 'center' }}>
+        <View
+          testID={props.artworkTestID ?? 'desktop-connecting-artwork'}
+          accessible={false}
+          style={{ width: artW(), height: artH(), position: 'relative' }}
+        >
+          <Image
+            accessible={false}
+            src={buildDesktopConnectingArtworkUri(p())}
+            style={{ width: artW(), height: artH() }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              left: artW() * 0.43 - beadSize() / 2,
+              top: artH() * 0.44 - beadSize() / 2,
+              width: beadSize(),
+              height: beadSize(),
+              borderRadius: beadSize() / 2,
+              backgroundColor: p().primary,
+              opacity: pulse1,
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              left: artW() * 0.5 - beadSize() / 2,
+              top: artH() * 0.415 - beadSize() / 2,
+              width: beadSize(),
+              height: beadSize(),
+              borderRadius: beadSize() / 2,
+              backgroundColor: p().primary,
+              opacity: pulse2,
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              left: artW() * 0.57 - beadSize() / 2,
+              top: artH() * 0.44 - beadSize() / 2,
+              width: beadSize(),
+              height: beadSize(),
+              borderRadius: beadSize() / 2,
+              backgroundColor: p().primary,
+              opacity: pulse3,
+            }}
+          />
+        </View>
+        <Text
+          style={{
+            marginTop: compact() ? 10 : 16,
+            fontSize: compact() ? 12.5 : 13.5,
+            lineHeight: compact() ? 17 : 19,
+            fontWeight: '500',
+            color: p().foreground,
+            textAlign: 'center',
+          }}
+        >
+          {props.title ?? t('remoteProjects.state.connecting')}
+        </Text>
+        <If when={!!props.description}>
+          <Text
+            style={{
+              marginTop: 4,
+              fontSize: compact() ? 11.5 : 12,
+              lineHeight: compact() ? 16 : 18,
+              color: p().mutedForeground,
+              textAlign: 'center',
+            }}
+          >
+            {props.description}
+          </Text>
+        </If>
+      </View>
     </View>
   );
 }

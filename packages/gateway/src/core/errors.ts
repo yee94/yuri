@@ -1,3 +1,4 @@
+import { errorMessage } from './values.ts';
 import { Data } from 'effect';
 
 export class GatewayHttpError extends Data.TaggedError('GatewayHttpError')<{
@@ -80,6 +81,6 @@ export function errorToHttpResponse(err: unknown): Response {
         );
     }
   }
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   return Response.json({ error: message, code: 'INTERNAL_ERROR' }, { status: 500 });
 }

@@ -16,9 +16,7 @@ const shellFiles = [
   'packages/nsh/scripts/build-ios.mjs', 'packages/nsh/scripts/build-android.mjs', 'packages/nsh/scripts/ota-config.mjs',
   'packages/nsh/scripts/nsh-toolchain.mjs',
   'packages/nsh/scripts/build-gui-plugin-preview.mjs', 'packages/nsh/scripts/generate-branding.swift', 'packages/nsh/terminal-offline.mjs',
-  'packages/nsh/assets/fonts/jetbrains-mono', 'assets/brand/yuri', 'packages/mobile/ios/App/App/YuriViewExportRenderer.swift',
-  'packages/mobile/ios/App/App/YuriLiveActivityManager.swift', 'packages/mobile/ios/App/YuriWidget/YuriActivityAttributes.swift',
-  'packages/mobile/ios/App/YuriWidget/YuriLiveActivity.swift',
+  'packages/nsh/assets/fonts/jetbrains-mono', 'assets/brand/yuri',
 ];
 
 async function files(relative) {

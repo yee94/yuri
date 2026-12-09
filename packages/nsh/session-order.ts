@@ -95,28 +95,77 @@ export function orderScopedSessions<T extends OrderableSession>(
   getActivity: (item: T) => number = sessionActivityAt,
   options?: { preserveNaturalOrder?: boolean },
 ): T[] {
-  const natural = options?.preserveNaturalOrder
-    ? [...sessions]
-    : [...sessions].sort((a, b) => getActivity(b) - getActivity(a));
+  let natural: T[];
+  if (options?.preserveNaturalOrder || sessions.length <= 1) {
+    natural = [...sessions];
+  } else {
+    let alreadySorted = true;
+    let prevAct = getActivity(sessions[0]!);
+    for (let i = 1; i < sessions.length; i++) {
+      const act = getActivity(sessions[i]!);
+      if (act > prevAct) {
+        alreadySorted = false;
+        break;
+      }
+      prevAct = act;
+    }
+    natural = alreadySorted
+      ? [...sessions]
+      : [...sessions].sort((a, b) => getActivity(b) - getActivity(a));
+  }
   const saved = snapshot?.sessionOrderByScope[scopeKey];
   if (!saved || saved.length === 0) return natural;
 
-  const savedRank = new Map(saved.map((id, i) => [id, i]));
-  const baseOrder = [...natural].sort(
-    (a, b) => (savedRank.get(a.id) ?? Number.POSITIVE_INFINITY) - (savedRank.get(b.id) ?? Number.POSITIVE_INFINITY),
-  );
+  let baseOrder: T[];
+  const byId = new Map<string, T>();
+  let uniqueIds = true;
+  for (let i = 0; i < natural.length; i++) {
+    const item = natural[i]!;
+    if (byId.has(item.id)) {
+      uniqueIds = false;
+      break;
+    }
+    byId.set(item.id, item);
+  }
+  if (uniqueIds) {
+    baseOrder = [];
+    for (let i = 0; i < saved.length; i++) {
+      const id = saved[i]!;
+      const item = byId.get(id);
+      if (item !== undefined) {
+        baseOrder.push(item);
+        byId.delete(id);
+      }
+    }
+    if (byId.size > 0) {
+      for (let i = 0; i < natural.length; i++) {
+        const item = natural[i]!;
+        if (byId.has(item.id)) baseOrder.push(item);
+      }
+    }
+  } else {
+    const savedRank = new Map(saved.map((id, i) => [id, i]));
+    baseOrder = [...natural].sort(
+      (a, b) => (savedRank.get(a.id) ?? Number.POSITIVE_INFINITY) - (savedRank.get(b.id) ?? Number.POSITIVE_INFINITY),
+    );
+  }
   const savedActivity = snapshot?.sessionOrderActivityByScope[scopeKey];
   if (!savedActivity) return baseOrder;
 
+  let savedSet: Set<string> | null = null;
   const isBumped = (item: T): boolean => {
     const baseline = savedActivity[item.id];
-    if (baseline === undefined) return !savedRank.has(item.id);
+    if (baseline === undefined) {
+      if (!savedSet) savedSet = new Set(saved);
+      return !savedSet.has(item.id);
+    }
     return getActivity(item) > baseline;
   };
 
   const bumped: T[] = [];
   const stable: T[] = [];
-  for (const item of baseOrder) {
+  for (let i = 0; i < baseOrder.length; i++) {
+    const item = baseOrder[i]!;
     if (isBumped(item)) bumped.push(item);
     else stable.push(item);
   }

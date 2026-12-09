@@ -1,4 +1,5 @@
 /** Usage credentials are Host-global and are never model-access API keys. No browser/SDK imports. */
+import { strictRecord } from './model';
 export type QuotaCredentialProvider = 'opencode-go' | 'ollama-cloud' | 'cursor';
 export type QuotaCredentialField = 'workspaceId' | 'authCookie' | 'cookie' | 'accessToken' | 'refreshToken';
 export type QuotaCredentialAction = 'save' | 'validate' | 'import' | 'delete';
@@ -11,10 +12,7 @@ const isProvider = (value: unknown): value is QuotaCredentialProvider => value =
 /** Exact provider-detail visibility mapping used by the Web ProvidersPage. */
 export const quotaCredentialProviderFor = (id: string): QuotaCredentialProvider | null =>
   id === 'opencode' || id === 'opencode-go' ? 'opencode-go' : id === 'ollama' || id === 'ollama-cloud' ? 'ollama-cloud' : id === 'cursor' ? 'cursor' : null;
-const object = (value: unknown): Record<string, unknown> => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('quota_invalid_response');
-  return value as Record<string, unknown>;
-};
+const object = (value: unknown) => strictRecord(value, 'quota_invalid_response');
 /** Match Web's closed status projection. Never copy masked/raw authentication metadata. */
 export function projectQuotaCredentialStatus(value: unknown): QuotaCredentialStatus {
   const row = object(value);

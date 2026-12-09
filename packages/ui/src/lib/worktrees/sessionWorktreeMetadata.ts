@@ -1,6 +1,7 @@
 import type { Session } from '@/lib/opencode/v2-types';
 import { normalizePath } from '../pathNormalization';
 import type { WorktreeMetadata } from '@/types/worktree';
+import { shake } from 'radashi';
 
 export type SessionYuriWorktreeMetadata = {
   projectId?: string;
@@ -84,15 +85,7 @@ export const readSessionWorktreeMetadata = (
   const name = asTrimmedString(raw.name);
   const relativePath = asTrimmedString(raw.relativePath)?.replace(/^\/+|\/+$/g, '') || undefined;
 
-  return {
-    ...(projectId ? { projectId } : {}),
-    projectDirectory,
-    worktreeRoot,
-    path,
-    ...(branch ? { branch } : {}),
-    ...(name ? { name } : {}),
-    ...(relativePath ? { relativePath } : {}),
-  };
+  return shake({ projectId: projectId || undefined, projectDirectory, worktreeRoot, path, branch: branch || undefined, name: name || undefined, relativePath });
 };
 
 export const buildSessionWorktreeMetadataPatch = (
@@ -112,15 +105,7 @@ export const buildSessionWorktreeMetadataPatch = (
 
   return {
     yuri: {
-      worktree: {
-        ...(projectId ? { projectId } : {}),
-        projectDirectory,
-        worktreeRoot,
-        path,
-        ...(branch ? { branch } : {}),
-        ...(name ? { name } : {}),
-        ...(relativePath ? { relativePath } : {}),
-      },
+      worktree: shake({ projectId: projectId || undefined, projectDirectory, worktreeRoot, path, branch: branch || undefined, name: name || undefined, relativePath }),
     },
   };
 };

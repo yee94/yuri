@@ -18,6 +18,7 @@ import { writeRuntimeScopedItem } from '@/lib/runtimeScopedStorage';
 import { removeInstanceScopedItem, writeInstanceScopedItem } from '@/lib/instanceScopedStorage';
 import { projectSettingsBootstrapPatch } from '@/queries/settingsBootstrapParser';
 import { patchSettingsBootstrapSnapshot } from '@/queries/settingsBootstrapQueries';
+import { clamp } from 'radashi';
 
 export const applyPersistedHomeDirectoryToWindow = (homeDirectory: string): void => {
   if (typeof window === 'undefined') {
@@ -468,7 +469,7 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => {
     store.setAutoDeleteEnabled(settings.autoDeleteEnabled);
   }
   if (typeof settings.autoDeleteAfterDays === 'number' && Number.isFinite(settings.autoDeleteAfterDays)) {
-    const normalized = Math.max(1, Math.min(365, settings.autoDeleteAfterDays));
+    const normalized = clamp(settings.autoDeleteAfterDays, 1, 365);
     if (normalized !== store.autoDeleteAfterDays) {
       store.setAutoDeleteAfterDays(normalized);
     }

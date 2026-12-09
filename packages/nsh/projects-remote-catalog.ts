@@ -26,7 +26,7 @@ const retainKeys = <V>(m: Map<string, V>, allowed: Set<string>) => new Map([...m
 const runBatched = async <T>(items: readonly T[], valid: () => boolean, work: (i: T) => Promise<unknown>) => { for (let i = 0; i < items.length && valid(); i += 4) await Promise.all(items.slice(i, i + 4).map(work)); };
 
 export const remoteProjectDraft = (project: RemoteProject, remote: RemoteRuntimeTarget, hostLabel: string, directory = project.path): RemoteProjectDraftTarget => ({
-  remote, directory, hostLabel,
+  remote, directory, hostLabel, hubProjectId: project.id,
   project: { id: project.remoteProjectId, name: project.label || nameOf(project.path.replace(/\\/g, '/')), path: project.path, ...(project.paths ? { paths: [...project.paths] } : {}), ...(project.icon ? { icon: project.icon } : {}), ...(project.color ? { color: project.color } : {}) },
 });
 
@@ -186,7 +186,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     };
   }
   return {
-    bind, refresh, invalidate: swr.invalidate, entries: () => entries, ready: () => ready, layout: () => layout, sortOrder: () => sortOrder, projectState,
+    bind, refresh, invalidate: () => { swr.invalidate(); if (refreshing) queuedRefresh = true; }, entries: () => entries, ready: () => ready, layout: () => layout, sortOrder: () => sortOrder, projectState,
     layoutHub: () => admitted && supportsLayout && lane?.current() ? hubId : undefined, observationHub: () => lane?.current() ? observationHub : undefined,
     acceptLayout(value: unknown, expectedHub: string) {
       const next = parseHubProjectLayout(value);

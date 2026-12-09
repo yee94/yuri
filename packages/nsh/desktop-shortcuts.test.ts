@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import * as radashi from 'radashi';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from './model';
@@ -58,6 +59,8 @@ interface DesktopShortcutsModule {
     listener: (cmd: DesktopShortcutCommand, targetWindowId?: string) => void,
   ) => () => void;
   desktopVisibleSessionSlots: SignalBox<readonly Session[]>;
+  registerDesktopNavigableSessions: (windowId: string, read: () => readonly Session[]) => () => void;
+  readDesktopNavigableSessions: (windowId?: string) => readonly Session[];
   desktopTerminalFocused: SignalBox<boolean>;
   setDesktopTerminalFocused: (focused: boolean, windowId?: string) => void;
   isDesktopTerminalFocused: (windowId?: string) => boolean;
@@ -475,6 +478,34 @@ describe('desktopSessionSlotNumber', () => {
     expect(mod.desktopSessionSlotNumber('ses-11')).toBeNull();
     expect(mod.desktopSessionSlotNumber('ses-12')).toBeNull();
     expect(mod.desktopSessionSlotNumber('non-existent')).toBeNull();
+  });
+});
+
+describe('registerDesktopNavigableSessions & readDesktopNavigableSessions', () => {
+  it('isolates full navigable lists per window past 9 items and falls back cleanly on unregister', () => {
+    const { mod } = loadDesktopShortcuts();
+    const fallback = Array.from({ length: 9 }, (_, i) => makeSession(i + 1));
+    const winASessions = Array.from({ length: 15 }, (_, i) => makeSession(i + 101));
+    const winBSessions = Array.from({ length: 12 }, (_, i) => makeSession(i + 201));
+    mod.desktopVisibleSessionSlots.set(fallback);
+
+    const unregA1 = mod.registerDesktopNavigableSessions('win-a', () => winASessions);
+    const unregB = mod.registerDesktopNavigableSessions('win-b', () => winBSessions);
+
+    expect(mod.readDesktopNavigableSessions('win-a').map(s => s.id)).toEqual(winASessions.map(s => s.id));
+    expect(mod.readDesktopNavigableSessions('win-b').map(s => s.id)).toEqual(winBSessions.map(s => s.id));
+    expect(mod.readDesktopNavigableSessions('win-unregistered').map(s => s.id)).toEqual(fallback.map(s => s.id));
+
+    // Re-registering win-a with a newer reader is not clobbered by stale cleanup
+    const winAReplaced = Array.from({ length: 11 }, (_, i) => makeSession(i + 301));
+    const unregA2 = mod.registerDesktopNavigableSessions('win-a', () => winAReplaced);
+    unregA1();
+    expect(mod.readDesktopNavigableSessions('win-a').map(s => s.id)).toEqual(winAReplaced.map(s => s.id));
+
+    unregA2();
+    unregB();
+    expect(mod.readDesktopNavigableSessions('win-a').map(s => s.id)).toEqual(fallback.map(s => s.id));
+    expect(mod.readDesktopNavigableSessions('win-b').map(s => s.id)).toEqual(fallback.map(s => s.id));
   });
 });
 
@@ -936,6 +967,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './gui-plugin-transport') return { validateGuiPluginWireRequest: () => null };
       if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
       if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
+      if (id === 'radashi') return radashi;
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 
@@ -1129,6 +1161,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './gui-plugin-transport') return { validateGuiPluginWireRequest: () => null };
       if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
       if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
+      if (id === 'radashi') return radashi;
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 
@@ -1503,6 +1536,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
         };
       }
       if (id === './desktop-shortcuts') return shortcuts;
+      if (id === 'radashi') return radashi;
       throw new Error(`Unexpected desktop-terminal-dock require: ${id}`);
     };
 
@@ -1680,6 +1714,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './gui-plugin-transport') return { validateGuiPluginWireRequest: () => null };
       if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
       if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
+      if (id === 'radashi') return radashi;
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 

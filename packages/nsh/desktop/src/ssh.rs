@@ -334,10 +334,23 @@ pub fn build_ssh_args_with_remote_port(
     Ok(args)
 }
 
-const REMOTE_SHELL_PATH_SETUP: &str = r#"export PATH="$HOME/.local/share/yuri/current:$HOME/.bun/bin:$HOME/.npm/node_modules/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
-for _yuri_p in /codev/opt/nodejs/*/bin /opt/codev/nodejs/*/bin "$HOME"/.nvm/versions/node/*/bin "$HOME"/.fnm/node-versions/*/installation/bin "$HOME"/.local/share/fnm/node-versions/*/installation/bin "$HOME"/.local/share/mise/installs/node/*/bin "$HOME"/.volta/bin; do
-  if [ -d "$_yuri_p" ]; then PATH="$_yuri_p:$PATH"; fi
+const REMOTE_SHELL_PATH_SETUP: &str = r#"if [ -n "${ZSH_VERSION:-}" ]; then setopt nonomatch nullglob 2>/dev/null || true; fi
+export PATH="$HOME/.local/share/yuri/current:$HOME/.bun/bin:$HOME/.npm/node_modules/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+for _yuri_root in /codev/opt/nodejs /opt/codev/nodejs "$HOME/.nvm/versions/node" "$HOME/.local/share/mise/installs/node"; do
+  if [ -d "$_yuri_root" ]; then
+    for _yuri_ver in "$_yuri_root"/*; do
+      if [ -d "$_yuri_ver/bin" ]; then PATH="$_yuri_ver/bin:$PATH"; fi
+    done
+  fi
 done
+for _yuri_root in "$HOME/.fnm/node-versions" "$HOME/.local/share/fnm/node-versions"; do
+  if [ -d "$_yuri_root" ]; then
+    for _yuri_ver in "$_yuri_root"/*; do
+      if [ -d "$_yuri_ver/installation/bin" ]; then PATH="$_yuri_ver/installation/bin:$PATH"; fi
+    done
+  fi
+done
+if [ -d "$HOME/.volta/bin" ]; then PATH="$HOME/.volta/bin:$PATH"; fi
 if command -v npm >/dev/null 2>&1; then
   _yuri_npm_prefix="$(npm prefix -g 2>/dev/null || true)"
   if [ -n "$_yuri_npm_prefix" ] && [ -d "$_yuri_npm_prefix/bin" ]; then
@@ -345,6 +358,44 @@ if command -v npm >/dev/null 2>&1; then
   fi
 fi
 export PATH"#;
+
+fn extract_ssh_error_detail(stderr: &str, stdout: &str, exit_code: Option<i32>) -> String {
+    let meaningful_stderr: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with("Warning: Permanently added ")
+                && !line.starts_with("npm warn ")
+                && !line.starts_with("npm WARN ")
+                && !line.starts_with("npm notice")
+        })
+        .collect();
+    let priority_errors: Vec<&str> = meaningful_stderr
+        .iter()
+        .copied()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("notarget")
+                || lower.contains("err!")
+                || lower.starts_with("npm error ")
+                || lower.starts_with("ssh_upgrade_")
+                || lower.starts_with("ssh_bootstrap_")
+        })
+        .collect();
+    let raw = if !priority_errors.is_empty() {
+        priority_errors.join(" | ")
+    } else if !meaningful_stderr.is_empty() {
+        meaningful_stderr.join(" | ")
+    } else if !stdout.trim().is_empty() {
+        stdout.trim().to_owned()
+    } else if !stderr.trim().is_empty() {
+        stderr.trim().to_owned()
+    } else {
+        format!("ssh_exit_{}", exit_code.unwrap_or(-1))
+    };
+    sanitize_log_line(&raw)
+}
 
 /// Probes the remote host for an already-running Yuri server port.
 /// Returns `Ok(Some(port))` when a live process is detected, `Ok(None)` when SSH succeeded
@@ -356,11 +407,13 @@ fn detect_live_remote_yuri_port(
 ) -> Result<Option<u16>, String> {
     let probe_cmd = match preferred_port.filter(|&p| p > 0) {
         Some(port) => format!(
-            r#"for d in "${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri/run" "$HOME/.config/yuri/run"; do [ -r "$d/yuri-{port}.pid" ] || continue; p=$(cat "$d/yuri-{port}.pid" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then printf '%s\n' "{port}"; exit 0; fi; done
+            r#"if [ -n "${{ZSH_VERSION:-}}" ]; then setopt nonomatch nullglob 2>/dev/null || true; fi
+for d in "${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri/run" "$HOME/.config/yuri/run"; do [ -r "$d/yuri-{port}.pid" ] || continue; p=$(cat "$d/yuri-{port}.pid" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then printf '%s\n' "{port}"; exit 0; fi; done
 if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:{port}/health" >/dev/null 2>&1; then printf '%s\n' "{port}"; exit 0; fi
 exit 0"#
         ),
-        None => r#"for d in "${XDG_CONFIG_HOME:-$HOME/.config}/yuri/run" "$HOME/.config/yuri/run"; do [ -d "$d" ] || continue; for f in $(ls -t "$d"/yuri-*.pid 2>/dev/null); do p=$(cat "$f" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p'; exit 0; fi; done; done; exit 0"#.to_owned(),
+        None => r#"if [ -n "${ZSH_VERSION:-}" ]; then setopt nonomatch nullglob 2>/dev/null || true; fi
+for d in "${XDG_CONFIG_HOME:-$HOME/.config}/yuri/run" "$HOME/.config/yuri/run"; do [ -d "$d" ] || continue; for f in $(ls -t "$d"/yuri-*.pid 2>/dev/null); do [ -r "$f" ] || continue; p=$(cat "$f" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p'; exit 0; fi; done; done; exit 0"#.to_owned(),
     };
     let args = build_ssh_exec_args(cfg, &probe_cmd)?;
     let mut cmd = Command::new("ssh");
@@ -378,13 +431,13 @@ exit 0"#
         .output()
         .map_err(|e| format!("ssh_spawn_failed: {}", sanitize_log_line(&e.to_string())))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let detail = if !stderr.is_empty() {
-            sanitize_log_line(&stderr)
-        } else {
-            format!("ssh_process_exited_{}", output.status.code().unwrap_or(-1))
-        };
-        return Err(detail);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(extract_ssh_error_detail(
+            &stderr,
+            &stdout,
+            output.status.code(),
+        ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(stdout
@@ -1285,14 +1338,11 @@ fn run_ssh_exec_script_with_stdin(
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if !output.status.success() {
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("ssh_exit_{}", output.status.code().unwrap_or(-1))
-        };
-        return Err(sanitize_log_line(&detail));
+        return Err(extract_ssh_error_detail(
+            &stderr,
+            &stdout,
+            output.status.code(),
+        ));
     }
     Ok(sanitize_log_line(&stdout))
 }
@@ -1381,12 +1431,12 @@ install_portable() {{
 
 install_bun() {{
   command -v bun >/dev/null 2>&1 || return 1
-  bun add -g "$PKG_SPEC" --trust
+  bun add -g "$PKG_SPEC" --trust || bun add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/
 }}
 
 install_npm() {{
   command -v npm >/dev/null 2>&1 || return 1
-  npm install -g "$PKG_SPEC" --force
+  npm install -g "$PKG_SPEC" --force || npm install -g "$PKG_SPEC" --force --registry=https://registry.npmjs.org/
 }}
 
 INSTALLED=0
@@ -4007,7 +4057,8 @@ Host devbox
         assert!(restart_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
         assert!(restart_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
         assert!(!restart_script.contains("echo \"$UI_PASS\""));
-        assert!(restart_script.contains("/codev/opt/nodejs/*/bin"));
+        assert!(restart_script.contains("setopt nonomatch nullglob"));
+        assert!(restart_script.contains("/codev/opt/nodejs"));
         assert!(restart_script.contains("$HOME/.npm/node_modules/bin"));
 
         assert_eq!(
@@ -4023,9 +4074,19 @@ Host devbox
         assert!(boot_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
         assert!(boot_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
         assert!(boot_script.contains("\"$YURI_BIN\" serve --port \"$PORT\" --host 127.0.0.1 --json"));
-        assert!(boot_script.contains("/codev/opt/nodejs/*/bin"));
+        assert!(boot_script.contains("setopt nonomatch nullglob"));
+        assert!(boot_script.contains("/codev/opt/nodejs"));
         assert!(boot_script.contains("npm prefix -g"));
         assert!(!boot_script.contains("echo \"$UI_PASS\""));
+
+        assert_eq!(
+            extract_ssh_error_detail(
+                "Warning: Permanently added '[host]:36000' (ED25519) to the list of known hosts.\nnpm warn using --force Recommended protections disabled.\nnpm error code ETARGET\nnpm error notarget No matching version found for @yuriai/web@0.4.0-beta.45.\n",
+                "",
+                Some(1),
+            ),
+            "npm error code ETARGET | npm error notarget No matching version found for @yuriai/web@0.4.0-beta.45."
+        );
 
         assert_eq!(parse_bootstrap_started_port("started:48250"), Some(48250));
         assert_eq!(parse_bootstrap_started_port("noise\nstarted:3456\n"), Some(3456));

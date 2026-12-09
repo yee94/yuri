@@ -6,6 +6,8 @@
  * that would look like a connected browser when nothing is actually listed.
  */
 
+import { isRecord } from '../value-helpers';
+
 export const BROWSER_PROVIDER_CATALOG_PATH = '/api/browser-providers';
 export const BROWSER_PROVIDER_SELECTION_PATH = '/api/browser-providers/selection';
 
@@ -90,9 +92,6 @@ export type SurfaceHostMessage =
 
 export const browserProviderSurfacePath = (id: string): string =>
   `/api/browser-providers/${encodeURIComponent(id)}/surface/ws`;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const readProviderId = (value: unknown): string | null =>
   typeof value === 'string' && PROVIDER_ID_PATTERN.test(value) ? value : null;

@@ -4,7 +4,7 @@ import { deriveMessageRole } from '../ui/src/components/chat/message/messageRole
 import { computeAssistantTps, computeAssistantTpsByStep, formatAssistantTps, type AssistantTpsInput } from '../ui/src/components/chat/message/assistantTps';
 import { computeCacheHitRate } from '../ui/src/stores/utils/tokenUtils';
 import { sumContextTokenRecord } from '../ui/src/sync/context-token-baseline';
-import { record, text } from './model';
+import { errMsg, record, text } from './model';
 
 export type ContextUsageEntry = ChatMessageEntry & { contextAuthority?: { origin: 'projection' | 'stream'; slim?: boolean }; contextReceived?: Record<string, unknown> };
 export type ContextUsageScope = { hostID: string; generation: number; sessionID: string; directory: string };
@@ -173,7 +173,7 @@ export function createContextUsageOwner(scope: ContextUsageScope, options: { sho
     json(id: string) { const e = entries.get(id); if (!e) return ''; operations.jsonBuilds++; return JSON.stringify(e.contextReceived ?? { info: e.info, parts: e.parts }, null, 2); },
     state: () => ({ loading, error, resolved: !!snapshot }), operations: () => ({ ...operations }),
     loading() { if (current()) { loading = true; error = ''; notify(); } },
-    failed(cause: unknown) { if (current()) { loading = false; error = cause instanceof Error ? cause.message : String(cause); notify(); } },
+    failed(cause: unknown) { if (current()) { loading = false; error = errMsg(cause); notify(); } },
     dispose() { alive = false; clearMaps(); providerIndex.clear(); snapshot = undefined; order = []; reversed = []; },
   };
 }

@@ -1,4 +1,6 @@
 /** Pure deferred-delete journal. The caller supplies the captured Host boundary. */
+import { errMsg } from './model';
+
 const PROJECTS_DELETE_UNDO_MS = 10_000;
 export type DeleteSession = { id: string; parentID?: string; directory: string; title: string };
 export type DeleteBatch<T> = { id: string; rows: T[]; phase: 'undo' | 'committing' | 'failed'; error: string };
@@ -23,7 +25,7 @@ export function createProjectsDeletes<T extends DeleteSession>(deps: { current: 
       if (blocked.has(row.id)) { failed.add(row.id); continue; }
       try { await deps.remove(row); if (!deps.current()) return cancelStale(); deleted.add(row.id); committed.push(row); }
       catch (f) {
-        failed.add(row.id); error ||= f instanceof Error ? f.message : String(f);
+        failed.add(row.id); error ||= errMsg(f);
         for (let p = row.parentID; p && byID.has(p) && !blocked.has(p); p = byID.get(p)?.parentID) blocked.add(p);
       }
     }

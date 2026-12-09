@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import { batch, Clipboard, cleanup, computed, effect, host, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Popover, Terminal, type TerminalRef } from 'nsh/base';
 import { Icon } from './Icon';
@@ -183,7 +184,7 @@ export function DesktopTerminalDock() {
     const activeChat = untracked(desktopState.activeChat);
     const remote = activeChat?.kind === 'session' ? activeChat.remote : undefined;
     const raw = remote
-      ? await host.call('runtime.remoteRequest', {
+      ? await host.call('runtime.remoteRequest', shake({
           expectedHost: scope,
           remoteTarget: {
             hubId: remote.hubId,
@@ -193,14 +194,14 @@ export function DesktopTerminalDock() {
           },
           path,
           method: verb,
-          ...(body !== undefined ? { body } : {}),
-        })
-      : await host.call('runtime.request', {
+          body,
+        }))
+      : await host.call('runtime.request', shake({
           expectedHost: scope,
           path,
           method: verb,
-          ...(body !== undefined ? { body } : {}),
-        });
+          body,
+        }));
     const res = record(raw);
     if (
       typeof res.status === 'number' &&

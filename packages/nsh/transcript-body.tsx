@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { cleanup, colorScheme, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, type TextViewImage, type TextViewRef, type TextViewSelectionEvent, type TextViewStyles } from 'nsh/base';
 import { createKeySet, createTimeout } from './kit';
@@ -375,6 +376,9 @@ const Nodes = (props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: b
 
 /** One body owner per real assistant run; content order and source identities remain authoritative. */
 export function NativeTranscriptBody(props: BodyProps) {
+  if (untracked(() => props.sessionGallery)) {
+    return <TranscriptBodyWithGallery {...props} imageGallery={() => props.sessionGallery!} retained={untracked(() => props.retained) ?? createNativeRetainedState()} />;
+  }
   const galleries = new Map<string, NativeMessageImageGallery>();
   let galleryRowKey = untracked(() => props.row.key);
   const syncGalleryRow = (rowKey: string) => { if (galleryRowKey !== rowKey) { galleries.clear(); galleryRowKey = rowKey; } };
@@ -424,7 +428,7 @@ function SessionBody(props: BodyProps) {
   const choice = useKeyedSignal(turnID, () => plan().defaultExpanded), userClamps = useKeyedSignal<readonly string[]>(() => props.row.key, () => []), requested = useKeyedSignal<readonly string[]>(turnID, () => []);
   const setUserClamp = (key: string, value: boolean) => { const active = new Set(plan().inline.filter(n => n.kind === 'part').map(n => n.key)), keys = userClamps.get().filter(e => active.has(e)); if (keys.includes(key) !== value || !userClamps.has()) userClamps.set(value ? [...keys, key] : keys.filter(e => e !== key)); };
   const filesHidden = () => userClamps.has() && plan().inline.some(n => n.kind === 'part' && userClamps.get().includes(n.key)), expanded = () => plan().locked || (props.activityChoice ?? choice.get()), agents = () => plan().active ? plan().header.agents.active : plan().header.agents.all;
-  const requestOutput = (automatic = false, retryErrorsOnly = false) => { if (!props.current() || plan().active || !props.activityMaterialization) return; const prev = requested.get(), ids = [...new Set([...prev, ...plan().materializationMessageIDs])]; if (!requested.has() || ids.length !== prev.length) requested.set(ids); void props.activityMaterialization.request(ids, { automatic, retryErrorsOnly }); };
+  const requestOutput = (automatic = false, retryErrorsOnly = false) => { if (!props.current() || plan().active || !props.activityMaterialization) return; const prev = requested.get(), ids = unique([...prev, ...plan().materializationMessageIDs]); if (!requested.has() || ids.length !== prev.length) requested.set(ids); void props.activityMaterialization.request(ids, { automatic, retryErrorsOnly }); };
   const fill = () => props.activityMaterialization?.state(requested.get());
   effect(() => { const shouldFill = expanded() && !plan().active && props.current(); plan().materializationMessageIDs; if (shouldFill) untracked(() => requestOutput(true)); });
   const restart = () => isRestartNotice(nativeMessageEntry(props.row.head).info), activityHeader = () => plan().hasActivity && (!plan().locked || plan().compaction), activityNodes = () => plan().hasActivity && expanded() ? plan().activity : [], inlineVisible = () => !plan().foldInline || expanded(), fillVisible = () => plan().hasActivity && expanded() && (fill()?.loading || fill()?.empty);
@@ -449,6 +453,6 @@ function SessionBody(props: BodyProps) {
       <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} class="min-h-9 ml-5 flex-row items-center gap-2"><If when={fill()?.loading} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}><NativeToolOrb current={props.current} /></If></View></If>
     </If>
     <If when={inlineVisible()}><If when={userAttachments()} else={<Nodes nodes={plan().inline} body={props} filesHidden={filesHidden()} onClamp={setUserClamp} replyNodes={replyNodes()} />}>{g => <><SessionUserAttachmentsBubble body={props} texts={g().texts} files={g().files} filesHidden={filesHidden()} onClamp={setUserClamp} /><Nodes nodes={g().remaining} body={props} replyNodes={replyNodes()} /></>}</If></If>
-    <If when={!props.target.remote && !!props.autoRead && !!props.autoReadScope}><NativeAutoReadBody autoRead={props.autoRead!} scope={props.autoReadScope!} sessionID={props.target.id} row={props.row} plan={plan()} streaming={props.streaming === true} /></If>
+    <If when={!props.target.remote && !!props.autoRead && !!props.autoReadScope && props.autoRead.state().running}><NativeAutoReadBody autoRead={props.autoRead!} scope={props.autoReadScope!} sessionID={props.target.id} row={props.row} plan={plan()} streaming={props.streaming === true} /></If>
   </View>;
 }

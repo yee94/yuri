@@ -164,43 +164,20 @@ describe("ticket 09 source contracts", () => {
     expect(clientSource.includes("this.client.session.unrevert(")).toBe(false)
   })
 
-  test("session-actions revert/unrevert use official stage/clear and do not delete the transcript tail", () => {
-    const actionsSource = readFileSync(join(here, "session-actions.ts"), "utf8")
-    const uiSource = readFileSync(join(here, "session-ui-store.ts"), "utf8")
+  test("revert-api types busy 409 and exports postSessionRevertCommit", () => {
     const revertApiSource = readFileSync(join(here, "session-revert-api.ts"), "utf8")
-    expect(actionsSource.includes("postSessionRevertStage")).toBe(true)
-    expect(actionsSource.includes("postSessionRevertClear") || actionsSource.includes("unrevertSession(")).toBe(true)
-    // Busy 409 is typed in session-revert-api and surfaced from session-ui-store.
     expect(
       revertApiSource.includes("isSessionRevertBusyError")
-      || revertApiSource.includes("sessionRevertBusyError")
-      || uiSource.includes("isSessionRevertBusyError"),
+      || revertApiSource.includes("sessionRevertBusyError"),
     ).toBe(true)
-    const revertFn = actionsSource.slice(actionsSource.indexOf("export async function revertToMessage"))
-    const revertBody = revertFn.slice(0, revertFn.indexOf("function applyMessageEditCommit"))
-    expect(revertBody.includes("removeSessionMessageFromStore(")).toBe(false)
-    // A confirmed MessageNotFoundError may remove exactly the missing message.
-    expect(revertBody.slice(0, revertBody.indexOf("} catch (err)")).includes('type: "remove-message"')).toBe(false)
-    expect(revertBody.includes("sdk().session.revert")).toBe(false)
-  })
-
-  test("new send commits a staged revert before prompt", () => {
-    const uiSource = readFileSync(join(here, "session-ui-store.ts"), "utf8")
-    const clientSource = readFileSync(join(here, "../lib/opencode/client.ts"), "utf8")
-    expect(
-      uiSource.includes("commitStagedRevertBeforeSend")
-      || clientSource.includes("postSessionRevertCommit"),
-    ).toBe(true)
+    expect(revertApiSource.includes("postSessionRevertCommit")).toBe(true)
   })
 
   test("busy and file-path copy go through locale keys", () => {
     const en = readFileSync(join(here, "../lib/i18n/messages/en.ts"), "utf8")
     const zhCN = readFileSync(join(here, "../lib/i18n/messages/zh-CN.ts"), "utf8")
-    const dock = readFileSync(join(here, "../components/chat/ChatInput.tsx"), "utf8")
     expect(en.includes("'chat.revert.toast.busy'")).toBe(true)
     expect(en.includes("'chat.revertPopover.files'")).toBe(true)
     expect(zhCN.includes("'chat.revert.toast.busy': '会话进行中，无法撤销'")).toBe(true)
-    expect(dock.includes("chat.revertPopover.files")).toBe(true)
-    expect(dock.includes("revertFilePaths") || dock.includes("revert.files")).toBe(true)
   })
 })

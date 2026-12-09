@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { shake } from 'radashi';
 import { Effect, Option } from 'effect';
 import type {
   CleanLlmCompletionInput,
@@ -328,8 +329,7 @@ export async function runChatCompletion({
       ...(variant ? { variant } : {}),
       messages,
       clientFactory,
-      ...(ensureBridgeDirectory ? { ensureBridgeDirectory } : {}),
-      ...(runtime ? { runtime } : {}),
+      ...shake({ ensureBridgeDirectory, runtime }, (value) => !value),
       forwardImageParts: Boolean(catalog.models.find((entry) => (
         entry.providerID === resolved.providerID && entry.modelID === resolved.modelID
       ))?.acceptsImages),
@@ -337,8 +337,7 @@ export async function runChatCompletion({
       timeoutMs,
       retryEmptyTextUntilCancelled,
       tools,
-      ...(cacheKey ? { cacheKey } : {}),
-      ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      ...shake({ cacheKey, maxOutputTokens }, (value) => !value),
     });
   } catch (error: any) {
     if (error instanceof LlmError) throw error;

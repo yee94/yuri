@@ -13,6 +13,7 @@ import { editorWeekPreference, type EditorWeekPreference } from './features-cale
 import { nativePadding } from './native-density';
 import type { NativeFontState } from './native-font-projection';
 import { settingsObject } from './settings-protocol';
+import { record as object } from './model';
 import baseTheme from './theme.json';
 
 // Structurally matches Web TimeFormatPreference without pulling its React/store type-check graph into NSH.
@@ -40,7 +41,6 @@ export type NativeAppearance = {
 export type AppliedNativeAppearance = NativeAppearance & NativeFontState & { uiFontFamily: string; monoFontFamily: string; assistantFontFamilies: { light: string; dark: string }; unsupportedFonts: string[]; systemColorScheme?: 'light' | 'dark'; sourceHost?: Readonly<AppearanceScope> };
 export type AppearanceScope = { hostID: string; generation: number; url: string };
 
-const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const nonempty = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
 const enabledPreference = (v: unknown): boolean | null => v === undefined ? true : typeof v === 'boolean' ? v : null;
 const isHex = (c: string) => c.trim() === c && /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(c);

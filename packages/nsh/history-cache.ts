@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { record, type ChatTarget, type Connection, type Message, type MessagePage, type Row } from './model';
 import { sessionDraftHost } from './runtime';
 import type { NativeRevert } from './transcript-actions-core';
@@ -23,7 +24,7 @@ const utf8 = new TextEncoder();
 const utf8Bytes = (text: string): number => utf8.encode(text).length;
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v), isObjArr = (items: unknown) => Array.isArray(items) && items.every(isRec);
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v), isValidSlot = (v: unknown): v is string => typeof v === 'string' && v.startsWith(prefix);
-const uniq = <T,>(items: T[]) => [...new Set(items)], touch = <K, V>(map: Map<K, V>, k: K, v: V) => { map.delete(k); map.set(k, v); return v; };
+const uniq = <T,>(items: T[]) => unique(items), touch = <K, V>(map: Map<K, V>, k: K, v: V) => { map.delete(k); map.set(k, v); return v; };
 const trimMap = <K, V>(map: Map<K, V>, max: number, drop: (k: K) => void) => { for (const old of map.keys()) { if (map.size <= max) break; drop(old); } };
 const memo = <V,>(map: WeakMap<Message, V>, m: Message, fn: (m: Message) => V): V => map.get(m) ?? map.set(m, fn(m)).get(m)!;
 /** Disk keeps the card summary only. File bodies are read lazily when the sheet opens. */

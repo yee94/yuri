@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -41,9 +41,51 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
       const runtimeScope = { hostID: 'desktop-fixture', lease: 'desktop-lease' };
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
+      const questionAutoDelegate = ${JSON.stringify(options?.questionAutoDelegate === true)};
+      let qadRevision = 1;
+      let qadPaused = false;
+      let qadAutoReplied = false;
+      const qadPauseCalls = [];
       let chatStream;
+      let globalStream;
+      const qadSnapshot = () => {
+        const now = Date.now();
+        return {
+          epoch: 'qad-desktop-smoke',
+          revision: qadRevision,
+          serverNow: now,
+          enabled: true,
+          delayMs: 30000,
+          coverage: { state: 'ready', failedDirectories: [] },
+          requests: [
+            {
+              requestID: 'frm_q1',
+              sessionID: 'ses_desk_1',
+              directory: '/workspace/yuri',
+              questionCount: 1,
+              state: qadPaused ? 'paused' : 'counting',
+              deadlineAt: qadPaused ? null : now + 26000,
+              pauseReason: qadPaused ? 'interaction' : null,
+              submittedBy: null,
+              resolution: null,
+            },
+            {
+              requestID: 'frm_q2',
+              sessionID: 'ses_desk_1',
+              directory: '/workspace/yuri',
+              questionCount: 1,
+              state: qadAutoReplied ? 'settled' : 'paused',
+              deadlineAt: null,
+              pauseReason: qadAutoReplied ? null : 'goal',
+              submittedBy: qadAutoReplied ? 'auto' : null,
+              resolution: qadAutoReplied ? 'replied' : null,
+            },
+          ],
+        };
+      };
       return {
         call(name, input) {
+          if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
           if (starPrompt && name === 'runtime.stream' && input.key === 'chat') chatStream = input;
           if (starPrompt && name === 'desktop.githubStar') {
             if (input.expectedHost?.lease !== runtimeScope.lease) throw new Error('Unexpected Host scope');
@@ -194,6 +236,61 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                 status: 'modified',
                 patch: '@@ -1,1 +1,1 @@\\n-export const turnSnap = 1;\\n+export const turnSnap = 2;\\n',
               },
+            };
+          } else if (questionAutoDelegate && p === '/api/question-auto-delegate') {
+            body = qadSnapshot();
+          } else if (questionAutoDelegate && p === '/api/question-auto-delegate/requests/frm_q1/pause' && input.method === 'POST') {
+            qadPauseCalls.push(input.body);
+            qadPaused = true;
+            qadRevision += 1;
+            body = { outcome: 'paused', snapshot: qadSnapshot() };
+            if (globalStream) {
+              setTimeout(() => {
+                qadAutoReplied = true;
+                qadRevision += 1;
+                player.hostEvent('runtime.event', {
+                  key: globalStream.key,
+                  expectedHost: globalStream.expectedHost,
+                  data: JSON.stringify({
+                    directory: '/workspace/yuri',
+                    payload: { type: 'yuri:question-auto-delegate-changed', properties: { epoch: 'qad-desktop-smoke', revision: qadRevision } },
+                  }),
+                });
+              }, 80);
+            }
+          } else if (questionAutoDelegate && p.includes('/form')) {
+            body = {
+              data: [
+                {
+                  id: 'frm_q1',
+                  sessionID: 'ses_desk_1',
+                  title: '',
+                  metadata: { kind: 'question' },
+                  fields: [{
+                    key: 'q0',
+                    type: 'string',
+                    title: 'Storage',
+                    description: 'Choose storage backend',
+                    options: [
+                      { label: 'SQLite (Recommended)', value: 'sqlite', description: 'Keep transactional index' },
+                      { label: 'JSON file', value: 'json' },
+                    ],
+                  }],
+                },
+                {
+                  id: 'frm_q2',
+                  sessionID: 'ses_desk_1',
+                  title: '',
+                  metadata: { kind: 'question' },
+                  fields: [{
+                    key: 'q0',
+                    type: 'string',
+                    title: 'Deploy',
+                    description: 'Ship automatically?',
+                    options: [{ label: 'Yes', value: 'yes' }],
+                  }],
+                },
+              ],
             };
           } else if (p.startsWith('/api/session/ses_desk_1/inbox') || p.includes('/permission') || p.includes('/form')) {
             body = { data: [] };
@@ -1580,4 +1677,42 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(gitLayout.height).toBeGreaterThan(200);
     `, { platform: 'macos' });
   }, 90_000);
+
+  test('renders question auto-delegate countdown progress bar, pauses on option click, and toasts auto-replies on desktop', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+
+      // Pending question card renders with the reused countdown caption + draining progress bar in the footer.
+      await app.waitFor("id:question-card-frm_q1");
+      await app.waitFor("id:question-delegate-countdown");
+      await app.waitFor("id:question-delegate-progress-track");
+      await app.waitFor("id:question-delegate-progress-bar");
+
+      const cardLayout = app.layout("id:question-card-frm_q1");
+      const countdownLayout = app.layout("id:question-delegate-countdown");
+      const trackLayout = app.layout("id:question-delegate-progress-track");
+      const barLayout = app.layout("id:question-delegate-progress-bar");
+      const dismissLayout = app.layout("id:question-card-frm_q1 >> id:question-dismiss");
+
+      expect(cardLayout.width).toBeGreaterThan(300);
+      expect(countdownLayout.width).toBeGreaterThan(100);
+      expect(trackLayout.width).toBeGreaterThan(100);
+      expect(trackLayout.height).toBeGreaterThanOrEqual(3);
+      expect(trackLayout.height).toBeLessThanOrEqual(6);
+      expect(barLayout.width).toBeGreaterThan(100);
+      // Countdown sits in the footer leading slot to the left of the action buttons.
+      expect(countdownLayout.x + countdownLayout.width).toBeLessThanOrEqual(dismissLayout.x + 2);
+
+      // Selecting an option pauses countdown on frm_q1 and removes its countdown strip;
+      // the mock Host then auto-replies frm_q2 via yuri:question-auto-delegate-changed and triggers the desktop toast.
+      await app.press("id:question-option-0:SQLite (Recommended)");
+      await app.waitFor("id:question-delegate-countdown", { state: "gone" });
+      await app.waitFor("id:desktop-chat-action-toast");
+      const toastText = app.texts().join("\\n");
+      expect(toastText).toMatch(/continue|自行决定|Model will decide/i);
+    `, { platform: 'macos', questionAutoDelegate: true });
+  }, 60_000);
 });

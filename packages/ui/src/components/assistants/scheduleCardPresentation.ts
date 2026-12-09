@@ -1,9 +1,10 @@
+import { isPlainObject, unique } from 'radashi';
 type ScheduleKind = 'daily' | 'weekly' | 'once' | 'cron'
 type Weekday = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat'
 type Translate = (key: `sessions.scheduledTasks.editor.scheduleType.${ScheduleKind}` | `sessions.scheduledTasks.dialog.schedule.weekdayShort.${Weekday}` | 'assistants.contact.card.schedule.timeUnavailable') => string
 type Schedule = { kind: ScheduleKind; timezone?: string; time?: string; times?: string[]; weekdays?: number[]; date?: string; cron?: string }
 type ScheduleCard = { kind: string | null; time: string | null; timezone: string | null; cron?: string | null; date?: string | null; times?: string[] | null; weekdays?: number[] | null }
-const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
+const isRecord = (value: unknown): value is Record<string, unknown> => isPlainObject(value)
 const isTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
 const isWeekday = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6
 
@@ -40,7 +41,7 @@ export const resolveScheduleCard = <Card extends ScheduleCard>(card: Card, task?
 export const getScheduleCardPresentation = (card: ScheduleCard, t: Translate) => {
   const kind = card.kind === 'daily' || card.kind === 'weekly' || card.kind === 'once' || card.kind === 'cron'
     ? t(`sessions.scheduledTasks.editor.scheduleType.${card.kind}`) : card.kind || ''
-  const times = [...new Set((card.times?.length ? card.times : card.time ? [card.time] : []).filter(isTime))].sort()
+  const times = unique((card.times?.length ? card.times : card.time ? [card.time] : []).filter(isTime)).sort()
   let value = times.join(', ')
   let cadence = kind
   let clock = times.length === 1
@@ -53,7 +54,7 @@ export const getScheduleCardPresentation = (card: ScheduleCard, t: Translate) =>
     clock = false
   } else if (card.kind === 'weekly' && card.weekdays?.length) {
     const days = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
-    cadence = [...new Set(card.weekdays.filter(isWeekday))].sort((a, b) => a - b)
+    cadence = unique(card.weekdays.filter(isWeekday)).sort((a, b) => a - b)
       .map((day) => t(`sessions.scheduledTasks.dialog.schedule.weekdayShort.${days[day]}`)).join(', ')
   }
   return { value: value || t('assistants.contact.card.schedule.timeUnavailable'), cadence, clock, timezone: card.timezone }

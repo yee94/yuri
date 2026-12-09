@@ -19,6 +19,22 @@ describe('native original-order turn body', () => {
     expect(plan.materializationMessageIDs).toEqual(['tools']);
     expect(row.messages[0]!.content).toEqual([...tasks, edit]);
   });
+  it('process group and Activity header diffs ignore non-edit/failed tools and match completed write lines accurately', () => {
+    const readPart: Row = { id: 'r1', type: 'tool', name: 'read', state: { status: 'completed', input: { filePath: 'a.ts' } } };
+    const mcpPart: Row = { id: 'm1', type: 'tool', name: 'mcp_notes_save', state: { status: 'completed', input: { content: 'note\n'.repeat(25) } } };
+    const failedWrite: Row = { id: 'w-err', type: 'tool', name: 'write', state: { status: 'error', input: { filePath: 'b.ts', content: 'x\n'.repeat(40) } } };
+    const runningWrite: Row = { id: 'w-run', type: 'tool', name: 'write', state: { status: 'running', input: { filePath: 'c.ts', content: 'y\n'.repeat(15) } } };
+    const noDiffRow = nativeBodyRows([msg('no-diff', [readPart, mcpPart, failedWrite, runningWrite], { finish: 'tool-calls' }), msg('done-1', [txt('ok')])])[0]!;
+    const noDiffPlan = nativeBodyPlan(noDiffRow);
+    expect(noDiffPlan.header.diffs).toEqual({ added: 0, removed: 0 });
+    expect(noDiffPlan.activity[0]).toMatchObject({ kind: 'process', diffs: { added: 0, removed: 0 } });
+
+    const okWrite: Row = { id: 'w-ok', type: 'tool', name: 'write', state: { status: 'completed', input: { filePath: 'packages/nsh/desktop-sidebar-mixing.ts', content: 'line\n'.repeat(302) } } };
+    const withWriteRow = nativeBodyRows([msg('with-write', [readPart, okWrite, mcpPart], { finish: 'tool-calls' }), msg('done-2', [txt('ok')])])[0]!;
+    const withWritePlan = nativeBodyPlan(withWriteRow);
+    expect(withWritePlan.header.diffs).toEqual({ added: 302, removed: 0 });
+    expect(withWritePlan.activity[0]).toMatchObject({ kind: 'process', diffs: { added: 302, removed: 0 } });
+  });
   it('adjacent subagent calls share one agents node while a lone or separated call stays a plain part', () => {
     const task = (id: string, name = 'task'): Row => ({ id, type: 'tool', name, state: { status: 'completed', input: {}, metadata: { sessionID: `child-${id}` } } });
     const row = nativeBodyRows([msg('tools', [task('a'), task('b', 'functions.subagent:1'), task('c'), txt('note'), task('d'), tool('sh'), task('e'), task('f')], { finish: 'stop' })])[0]!;

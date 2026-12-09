@@ -1,3 +1,4 @@
+import { clamp, guard } from 'radashi';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -197,11 +198,8 @@ function readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, n
 
   return rows.flatMap((row) => {
     let data: Record<string, any>;
-    try {
-      data = JSON.parse(String(row.data));
-    } catch {
-      return [];
-    }
+    data = guard(() => JSON.parse(String(row.data)));
+    if (data === undefined) return [];
     if (!data || typeof data !== 'object') return [];
     if (kind === 'v2' && data.type && data.type !== 'assistant') return [];
     if (kind === 'v1' && data.role && data.role !== 'assistant') return [];
@@ -580,7 +578,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     const groupBy = ['total', 'provider', 'model', 'project'].includes(input.groupBy ?? '') ? input.groupBy! : 'provider';
     const dimensions = { provider: input.provider, model: input.model, project: input.project };
     const tz = Number.isFinite(input.tzOffsetMinutes)
-      ? Math.max(-840, Math.min(840, Math.round(input.tzOffsetMinutes!)))
+      ? clamp(Math.round(input.tzOffsetMinutes!), -840, 840)
       : new Date(current).getTimezoneOffset();
     const endTs = floorHour(current) + HOUR_MS;
     const days = { '7d': 7, '30d': 30, '90d': 90 }[range];

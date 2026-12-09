@@ -437,5 +437,51 @@ describe('production native tool projection', () => {
     expect(execRow.all.some(n => n.type === 'Scroll')).toBe(false);
     const execChevron = execRow.all.find(n => n.type === exports.NativeToolChevron);
     expect(execChevron?.props.expanded).toBe(false);
+
+    // Completed write rows show +N (without /-0) matching the parent process group header.
+    const renderDiffTexts = (row: ReturnType<typeof renderRow>) => {
+      const diffNodes = row.all.filter(n => n.type === exports.NativeDiffCounts);
+      const rendered: string[] = [];
+      for (const node of diffNodes) {
+        const sub = exports.NativeDiffCounts(node.props);
+        walk(sub, v => {
+          if (v.type === 'Text') rendered.push(v.children.join(''));
+        });
+      }
+      return rendered;
+    };
+
+    const writeRow = renderRow({
+      id: 't9-write',
+      name: 'write',
+      state: {
+        status: 'completed',
+        input: { filePath: 'packages/nsh/desktop-sidebar-mixing.ts', content: 'line\n'.repeat(302) },
+      },
+    });
+    expect(renderDiffTexts(writeRow)).toEqual(['+302']);
+
+    // Failed or active writes and non-edit tools with input.content must not display diff counts.
+    const failedWriteRow = renderRow({
+      id: 't10-write-err',
+      name: 'write',
+      state: { status: 'error', input: { filePath: 'packages/nsh/a.ts', content: 'line\n'.repeat(50) } },
+    });
+    expect(renderDiffTexts(failedWriteRow)).toEqual([]);
+
+    const mcpRow = renderRow({
+      id: 't11-mcp',
+      name: 'mcp_iwiki_create',
+      state: { status: 'completed', input: { content: 'doc\n'.repeat(40) } },
+    });
+    expect(renderDiffTexts(mcpRow)).toEqual([]);
+
+    // Completed edit rows with metadata.diff or metadata.additions show +added/-removed.
+    const slimEditRow = renderRow({
+      id: 't12-edit-slim',
+      name: 'edit',
+      state: { status: 'completed', input: { filePath: 'a.ts' }, metadata: { additions: 5, deletions: 0 } },
+    });
+    expect(renderDiffTexts(slimEditRow)).toEqual(['+5', '/', '-0']);
   });
 });

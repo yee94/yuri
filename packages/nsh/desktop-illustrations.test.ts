@@ -226,6 +226,41 @@ describe('desktop-illustrations artwork rendering', () => {
     expect(recordingSvg).toContain('stroke="#2E7CF6" stroke-width="0.75" stroke-dasharray="24 161.35"');
     expect(recordingSvg).toContain('opacity="0.5"');
   });
+
+  it('renders DesktopConnectingState SVG artwork, staggered pulse beads, reduced-motion fallback, and startup connecting ring', () => {
+    const darkCtx = loadDesktopIllustrations({ dark: true });
+    const nodes = collectNodes(
+      darkCtx.mod.DesktopConnectingState({
+        title: 'Connecting to DevBox…',
+        description: '构建机 C++',
+        overlay: true,
+        bottomInset: 64,
+        rightReserve: 240,
+      }),
+    );
+    const img = nodes.find(n => n.type === 'Image');
+    const svg = decodeSvgDataUri(img?.props.src);
+    expect(svg).toContain('viewBox="0 0 240 160"');
+    expect(svg).toContain(darkCtx.palette.muted);
+    expect(svg).toContain(darkCtx.palette.card);
+    expect(svg).toContain(darkCtx.palette.primary);
+    expect(darkCtx.keyframesCalls).toHaveLength(3);
+    expect(darkCtx.keyframesCalls.map(c => c.opts.delay)).toEqual([0, 220, 440]);
+
+    const reducedCtx = loadDesktopIllustrations({ dark: false, reduceMotion: true });
+    const compactNodes = collectNodes(
+      reducedCtx.mod.DesktopConnectingState({ size: 'compact' }),
+    );
+    const compactImg = compactNodes.find(n => n.type === 'Image');
+    expect(compactImg?.props.style).toEqual({ width: 114, height: 76 });
+    expect(reducedCtx.keyframesCalls).toHaveLength(0);
+
+    const ringSvg = decodeSvgDataUri(
+      darkCtx.mod.buildDesktopStartupConnectingRingUri(darkCtx.palette),
+    );
+    expect(ringSvg).toContain('viewBox="0 0 188 188"');
+    expect(ringSvg).toContain(darkCtx.palette.primary);
+  });
 });
 
 describe('desktop illustration adoption wiring', () => {
@@ -234,9 +269,12 @@ describe('desktop illustration adoption wiring', () => {
     const guiPlugins = readFileSync(path.join(root, 'desktop-gui-plugins.tsx'), 'utf8');
     const workbench = readFileSync(path.join(root, 'desktop-workbench.tsx'), 'utf8');
     const chat = readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8');
+    const onboarding = readFileSync(path.join(root, 'desktop-onboarding.tsx'), 'utf8');
+    const chatModels = readFileSync(path.join(root, 'chat-models.tsx'), 'utf8');
     const voiceTest = readFileSync(path.join(root, 'settings-voice-test.tsx'), 'utf8');
 
     expect(sidebar).toContain('<DesktopTasksAllDoneEmpty');
+    expect(sidebar).toContain('<DesktopConnectingState');
     expect(guiPlugins).toContain('<DesktopGuiPreviewLoading');
     expect(guiPlugins).toContain('<DesktopFilePreviewError');
     expect(workbench).toContain('testID="desktop-file-preview-error"');
@@ -245,6 +283,9 @@ describe('desktop illustration adoption wiring', () => {
     expect(workbench).toContain('testID="desktop-browser-preview-error"');
     expect(workbench).toContain('onViewSource={() =>');
     expect(chat).toContain('<DesktopChatEmptyState');
+    expect(chat).toContain('<DesktopConnectingState');
+    expect(onboarding).toContain('buildDesktopStartupConnectingRingUri');
+    expect(chatModels).toContain("kind: 'connecting' as const");
     expect(voiceTest).toContain('testID="settings-voice-asr-ring-artwork"');
   });
 });

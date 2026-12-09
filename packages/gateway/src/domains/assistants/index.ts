@@ -396,6 +396,20 @@ function registerPolicyRoutes(router: GatewayRouter, { permission, question }: A
     route(async (ctx) => json(await question.setEnabled((await body(ctx)).enabled))),
   );
   router.get('/api/question-auto-delegate/requests', route(() => json({ requests: question.snapshot().requests })));
+  router.post(
+    '/api/question-auto-delegate/requests/:requestID/pause',
+    route(async (ctx) => {
+      const input = await body(ctx);
+      return json(
+        question.pause({
+          requestID: ctx.params.requestID!,
+          sessionID: typeof input.sessionID === 'string' ? input.sessionID : undefined,
+          directory: questionDirectory(ctx, input) || undefined,
+          reason: input.reason,
+        }),
+      );
+    }),
+  );
 
   for (const kind of ['reply', 'reject'] as const) {
     router.post(

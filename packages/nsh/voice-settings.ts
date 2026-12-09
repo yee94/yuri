@@ -50,7 +50,9 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
         let playback: SpeechSettings | undefined;
         try { playback = speechSettings({ visible: data.showMessageTTSButtons, provider: data.voiceProvider, mode: data.ttsInputMode }); }
         catch { /* Dictation can still use its independently confirmed settings. */ }
-        if (dictation === undefined && !playback) return false;
+        // A valid HTTP 200 payload with no configured dictation/playback still confirms this lease
+        // was read; returning true lets SWR avoid refetching on every session switch until invalidated.
+        if (dictation === undefined && !playback) return true;
         const prevPb = cached?.playback;
         if (playback && prevPb?.visible === playback.visible && prevPb.provider === playback.provider && prevPb.mode === playback.mode) playback = prevPb;
         const dictationConfigured =

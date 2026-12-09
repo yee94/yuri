@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import * as nshModule from 'nsh';
 import { batch, Storage, untracked, type Context, type JSX, type Signal } from 'nsh';
 import { createKeySet, createStore, type StoreUpdater } from './kit/store';
@@ -9,7 +10,7 @@ import {
   validateGuiPluginWireRequest,
   type GuiPluginWireRequest,
 } from './gui-plugin-transport';
-import { record, type Attachment, type ChatTarget, type Project, type Row, type Session } from './model';
+import { record, type Attachment, type ChatTarget, type Project, type RemoteProjectDraftTarget, type Row, type Session } from './model';
 import type { ChangesSource } from './chat-changes-model';
 import type { RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
@@ -84,6 +85,7 @@ export type DesktopFileContextTab = {
   title: string;
   directory: string;
   path: string;
+  remote?: RemoteRuntimeTarget;
   targetLine?: number;
   targetColumn?: number;
   navigationKey?: number;
@@ -175,14 +177,14 @@ function sanitizePersistedTurnSource(raw: unknown): DesktopTurnSource | undefine
       f.status === 'added' || f.status === 'deleted' || f.status === 'modified' || f.status === 'renamed'
         ? f.status
         : undefined;
-    files.push({
+    files.push(shake({
       path,
       ...(typeof f.repoDirectory === 'string' && f.repoDirectory ? { repoDirectory: f.repoDirectory } : {}),
       ...(typeof f.repoRelativePath === 'string' && f.repoRelativePath ? { repoRelativePath: f.repoRelativePath } : {}),
-      ...(status ? { status } : {}),
+      status: status || undefined,
       ...(typeof f.additions === 'number' && Number.isFinite(f.additions) ? { additions: f.additions } : {}),
       ...(typeof f.deletions === 'number' && Number.isFinite(f.deletions) ? { deletions: f.deletions } : {}),
-    });
+    }));
   }
   const path = typeof r.path === 'string' && r.path.trim() ? r.path : undefined;
   const targetLine =
@@ -194,17 +196,17 @@ function sanitizePersistedTurnSource(raw: unknown): DesktopTurnSource | undefine
       ? r.revision
       : undefined;
   const remote = sanitizeRemoteTarget(r.remote);
-  return {
+  return shake({
     kind: 'turn',
     directory,
     sessionID,
     messageID,
     files,
-    ...(path !== undefined ? { path } : {}),
-    ...(targetLine !== undefined ? { targetLine } : {}),
-    ...(revision !== undefined ? { revision } : {}),
-    ...(remote ? { remote } : {}),
-  };
+    path,
+    targetLine,
+    revision,
+    remote: remote || undefined,
+  });
 }
 
 function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
@@ -232,15 +234,15 @@ function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
       r.targetColumn >= 0
         ? Math.floor(r.targetColumn)
         : undefined;
-    return {
+    return shake({
       id,
       kind: 'file',
       title,
       directory,
       path,
-      ...(targetLine !== undefined ? { targetLine } : {}),
-      ...(targetColumn !== undefined ? { targetColumn } : {}),
-    };
+      targetLine,
+      targetColumn,
+    });
   }
 
   if (kind === 'diff') {
@@ -264,20 +266,20 @@ function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
     const turnSource = sanitizePersistedTurnSource(r.turnSource);
     const sessionID = typeof r.sessionID === 'string' && r.sessionID.trim() ? r.sessionID.trim() : undefined;
     const remote = sanitizeRemoteTarget(r.remote);
-    return {
+    return shake({
       id,
       kind: 'diff',
       title,
       directory,
-      ...(mode !== undefined ? { mode } : {}),
-      ...(scope !== undefined ? { scope } : {}),
-      ...(path !== undefined ? { path } : {}),
-      ...(staged !== undefined ? { staged } : {}),
-      ...(targetLine !== undefined ? { targetLine } : {}),
-      ...(turnSource ? { turnSource } : {}),
-      ...(sessionID !== undefined ? { sessionID } : {}),
-      ...(remote ? { remote } : {}),
-    };
+      mode,
+      scope,
+      path,
+      staged,
+      targetLine,
+      turnSource: turnSource || undefined,
+      sessionID,
+      remote: remote || undefined,
+    });
   }
 
   if (kind === 'context') {
@@ -292,7 +294,7 @@ function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
     const directory = typeof r.directory === 'string' ? r.directory : '';
     const title = typeof r.title === 'string' && r.title.trim() ? r.title : 'Browser';
     const url = typeof r.url === 'string' && r.url.trim() ? r.url.trim() : undefined;
-    return { id, kind: 'browser', title, directory, ...(url !== undefined ? { url } : {}) };
+    return shake({ id, kind: 'browser', title, directory, url });
   }
 
   if (kind === 'chat') {
@@ -492,8 +494,10 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     // Primary navigation (Electron MainLayout)
     activeMainTab: 'chat' as DesktopMainTab,
     activeChat: null as ChatTarget | null,
+    navPreviewChat: null as ChatTarget | null,
     newSessionDraftOpen: true,
     draftProject: null as Project | null,
+    draftRemoteProject: null as RemoteProjectDraftTarget | null,
     draftDirectory: '',
     draftDirectoryExplicit: false,
     draftSourceSessionId: null as string | null,
@@ -512,6 +516,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     sidebarSearchQuery: '',
     sidebarFocusRevision: 0,
     sidebarFocusProjectId: null as string | null,
+    remoteCatalogSyncRevision: 0,
     collapsedProjects: new Set<string>(),
     pinnedSessionIds: new Set<string>(),
     settledShelfOpen: false,
@@ -850,7 +855,7 @@ export function createDesktopWindowState(
     const contextPanelOpen = s.contextPanelOpen && (persistedTabs.length > 0 || s.rightSidebarOpen);
     const connId = untracked(boundConnectionId)?.trim() || null;
     const sessionWorkspaces = serializeSessionWorkspaceSnapshots(sessionWorkspaceSnapshots);
-    return {
+    return shake({
       sidebarOpen: s.sidebarOpen,
       sidebarWidth: s.sidebarWidth,
       sidebarView: s.sidebarView,
@@ -859,7 +864,7 @@ export function createDesktopWindowState(
       contextTabs: persistedTabs,
       activeContextTabId,
       ...(connId ? { contextTabsConnectionId: connId } : {}),
-      ...(sessionWorkspaces ? { sessionWorkspaces } : {}),
+      sessionWorkspaces: sessionWorkspaces || undefined,
       rightSidebarOpen: s.rightSidebarOpen,
       rightSidebarTab: s.rightSidebarTab,
       rightSidebarWidth: s.rightSidebarWidth,
@@ -870,7 +875,7 @@ export function createDesktopWindowState(
       collapsedProjects: [...untracked(collapsedMirror.keySet.values)],
       pinnedSessionIds: [...untracked(pinnedMirror.keySet.values)],
       zoomFactor: s.zoomFactor,
-    };
+    });
   };
 
   const writePersistedLayout = async () => {
@@ -1361,12 +1366,12 @@ function sanitizeRemoteTarget(raw: unknown): RemoteRuntimeTarget | undefined {
   if (!hubId || !hostId || !instanceId) return undefined;
   const scopeGeneration =
     typeof r.scopeGeneration === 'string' && r.scopeGeneration.trim() ? r.scopeGeneration.trim() : undefined;
-  return {
+  return shake({
     hubId,
     hostId,
     instanceId,
-    ...(scopeGeneration !== undefined ? { scopeGeneration } : {}),
-  };
+    scopeGeneration,
+  });
 }
 
 function sanitizePersistedChat(raw: unknown): PersistedDesktopWindowChat | null | undefined {
@@ -1379,13 +1384,13 @@ function sanitizePersistedChat(raw: unknown): PersistedDesktopWindowChat | null 
   if (!kind || !id) return null;
   const title = typeof c.title === 'string' ? c.title : '';
   const remote = kind === 'session' ? sanitizeRemoteTarget(c.remote) : undefined;
-  return {
+  return shake({
     kind,
     id,
     title,
     directory,
-    ...(remote ? { remote } : {}),
-  };
+    remote: remote || undefined,
+  });
 }
 
 function normalizePersistedWindowEntries(rawEntries: unknown): PersistedDesktopWindowEntry[] {
@@ -1404,13 +1409,13 @@ function normalizePersistedWindowEntries(rawEntries: unknown): PersistedDesktopW
         ? (row.mainTab as DesktopMainTab)
         : undefined;
     const activeChat = sanitizePersistedChat(row.activeChat);
-    const entry: PersistedDesktopWindowEntry = {
+    const entry: PersistedDesktopWindowEntry = shake({
       windowId,
       connectionId,
-      ...(mainTab !== undefined ? { mainTab } : {}),
-      ...(activeChat !== undefined ? { activeChat } : {}),
+      mainTab,
+      activeChat,
       ...(row.placement !== undefined ? { placement: row.placement } : {}),
-    };
+    });
     result.push(entry);
   }
   return result;
@@ -1424,13 +1429,13 @@ export function collectOpenDesktopWindowSessionEntries(): PersistedDesktopWindow
     const chat = untracked(win.state.activeChat);
     const placement = untracked(win.placement);
     const persistedChat = chat ? sanitizePersistedChat(chat) ?? null : null;
-    entries.push({
+    entries.push(shake({
       windowId: win.windowId,
       connectionId: connId,
       mainTab,
       activeChat: persistedChat,
-      ...(placement !== undefined ? { placement } : {}),
-    });
+      placement,
+    }));
   }
   return entries;
 }
@@ -1604,6 +1609,28 @@ export function desktopClearPendingComposerFocus(nonce?: number) {
   win.setState('pendingComposerFocus', null);
 }
 
+export function desktopSetNavPreviewChat(session: Session | ChatTarget | null) {
+  const win = resolveDesktopWindowState();
+  if (!session) {
+    if (untracked(win.state.navPreviewChat) !== null) {
+      win.setState('navPreviewChat', null);
+    }
+    return;
+  }
+  const target: ChatTarget = 'kind' in session ? session : { ...session, kind: 'session' };
+  win.setState({
+    navPreviewChat: target,
+    sidebarFocusRevision: ++sidebarFocusSeq,
+  });
+}
+
+export function desktopClearNavPreviewChat() {
+  const win = resolveDesktopWindowState();
+  if (untracked(win.state.navPreviewChat) !== null) {
+    win.setState('navPreviewChat', null);
+  }
+}
+
 export function desktopOpenSession(
   session: Session | ChatTarget,
   options?: { messageID?: string; focusComposer?: boolean; firstSend?: DesktopFirstSendHandoff },
@@ -1621,6 +1648,7 @@ export function desktopOpenSession(
     activeMainTab: 'chat',
     newSessionDraftOpen: false,
     activeChat: target,
+    navPreviewChat: null,
     draftSourceSessionId: null,
     sidebarFocusRevision: ++sidebarFocusSeq,
     sidebarFocusProjectId: null,
@@ -1654,10 +1682,17 @@ export function desktopClearPendingFocusMessage(nonce?: number) {
   setDesktopState('pendingFocusMessage', null);
 }
 
+/** Monotonic signal: remote session created/sent, so the remote sidebar catalog must refetch now. */
+export function desktopBumpRemoteCatalogSync() {
+  const win = resolveDesktopWindowState();
+  win.setState('remoteCatalogSyncRevision', untracked(win.state.remoteCatalogSyncRevision) + 1);
+}
+
 export function desktopOpenNewSession(
   project?: Project | null,
   directory?: string,
   initialPrompt?: string,
+  remoteProject?: RemoteProjectDraftTarget | null,
 ) {
   const win = resolveDesktopWindowState();
   const prevChat = untracked(win.state.activeChat);
@@ -1666,6 +1701,7 @@ export function desktopOpenNewSession(
     ...workspacePatch,
     activeMainTab: 'chat',
     activeChat: null,
+    navPreviewChat: null,
     newSessionDraftOpen: true,
     pendingComposerFocus: {
       targetKey: 'draft',
@@ -1676,7 +1712,22 @@ export function desktopOpenNewSession(
     sidebarFocusProjectId: null,
     ...(initialPrompt !== undefined ? { draftInitialPrompt: initialPrompt } : {}),
   };
-  if (project !== undefined) {
+  const focusHubProject = (hubProjectId: string | undefined) => {
+    if (!hubProjectId) return;
+    patch.activeProjectId = hubProjectId;
+    patch.sidebarFocusRevision = ++sidebarFocusSeq;
+    patch.sidebarFocusProjectId = hubProjectId;
+  };
+  const prevRemote = prevChat?.kind === 'session' && prevChat.remote ? prevChat.remoteProject : undefined;
+  if (remoteProject) {
+    patch.draftRemoteProject = remoteProject;
+    patch.draftProject = remoteProject.project;
+    patch.draftDirectory = directory ?? remoteProject.directory;
+    patch.draftDirectoryExplicit = true;
+    patch.draftSourceSessionId = null;
+    focusHubProject(remoteProject.hubProjectId);
+  } else if (project !== undefined) {
+    patch.draftRemoteProject = null;
     patch.draftProject = project;
     patch.draftSourceSessionId = null;
     if (project) {
@@ -1692,20 +1743,36 @@ export function desktopOpenNewSession(
       patch.draftDirectoryExplicit = false;
     }
   } else if (directory !== undefined) {
+    patch.draftRemoteProject = null;
     patch.draftProject = null;
     patch.draftSourceSessionId = null;
     patch.draftDirectory = directory;
     patch.draftDirectoryExplicit = Boolean(directory);
+  } else if (prevRemote) {
+    // Cmd+N / New Chat while viewing a remote session stays on that remote project and directory.
+    const dir = prevChat!.directory || prevRemote.directory;
+    patch.draftRemoteProject = { ...prevRemote, directory: dir, folderId: undefined };
+    patch.draftProject = prevRemote.project;
+    patch.draftSourceSessionId = null;
+    patch.draftDirectory = dir;
+    patch.draftDirectoryExplicit = true;
+    focusHubProject(prevRemote.hubProjectId);
   } else if (prevChat?.kind === 'session' && !prevChat.remote && prevChat.directory) {
     // Align with Electron openNewSessionDraft: live conversation directory
     // (including worktree/branch checkout) wins over stale draft/active project.
+    patch.draftRemoteProject = null;
     patch.draftProject = null;
     patch.draftSourceSessionId = prevChat.id;
     patch.draftDirectory = prevChat.directory;
     patch.draftDirectoryExplicit = true;
-  } else if (!untracked(win.state.draftDirectory) && !untracked(win.state.draftProject)) {
+  } else if (
+    !untracked(win.state.draftRemoteProject) &&
+    !untracked(win.state.draftDirectory) &&
+    !untracked(win.state.draftProject)
+  ) {
     const fallbackSessionDir = untracked(win.state.lastSessionDirectory);
     if (fallbackSessionDir) {
+      patch.draftRemoteProject = null;
       patch.draftProject = null;
       patch.draftSourceSessionId = null;
       patch.draftDirectory = fallbackSessionDir;
@@ -1719,6 +1786,7 @@ export function desktopOpenNewSession(
 export function desktopOpenMainTab(tab: DesktopMainTab) {
   setDesktopState({
     activeMainTab: tab,
+    navPreviewChat: null,
     commandPaletteOpen: false,
     sessionSwitcherOpen: false,
   });
@@ -1728,6 +1796,7 @@ export function desktopOpenPluginPage(pageKey: string) {
   setDesktopState({
     activePluginPageKey: pageKey,
     activeMainTab: 'plugin',
+    navPreviewChat: null,
     commandPaletteOpen: false,
     sessionSwitcherOpen: false,
   });
@@ -1757,7 +1826,7 @@ export function desktopOpenFileDiff(
 ) {
   const cleanPath = filePath.trim();
   if (!directory || !cleanPath) return;
-  desktopOpenContextTab({
+  desktopOpenContextTab(shake({
     id: `file-diff:${directory}:${cleanPath}:${staged ? 's' : 'u'}`,
     kind: 'diff',
     mode: 'file-diff',
@@ -1766,9 +1835,9 @@ export function desktopOpenFileDiff(
     directory,
     path: cleanPath,
     staged,
-    ...(remote ? { remote } : {}),
+    remote: remote || undefined,
     navigationKey: ++diffNavigationSeq,
-  });
+  }));
 }
 
 export function desktopOpenTurnDiff(
@@ -2207,13 +2276,13 @@ function toggleExclusiveContextTab(tab: DesktopContextTab) {
 }
 
 export function desktopToggleBrowserTab(directory: string, title: string, url?: string) {
-  toggleExclusiveContextTab({
+  toggleExclusiveContextTab(shake({
     id: `browser:${directory || 'default'}`,
     kind: 'browser',
     title,
     directory,
-    ...(url ? { url } : {}),
-  });
+    url: url || undefined,
+  }));
 }
 
 export function desktopToggleContextUsageTab(sessionId: string, directory: string, title: string) {
@@ -2332,8 +2401,10 @@ export function desktopResetForHostSwitch() {
   win.setState({
     activeMainTab: 'chat',
     activeChat: null,
+    navPreviewChat: null,
     newSessionDraftOpen: true,
     draftProject: null,
+    draftRemoteProject: null,
     draftDirectory: '',
     draftDirectoryExplicit: false,
     draftSourceSessionId: null,

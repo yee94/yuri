@@ -138,12 +138,14 @@ import {
   clearDesktopModHints,
   desktopLeaderKey,
   desktopShortcutCaptureActive,
-  desktopVisibleSessionSlots,
   emitDesktopShortcutCommand,
   ensureDesktopModifierMonitor,
   isDesktopTerminalFocused,
+  readDesktopNavigableSessions,
+  subscribeDesktopPrimaryModifier,
   subscribeDesktopShortcutCommand,
 } from './desktop-shortcuts';
+import { resolveDesktopAdjacentSession } from './desktop-sidebar-focus';
 import { DesktopQuitShortcutHint } from './desktop-quit-shortcut-hint';
 import { consumeDesktopSelectionShortcut } from './desktop-selection';
 import {
@@ -162,6 +164,7 @@ import {
   DESKTOP_ZOOM_MAX,
   DESKTOP_ZOOM_MIN,
   DesktopWindowStateProvider,
+  desktopClearNavPreviewChat,
   desktopCloseActiveContextPanelTab,
   desktopCurrentDirectory,
   desktopDismissToast,
@@ -181,6 +184,7 @@ import {
   desktopRequestComposerFocus,
   desktopResetForHostSwitch,
   desktopResetZoom,
+  desktopSetNavPreviewChat,
   desktopShowToast,
   desktopState,
   desktopToggleBottomTerminal,
@@ -690,6 +694,8 @@ function YuriDesktopShell(props: {
     setupTourMounted: untracked(() => desktopState.setupTourOpen()),
   });
   const liveTitle = computed(() => {
+    const preview = desktopState.navPreviewChat();
+    if (preview) return preview.title ?? '';
     const key = activeChatKey();
     const override = shell.liveTitleOverride();
     if (key && override && override.key === key && override.title) {
@@ -1100,11 +1106,11 @@ function YuriDesktopShell(props: {
     });
   });
 
-  // Transition a secondary window out of connecting state as soon as its bound host becomes ready
+  // Transition out of connecting/remote-error state as soon as the window's bound host becomes online
   effect(() => {
-    if (props.isPrimaryWindow) return;
-    if (boot.phase() === 'connecting-remote' && isBootConnected()) {
-      setBoot('phase', 'ready');
+    const phase = boot.phase();
+    if ((phase === 'connecting-remote' || phase === 'remote-error') && isBootConnected()) {
+      setBoot({ error: '', sshPhase: null, phase: 'ready' });
     }
   });
   effect(() => {
@@ -1132,8 +1138,9 @@ function YuriDesktopShell(props: {
   };
 
   cleanup(
-    subscribeDesktopShortcutCommand(cmd => {
+    subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
       if (cmd !== 'toggle-services-menu') return;
+      if (targetWindowId && targetWindowId !== props.windowId) return;
       if (!app.connection() || desktopHasOpenModal()) return;
       toggleServicesTab('instance');
     }),
@@ -1144,26 +1151,103 @@ function YuriDesktopShell(props: {
   const isOnNewSessionDraft = () =>
     desktopState.activeMainTab() === 'chat' && desktopState.activeChat() === null;
 
+  const DESKTOP_SESSION_STEP_RAPID_WINDOW_MS = 380;
+  const DESKTOP_SESSION_STEP_COMMIT_DELAY_MS = 140;
+  let lastSessionStepAt = 0;
+  let pendingStepTarget: Session | null = null;
+  let pendingStepTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancelPendingSessionStep = () => {
+    if (pendingStepTimer !== undefined) {
+      clearTimeout(pendingStepTimer);
+      pendingStepTimer = undefined;
+    }
+    pendingStepTarget = null;
+    desktopClearNavPreviewChat();
+  };
+
+  const flushPendingSessionStep = () => {
+    if (pendingStepTimer !== undefined) {
+      clearTimeout(pendingStepTimer);
+      pendingStepTimer = undefined;
+    }
+    const target = pendingStepTarget;
+    pendingStepTarget = null;
+    if (!target) {
+      desktopClearNavPreviewChat();
+      return;
+    }
+    if (!app.connection() || desktopHasOpenModal()) {
+      desktopClearNavPreviewChat();
+      return;
+    }
+    const active = untracked(desktopState.activeChat);
+    const sameActive =
+      untracked(desktopState.activeMainTab) === 'chat' &&
+      active?.kind === 'session' &&
+      !active.remote &&
+      active.id === target.id &&
+      active.directory === target.directory;
+    if (sameActive) {
+      desktopClearNavPreviewChat();
+      return;
+    }
+    desktopOpenSession(target);
+  };
+
+  cleanup(
+    subscribeDesktopPrimaryModifier(held => {
+      if (!held && pendingStepTarget) {
+        runWithDesktopWindowState(props.windowId, flushPendingSessionStep);
+      }
+    }),
+  );
+  cleanup(cancelPendingSessionStep);
+
+  effect(() => {
+    desktopState.activeChat();
+    desktopState.activeMainTab();
+    app.connection();
+    if (pendingStepTarget) {
+      if (pendingStepTimer !== undefined) {
+        clearTimeout(pendingStepTimer);
+        pendingStepTimer = undefined;
+      }
+      pendingStepTarget = null;
+      untracked(desktopClearNavPreviewChat);
+    }
+  });
+
   const stepVisibleSession = (delta: -1 | 1) => {
     clearDesktopModHints();
     if (!app.connection() || desktopHasOpenModal()) return;
-    const slots = desktopVisibleSessionSlots();
-    if (slots.length === 0) return;
-    const active = desktopState.activeChat();
-    const currentIdx =
-      active?.kind === 'session' ? slots.findIndex(s => s.id === active.id) : -1;
-    const nextIdx =
-      currentIdx < 0
-        ? delta > 0
-          ? 0
-          : slots.length - 1
-        : (currentIdx + delta + slots.length) % slots.length;
-    const target = slots[nextIdx];
-    if (target) desktopOpenSession(target);
+    const sessions = readDesktopNavigableSessions(props.windowId);
+    const active = untracked(desktopState.activeChat);
+    const activeId = pendingStepTarget?.id ?? (active?.kind === 'session' && !active.remote ? active.id : null);
+    const target = resolveDesktopAdjacentSession(sessions, activeId, delta);
+    if (!target) return;
+
+    const now = Date.now();
+    const isRapid = pendingStepTarget !== null || now - lastSessionStepAt <= DESKTOP_SESSION_STEP_RAPID_WINDOW_MS;
+    lastSessionStepAt = now;
+
+    if (!isRapid) {
+      desktopOpenSession(target);
+      return;
+    }
+
+    pendingStepTarget = target;
+    desktopSetNavPreviewChat(target);
+    if (pendingStepTimer !== undefined) clearTimeout(pendingStepTimer);
+    pendingStepTimer = setTimeout(() => {
+      pendingStepTimer = undefined;
+      runWithDesktopWindowState(props.windowId, flushPendingSessionStep);
+    }, DESKTOP_SESSION_STEP_COMMIT_DELAY_MS);
   };
 
   const archiveActiveSession = async () => {
     clearDesktopModHints();
+    if (pendingStepTarget) flushPendingSessionStep();
     if (!app.connection() || desktopHasOpenModal()) return;
     const active = desktopState.activeChat();
     if (!active || active.kind !== 'session') return;
@@ -1447,14 +1531,14 @@ function YuriDesktopShell(props: {
     bindConnected('open_usage', () => toggleServicesTab('usage'));
     bindConnected('toggle_services_menu', () => {
       if (consumeDesktopSelectionShortcut('btw', props.windowId)) return;
-      emitDesktopShortcutCommand('toggle-services-menu');
+      emitDesktopShortcutCommand('toggle-services-menu', props.windowId);
     });
     bindAction('cycle_services_tab', cycleServicesTab);
 
     // Quick-switch visible sidebar sessions (Mod+1..9) & assistants (Mod+Shift+1..4)
     for (let i = 0; i < 9; i++) {
       bindConnected(`switch_tab_${i + 1}`, () => {
-        const target = desktopVisibleSessionSlots()[i];
+        const target = readDesktopNavigableSessions(props.windowId)[i];
         if (target) desktopOpenSession(target);
       });
     }
@@ -1570,8 +1654,8 @@ function YuriDesktopShell(props: {
     const overrides = desktopShortcutOverrides();
     const unbinds: Array<() => void> = [];
     const options: KeyBindingOptions = props.isPrimaryWindow
-      ? { when: 'always', overFocused: true }
-      : { when: 'always', overFocused: true, scope: 'window' };
+      ? { when: 'always', overFocused: true, repeat: true }
+      : { when: 'always', overFocused: true, repeat: true, scope: 'window' };
     const bindings = [
       ['move_session_up', 'move-session-up'],
       ['move_session_down', 'move-session-down'],
@@ -1583,6 +1667,7 @@ function YuriDesktopShell(props: {
             shortcutComboToNshKeystroke(combo),
             () => {
               clearDesktopModHints();
+              if (pendingStepTarget) flushPendingSessionStep();
               if (!untracked(canMoveFocusedSession)) return;
               emitDesktopShortcutCommand(command, props.windowId);
             },
@@ -1698,6 +1783,7 @@ function YuriDesktopShell(props: {
     maxSize: DESKTOP_GEOMETRY.contextPanelMaxWidth,
     durationMs: 200,
     skipAnimation: isDesktopLayoutHydrating,
+    preserveLayoutWhenClosed: true,
   });
 
   const showPrimaryChat = () => !workbenchPanel.open() || !workbenchPanel.expanded();
@@ -2113,6 +2199,7 @@ function YuriDesktopShell(props: {
                               accessibilityElementsHidden={!showChatAboveTerminal()}
                               style={{
                                 flex: 1,
+                                position: 'relative',
                                 overflow: showChatAboveTerminal() ? undefined : 'hidden',
                                 pointerEvents: showChatAboveTerminal() ? 'auto' : 'none',
                               }}
@@ -2134,15 +2221,41 @@ function YuriDesktopShell(props: {
                                   const isEntryVisible = () => activeChatMountKey() === mountKey;
                                   const isEntryActive = () => !isExclusive() && isEntryVisible();
                                   const animateEntrance = untracked(sessionTransitionToken) > 0;
+                                  let lastW = 0;
+                                  let lastH = 0;
                                   return (
                                     <View
                                       accessibilityElementsHidden={!isEntryVisible()}
-                                      style={{
-                                        flex: 1,
-                                        minHeight: 0,
-                                        display: isEntryVisible() ? 'flex' : 'none',
-                                        pointerEvents: isEntryVisible() ? 'auto' : 'none',
+                                      onLayout={e => {
+                                        if (untracked(isEntryVisible) && e.bounds.size.width > 0 && e.bounds.size.height > 0) {
+                                          lastW = e.bounds.size.width;
+                                          lastH = e.bounds.size.height;
+                                        }
                                       }}
+                                      style={
+                                        isEntryVisible()
+                                          ? {
+                                              position: 'absolute',
+                                              top: 0,
+                                              left: 0,
+                                              right: 0,
+                                              bottom: 0,
+                                              visibility: 'visible',
+                                              zIndex: 1,
+                                              pointerEvents: 'auto',
+                                            }
+                                          : {
+                                              position: 'absolute',
+                                              top: 0,
+                                              left: 0,
+                                              ...(lastW > 0 && lastH > 0
+                                                ? { width: lastW, height: lastH }
+                                                : { right: 0, bottom: 0 }),
+                                              visibility: 'hidden',
+                                              zIndex: 0,
+                                              pointerEvents: 'none',
+                                            }
+                                      }
                                     >
                                       <LazyDesktopChat
                                         target={initialEntry.target}
@@ -2167,11 +2280,12 @@ function YuriDesktopShell(props: {
                                             title: path.split('/').pop() || path,
                                             directory: dir,
                                             path,
+                                            ...(initialEntry.target.remote ? { remote: initialEntry.target.remote } : {}),
                                           })
                                         }
                                         onOpenDiff={(dir, path) =>
                                           path
-                                            ? desktopOpenFileDiff(dir, path)
+                                            ? desktopOpenFileDiff(dir, path, false, initialEntry.target.remote)
                                             : desktopOpenRightSidebar('git', { toggle: false })
                                         }
                                       />

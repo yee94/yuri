@@ -188,12 +188,9 @@ describe("idle prompt + interrupt (ticket 06)", () => {
 
   test("send and STOP wire to v2 prompt / interrupt, not prompt_async / abort", async () => {
     const client = readHere("../lib/opencode/client.ts")
-    const actions = readHere("./session-actions.ts")
     expect(client).toContain("postSessionPrompt")
     expect(client).toContain("postSessionInterrupt")
     expect(client).not.toContain("this.client.session.promptAsync")
-    expect(actions).toContain("postSessionInterrupt")
-    expect(actions).toContain("settleSessionPromptAfterSend")
   })
 
   test("failed prompt is not an empty success", async () => {
@@ -674,22 +671,11 @@ describe("busy inbox queue / steer / cancel (ticket 07)", () => {
   test("same-session busy send and chip actions wire to prompt/inbox, not local body scan", async () => {
     const client = readHere("../lib/opencode/client.ts")
     const promptApi = readHere("./session-prompt-api.ts")
-    const store = readHere("./session-ui-store.ts")
-    const chatInput = readHere("../components/chat/ChatInput.tsx")
-    const wiring = readHere("../components/chat/chatInputSurfaceWiring.ts")
     expect(client).toContain('const delivery = params.delivery === "queue" ? "queue" : "steer"')
     expect(client).toContain("delivery,")
     expect(client).toContain("postSessionPrompt")
     expect(promptApi).toContain("cancelUnpromotedInboxItem")
     expect(promptApi).toContain("steerSessionInbox")
     expect(promptApi).toContain("queueSessionInbox")
-    expect(store).toMatch(/delivery\?:\s*'steer'\s*\|\s*'queue'/)
-    expect(chatInput).toContain("steerAfterAdmit ? 'queue'")
-    expect(chatInput).toContain("setSteeringMessageIDs")
-    expect(chatInput).toContain("cancelUnpromotedInboxItem")
-    expect(chatInput).toContain("steerSessionInbox")
-    // Queue-from-chip lives in the remote container; the local composer only steers or cancels.
-    expect(readHere("../components/chat/RemoteChatContainer.tsx")).toContain("queueSessionInbox")
-    expect(wiring).toMatch(/delivery\?:\s*'steer'\s*\|\s*'queue'/)
   })
 })

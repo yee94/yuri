@@ -1,9 +1,13 @@
+import { unique } from 'radashi';
 import type { ScopedReferenceDocument } from './composer-references';
 import type { RemoteRuntimeTarget } from './runtime-scope';
 
 export type Row = Record<string, unknown>;
 export const record = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
 export const text = (value: unknown): string => typeof value === 'string' ? value : '';
+export const errMsg = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+/** Boundary parser: a non-object payload is a protocol failure, not an empty record. */
+export const strictRecord = (value: unknown, message: string): Row => { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(message); return value as Row; };
 export const list = (value: unknown): Row[] => Array.isArray(value) ? value.map(record) : [];
 export const unwrap = (value: unknown): unknown => record(value).data ?? value;
 export const nameOf = (path: string): string => path.replace(/\/$/, '').split('/').pop() || path;
@@ -13,7 +17,7 @@ export type Connection = { id: string; label: string; url: string; lastUsedAt: n
 export type Project = { id: string; name: string; path: string; paths?: string[]; label?: string; icon?: string; color?: string; iconImage?: { updatedAt: number }; addedAt?: number; lastOpenedAt?: number };
 export type Session = { id: string; title: string; directory: string; updated: number; created?: number; settledAt?: number; archivedAt?: number; parentID?: string; projectID?: string; model?: { providerID: string; id: string; variant?: string }; metadata?: Row };
 /** A remote project a new session drafts into; kept here so pure model consumers never load the remote catalog's runtime graph. */
-export type RemoteProjectDraftTarget = Readonly<{ remote: RemoteRuntimeTarget; project: Project; directory: string; hostLabel: string; folderId?: string }>;
+export type RemoteProjectDraftTarget = Readonly<{ remote: RemoteRuntimeTarget; project: Project; directory: string; hostLabel: string; folderId?: string; hubProjectId?: string }>;
 export type ChatTarget = { id: string; title: string; directory: string } & ({ kind: 'session'; remote?: RemoteRuntimeTarget; remoteProject?: RemoteProjectDraftTarget } | { kind: 'assistant'; remote?: never; remoteProject?: never });
 export type Message = { id: string; role: string; text: string; reasoning: string; tools: Row[]; cards: Row[]; files: Row[]; error: string; ordinal?: number; content?: Row[]; projectionInfo?: Row; modelID?: string; providerID?: string; modelName?: string; variant?: string; agent?: string; finish?: string; time?: { created?: number; streamed?: number; completed?: number }; tokens?: { output?: number; reasoning?: number }; contextRaw?: Row; contextOrigin?: 'projection' | 'stream'; contextLive?: boolean; contextContent?: readonly Row[] };
 export type MessagePage = { messages: Message[]; cursor: string | null; complete: boolean; generation?: number; revision?: number };
@@ -119,7 +123,7 @@ export function projectOrderFrom(settings: unknown): {
       ? sortRaw
       : undefined;
   return {
-    layoutOrder: rawOrder.length > 0 ? [...new Set(rawOrder)] : undefined,
+    layoutOrder: rawOrder.length > 0 ? unique(rawOrder) : undefined,
     sortOrder,
   };
 }

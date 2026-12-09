@@ -1,5 +1,6 @@
 import { buildLocalUrl } from './cli-network.js';
 import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
+import { sleep } from 'radashi';
 
 const UI_SESSION_COOKIE_NAME = 'yuri_ui_session';
 
@@ -154,7 +155,7 @@ async function waitForServerHealth(port, {
       }
       return true;
     }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await sleep(intervalMs);
   }
   if (typeof onTick === 'function') {
     onTick({ elapsedMs: timeoutMs, timeoutMs, timedOut: true });

@@ -42,9 +42,7 @@ const hash = data => createHash('sha256').update(data).digest('hex');
 const output = await mkdtemp(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'resource-html-sdk-'));
 const sources = (await readdir(path.join(root, 'ios'))).filter(value => value.endsWith('.swift')).sort().map(value => 'packages/nsh/ios/' + value);
 sources.push(
-  'packages/mobile/ios/App/App/YuriViewExportRenderer.swift',
-  'packages/mobile/ios/App/YuriWidget/YuriActivityAttributes.swift',
-  'packages/mobile/ios/App/App/YuriLiveActivityManager.swift',
+  'packages/nsh/ios/LiveActivityWidget/YuriActivityAttributes.swift',
 );
 const manifest = [];
 for (const source of sources) {

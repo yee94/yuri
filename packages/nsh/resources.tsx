@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { cleanup, computed, effect, host, reduceMotion, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ScrollRef } from 'nsh';
 import { Button, Editor, Input, type EditorProps, type EditorRef } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
@@ -55,7 +56,7 @@ const createSheetAnchor = (enabled: boolean, expectedHost: RuntimeScope | null) 
   return { owner, ready, Anchor: () => { ready.set(false); return <ResourceHTMLPresentationAnchor config={{ owner: owner!, expectedHost }} closing={false} closeAttempt={0} style={{ position: 'absolute', width: 0, height: 0 }} accessible={false} onReady={e => { if (e.owner === owner) ready.set(true); }} />; } };
 };
 const createResourceNavigation = (root: string, initialPath?: string) => { const path = initialPath ? resourcePath(initialPath) : ''; return { root, directory: signal(root), search: signal(''), preview: signal(path && path !== root && resourceWithin(path, root) ? path : ''), directPreview: signal('') }; };
-const workspaceResourceRoots = (root: string, members?: readonly string[]): string[] => { if (!members || members.length < 2) return []; try { const roots = [...new Set(members.map(resourcePath))]; return roots.length > 1 && roots.includes(root) ? roots : []; } catch { return []; } };
+const workspaceResourceRoots = (root: string, members?: readonly string[]): string[] => { if (!members || members.length < 2) return []; try { const roots = unique(members.map(resourcePath)); return roots.length > 1 && roots.includes(root) ? roots : []; } catch { return []; } };
 
 /** Receipt changes revoke reads immediately; unscoped boundaries mount replacements only after retirement. */
 function ResourceScopeBoundary(props: {

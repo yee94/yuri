@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -125,14 +126,12 @@ function serverGroupForLanguage(languageId: string): string {
 }
 
 function isExecutableFile(candidate: string): boolean {
-  try {
+  return guard(() => {
     const stat = fs.statSync(candidate);
     if (!stat.isFile()) return false;
     fs.accessSync(candidate, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
     return true;
-  } catch {
-    return false;
-  }
+  }) ?? false;
 }
 
 function findBinary(name: string, extraDirs: ReadonlyArray<string> = []): string | null {
@@ -537,14 +536,12 @@ function findReExportTarget(content: string, symbol: string): { specifier: strin
 }
 
 async function readLinePreview(filePath: string, line: number): Promise<string | undefined> {
-  try {
+  return guard(async () => {
     const raw = await fsp.readFile(filePath, 'utf8');
     const lines = splitLines(raw);
     const textLine = lines[line];
     return typeof textLine === 'string' ? textLine.trim().slice(0, 160) : undefined;
-  } catch {
-    return undefined;
-  }
+  });
 }
 
 function isSamePosition(
@@ -1014,11 +1011,7 @@ class EmbeddedTsPool {
         const ov = overrides.get(normalized);
         if (ov) return ts.ScriptSnapshot.fromString(ov.content);
         if (!fs.existsSync(normalized)) return undefined;
-        try {
-          return ts.ScriptSnapshot.fromString(fs.readFileSync(normalized, 'utf8'));
-        } catch {
-          return undefined;
-        }
+        return guard(() => ts.ScriptSnapshot.fromString(fs.readFileSync(normalized, 'utf8')));
       },
       getCurrentDirectory: () => (configPath ? path.dirname(configPath) : workspaceRoot),
       getCompilationSettings: () => compilerOptions,

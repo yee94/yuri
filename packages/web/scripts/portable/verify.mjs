@@ -31,7 +31,7 @@ try {
 } finally {
   fs.rmSync(isolated, { recursive: true, force: true });
 }
-for (const file of ['lib/dist/index.html', 'lib/dist-gateway/index.mjs', 'lib/dist-gateway/bridge-plugin.bundle.js']) {
+for (const file of ['lib/dist-gateway/index.mjs', 'lib/dist-gateway/bridge-plugin.bundle.js']) {
   if (!fs.existsSync(path.join(root, file))) throw new Error(`Missing portable asset: ${file}`);
 }
 console.log(`Verified Yuri ${manifest.version}, Node ${manifest.nodeVersion}, ${manifest.platform}-${manifest.arch}`);

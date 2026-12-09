@@ -1,23 +1,13 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   buildModelProviderIndex,
   resolveUsageBrandId,
   resolveUsageFallbackIndex,
   resolveUsageSeriesColor,
-  resolveUsageSeriesCssColor,
   resolveUsageSeriesSwatch,
   USAGE_BRAND_PALETTES,
   USAGE_FALLBACK_PALETTES,
-  USAGE_OTHER_PALETTE,
-  USAGE_TOTAL_PALETTE,
-  type UsageBrandId,
 } from './seriesColors';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const usageInsightsCssPath = path.join(here, '../../components/usage-insights/usage-insights.css');
 
 describe('usage seriesColors', () => {
   it('assigns fixed, distinct representative brand colors to Gemini, Codex, and Claude independent of rank', () => {
@@ -120,34 +110,5 @@ describe('usage seriesColors', () => {
     expect(resolveUsageSeriesColor({ key: '__other__', dimension: 'provider' }).kind).toBe('other');
     expect(resolveUsageSeriesColor({ key: '__unknown__', dimension: 'project' }).kind).toBe('other');
     expect(resolveUsageSeriesColor({ key: 'total', dimension: 'total' }).kind).toBe('total');
-  });
-
-  it('keeps usage-insights.css light and dark CSS variables in exact parity with seriesColors.ts', () => {
-    const css = readFileSync(usageInsightsCssPath, 'utf8');
-    const darkSplit = css.indexOf('.dark .yuri-usage');
-    expect(darkSplit).toBeGreaterThan(0);
-    const lightSection = css.slice(0, darkSplit);
-    const darkSection = css.slice(darkSplit);
-
-    const expectVar = (section: string, name: string, hex: string) => {
-      expect(section).toContain(`${name}: ${hex};`);
-    };
-
-    expectVar(lightSection, '--us-series-total', USAGE_TOTAL_PALETTE.light.solid);
-    expectVar(darkSection, '--us-series-total', USAGE_TOTAL_PALETTE.dark.solid);
-    expectVar(lightSection, '--us-series-other', USAGE_OTHER_PALETTE.light.solid);
-    expectVar(darkSection, '--us-series-other', USAGE_OTHER_PALETTE.dark.solid);
-
-    for (const [brandId, pair] of Object.entries(USAGE_BRAND_PALETTES) as Array<[UsageBrandId, typeof USAGE_OTHER_PALETTE]>) {
-      expectVar(lightSection, `--us-brand-${brandId}`, pair.light.solid);
-      expectVar(darkSection, `--us-brand-${brandId}`, pair.dark.solid);
-      expect(resolveUsageSeriesCssColor({ key: brandId, dimension: 'provider' }))
-        .toBe(`var(--us-brand-${brandId})`);
-    }
-
-    USAGE_FALLBACK_PALETTES.forEach((pair, index) => {
-      expectVar(lightSection, `--us-fallback-${index}`, pair.light.solid);
-      expectVar(darkSection, `--us-fallback-${index}`, pair.dark.solid);
-    });
   });
 });

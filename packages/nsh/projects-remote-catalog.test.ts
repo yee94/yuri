@@ -274,3 +274,22 @@ test('uses scoped Hub summaries for the visible directory, pages archive separat
   expect(archived).toMatchObject([{ id: 'old', archived: true }]);
   expect(catalog.open(entry!.key, archived[0]!)).toMatchObject({ sessionId: 'old' });
 });
+
+test('invalidate() during an in-flight catalog read queues a follow-up read instead of being dropped', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  const readCatalog = vi.fn(async () => {
+    reads++;
+    if (reads === 1) await gate;
+    return payload([host('a')], [project('a', 'solo')]);
+  });
+  const readPage = vi.fn(async (_target, path: string) => path.startsWith('/api/git/worktrees') ? [] : page([]));
+  catalog.bind({ cacheKey: 'invalidate-flight', current: () => true, readCatalog, readPage });
+  const first = catalog.refresh(false);
+  catalog.invalidate();
+  release();
+  await first;
+  await vi.waitFor(() => expect(readCatalog).toHaveBeenCalledTimes(2));
+});

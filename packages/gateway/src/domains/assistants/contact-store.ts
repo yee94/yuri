@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import crypto from 'node:crypto';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import { parseContactCard, parseContactPart, serializeContactPart } from './cards.ts';
@@ -693,12 +694,9 @@ export function deleteContactReadState(db: ContactDb, assistantID: Loose) {
  */
 export function decodeContactCursor(value: Loose) {
   if (value == null || value === '') return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'));
-  } catch {
-    return null;
-  }
+  const decoded = guard((): Record<string, unknown> => JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8')));
+  if (decoded === undefined) return null;
+  const parsed: Loose = decoded;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   if (!Number.isSafeInteger(parsed.ordinal) || typeof parsed.messageID !== 'string' || !parsed.messageID) {
     return null;

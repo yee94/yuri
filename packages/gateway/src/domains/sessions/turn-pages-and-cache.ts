@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { clamp } from 'radashi';
 import path from 'node:path';
 import { Context, Effect, Layer, Stream } from 'effect';
 import { GatewayConfig } from '../../core/config.ts';
@@ -542,7 +543,7 @@ export const createTranscriptCache = (db: SqliteDb, now: () => number = Date.now
         conditions.push('id IN (SELECT rowid FROM transcript_search_fts WHERE transcript_search_fts MATCH ?)');
         args.push(match);
       }
-      args.push(Math.min(50, Math.max(1, requested)));
+      args.push(clamp(requested, 1, 50));
       const rows = db.prepare(`SELECT session_id, message_id, role, created_at, body FROM transcript_search
         WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, message_id DESC LIMIT ?`).all<Json>(...args);
       return {
@@ -820,7 +821,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
   const search = (query: string, { limit = 30, directory }: { limit?: number; directory?: string } = {}) => {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!terms.length) return [];
-    const maxHits = Math.min(50, Math.max(1, limit));
+    const maxHits = clamp(limit, 1, 50);
     const runtime = runtimeKey();
     const runQuery = (extraWhere: string[], extraArgs: unknown[], remaining: number, excludeSessions: string[] = []): Array<Json & { snippet: string }> => {
       if (remaining <= 0) return [];

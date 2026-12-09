@@ -2,6 +2,7 @@
  * OpenCode v2 SessionMessageInfo -> Host `{ info, parts }` records, plus the
  * L1 diff summary and slim turn-page projections. Pure: no I/O, no logging.
  */
+import { shake } from 'radashi';
 import { isPlainObject, type Json } from './shared.ts';
 
 export interface MessageRecord {
@@ -74,11 +75,7 @@ const projectInfo = (entry: Json, type: string): Json => {
   if (providerID) info.providerID = providerID;
   if (variant) info.variant = variant;
   if (modelID || providerID || variant) {
-    info.model = {
-      ...(providerID ? { providerID } : {}),
-      ...(modelID ? { modelID } : {}),
-      ...(variant ? { variant } : {}),
-    };
+    info.model = shake({ providerID, modelID, variant }, (value) => !value);
   }
   const finish = str(entry.finish) ?? str(entry.rawFinish);
   if (finish) info.finish = finish;

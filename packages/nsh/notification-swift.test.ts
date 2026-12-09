@@ -59,8 +59,7 @@ it('typechecks the whole iOS bridge and isolated fixture with the real Apple SDK
     const framework = path.join(nativeShellDistribution(), 'embed/ios/NativeShell.xcframework/ios-arm64-simulator');
     // Match build-ios.mjs source ownership, including component extensions used by main.swift.
     const sources = readdirSync(path.join(root, 'ios')).filter(name => name.endsWith('.swift')).sort().map(name => path.join(root, 'ios', name));
-    sources.push(path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift'));
-    sources.push(path.join(root, '../mobile/ios/App/App/YuriLiveActivityManager.swift'), path.join(root, '../mobile/ios/App/YuriWidget/YuriActivityAttributes.swift'));
+    sources.push(path.join(root, 'ios/LiveActivityWidget/YuriActivityAttributes.swift'));
     run(['swiftc', ...flags, '-F', framework, '-typecheck', ...sources]);
     const source = readFileSync(path.join(root, 'ios/NotificationBridge.swift'), 'utf8');
     expect(source).not.toMatch(/URLSession|ConnectionStore|registerForRemoteNotifications|setMinimumBackgroundFetchInterval/);

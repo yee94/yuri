@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, settingsRows, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 
 export type ProviderRemovalSnapshot = {
@@ -35,7 +36,7 @@ export async function readProviderRemovalSnapshot(send: SettingsRequest, provide
   const integration = integrations.find(item => item.id === integrationID);
   const connections = integration ? settingsRows(integration.connections) : [];
   if (connections.some(item => !['env', 'credential'].includes(String(item.type)))) throw new ProviderRemovalError('metadata');
-  const credentials = [...new Set(connections.filter(item => item.type === 'credential').map(item => identifier(item.id)))];
+  const credentials = unique(connections.filter(item => item.type === 'credential').map(item => identifier(item.id)));
   const sources = settingsObject(sourceReply);
   const source = Object.hasOwn(sources, providerID) ? settingsObject(sources[providerID]) : undefined;
   // A provider with missing source metadata is unknown, never an empty/deletable source.

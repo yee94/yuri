@@ -1,6 +1,7 @@
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { Row } from './model';
+import { errMsg } from './model';
 import { createSettingsLaneOwner, settingsObject, settingsRows, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 
 export type ProjectSettingsRef = { id: string; path: string };
@@ -58,7 +59,7 @@ export function createProjectSettingsEditor(send: SettingsRequest, current: () =
   const autoSaveSections = new Set<ProjectSettingsSection>(), baseline: Partial<Record<ProjectSettingsSection, Row>> = {}, pristine: Partial<Record<ProjectSettingsSection, string>> = {};
   let snapshot = emptyProjectSettings(), commandSeq = 0, setupRev = 0, pending: { section: ProjectSettingsSection; file: string; expected: Row; acknowledged: boolean; before: Row; setup?: { commands: string[]; commandIDs: string[]; wait: boolean; revision: number } } | null = null;
   const nextID = () => `setup-command-${++commandSeq}`, publish = (patch: Partial<ProjectSettingsSnapshot>, lane = transport.capture()) => { if (lane?.current()) changed(snapshot = { ...snapshot, ...patch }); };
-  const dirty = (s: ProjectSettingsSection) => snapshot.ready[s] && draftValue(snapshot, s) !== pristine[s], detail = (e: unknown) => e instanceof Error ? e.message : String(e);
+  const dirty = (s: ProjectSettingsSection) => snapshot.ready[s] && draftValue(snapshot, s) !== pristine[s], detail = errMsg;
 
   async function readOptional(path: string, lane: SettingsRequestLane): Promise<Row | null> {
     try { return parseProjectSettingsFile(await lane.request(`/api/fs/read?path=${encodeURIComponent(path)}&directory=${encodeURIComponent(project.path)}`)); }

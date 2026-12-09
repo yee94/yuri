@@ -1,3 +1,4 @@
+import { sleep } from 'radashi';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Context, Effect, Layer } from 'effect';
@@ -254,7 +255,7 @@ export function makePersonalWeixinService(options: {
           return;
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, loginPollMs));
+      await sleep(loginPollMs);
     }
     if (live()) {
       login.status = 'expired';

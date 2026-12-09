@@ -17,5 +17,8 @@
     "desktop:build": "node scripts/build-desktop.mjs --release",
     "desktop:build:dev": "node scripts/build-desktop.mjs --release --dev",
     "desktop:dev": "node scripts/dev-desktop.mjs"
+  },
+  "dependencies": {
+    "radashi": "^13.1.2"
   }
 }

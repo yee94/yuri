@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { shake } from 'radashi';
 import type { GatewayConfigData } from '../../core/config.ts';
 import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
@@ -208,9 +209,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
           if (!preparedBaseUrl) throw unavailable();
           const prepared: PreparedHost = {
             baseUrl: preparedBaseUrl,
-            ...(preparedToken ? { token: preparedToken } : {}),
-            ...(preparedFetch ? { fetch: preparedFetch } : {}),
-            ...(preparedDial ? { dial: preparedDial } : {}),
+            ...shake({ token: preparedToken, fetch: preparedFetch, dial: preparedDial }, (value) => !value),
           };
           const response = await send(prepared, '/api/hosts/capabilities', { headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
           if (response.status === 401 || response.status === 403) throw unavailable('remote_authorization_required', 401);

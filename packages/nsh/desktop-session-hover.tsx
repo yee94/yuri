@@ -10,6 +10,7 @@ import {
 } from './desktop-theme';
 import { Icon } from './Icon';
 import { createStore } from './kit';
+import { clamp } from 'radashi';
 import type { DesktopSessionHoverModel } from './desktop-session-hover-core';
 
 type SessionHoverCardController = Readonly<{
@@ -260,7 +261,7 @@ export function DesktopSessionHoverCard(props: {
   details: () => DesktopSessionHoverModel;
   projectBadge: (details: DesktopSessionHoverModel) => JSX.Element;
 }) {
-  const cardWidth = () => Math.min(288, Math.max(180, windowSize().width - 32));
+  const cardWidth = () => clamp(windowSize().width - 32, 180, 288);
 
   return (
     <HoverCard

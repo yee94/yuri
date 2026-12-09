@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { batch, cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Text, token, untracked, View, type Signal } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
@@ -299,7 +300,7 @@ export function RemoteProjectCard(props: {
     const src = dragRows()[dragPos().get(active) ?? -1], dst = dragRows()[dragPos().get(over) ?? -1];
     if (!src?.row || !dst?.row || src.row.directory !== dst.row.directory || src.folderID !== dst.folderID) return;
     const target = props.list.open(props.entry.key, src.row); if (!target || !dragTarget || !sameTarget(target, dragTarget)) return;
-    const dir = src.row.directory, sessions = byDirectory().get(dir) ?? [], order = [...new Set([...sessions.map(r => r.id), ...(state().summary?.order?.sessionOrderByScope[dir] ?? [])])];
+    const dir = src.row.directory, sessions = byDirectory().get(dir) ?? [], order = unique([...sessions.map(r => r.id), ...(state().summary?.order?.sessionOrderByScope[dir] ?? [])]);
     await write(target, async req => {
       const p = await req('/api/session-folders') as Folders; if (!p?.foldersMap || !Array.isArray(p.collapsedFolderIds)) throw new Error('Invalid remote session folders');
       const members = p.foldersMap[dir] ?? [], fOf = (sid: string) => members.find(f => f.sessionIds.includes(sid))?.id;
@@ -355,7 +356,7 @@ export function RemoteProjectCard(props: {
     const isCur = () => sameTarget(props.list.draft(props.entry.key)?.remote, draft.remote);
     if (action === 'delete' && ((await confirmAction(t('sessions.sidebar.dialogs.deleteSessions.title'), t(selected.length === 1 ? 'sessions.sidebar.dialogs.deleteSessions.singleDescription' : 'sessions.sidebar.dialogs.deleteSessions.pluralDescription', { count: selected.length }), 'delete', t('sessions.sidebar.dialogs.deleteSessions.titleAction'))).action !== 'delete' || !isCur())) return;
     if (action === 'folder') {
-      const dirs = [...new Set(selected.map(r => r.directory))], dests = dirs.flatMap(dir => folders(dir).map(f => ({ dir, folder: f, key: JSON.stringify([dir, f.id]) })));
+      const dirs = unique(selected.map(r => r.directory)), dests = dirs.flatMap(dir => folders(dir).map(f => ({ dir, folder: f, key: JSON.stringify([dir, f.id]) })));
       const choice = await showSheet(t('sessions.sidebar.bulkActions.moveToFolder'), dests.map(d => ({ id: d.key, label: dirs.length > 1 ? `${d.folder.name} · ${d.dir}` : d.folder.name })));
       const dest = dests.find(d => d.key === choice.action); if (!dest || !isCur()) return;
       const members = selected.filter(r => r.directory === dest.dir);

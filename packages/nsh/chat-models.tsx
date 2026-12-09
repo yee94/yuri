@@ -9,7 +9,7 @@ import { catalogHydrationRevision, stableCatalogScope } from './catalog-persiste
 import { effectiveLocale, t } from './i18n';
 import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { assistantPath, bindRemoteRequest, query, sessionPath } from './runtime';
-import { list, record, text, unwrap, type ChatTarget, type Row } from './model';
+import { errMsg, list, record, text, unwrap, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { NativeProviderLogo } from './provider-logo';
@@ -564,7 +564,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     const remembered = modelRefs(preferences().favoriteModels).find(r => sameModel(r, entry))?.variant ?? modelRefs(preferences().recentModels).find(r => sameModel(r, entry))?.variant;
     const variant = sameModel(entry, selectedModel()) ? selectedModel().variant : remembered;
     try { await persistPreference('favorite', { providerID: entry.providerID, modelID: entry.modelID, ...(variant ? { variant } : {}) }); }
-    catch (c) { if (current()) { error.set(c instanceof Error ? c.message : String(c)); await load(true); } }
+    catch (c) { if (current()) { error.set(errMsg(c)); await load(true); } }
     finally { if (current()) pending.set(false); }
   }
   // Recents are bookkeeping: they outlive the sheet, never hold it open and never surface an error.
@@ -603,7 +603,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       if (body.model) rememberRecent(body.model);
       sessionSelection?.onSaved?.(body);
       props.onDone();
-    } catch (c) { if (current()) { error.set(c instanceof Error ? c.message : String(c)); await load(true); } }
+    } catch (c) { if (current()) { error.set(errMsg(c)); await load(true); } }
     finally { if (current()) pending.set(false); }
   }
   const retry = async () => { if (current() && !pending() && !loading()) await load(false, true); };
@@ -814,6 +814,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const bottomPad = () => (desktop ? 8 : 24) + (props.embedded ? safeArea().bottom : 0) + (props.sheet?.clippedBottom() ?? 0);
   const showingModels = () => tab === 'model' && !variantTarget(), hasItems = () => tab === 'model' ? groups().length > 0 : agents().length > 0;
   const blockingError = () => !variantTarget() && !loading() && !!loadError() && !hasItems(), blockingCatalogEmpty = () => !variantTarget() && !loading() && !loadError() && !hasItems() && (tab === 'model' ? (hasExternalProviders ? providersReady() : preferencesReady() && providersReady()) : (catalog.agentsReady?.() ?? true));
+  const initialLoading = () => !variantTarget() && loading() && !hasItems() && !blockingError();
   const blockingEmpty = () => blockingError() || blockingCatalogEmpty(), searchEmpty = () => !variantTarget() && !loading() && !blockingEmpty() && hasQuery() && (tab === 'model' ? results().length === 0 : filteredAgents().length === 0);
   let searchInputRef: InputRef | null = null;
   if (desktop && props.focusSearchRef) {
@@ -827,6 +828,16 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     });
   }
   const emptySpec = () => {
+    if (initialLoading()) {
+      const hostLabel = draft?.remoteProject?.hostLabel || target?.remoteProject?.hostLabel;
+      return {
+        kind: 'connecting' as const,
+        testID: 'model-picker-loading',
+        message: remote
+          ? (hostLabel ? t('desktopHostSwitcher.startup.connectingTo', { host: hostLabel }) : t('remoteProjects.state.connecting'))
+          : t('common.loading'),
+      };
+    }
     if (blockingError()) return { kind: 'unavailable' as const, alert: true, testID: 'model-picker-error', message: t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed'), actionLabel: t('chat.questionDelegate.retry'), actionIcon: 'refresh' as const, actionTestID: 'model-picker-retry', actionDisabled: loading() || pending(), onAction: () => { void retry(); } };
     if (blockingCatalogEmpty()) { const add = tab === 'model' && (!!props.onOpenProviders || desktop); return { kind: 'empty' as const, testID: 'model-picker-empty', message: t(tab === 'model' ? 'chat.modelControls.emptyCatalog' : 'chat.modelControls.emptyAgents'), actionLabel: t(add ? 'chat.modelControls.addNewProvider' : 'chat.questionDelegate.retry'), actionIcon: (add ? 'add' : 'refresh') as 'add' | 'refresh', actionTestID: add ? 'model-picker-open-providers' : 'model-picker-retry', actionDisabled: loading() || pending(), onAction: () => { if (add) { if (props.onOpenProviders) props.onOpenProviders(); else { props.onDone(); desktopOpenSettings({ page: 'providers' }); } } else void retry(); } }; }
     return searchEmpty() ? { kind: 'search' as const, testID: 'model-picker-search-empty', message: t(tab === 'model' ? 'chat.modelControls.noProvidersOrModelsFound' : 'commandPalette.empty.noResults'), actionLabel: t('chat.modelControls.clearSearch'), actionIcon: 'close' as const, actionTestID: 'model-picker-clear-search', onAction: () => { if (current()) updateSearch(''); } } : null;
@@ -992,7 +1003,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
           <Each of={groups()}>{g => railButton(g().providerID, text(g().provider.name) || g().providerID)}</Each>
         </Scroll>
       </If>
-      <Scroll testID="model-results" ref={n => { modelScroll = n; }} class={autoHeight ? 'w-full' : 'flex-1'} style={autoHeight ? { maxHeight: 220 } : undefined} contentClass={blockingEmpty() || searchEmpty() ? 'grow justify-center' : desktop ? 'p-1 gap-0.5' : 'gap-2'} contentStyle={{ paddingBottom: autoHeight ? 4 : bottomPad() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined} onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
+      <Scroll testID="model-results" ref={n => { modelScroll = n; }} class={autoHeight ? 'w-full' : 'flex-1'} style={autoHeight ? { maxHeight: 220 } : undefined} contentClass={blockingEmpty() || searchEmpty() || initialLoading() ? 'grow justify-center' : desktop ? 'p-1 gap-0.5' : 'gap-2'} contentStyle={{ paddingBottom: autoHeight ? 4 : bottomPad() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined} onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
         <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={busyOrLocked()} id="model-variant-option" full onSelect={v => selectModel(variantTarget()!, v)} /></If>
         <If when={!!emptySpec()}><NativeModelPickerEmpty {...emptySpec()!} /></If>
         <If when={!!controlled?.allowClear && showingModels() && !hasQuery() && !blockingEmpty()}>

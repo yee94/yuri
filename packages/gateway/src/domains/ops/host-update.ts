@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { clamp } from 'radashi';
 import type { GatewayConfigData } from '../../core/config.ts';
 import type { GatewayRouter, RouteContext } from '../../core/router.ts';
 import { readJsonObject, writeFileAtomic } from '../config/settings-store.ts';
@@ -178,7 +179,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
 
   const progress = (percent: number) => {
     if (!busy() || !Number.isFinite(percent)) return;
-    Object.assign(state.operation!, { progress: Math.max(0, Math.min(100, percent)), updatedAt: now() });
+    Object.assign(state.operation!, { progress: clamp(percent, 0, 100), updatedAt: now() });
     // Progress is advisory; the next status report persists it again.
     void persist().catch(() => {});
   };

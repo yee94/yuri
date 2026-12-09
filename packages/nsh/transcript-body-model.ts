@@ -1,8 +1,10 @@
+import { unique } from 'radashi';
 import { record, text, type Message, type Row } from './model';
 import type { Part } from '../ui/src/lib/opencode/v2-types';
 import { resolveActivityExpansionDisposition, resolveDefaultActivityExpanded, resolveTurnActivityPresentation } from '../ui/src/components/chat/lib/activityExpansion';
 import { filterVisibleParts, hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 import { collectConsecutiveProcessTools, isProcessSuccessorPart, isProcessGroupActive, summarizeProcessTools, summarizeUsedToolDiffs } from '../ui/src/components/chat/message/parts/processToolGrouping';
+import { getToolPartLineDiffTotals } from '../ui/src/components/chat/message/parts/toolDiffUtils';
 import { isProcessGroupTool, isSkillGroupTool, isToolPartActive, normalizeContextToolName } from '../ui/src/components/chat/message/parts/toolRenderUtils';
 import { collectConsecutiveSkillTools, getSkillNameFromToolPart, summarizeSkillNames } from '../ui/src/components/chat/message/parts/skillToolGrouping';
 import { isTaskToolName } from '../ui/src/components/chat/message/parts/taskToolModel';
@@ -49,7 +51,7 @@ export function nativeMessageEntry(message: Message): ChatMessageEntry {
   entries.set(message, entry); return entry;
 }
 export const nativeMessageRole = (message: Message): string => { const info = nativeMessageEntry(message).info; return info.clientRole ?? info.role; };
-export const nativeRowTurns = (rows: readonly NativeBodyRow[]): TurnRecord[] => [...new Set(rows.flatMap(r => r.turn ? [r.turn] : []))];
+export const nativeRowTurns = (rows: readonly NativeBodyRow[]): TurnRecord[] => unique(rows.flatMap(r => r.turn ? [r.turn] : []));
 
 type TailProjectionState = {
   messages: readonly Message[];
@@ -284,10 +286,18 @@ function computeNativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; sh
   const disposition = turn?.completionDisposition ?? 'abnormal', presentation = resolveTurnActivityPresentation({ completionDisposition: disposition, isLastTurn: row.isLastTurn, sessionIsWorking: options.live === true }), live = presentation.completionDisposition === 'active';
   const expansion = resolveActivityExpansionDisposition({ isLastTurn: row.isLastTurn, turnCompletionDisposition: disposition, headerPresentationDisposition: presentation.completionDisposition, hasAssistantMessages: (turn?.assistantMessages.length ?? 0) > 0 });
   const byMessage = new Map<string, NativeBodyPart[]>(); if (options.mode === 'live') for (const p of inline) (byMessage.get(p.messageID) ?? byMessage.set(p.messageID, []).get(p.messageID)!).push(p);
+  let headerAdded = 0, headerRemoved = 0;
+  for (let i = 0; i < rowActivity.length; i++) {
+    const item = rowActivity[i]!;
+    if (item.kind !== 'tool') continue;
+    const d = getToolPartLineDiffTotals(item.part);
+    headerAdded += d.added;
+    headerRemoved += d.removed;
+  }
   return {
     activity: nodes(activityParts, live), inline: options.mode === 'live' ? [...byMessage.values()].flatMap(p => nodes(p, live)) : nodes(inline, live),
     hasActivity: hasActivity && (compaction || rowActivity.length > 0), compaction, active: live, foldInline: compaction && options.mode !== 'live',
-    header: { agents: activityTaskAvatarSeeds(rowActivity), diffs: summarizeUsedToolDiffs(rowActivity.filter(p => p.kind === 'tool').map(p => p.part)) },
+    header: { agents: activityTaskAvatarSeeds(rowActivity), diffs: { added: headerAdded, removed: headerRemoved } },
     materializationMessageIDs: slimActivityMessageIds(rowActivity), locked: live, durationMs: turn?.durationMs,
     defaultExpanded: (row.isLastTurn && options.live === true) || resolveDefaultActivityExpanded(expansion, options.activityMode ?? 'collapsed', { isLastTurn: row.isLastTurn, hasConfirmedFinalBody: turn?.hasConfirmedFinalBody ?? false }),
   };

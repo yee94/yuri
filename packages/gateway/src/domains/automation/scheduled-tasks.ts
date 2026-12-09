@@ -1,3 +1,5 @@
+import { guard } from 'radashi';
+import { errorMessage } from '../../core/values.ts';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import cronParser from 'cron-parser';
@@ -128,12 +130,10 @@ const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 const isTimezone = (value: string) => {
-  try {
+  return guard(() => {
     new Intl.DateTimeFormat('en-US', { timeZone: value });
     return true;
-  } catch {
-    return false;
-  }
+  }) ?? false;
 };
 
 const cronAt = (time: string, day: string, month = '*', weekdays = '*') => {
@@ -655,7 +655,7 @@ export function makeScheduledTasksService(options: {
         }
         if (started.status) await finishRun(runId, started.status, started.error);
       } catch (error) {
-        await finishRun(runId, 'error', error instanceof Error ? error.message : String(error));
+        await finishRun(runId, 'error', errorMessage(error));
       }
       return toRun(findRun(runId)!);
     } finally {
@@ -692,7 +692,7 @@ export function makeScheduledTasksService(options: {
         // Another process already advanced this slot, so it owns the occurrence.
         if (!claim.changes) return;
         await run(row, 'scheduled', slot).catch((error) => {
-          const message = error instanceof Error ? error.message : String(error);
+          const message = errorMessage(error);
           db.prepare("UPDATE scheduled_task SET last_status='error', last_error=? WHERE project_id=? AND task_id=?").run(
             message.slice(0, 2000),
             row.project_id,

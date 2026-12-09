@@ -3,7 +3,6 @@
   "version": "0.4.0-beta.45",
   "private": true,
   "type": "module",
-  "main": "src/main.tsx",
   "scripts": {
     "dev": "tsc --noEmit --watch",
     "build": "tsc --noEmit",
@@ -71,6 +70,7 @@
     "dompurify": "^3.2.7",
     "effect": "4.0.1",
     "express": "^5.1.0",
+    "radashi": "^13.1.2",
     "fuse.js": "^7.1.0",
     "fuzzysort": "3.1.0",
     "ghostty-web": "^0.4.0",

@@ -1,5 +1,7 @@
+import { guard } from 'radashi';
 import { Context, Effect, Layer, Scope, Stream } from 'effect';
 import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
+import { trimTrailingSlashes } from '../../core/values.ts';
 import {
   isAllowedWsPath,
   isSsePath,
@@ -56,7 +58,7 @@ export interface RealtimeSink {
   readonly ready: () => void;
 }
 
-const normalizeDir = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+const normalizeDir = (value: string) => trimTrailingSlashes(value);
 
 const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null => {
   const base = { eventId: String(event.seq), directory: event.directory ?? 'global' };
@@ -246,14 +248,10 @@ export function resolveRealtimeProxyTarget(
   const raw = requestUrl.searchParams.get('url');
   const headers = sanitizeForwardHeaders(config?.requestHeaders);
   if (!raw || hasCrlf(raw) || !config?.apiBaseUrl || Object.keys(headers).length === 0) return null;
-  let target: URL;
-  let base: URL;
-  try {
-    target = new URL(raw);
-    base = new URL(config.apiBaseUrl);
-  } catch {
-    return null;
-  }
+  const apiBaseUrl = config.apiBaseUrl;
+  const parsedUrls = guard(() => ({ target: new URL(raw), base: new URL(apiBaseUrl) }));
+  if (!parsedUrls) return null;
+  const { target, base } = parsedUrls;
   const protocols = kind === 'ws' ? ['ws:', 'wss:'] : ['http:', 'https:'];
   if (!protocols.includes(target.protocol) || target.username || target.password) return null;
   const comparable = new URL(target);

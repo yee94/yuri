@@ -4,6 +4,7 @@
  * NSH and Web share pointer geometry in `imageViewerTransform.ts`. This module owns the
  * native thumbnail and source-transition geometry. Keep it free of native imports.
  */
+import { clamp } from 'radashi';
 export type NativeImagePreviewSize = { width: number; height: number };
 export type NativeImagePreviewRect = { x: number; y: number; width: number; height: number };
 /**
@@ -171,7 +172,6 @@ export function nativeImagePreviewFormatTime(seconds: number): string {
 
 type OptSize = NativeImagePreviewSize | null | undefined;
 type OptRect = NativeImagePreviewRect | null | undefined;
-const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 const positive = (s: OptSize): NativeImagePreviewSize | null => (s && Number.isFinite(s.width) && Number.isFinite(s.height) && s.width > 0 && s.height > 0 ? { width: s.width, height: s.height } : null);
 const validRect = (r: OptRect): NativeImagePreviewRect | null => (r && Number.isFinite(r.x) && Number.isFinite(r.y) && positive(r) ? r : null);
 

@@ -1,6 +1,7 @@
 import type { Message, Part } from "@/lib/opencode/v2-types"
 
 import { allowsAuthoritativeShrink, isSlimPart } from "./displayParts"
+import { sum } from "radashi"
 
 /**
  * Durable transcript identity is the full runtime scope plus messageID.
@@ -266,7 +267,7 @@ const sessionFromRows = (scope: TranscriptDurableScope, rows: InternalRow[]): Tr
   return {
     scope: cloneScope(scope),
     records,
-    byteSize: records.reduce((sum, record) => sum + record.byteSize, 0),
+    byteSize: sum(records, (record) => record.byteSize),
   }
 }
 

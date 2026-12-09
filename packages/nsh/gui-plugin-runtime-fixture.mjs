@@ -34,7 +34,7 @@ export async function compileGuiRuntime(root, temporary, harness, runnerName = '
   const iosModules = path.join(temporary, 'ios-modules'); await mkdir(iosModules, { recursive: true });
   await runTerminalFixture('xcrun', ['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temporary, 'NativeShell-ios.swiftmodule')]);
   await copyFile(path.join(temporary, 'NativeShell-ios.swiftmodule'), path.join(iosModules, 'NativeShell.swiftmodule'));
-  await runTerminalFixture('xcrun', ['swiftc', ...flags, '-I', iosModules, '-parse-as-library', '-typecheck', contracts, ...sources.filter(file => file !== 'ResourceBridge.swift').map(file => path.join(root, 'ios', file)), path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift')]);
+  await runTerminalFixture('xcrun', ['swiftc', ...flags, '-I', iosModules, '-parse-as-library', '-typecheck', contracts, ...sources.filter(file => file !== 'ResourceBridge.swift').map(file => path.join(root, 'ios', file)), path.join(root, 'ios/YuriViewExportRenderer.swift')]);
   const runner = path.join(temporary, runnerName);
   await runTerminalFixture('xcrun', ['swiftc', '-parse-as-library', '-swift-version', '5', '-warnings-as-errors', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary, contracts, ...sources.map(file => path.join(root, 'ios', file)), harness, '-o', runner]);
   return runner;

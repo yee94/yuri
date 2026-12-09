@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { trimTrailingSlashes } from '../../core/values.ts';
 import type { SessionIndexApi } from '../sessions/session-index.ts';
 import { projectSessionWithMetadata, type SessionMetadataApi } from '../sessions/metadata-and-folders.ts';
 import { isNotFound, isPlainObject, type Json } from '../sessions/shared.ts';
@@ -121,7 +122,7 @@ const readHostArchivedAt = (stored: Json | undefined): number | undefined => {
 const isSessionArchived = (session: Json): boolean => Number(session?.time?.archived ?? 0) > 0;
 
 const normalizeDir = (value: unknown): string =>
-  typeof value === 'string' ? value.trim().replace(/\\/g, '/').replace(/\/+$/, '') : '';
+  typeof value === 'string' && value.trim() ? trimTrailingSlashes(value.trim()).replace(/^\/$/, '') : '';
 
 /** Apply committed Host archive authority onto a session-index snapshot. */
 async function applyHostArchiveAuthority(

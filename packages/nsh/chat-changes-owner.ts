@@ -23,13 +23,18 @@ function rememberWorkspaceStatus(key: string | null, snapshot: ChangesSnapshot |
   for (const old of workspaceStatuses.keys()) { if (workspaceStatuses.size <= workspaceStatusLimit) break; workspaceStatuses.delete(old); }
 }
 
+export type ChangesOwnerOptions = {
+  /** Reuse a still-fresh (<10s) workspace status snapshot when resuming under the exact same Host lease. */
+  reuseFreshOnResume?: boolean;
+};
+
 /** One reader per admitted page operation; display continuity is not read authority. */
-export function createChangesOwner(source: ChangesSource, current: () => boolean) {
+export function createChangesOwner(source: ChangesSource, current: () => boolean, options?: ChangesOwnerOptions) {
   const operations = createScopeLane({ active: current, remote: source.remote }), draft = createChangesDraft(), revision = signal(0);
   let reader = createChangesReader(source, captureHostRequest(), () => false);
   const selectedReader = signal(reader), statusKey = source.kind === 'workspace' ? workspaceStatusKey(source.directory, source.remote) : null;
   let retained: ReturnType<typeof reader.state>['snapshot'] = statusKey ? workspaceStatuses.get(statusKey)?.snapshot ?? null : null;
-  let published = retained, publishedGit: boolean | null = null, opening = true;
+  let published = retained, publishedGit: boolean | null = null, opening = true, lastScopeSig: string | null = null;
   const publish = (next: ReturnType<typeof reader.state>) => {
     if (next.gitRepository === false && publishedGit !== false) { publishedGit = false; published = null; rememberWorkspaceStatus(statusKey, null); }
     else if (next.snapshot && next.snapshot !== published) { publishedGit = true; published = next.snapshot; rememberWorkspaceStatus(statusKey, next.snapshot); }
@@ -41,10 +46,15 @@ export function createChangesOwner(source: ChangesSource, current: () => boolean
       const next = createChangesReader(source, lane?.request ?? (() => Promise.reject(new Error('page_operation_stale'))), () => lane?.current() === true && current(), () => { if (reader === next) publish(next.state()); revision.set(revision() + 1); });
       reader = next; selectedReader.set(reader); revision.set(revision() + 1);
       if (lane?.current()) {
-        // Only the opening lane may reuse a fresh status; a replaced lease or reconnect re-reads.
-        const cached = statusKey && opening ? workspaceStatuses.get(statusKey) : undefined;
+        // Opening — and opt-in same-lease warm resume — may reuse a fresh status;
+        // explicit re-entry without opt-in or a replaced Host lease always re-reads.
+        const scopeSig = lane.scope ? `${lane.scope.hostID}\0${lane.scope.lease}` : '';
+        const sameLeaseResume = options?.reuseFreshOnResume === true && !opening && lastScopeSig !== null && scopeSig === lastScopeSig;
+        const canReuseFresh = opening || sameLeaseResume;
+        const cached = statusKey && canReuseFresh ? workspaceStatuses.get(statusKey) : undefined;
         const fresh = !source.path && !!cached && cached.snapshot === retained && Date.now() - cached.at < workspaceStatusFreshMs;
         opening = false;
+        lastScopeSig = scopeSig;
         if (!fresh) void reader.refresh();
         if (source.path) void reader.select(source.path, source.kind === 'workspace' && source.staged === true);
       }
@@ -59,10 +69,10 @@ export function workspaceChangesDirectories(directory: string, members?: readonl
   return directories.length > 1 ? directories : [directory];
 }
 
-export function createWorkspaceChangesOwners(source: Extract<ChangesSource, { kind: 'workspace' }>, current: () => boolean) {
+export function createWorkspaceChangesOwners(source: Extract<ChangesSource, { kind: 'workspace' }>, current: () => boolean, options?: ChangesOwnerOptions) {
   const directories = workspaceChangesDirectories(source.directory, source.workspaceDirectories);
   const requestedDirectory = directories.find(d => normalizeDirectoryKey(d) === normalizeDirectoryKey(source.directory)), initialDirectory = requestedDirectory ?? directories[0];
-  const owners = new Map(directories.map(directory => [directory, createChangesOwner({ kind: 'workspace', directory, ...(source.remote ? { remote: source.remote } : {}), ...(directory === requestedDirectory ? { path: source.path, staged: source.staged, targetLine: source.targetLine } : {}) }, current)]));
+  const owners = new Map(directories.map(directory => [directory, createChangesOwner({ kind: 'workspace', directory, ...(source.remote ? { remote: source.remote } : {}), ...(directory === requestedDirectory ? { path: source.path, staged: source.staged, targetLine: source.targetLine } : {}) }, current, options)]));
   const byEventDirectory = new Map(directories.map(d => [normalizeDirectoryKey(d), d])), pending = new Set<ReturnType<typeof createChangesOwner>['reader']>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refreshFromEvent = (event: RuntimeEvent) => {

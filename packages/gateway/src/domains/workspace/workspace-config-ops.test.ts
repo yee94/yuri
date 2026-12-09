@@ -10,6 +10,7 @@ import { NativeEngineLive } from '../../core/native-engine.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb, SqliteManagerLive } from '../../core/sqlite.ts';
 import { isUnreadableGlobalGitConfigError } from './git-service.ts';
+import { formatSettingsResponse } from '../config/service.ts';
 import {
   WorkspaceConfigOps,
   WorkspaceConfigOpsLive,
@@ -497,6 +498,7 @@ describe('config', () => {
       expect(response.text).not.toMatch(/relaySigningKey|relayEncryptionKey|privateJwk|signing-private|encryption-private|relay-secret|password-hash|vapid-private|unknown-value/);
     }
     expect((await call('GET', '/api/config/settings')).data.hasSummaryCustomAPIToken).toBe(true);
+    expect(formatSettingsResponse({})).toEqual({ projects: [] });
   });
 
   it('ignores writes to host-owned keys while persisting sanitized projects', async () => {

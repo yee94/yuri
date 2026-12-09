@@ -1,3 +1,4 @@
+import { shake } from "radashi";
 import { ClientError, isPermissionNotFoundError, OpenCode } from "@opencode/client";
 import type { OpenCodeClient as RawOpenCodeClient } from "@opencode/client";
 import type { FilesAPI } from "../api/types";
@@ -1296,7 +1297,7 @@ class OpencodeService {
       scope: this.hostEntry,
       sessionID: id,
       directory: this.currentDirectory ?? "",
-      ...(typeof limit === "number" ? { limit } : {}),
+      ...shake({ limit: typeof limit === "number" ? limit : undefined }),
     });
     return page.records as unknown as ProjectedSessionMessage[];
   }
@@ -1528,15 +1529,15 @@ class OpencodeService {
       }
       this.assertCapturedRuntime(generation, runtimeKey, 'prompt attachment stat');
     }
-    return {
-      ...(file.id ? { id: file.id } : {}),
-      type: 'file',
+    return shake({
+      id: file.id || undefined,
+      type: 'file' as const,
       mime: normalized.mime,
       filename: normalized.filename,
       url,
-      ...(isImagePromptFile(normalized) && (size === undefined || !Number.isSafeInteger(size) || size < 0 || size > MAX_INLINE_IMAGE_BYTES)
-        ? { referenceOnly: true } : {}),
-    };
+      referenceOnly: isImagePromptFile(normalized) && (size === undefined || !Number.isSafeInteger(size) || size < 0 || size > MAX_INLINE_IMAGE_BYTES)
+        ? true as const : undefined,
+    });
   }
 
   /**
@@ -1681,18 +1682,19 @@ class OpencodeService {
           text,
           delivery,
           commit,
-          ...(files.length > 0 ? { files } : {}),
-          ...(agents.length > 0 ? { agents } : {}),
-          ...(skills.length > 0 ? { skills } : {}),
+          ...shake({
+            files: files.length > 0 ? files : undefined,
+            agents: agents.length > 0 ? agents : undefined,
+            skills: skills.length > 0 ? skills : undefined,
+          }),
           ...(params.agent || params.variant || params.format || params.providerID
             ? {
                 metadata: {
-                  ...(params.agent ? { agent: params.agent } : {}),
-                  ...(params.variant ? { variant: params.variant } : {}),
+                  ...shake({ agent: params.agent || undefined, variant: params.variant || undefined }),
                   // Observability / diagnostic only — runner uses session.model
                   // after steer switch; queue inherits session config at consume.
                   model: { providerID: params.providerID, modelID: params.modelID },
-                  ...(params.format ? { format: params.format } : {}),
+                  ...shake({ format: params.format || undefined }),
                 },
               }
             : {}),
@@ -1801,8 +1803,7 @@ class OpencodeService {
       sessionID: params.id,
       name: params.command,
       text,
-      ...(params.delivery ? { delivery: params.delivery } : {}),
-      ...(files.length > 0 ? { files } : {}),
+      ...shake({ delivery: params.delivery || undefined, files: files.length > 0 ? files : undefined }),
     });
     return tempMessageId;
   }
@@ -1828,7 +1829,7 @@ class OpencodeService {
     await this.client.session.shell({
       sessionID: params.sessionId,
       command: params.command,
-      ...(params.messageId ? { id: params.messageId } : {}),
+      ...shake({ id: params.messageId || undefined }),
     });
     return {
       info: {
@@ -1897,7 +1898,7 @@ class OpencodeService {
     // Official 2.x SessionForkInput: { sessionID, before? } (before = messageID).
     const forkedSession = await this.client.session.fork({
       sessionID: sessionId,
-      ...(messageId ? { before: messageId } : {}),
+      ...shake({ before: messageId || undefined }),
     });
     console.info('[session-fork] SDK request completed', {
       sessionId,
@@ -2035,7 +2036,7 @@ class OpencodeService {
       sessionID: options.sessionID,
       requestID: requestId,
       reply,
-      ...(options.message ? { message: options.message } : {}),
+      ...shake({ message: options.message || undefined }),
       directory: requestDirectory,
     });
     return true;
@@ -2073,11 +2074,13 @@ class OpencodeService {
         sessionID,
         action,
         resources,
-        ...(options?.id ? { id: options.id } : {}),
-        ...(options?.save ? { save: options.save } : {}),
-        ...(options?.metadata ? { metadata: options.metadata as PermissionV2Request["metadata"] } : {}),
-        ...(options?.source ? { source: options.source } : {}),
-        ...(options?.agent ? { agent: options.agent } : {}),
+        ...shake({
+          id: options?.id || undefined,
+          save: options?.save || undefined,
+          metadata: options?.metadata ? (options.metadata as PermissionV2Request["metadata"]) : undefined,
+          source: options?.source || undefined,
+          agent: options?.agent || undefined,
+        }),
       });
       // Discriminated union narrowing on `error` (see fetchPermission).
       if (!payload || typeof payload.id !== "string") return null;

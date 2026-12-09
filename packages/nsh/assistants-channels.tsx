@@ -8,7 +8,7 @@ import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { admitAssistantMutation, assistantRequest, assistantURL, type AssistantFence } from './assistants-core';
 import { language, t } from './i18n';
 import { Icon } from './Icon';
-import { list, record, text, type Row } from './model';
+import { errMsg, list, record, text, type Row } from './model';
 import { createScopeLane, createStore, createTimeout } from './kit';
 import { assistantQRSvg } from './assistants-qr';
 import { NativeSheet } from './native-sheet';
@@ -256,7 +256,6 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
   // Keep the original write across lease replacement. GET never proves a secret
   // update without its ACK, and recovery must not replay that update.
   let pending: PendingWrite | null = null;
-  const errMsg = (f: unknown) => f instanceof Error ? f.message : String(f);
   lane.onRetire(() => { seq++; discoverySeq++; setUi({ busy: false, discovering: false, loading: false }); pollTimer.clear(); });
   effect(() => { if (!lane.displayCurrent()) { discoverySeq++; clientID.set(''); secret.set(''); ownerID.set(''); setUi({ code: '', qr: '' }); pending = null; } });
   cleanup(() => { seq++; discoverySeq++; secret.set(''); setUi({ code: '', qr: '' }); });

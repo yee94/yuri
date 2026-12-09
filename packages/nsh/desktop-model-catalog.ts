@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import { getModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { normalizeModelIdentifier, parseModelIdentifier } from '../ui/src/lib/modelIdentifier';
 import { orderModelVariants } from '../ui/src/lib/modelVariantOrder';
@@ -26,6 +27,7 @@ type DesktopCatalogCacheEntry = {
 
 const MAX_CATALOG_CACHE_ENTRIES = 64;
 const catalogCache = new Map<string, DesktopCatalogCacheEntry>();
+const primaryAgentsCache = new Map<string, { agents: string[]; updatedAt: number }>();
 
 function normalizePath(value: string | undefined): string {
   if (!value) return '';
@@ -89,10 +91,10 @@ export function parseOpencodeConfig(raw: unknown): DesktopOpencodeDefaults {
     : record(unwrapped);
   const defaultAgent = text(merged.default_agent).trim();
   const defaultModel = text(merged.model).trim();
-  return {
-    ...(defaultAgent ? { defaultAgent } : {}),
-    ...(defaultModel ? { defaultModel } : {}),
-  };
+  return shake({
+    defaultAgent: defaultAgent || undefined,
+    defaultModel: defaultModel || undefined,
+  });
 }
 
 /**
@@ -122,13 +124,13 @@ export function parseDesktopProviderCatalog(raw: unknown): DesktopCatalogModel[]
         typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
           ? rawLimit
           : undefined;
-      entries.push({
+      entries.push(shake({
         providerID,
         id,
         name,
         variants,
-        ...(contextLimit !== undefined ? { contextLimit } : {}),
-      });
+        contextLimit,
+      }));
     }
   }
 
@@ -336,14 +338,14 @@ export function resolveNewSessionDefaultSelection(input: {
             variant = defaultVariant;
           }
         }
-        return {
-          ...(agent ? { agent } : {}),
-          model: {
+        return shake({
+          agent: agent || undefined,
+          model: shake({
             providerID: parsed.providerId,
             id: parsed.modelId,
-            ...(variant ? { variant } : {}),
-          },
-        };
+            variant: variant || undefined,
+          }),
+        });
       }
     }
   }
@@ -362,10 +364,10 @@ export function resolveNewSessionDefaultSelection(input: {
     }
   }
 
-  return {
-    ...(agent ? { agent } : {}),
-    ...(model ? { model } : {}),
-  };
+  return shake({
+    agent: agent || undefined,
+    model: model || undefined,
+  });
 }
 
 /**
@@ -424,13 +426,37 @@ export function cacheDesktopCatalog(
   return models;
 }
 
+export function cachedPrimaryAgentsFor(scopeKey: string, dir?: string): string[] | undefined {
+  if (!scopeKey) return undefined;
+  const key = catalogCacheKey(scopeKey, dir);
+  return primaryAgentsCache.get(key)?.agents;
+}
+
+export function cachePrimaryAgents(scopeKey: string, dir: string | undefined, agents: readonly string[]): string[] {
+  const next = [...agents];
+  if (scopeKey && next.length > 0) {
+    const key = catalogCacheKey(scopeKey, dir);
+    if (primaryAgentsCache.has(key)) primaryAgentsCache.delete(key);
+    primaryAgentsCache.set(key, { agents: next, updatedAt: Date.now() });
+    if (primaryAgentsCache.size > MAX_CATALOG_CACHE_ENTRIES) {
+      const oldest = primaryAgentsCache.keys().next().value;
+      if (oldest !== undefined) primaryAgentsCache.delete(oldest);
+    }
+  }
+  return next;
+}
+
 export function clearDesktopCatalogCache(scopeKey?: string): void {
   if (!scopeKey) {
     catalogCache.clear();
+    primaryAgentsCache.clear();
     return;
   }
   const prefix = `${scopeKey}\0`;
   for (const key of catalogCache.keys()) {
     if (key.startsWith(prefix)) catalogCache.delete(key);
+  }
+  for (const key of primaryAgentsCache.keys()) {
+    if (key.startsWith(prefix)) primaryAgentsCache.delete(key);
   }
 }

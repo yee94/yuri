@@ -1,6 +1,7 @@
+import { unique } from 'radashi';
 import { cleanup, signal } from 'nsh';
 import { t } from './i18n';
-import { record, text, type ChatTarget, type Row } from './model';
+import { errMsg, record, text, type ChatTarget, type Row } from './model';
 import { app } from './state';
 import { createInfiniteQuery, createKeySet, createMutation, createQuery, createQueryClient, createScopeLane, type ScopeLane, type ScopeLaneController } from './kit';
 
@@ -25,7 +26,7 @@ export function scheduleSummary(task: Row, timezone = false, strict = false) {
   const s = record(task.schedule), kind = text(s.kind), zone = timezone && text(s.timezone), suf = zone ? 'WithTimezone' : '';
   const raw = Array.isArray(s.times) ? s.times : [s.time];
   const times = strict ? raw.filter((v): v is string => typeof v === 'string').join(', ')
-    : [...new Set(raw.filter((v): v is string => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v)))].sort().join(', ') || '--:--';
+    : unique(raw.filter((v): v is string => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v))).sort().join(', ') || '--:--';
   const key = (k: string) => `sessions.scheduledTasks.dialog.schedule.${k}${suf}` as Parameters<typeof t>[0];
   if (kind === 'daily') return t(key('daily'), { time: times, timezone: zone || '' });
   if (kind === 'weekly') {
@@ -130,7 +131,7 @@ export function createScheduledCatalog(active = () => true) {
   const mutation = createMutation<{ item: Row; kind: 'toggle' | 'delete' | 'run' }, { notice: string; target?: ChatTarget }>({
     lane: base, client, globalLock: true, lockKey: ({ item }) => text(item.projectId),
     onMutate: ({ item }) => { error.set(''); pendingKeys.add(taskKey(item)); },
-    onError: cause => { error.set(cause instanceof Error ? cause.message : String(cause)); },
+    onError: cause => { error.set(errMsg(cause)); },
     successNotice: res => res.notice,
     mutationFn: async ({ item, kind }, { request }) => {
       const entry = latest(item);

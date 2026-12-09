@@ -1,4 +1,5 @@
 /** About uses the serving Host's validated update plans; never commands or artifact URLs. */
+import { strictRecord } from './model';
 const aboutManagement = ['manual-global', 'manual-external', 'bundled', 'in-app', 'none'] as const;
 const aboutOperationStates = ['checking', 'downloading', 'installing', 'restarting', 'succeeded', 'failed'] as const;
 const resourceKeys = ['client', 'host', 'opencode', 'hostUpdate', 'diagnostics'] as const;
@@ -20,7 +21,7 @@ export type AboutState = {
   updateBusy: boolean; updateConfirm: AboutHostUpdate | null; updateFailed: boolean; updateUncertain: boolean;
 };
 
-const object = (value: unknown): Record<string, unknown> => { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('about_invalid_snapshot'); return value as Record<string, unknown>; };
+const object = (value: unknown) => strictRecord(value, 'about_invalid_snapshot');
 /** Opaque strings (URLs, paths, exception messages) never become diagnostic versions. */
 export const aboutVersion = (v: unknown): string | null => typeof v === 'string' && v.trim().length <= 96 && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v.trim()) ? v.trim() : null;
 export const aboutBuild = (v: unknown): string | null => typeof v === 'string' && v.trim() === v && /^\d{1,18}(?:\.\d{1,6}){0,2}$/.test(v) ? v : null;

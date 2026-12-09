@@ -1,5 +1,6 @@
 // Dependency-free `read` / `write` / `edit` / `bash` coding tools and SKILL.md
 // discovery for one assistant workspace.
+import { guard } from 'radashi';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -112,24 +113,18 @@ const parseIgnoreRule = (line: string, prefix: string): IgnoreRule | null => {
   if (directoryOnly) pattern = pattern.slice(0, -1);
   if (!pattern) return null;
   const anchor = pattern.includes('/') ? '^' : '(?:^|/)';
-  try {
-    return { negated, pattern: new RegExp(`${anchor}${globToRegExp(pattern)}${directoryOnly ? '/' : '/?'}$`) };
-  } catch {
-    return null;
-  }
+  return guard(() => ({ negated, pattern: new RegExp(`${anchor}${globToRegExp(pattern)}${directoryOnly ? '/' : '/?'}$`) })) ?? null;
 };
 
 const isIgnored = (rules: ReadonlyArray<IgnoreRule>, relative: string) =>
   rules.reduce((ignored, rule) => (rule.pattern.test(relative) ? !rule.negated : ignored), false);
 
 const resolveKind = async (target: string): Promise<'file' | 'directory' | undefined> => {
-  try {
+  return guard(async () => {
     let info = await lstat(target);
     if (info.isSymbolicLink()) info = await lstat(await realpath(target));
     return info.isFile() ? 'file' : info.isDirectory() ? 'directory' : undefined;
-  } catch {
-    return undefined;
-  }
+  });
 };
 
 const loadSkillFromFile = async (filePath: string, parentDirName: string): Promise<AssistantSkill | null> => {

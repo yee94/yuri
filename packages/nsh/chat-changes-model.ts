@@ -1,5 +1,5 @@
 import { isImageFile } from '../ui/src/lib/toolHelpers';
-import { record } from './model';
+import { errMsg, record } from './model';
 
 export type ChangesSnapshot = { isClean: boolean; current?: string; tracking?: string | null; ahead?: number; behind?: number; oversized?: boolean; files: Array<{ path: string; index: string; working_dir: string }>; diffStats?: Record<string, { insertions: number; deletions: number }> };
 export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
@@ -121,7 +121,6 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
   let state: ChangesState = { snapshot: null, statusAuthorityRevision: 0, gitRepository: null, loading: false, error: '', path: '', staged: false, ...emptyDiff };
   let statusSerial = 0, diffSerial = 0;
   const update = (next: Partial<ChangesState>) => { state = { ...state, ...next }; notify(); };
-  const failure = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
   // A Host that rejects the historical request (400) or no longer has it (404) answers the same on retry.
   const unavailable = (cause: unknown) => source.kind === 'turn' && (cause instanceof HistoricalDiffUnavailable || [400, 404].includes(Number(record(cause).status)));
   async function refresh() {
@@ -133,7 +132,7 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
       if (valid()) update({ snapshot, statusAuthorityRevision: readRevision, gitRepository: true, error: '' });
     } catch (cause) {
       if (valid()) {
-        update({ error: failure(cause) });
+        update({ error: errMsg(cause) });
         // A status error alone never means "not Git" or an empty working tree.
         try { if (record(await read(`/api/git/check?directory=${enc(source.directory)}`)).isGitRepository === false && valid()) update({ gitRepository: false, snapshot: null, error: '' }); } catch { /* Preserve the original failed status and its prior snapshot. */ }
       }
@@ -159,7 +158,7 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
         diff = body;
       }
       if (valid()) update({ diff, diffError: '' });
-    } catch (cause) { if (valid()) update(cause instanceof DiffTooLarge ? { diff: null, diffTooLarge: true } : { diffError: failure(cause), diffUnavailable: unavailable(cause) }); }
+    } catch (cause) { if (valid()) update(cause instanceof DiffTooLarge ? { diff: null, diffTooLarge: true } : { diffError: errMsg(cause), diffUnavailable: unavailable(cause) }); }
     finally { if (valid()) update({ diffLoading: false }); }
   }
   return { source, current, state: () => state, refresh, select, retryDiff: () => select(state.path, state.staged), back: () => { diffSerial++; update({ path: '', ...emptyDiff }); }, cancel: () => { statusSerial++; diffSerial++; update({ loading: false, diffLoading: false }); } };

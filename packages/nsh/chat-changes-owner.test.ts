@@ -292,3 +292,25 @@ test('production draft scopes are isolated across directory and Host changes', a
   await flush(); const third = mountWorkspace(otherHost);
   expect(third.generation.state()).toMatchObject({ message: '', highlights: [] }); third.unmount();
 });
+
+test('reuseFreshOnResume reuses fresh workspace status under the same Host lease and refreshes on lease change', async () => {
+  root.read.mockResolvedValue({ isClean: false, current: 'branch-1', files: [{ path: 'a.ts', index: 'M', working_dir: ' ' }] });
+  const active = reactive.signal(true);
+  const owner = createChangesOwner({ kind: 'workspace', directory: '/fixture' }, active, { reuseFreshOnResume: true });
+  await flush();
+  expect(root.read).toHaveBeenCalledTimes(1);
+  expect(owner.state().snapshot?.current).toBe('branch-1');
+
+  // Warm background -> foreground under the exact same Host lease reuses the fresh (<10s) snapshot.
+  active.set(false);
+  active.set(true);
+  await flush();
+  expect(root.read).toHaveBeenCalledTimes(1);
+
+  // Lease replacement always forces a fresh read.
+  root.read.mockResolvedValue({ isClean: true, current: 'branch-2', files: [] });
+  root.scope.set({ hostID: 'fixture', lease: 'lease-2' });
+  await flush();
+  expect(root.read).toHaveBeenCalledTimes(2);
+  expect(owner.state().snapshot?.current).toBe('branch-2');
+});

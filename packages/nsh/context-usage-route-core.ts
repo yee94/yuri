@@ -1,4 +1,5 @@
 import type { ChatTarget } from './model';
+import { errMsg } from './model';
 import type { createChat } from './state';
 import { createContextUsageOwner, contextUsageScopeKey, type ContextUsageScope } from './context-usage-core';
 import { createContextUsageSourceAdapter } from './context-usage-source';
@@ -45,7 +46,7 @@ export function createContextUsageRoute(options: {
         const value = await readContextUsageMetadata({ scope, read: async path => { if (!visible() || cap !== activation) throw new Error('Context overview read retired'); return options.read(path); } });
         if (!visible() || cap !== activation) return;
         metadata = value; metadataError = ''; snapshot();
-      } catch (f) { if (visible() && cap === activation) { metadataError = f instanceof Error ? f.message : String(f); owner.failed(metadataError); } }
+      } catch (f) { if (visible() && cap === activation) { metadataError = errMsg(f); owner.failed(metadataError); } }
       finally { if (cap === activation) flight = undefined; }
     })());
   }

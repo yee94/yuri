@@ -1,3 +1,4 @@
+import { sort } from 'radashi';
 import type { AssistantDTO } from '@/queries/assistantDTO';
 
 type ContactRecency = { latestMessagePreview?: Pick<NonNullable<AssistantDTO['latestMessagePreview']>, 'createdAt'> | null };
@@ -14,11 +15,7 @@ export function firstAssistantNavigationContact<T extends ContactRecency & { ena
 
 /** Newest visible message first; read state and configuration never rank contacts. */
 export function sortAssistantContacts<T extends Pick<AssistantDTO, 'latestMessagePreview'> & { unreadCount?: number }>(contacts: readonly T[]): T[] {
-  return [...contacts].sort((a, b) => {
-    const left = contactTime(a);
-    const right = contactTime(b);
-    return left === right ? 0 : right - left;
-  });
+  return sort(contacts, contactTime, 'desc');
 }
 
 /** The single pinned contact is independent of recency; legacy multiple pins keep the latest. */

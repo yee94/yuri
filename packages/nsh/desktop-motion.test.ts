@@ -674,4 +674,101 @@ describe('createDesktopPanelMotion', () => {
     expect(onDismiss).toHaveBeenCalledTimes(3);
     expect(toastMotion.play).toHaveBeenCalledTimes(3);
   });
+
+  it('preserves measured layout under visibility:hidden when preserveLayoutWhenClosed is enabled', () => {
+    vi.useFakeTimers();
+    const { rt, createDesktopPanelMotion } = loadDesktopMotion(() => false);
+    const open = rt.signal(true);
+    const animateLayout = vi.fn();
+
+    const panel = createDesktopPanelMotion({
+      axis: 'horizontal',
+      open,
+      size: () => 480,
+      minSize: 320,
+      maxSize: 960,
+      durationMs: 200,
+      preserveLayoutWhenClosed: true,
+    });
+    panel.setSlotRef({ animateLayout });
+    panel.onSlotLayout({ bounds: { size: { width: 640, height: 800 } } });
+
+    open.set(false);
+    vi.advanceTimersByTime(230);
+    expect(panel.settledClosed()).toBe(true);
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 640,
+      visibility: 'hidden',
+      pointerEvents: 'none',
+    });
+
+    open.set(true);
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 640,
+    });
+    vi.advanceTimersByTime(230);
+    expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+  });
+
+  it('lazily allocates createMotion on closed desktop overlays, trays, toasts, and confirm pops', () => {
+    const { rt, exports, motions, animatedValues } = loadDesktopMotion(() => false);
+    const DesktopModalOverlay = exports.DesktopModalOverlay as (props: {
+      open: () => boolean;
+      onClose: () => void;
+      children: unknown;
+    }) => unknown;
+    const DesktopFadeSlide = exports.DesktopFadeSlide as (props: {
+      open: () => boolean;
+      children: unknown;
+    }) => unknown;
+    const DesktopTraySlide = exports.DesktopTraySlide as (props: {
+      open: () => boolean;
+      children: unknown;
+    }) => unknown;
+    const DesktopToastHost = exports.DesktopToastHost as (props: {
+      message: { title: string } | null;
+    }) => unknown;
+    const DesktopConfirmPop = exports.DesktopConfirmPop as (props: {
+      active: () => boolean;
+      children: unknown;
+    }) => unknown;
+
+    const modalOpen = rt.signal(false);
+    const fadeOpen = rt.signal(false);
+    const trayOpen = rt.signal(false);
+    const toastMsg = rt.signal<{ title: string } | null>(null);
+    const confirmActive = rt.signal(false);
+
+    DesktopModalOverlay({ open: modalOpen, onClose: () => {}, children: 'modal' });
+    DesktopFadeSlide({ open: fadeOpen, children: 'fade' });
+    DesktopTraySlide({ open: trayOpen, children: 'tray' });
+    DesktopToastHost({ get message() { return toastMsg(); } });
+    DesktopConfirmPop({ active: confirmActive, children: 'icon' });
+
+    // Zero native motion/animated allocations while all overlays/controls start closed or idle.
+    expect(motions).toHaveLength(0);
+    expect(animatedValues).toHaveLength(0);
+
+    // Opening allocates on demand and plays animations.
+    fadeOpen.set(true);
+    expect(motions).toHaveLength(1);
+    expect(motions[0].play).toHaveBeenCalledTimes(1);
+
+    trayOpen.set(true);
+    expect(motions).toHaveLength(2);
+    expect(motions[1].play).toHaveBeenCalledTimes(1);
+
+    modalOpen.set(true);
+    expect(motions).toHaveLength(4);
+    expect(motions[2].play).toHaveBeenCalledTimes(1);
+    expect(motions[3].play).toHaveBeenCalledTimes(1);
+  });
 });
