@@ -10,13 +10,13 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; clock?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
   const draftDir = options?.draftDir ?? null;
   const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
-  const macTestDir = options?.platform ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
+  const macTestDir = options?.platform || options?.clock ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
     `
@@ -479,7 +479,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             testFile,
             `import { expect, open, test } from "nsh/test";
 test("steps", async () => {
-  const app = await open(${JSON.stringify(entryPath)}, { platform: ${JSON.stringify(options?.platform)}, width: 1280, height: 800, network: "live", urlScheme: ${JSON.stringify(options?.urlScheme)} });
+  const app = await open(${JSON.stringify(entryPath)}, { platform: ${JSON.stringify(options?.platform ?? 'macos')}, width: 1280, height: 800, network: "live", urlScheme: ${JSON.stringify(options?.urlScheme)}${options?.clock ? ', clock: {}' : ''} });
   ${steps}
 });
 `,
@@ -981,35 +981,32 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("Desktop smoke session");
       await app.waitFor("Welcome to Yuri Desktop NSH");
 
+      const assertFlight = async (flightId, text) => {
+        await app.type("id:desktop-composer-input", text);
+        await app.waitUntil(() => app.value("id:desktop-composer-input") === text);
+        await app.clock.pause();
+        await app.press("id:desktop-composer-send");
+        // Desktop send-flight runs at 320ms (> 230ms mobile default): still mid-flight after 260ms, then settles cleanly.
+        await app.clock.runFor(100);
+        expect(app.shows(flightId)).toBe(true);
+        await app.clock.runFor(160);
+        expect(app.shows(flightId)).toBe(true);
+        await app.clock.resume();
+        await app.waitFor(flightId, { state: "gone" });
+        await app.waitFor(text);
+        expect(app.value("id:desktop-composer-input")).toBe("");
+      };
+
       // Session send: type and press send, verify native send-flight pose activates and bubble settles.
-      await app.type("id:desktop-composer-input", "hello desktop flight");
-      await app.waitUntil(() => app.value("id:desktop-composer-input") === "hello desktop flight");
-      await app.press("id:desktop-composer-send");
-      await app.waitFor("id:session-send-flight");
-      await app.waitFor("id:session-send-flight", { state: "gone" });
-      await app.waitFor("hello desktop flight");
-      expect(app.value("id:desktop-composer-input")).toBe("");
+      await assertFlight("id:session-send-flight", "hello desktop flight");
 
       // Assistant send: open Assistants view (Desktop Bot is auto-selected), send first message from empty state and second from populated list.
       await app.press("id:desktop-nav-assistants");
       await app.waitFor("id:desktop-assistant-empty-card");
       await app.waitFor("id:desktop-composer-input");
-      await app.type("id:desktop-composer-input", "hello bot flight");
-      await app.waitUntil(() => app.value("id:desktop-composer-input") === "hello bot flight");
-      await app.press("id:desktop-composer-send");
-      await app.waitFor("id:assistant-send-flight");
-      await app.waitFor("id:assistant-send-flight", { state: "gone" });
-      await app.waitFor("hello bot flight");
-      expect(app.value("id:desktop-composer-input")).toBe("");
-
-      await app.type("id:desktop-composer-input", "second bot flight");
-      await app.waitUntil(() => app.value("id:desktop-composer-input") === "second bot flight");
-      await app.press("id:desktop-composer-send");
-      await app.waitFor("id:assistant-send-flight");
-      await app.waitFor("id:assistant-send-flight", { state: "gone" });
-      await app.waitFor("second bot flight");
-      expect(app.value("id:desktop-composer-input")).toBe("");
-    `);
+      await assertFlight("id:assistant-send-flight", "hello bot flight");
+      await assertFlight("id:assistant-send-flight", "second bot flight");
+    `, { platform: 'macos', clock: true });
   }, 60_000);
 
   test('persists session and new-session composer drafts across conversation switches and app restarts', () => {

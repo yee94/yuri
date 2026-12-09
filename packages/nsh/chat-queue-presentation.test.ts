@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, expect, test } from 'vitest';
+import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import ts from 'typescript';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -173,18 +173,30 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
     fileName: file,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
   }).outputText;
-  const loadDesktopQueue = (os: 'macos' | 'windows', scheme: 'dark' | 'light') => {
-    const plat = { os, desktop: true };
+  const loadDesktopQueue = (os: 'macos' | 'windows' | 'ios', scheme: 'dark' | 'light', opts?: { desktop?: boolean }) => {
+    const plat = { os, desktop: opts?.desktop ?? os !== 'ios' };
+    const cleanups: Array<() => void> = [];
+    const hapticsImpact = vi.fn();
+    const makeSignal = <T,>(initial: T) => {
+      let value = initial;
+      return Object.assign(() => value, { set(next: T) { value = next; } });
+    };
     const nshStub = {
+      batch: (fn: () => void) => fn(),
+      cleanup: (fn: () => void) => { cleanups.push(fn); },
       colorScheme: () => scheme,
       computed: <T,>(fn: () => T) => fn,
+      effect: (fn: () => void) => fn(),
       lifecycle: () => 'active',
+      Overlay: 'Overlay',
       platform: plat,
       reduceMotion: () => false,
       Scroll: 'Scroll',
       setColorScheme: () => {},
+      signal: makeSignal,
       Text: 'Text',
       token: (name: string) => `token:${name}`,
+      untracked: <T,>(fn: () => T) => fn(),
       View: 'View',
     };
     const themeExports = {} as Record<string, unknown>;
@@ -198,6 +210,16 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
         throw new Error(`Unexpected desktop-theme import: ${id}`);
       },
     });
+    const dragExports = {} as Record<string, unknown>;
+    vm.runInNewContext(transpile('projects-order-touch.ts'), {
+      exports: dragExports,
+      module: { exports: dragExports },
+      setTimeout,
+      clearTimeout,
+      require(id: string) {
+        throw new Error(`Unexpected projects-order-touch import: ${id}`);
+      },
+    });
     const queueExports = {} as typeof import('./chat-queue');
     vm.runInNewContext(transpile('chat-queue.tsx'), {
       exports: queueExports,
@@ -209,6 +231,7 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
       require(id: string) {
         if (id === 'nsh') return nshStub;
         if (id === 'nsh/base') return { Button: 'Button' };
+        if (id === 'nsh/mobile') return { Haptics: { impact: hapticsImpact } };
         if (id === '../ui/src/lib/messages/references/detect') return { buildMessageReferenceParts: () => null };
         if (id === '../ui/src/stores/composerQuotes') return { splitQuotedConversationMessage: () => null };
         if (id === './appearance') return { nativeAppearance: { current: () => null } };
@@ -228,12 +251,13 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
           nativeSessionMentionsFromText: () => ({}),
           nativeMessageReferenceContext: () => ({}),
         };
+        if (id === './projects-order-touch') return dragExports;
         if (id === './Icon') return { Icon: 'Icon' };
         if (id === './agent-avatar') return { NativeAgentAvatar: 'NativeAgentAvatar' };
         throw new Error(`Unexpected chat-queue import: ${id}`);
       },
     });
-    return queueExports;
+    return { ...queueExports, hapticsImpact, dispose: () => { for (const fn of cleanups) fn(); } };
   };
   const collect = (value: unknown): Node[] => {
     if (Array.isArray(value)) return value.flatMap(collect);

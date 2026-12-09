@@ -35,10 +35,10 @@ export function createProjectsSessionDrag(options: {
   ids(): string[]; geometry: ProjectsSessionGeometry; current(): boolean; generation(): number;
   scroll: ProjectsOrderScroll; changed(value: ProjectsSessionDragProjection | null): void; commit(active: string, over: string, visibleIDs: readonly string[]): void;
   batch?: (fn: () => void) => void;
-  activation?: 'hold' | 'distance' | 'auto'; distancePx?: number; allowPartialGeometry?: boolean; computeShifts?: boolean | (() => boolean);
+  activation?: 'hold' | 'distance' | 'auto'; distancePx?: number; holdMs?: number; allowPartialGeometry?: boolean; computeShifts?: boolean | (() => boolean);
 }) {
   type Active = { serial: number; generation: number; id: string; finger: number; x: number; y: number; latestY: number; ids: string[]; mode: 'hold' | 'distance'; claimed: boolean; release?: () => void; frames?: Frame[]; measuredIds: Set<string>; measuringMissing: boolean; own?: Frame; viewport?: { top: number; height: number }; originOffset: number; over?: string; shifts: ReadonlyMap<string, number>; pendingScroll?: number; forward: boolean; backward: boolean };
-  const activationMode = options.activation ?? 'hold', distancePx = options.distancePx ?? 8, allowPartial = options.allowPartialGeometry === true;
+  const activationMode = options.activation ?? 'hold', distancePx = options.distancePx ?? 8, holdMs = options.holdMs ?? 350, allowPartial = options.allowPartialGeometry === true;
   const shouldComputeShifts = () => typeof options.computeShifts === 'function' ? options.computeShifts() : (options.computeShifts ?? true);
   const runBatch = (fn: () => void) => (options.batch ? options.batch(fn) : fn());
   let serial = 0, disposed = false, suppressed: string | undefined, hold: ReturnType<typeof setTimeout> | undefined, tick: ReturnType<typeof setTimeout> | undefined, prevProj: ProjectsSessionDragProjection | null = null, active: Active | undefined;
@@ -147,18 +147,20 @@ export function createProjectsSessionDrag(options: {
     } catch { if (active === v) cancel(); }
   }
   return {
-    start(id: string, e: Touch) {
+    start(id: string, e: Touch, modeOverride?: 'hold' | 'distance') {
       cancel(false); suppressed = undefined; const ids = options.ids();
       if (disposed || !options.current() || ids.length < 2 || !ids.includes(id) || e.touches.length !== 1) return;
       if (e.pointerType === 'mouse' && e.modifiers?.control) return;
       const mode: 'hold' | 'distance' =
-        activationMode === 'distance'
-          ? 'distance'
-          : activationMode === 'auto'
-            ? e.pointerType === 'touch' ? 'hold' : 'distance'
-            : e.pointerType === 'mouse' ? 'distance' : 'hold';
+        modeOverride
+          ? modeOverride
+          : activationMode === 'distance'
+            ? 'distance'
+            : activationMode === 'auto'
+              ? e.pointerType === 'touch' ? 'hold' : 'distance'
+              : e.pointerType === 'mouse' ? 'distance' : 'hold';
       const v: Active = active = { serial, generation: options.generation(), id, finger: e.identifier, x: e.pageX, y: e.pageY, latestY: e.pageY, ids, mode, claimed: false, measuredIds: new Set(), measuringMissing: false, originOffset: options.scroll.offset(), shifts: new Map(), forward: false, backward: false };
-      if (mode === 'hold') hold = setTimeout(() => { void activate(v); }, 350);
+      if (mode === 'hold') hold = setTimeout(() => { void activate(v); }, holdMs);
     },
     move(id: string, e: Touch) {
       const v = active; if (!v || id !== v.id) return;

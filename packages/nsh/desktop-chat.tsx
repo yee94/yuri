@@ -281,7 +281,8 @@ import {
   createNativeSpeechFollow,
   NativeSpeechFollowButton,
 } from './speech';
-import { app, cachedTurnChanges, createChat, epoch, refresh, run, sessionWork, type SendOptions } from './state';
+import { createDesktopFirstSendController } from './desktop-first-send';
+import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
 import { nextStreamingHeightFloor } from './streaming-height-floor';
 import { NativeShimmerText } from './text-motion';
 import {
@@ -650,8 +651,9 @@ export function DesktopChat(props: DesktopChatProps) {
       ?? (props.miniChat ? null : consumeDesktopFirstSendHandoff(props.target))
     : null;
   const firstSendPending = signal(Boolean(initialFirstSend));
+  const boundHostRuntime = resolveActiveHostRuntime();
   const mounted = createActive(undefined, false);
-  const lane = createScopeLane({ active: mounted, remote: props.target.remote });
+  const lane = createScopeLane({ active: mounted, remote: props.target.remote, requireLifecycleActive: false });
   const current = lane.displayCurrent;
   const contactBranches = createContactCardBranches(lane.lane);
 
@@ -1834,39 +1836,48 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   cleanup(clearDispatch);
 
-  let initialFirstSendDispatched = false;
-  effect(() => {
-    if (!initialFirstSend || !firstSendPending() || initialFirstSendDispatched) return;
-    if (!chat.active() || chat.draftStatus() !== 'ready') return;
-    const activeLane = lane.lane();
-    if (!activeLane?.current()) return;
-    initialFirstSendDispatched = true;
-    untracked(() => {
-      const workspaceContext = !initialFirstSend.isCommand ? initialFirstSend.workspaceContext : undefined;
-      const prepare: SendOptions['prepare'] = workspaceContext
-        ? async input =>
-            appendWorkspacePromptContext(
-              await compileNativePrompt(input, activeLane.request),
-              workspaceContext,
-            )
-        : undefined;
-      void chat.retrySend(prepare ? { prepare } : undefined).then(ok => {
-        firstSendPending.set(false);
-        if (!activeLane.current()) return;
-        if (sendDispatch()?.message.id !== initialFirstSend.messageID) return;
-        if (ok) {
-          keepDispatchUntilEcho();
-        } else if (failedSend()?.id !== initialFirstSend.messageID) {
-          clearDispatch();
-          if (chat.active() && chat.error() && chat.draftStatus() !== 'error') {
+  const firstSendController = initialFirstSend
+    ? createDesktopFirstSendController({
+        messageID: initialFirstSend.messageID,
+        chat,
+        captureHostOperation: () =>
+          boundHostRuntime
+            ? boundHostRuntime.captureHostOperation(props.target.remote)
+            : captureHostOperation(props.target.remote),
+        hasActiveLane: () => lane.lane()?.current() === true,
+        mounted,
+        prepare: !initialFirstSend.isCommand && initialFirstSend.workspaceContext
+          ? req => async input =>
+              appendWorkspacePromptContext(
+                await compileNativePrompt(input, req),
+                initialFirstSend.workspaceContext!,
+              )
+          : undefined,
+        onSettled: result => {
+          firstSendPending.set(false);
+          if (!mounted() || !current()) return;
+          if (sendDispatch()?.message.id !== initialFirstSend.messageID) return;
+          if (result.kind === 'sent' || result.kind === 'already-cleared') {
+            keepDispatchUntilEcho();
+            return;
+          }
+          if (failedSend()?.id !== initialFirstSend.messageID) {
+            clearDispatch();
+            if (chat.active() && (chat.error() || result.silent) && chat.draftStatus() !== 'error') {
+              showActionToast(t('chat.chatInput.toast.messageSendFailed'), 'error');
+            }
+          } else if (result.silent && chat.active() && viewActive() && chat.draftStatus() !== 'error') {
             showActionToast(t('chat.chatInput.toast.messageSendFailed'), 'error');
           }
-        }
-      }, () => {
-        firstSendPending.set(false);
-      });
+        },
+      })
+    : null;
+  if (firstSendController) {
+    cleanup(() => firstSendController.dispose());
+    effect(() => {
+      firstSendController.trigger();
     });
-  });
+  }
 
   const retryFailedSend = () => {
     const pending = failedSend();

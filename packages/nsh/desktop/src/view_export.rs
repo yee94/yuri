@@ -478,18 +478,19 @@ impl Drop for ActiveSlotGuard {
 }
 
 #[cfg(target_os = "macos")]
-mod macos {
+pub(crate) mod macos {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr;
-    use std::rc::{Rc, Weak};
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
     use block2::{DynBlock, RcBlock};
     use dispatch2::{DispatchQueue, DispatchTime};
+    use objc2::encode::{Encoding, RefEncode};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2::{
@@ -513,12 +514,32 @@ mod macos {
 
     static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
+    // Main-thread strong registry keeping active RenderJobs alive across async GCD timers
+    // and WebKit callbacks until teardown() removes the job_id on completion, cancellation,
+    // failure, or timeout.
     thread_local! {
-        static MAIN_JOBS: RefCell<HashMap<u64, Weak<RefCell<RenderJob>>>> = RefCell::new(HashMap::new());
+        static MAIN_JOBS: RefCell<HashMap<u64, Rc<RefCell<RenderJob>>>> = RefCell::new(HashMap::new());
     }
 
     fn lookup_main_job(job_id: u64) -> Option<Rc<RefCell<RenderJob>>> {
-        MAIN_JOBS.with(|map| map.borrow().get(&job_id).and_then(Weak::upgrade))
+        MAIN_JOBS.with(|map| map.borrow().get(&job_id).cloned())
+    }
+
+    fn describe_ns_error(error: *mut AnyObject) -> Option<String> {
+        if error.is_null() {
+            return None;
+        }
+        let desc: Option<Retained<NSString>> = unsafe { msg_send![error, localizedDescription] };
+        desc.map(|s| s.to_string()).filter(|s| !s.is_empty())
+    }
+
+    #[repr(C)]
+    struct CGImage {
+        _private: [u8; 0],
+    }
+
+    unsafe impl RefEncode for CGImage {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGImage", &[]));
     }
 
     #[link(name = "WebKit", kind = "framework")]
@@ -691,11 +712,13 @@ mod macos {
                 } => {
                     if prepared {
                         let js = NSString::from_str(RESTORE_LIVE_JS);
+                        let noop_handler: Option<&DynBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>> =
+                            None;
                         unsafe {
                             let _: () = msg_send![
                                 &*web_view,
                                 evaluateJavaScript: &*js,
-                                completionHandler: ptr::null::<c_void>()
+                                completionHandler: noop_handler
                             ];
                         }
                     }
@@ -733,7 +756,15 @@ mod macos {
         }
 
         fn fail(&mut self, message: impl Into<String>) {
-            self.finish(Err(ExportError::new("EXPORT_RENDER_FAILED", message)));
+            let msg = message.into();
+            eprintln!("[view_export] export failed: {msg}");
+            self.finish(Err(ExportError::new("EXPORT_RENDER_FAILED", msg)));
+        }
+    }
+
+    impl Drop for RenderJob {
+        fn drop(&mut self) {
+            self.teardown();
         }
     }
 
@@ -805,10 +836,15 @@ mod macos {
                 &self,
                 _web_view: &AnyObject,
                 _navigation: Option<&AnyObject>,
-                _error: Option<&AnyObject>,
+                error: Option<&AnyObject>,
             ) {
                 if let Some(job_rc) = self.ivars().job.borrow().clone() {
-                    job_rc.borrow_mut().fail("Snapshot navigation failed");
+                    let detail = error
+                        .and_then(|e| describe_ns_error(e as *const AnyObject as *mut AnyObject))
+                        .unwrap_or_else(|| "unknown".to_owned());
+                    job_rc
+                        .borrow_mut()
+                        .fail(format!("Snapshot navigation failed: {detail}"));
                 }
             }
 
@@ -817,10 +853,15 @@ mod macos {
                 &self,
                 _web_view: &AnyObject,
                 _navigation: Option<&AnyObject>,
-                _error: Option<&AnyObject>,
+                error: Option<&AnyObject>,
             ) {
                 if let Some(job_rc) = self.ivars().job.borrow().clone() {
-                    job_rc.borrow_mut().fail("Snapshot loading failed");
+                    let detail = error
+                        .and_then(|e| describe_ns_error(e as *const AnyObject as *mut AnyObject))
+                        .unwrap_or_else(|| "unknown".to_owned());
+                    job_rc
+                        .borrow_mut()
+                        .fail(format!("Snapshot loading failed: {detail}"));
                 }
             }
 
@@ -1003,7 +1044,7 @@ mod macos {
             bitmap_target: None,
         }));
         MAIN_JOBS.with(|map| {
-            map.borrow_mut().insert(job_id, Rc::downgrade(&job));
+            map.borrow_mut().insert(job_id, Rc::clone(&job));
         });
 
         // Timeout guardrail (120s)
@@ -1033,12 +1074,20 @@ mod macos {
         start_offscreen_capture(mtm, job, wk_webview_cls);
     }
 
+    #[derive(Debug, Deserialize)]
+    struct ScrollState {
+        sl: usize,
+        st: usize,
+    }
+
     fn build_prepare_live_js(target_w: usize, target_h: usize) -> String {
         format!(
             concat!(
                 "(() => {{",
                 "const content = document.querySelector('#gui-plugin-root > .gui-content');",
-                "if (!content) return '';",
+                "if (!content || content.hidden) return '';",
+                "const preRect = content.getBoundingClientRect();",
+                "if (preRect.width < 2 || preRect.height < 2) return '';",
                 "const oldStyle = document.getElementById('__yuri-live-export-style');",
                 "if (oldStyle) oldStyle.remove();",
                 "const styleEl = document.createElement('style');",
@@ -1072,10 +1121,10 @@ mod macos {
                 "content.scrollLeft = 0;",
                 "window.__yuriLiveExportState = {{ saved, styleEl, content, prevScrollTop, prevScrollLeft }};",
                 "const rect = content.getBoundingClientRect();",
-                "const x = Math.max(0, Math.round(rect.left));",
-                "const y = Math.max(0, Math.round(rect.top));",
-                "const viewW = Math.max(1, Math.min(Math.round(rect.width), Math.max(1, Math.floor(window.innerWidth - x))));",
-                "const viewH = Math.max(1, Math.min(Math.round(rect.height), Math.max(1, Math.floor(window.innerHeight - y))));",
+                "const x = Math.max(0, Math.floor(rect.left));",
+                "const y = Math.max(0, Math.floor(rect.top));",
+                "const viewW = Math.max(1, Math.floor(Math.min(rect.width, Math.max(1, window.innerWidth - x))));",
+                "const viewH = Math.max(1, Math.floor(Math.min(rect.height, Math.max(1, window.innerHeight - y))));",
                 "return JSON.stringify({{ x, y, viewW, viewH, fullW: targetW, fullH: targetH }});",
                 "}})()"
             ),
@@ -1108,7 +1157,12 @@ mod macos {
         let prep_js = NSString::from_str(&build_prepare_live_js(target_w, target_h));
         let job_for_cb = Rc::clone(&job_rc);
         let completion = RcBlock::new(move |value: *mut AnyObject, error: *mut AnyObject| {
-            let parsed_layout = {
+            enum PrepOutcome {
+                Ready,
+                FallbackOffscreen,
+            }
+
+            let outcome = {
                 let mut job = job_for_cb.borrow_mut();
                 if job.stopped {
                     return;
@@ -1118,7 +1172,9 @@ mod macos {
                     return;
                 }
                 if !error.is_null() || value.is_null() {
-                    job.fail("Could not prepare live preview for export");
+                    let detail = describe_ns_error(error)
+                        .unwrap_or_else(|| "null evaluateJavaScript result".to_owned());
+                    job.fail(format!("Could not prepare live preview for export: {detail}"));
                     return;
                 }
                 let is_str: bool = unsafe { msg_send![value, isKindOfClass: NSString::class()] };
@@ -1128,51 +1184,88 @@ mod macos {
                 }
                 let json_str = unsafe { (&*(value as *const NSString)).to_string() };
                 if json_str.is_empty() {
-                    job.fail("Live preview content container not found");
-                    return;
-                }
-                let Ok(layout) = serde_json::from_str::<LiveLayoutInfo>(&json_str) else {
-                    job.fail("Malformed layout metadata from live preview");
-                    return;
-                };
+                    // Live preview content container is hidden (e.g. source mode) or missing;
+                    // fall back cleanly to offscreen takeSnapshot rendering.
+                    job.source = CaptureSource::None;
+                    PrepOutcome::FallbackOffscreen
+                } else {
+                    let Ok(layout) = serde_json::from_str::<LiveLayoutInfo>(&json_str) else {
+                        job.fail("Malformed layout metadata from live preview");
+                        return;
+                    };
 
-                let scale = job.request.image_scale();
-                let Some(target) = alloc_bitmap_target(layout.full_w, layout.full_h, scale) else {
-                    job.fail("Could not allocate image output");
-                    return;
-                };
-                if let CaptureSource::Live {
-                    content_x,
-                    content_y,
-                    view_w,
-                    view_h,
-                    full_w,
-                    full_h,
-                    prepared,
-                    ..
-                } = &mut job.source
-                {
-                    *content_x = layout.x;
-                    *content_y = layout.y;
-                    *view_w = layout.view_w.max(1);
-                    *view_h = layout.view_h.max(1);
-                    *full_w = layout.full_w.max(1);
-                    *full_h = layout.full_h.max(1);
-                    *prepared = true;
+                    // Clamp layout rect to WKWebView bounds to prevent out-of-bounds snapshot errors.
+                    let bounds: NSRect = match &job.source {
+                        CaptureSource::Live { web_view, .. } => {
+                            let view: &NSView =
+                                unsafe { &*(&**web_view as *const AnyObject as *const NSView) };
+                            view.bounds()
+                        }
+                        _ => {
+                            job.fail("Live capture source lost");
+                            return;
+                        }
+                    };
+                    let max_x = (bounds.size.width.floor() as usize).max(1);
+                    let max_y = (bounds.size.height.floor() as usize).max(1);
+                    let cx = layout.x.min(max_x.saturating_sub(1));
+                    let cy = layout.y.min(max_y.saturating_sub(1));
+                    let clamped_vw = layout.view_w.min(max_x.saturating_sub(cx)).max(1);
+                    let clamped_vh = layout.view_h.min(max_y.saturating_sub(cy)).max(1);
+
+                    let scale = job.request.image_scale();
+                    let Some(target) = alloc_bitmap_target(layout.full_w, layout.full_h, scale)
+                    else {
+                        job.fail("Could not allocate image output");
+                        return;
+                    };
+                    if let CaptureSource::Live {
+                        content_x,
+                        content_y,
+                        view_w,
+                        view_h,
+                        full_w,
+                        full_h,
+                        prepared,
+                        ..
+                    } = &mut job.source
+                    {
+                        *content_x = cx;
+                        *content_y = cy;
+                        *view_w = clamped_vw;
+                        *view_h = clamped_vh;
+                        *full_w = layout.full_w.max(1);
+                        *full_h = layout.full_h.max(1);
+                        *prepared = true;
+                    }
+                    job.bitmap_target = Some(target);
+                    job.rendering = true;
+                    PrepOutcome::Ready
                 }
-                job.bitmap_target = Some(target);
-                job.rendering = true;
-                true
             };
 
-            if parsed_layout {
-                // Allow WebKit two compositor turns after expanding iframe height before first snapshot.
-                let deadline = DispatchTime::NOW.time(Duration::from_millis(100).as_nanos() as i64);
-                let _ = DispatchQueue::main().after(deadline, move || {
-                    if let Some(next_job) = lookup_main_job(job_id) {
-                        capture_next_live_tile(next_job);
+            match outcome {
+                PrepOutcome::Ready => {
+                    // Allow WebKit two compositor turns after expanding iframe height before first snapshot.
+                    let deadline =
+                        DispatchTime::NOW.time(Duration::from_millis(100).as_nanos() as i64);
+                    let _ = DispatchQueue::main().after(deadline, move || {
+                        if let Some(next_job) = lookup_main_job(job_id) {
+                            capture_next_live_tile(next_job);
+                        }
+                    });
+                }
+                PrepOutcome::FallbackOffscreen => {
+                    if let (Some(mtm), Some(wk_webview_cls)) =
+                        (MainThreadMarker::new(), AnyClass::get(c"WKWebView"))
+                    {
+                        start_offscreen_capture(mtm, Rc::clone(&job_for_cb), wk_webview_cls);
+                    } else {
+                        job_for_cb
+                            .borrow_mut()
+                            .fail("Live preview hidden and offscreen fallback unavailable");
                     }
-                });
+                }
             }
         });
 
@@ -1186,7 +1279,24 @@ mod macos {
     }
 
     fn capture_next_live_tile(job_rc: Rc<RefCell<RenderJob>>) {
-        let (job_id, web_view, scroll_x, scroll_y, offset_x, offset_y, cols, rows, content_x, content_y, backing_scale, scale, x, y, full_w, full_h) = {
+        let (
+            job_id,
+            web_view,
+            scroll_x,
+            scroll_y,
+            cols,
+            rows,
+            content_x,
+            content_y,
+            view_w,
+            view_h,
+            backing_scale,
+            scale,
+            x,
+            y,
+            full_w,
+            full_h,
+        ) = {
             let mut job = job_rc.borrow_mut();
             if job.stopped {
                 return;
@@ -1218,20 +1328,18 @@ mod macos {
             let rows = (*view_h).min(*full_h - job.y);
             let scroll_x = job.x.min(full_w.saturating_sub(*view_w));
             let scroll_y = job.y.min(full_h.saturating_sub(*view_h));
-            let offset_x = job.x - scroll_x;
-            let offset_y = job.y - scroll_y;
             let scale = job.request.image_scale();
             (
                 job.job_id,
                 web_view.clone(),
                 scroll_x,
                 scroll_y,
-                offset_x,
-                offset_y,
                 cols,
                 rows,
                 *content_x,
                 *content_y,
+                *view_w,
+                *view_h,
                 *backing_scale,
                 scale,
                 job.x,
@@ -1242,9 +1350,27 @@ mod macos {
         };
 
         let scroll_js = NSString::from_str(&format!(
-            "(() => {{ const c = document.querySelector('#gui-plugin-root > .gui-content'); if (c) {{ c.scrollLeft = {scroll_x}; c.scrollTop = {scroll_y}; }} return true; }})()"
+            "(() => {{ const c = document.querySelector('#gui-plugin-root > .gui-content'); if (!c) return ''; c.scrollLeft = {scroll_x}; c.scrollTop = {scroll_y}; return JSON.stringify({{ sl: Math.round(c.scrollLeft), st: Math.round(c.scrollTop) }}); }})()"
         ));
-        let cb = RcBlock::new(move |_val: *mut AnyObject, _err: *mut AnyObject| {
+        let cb = RcBlock::new(move |val: *mut AnyObject, _err: *mut AnyObject| {
+            let (actual_sl, actual_st) = if !val.is_null() {
+                let is_str: bool = unsafe { msg_send![val, isKindOfClass: NSString::class()] };
+                if is_str {
+                    let s = unsafe { (&*(val as *const NSString)).to_string() };
+                    serde_json::from_str::<ScrollState>(&s)
+                        .map(|st| (st.sl, st.st))
+                        .unwrap_or((scroll_x, scroll_y))
+                } else {
+                    (scroll_x, scroll_y)
+                }
+            } else {
+                (scroll_x, scroll_y)
+            };
+            let max_off_x = view_w.saturating_sub(cols);
+            let max_off_y = view_h.saturating_sub(rows);
+            let offset_x = x.saturating_sub(actual_sl).min(max_off_x);
+            let offset_y = y.saturating_sub(actual_st).min(max_off_y);
+
             let deadline = DispatchTime::NOW.time(Duration::from_millis(55).as_nanos() as i64);
             let _ = DispatchQueue::main().after(deadline, move || {
                 let Some(job_rc) = lookup_main_job(job_id) else {
@@ -1295,10 +1421,14 @@ mod macos {
                             return;
                         }
                         if !error.is_null() || ns_image.is_null() {
-                            job.fail("Could not capture live preview snapshot tile");
+                            let detail = describe_ns_error(error)
+                                .unwrap_or_else(|| "null snapshot image".to_owned());
+                            job.fail(format!(
+                                "Could not capture live preview snapshot tile: {detail}"
+                            ));
                             return;
                         }
-                        let cg_image: *mut c_void = unsafe {
+                        let cg_image: *mut CGImage = unsafe {
                             msg_send![
                                 ns_image,
                                 CGImageForProposedRect: ptr::null_mut::<NSRect>(),
@@ -1319,7 +1449,7 @@ mod macos {
                             CGSize::new((cols * scale) as f64, (rows * scale) as f64),
                         );
                         unsafe {
-                            CGContextDrawImage(target.context, dest_rect, cg_image);
+                            CGContextDrawImage(target.context, dest_rect, cg_image.cast::<c_void>());
                         }
 
                         let next_x = x + cols;
@@ -1611,10 +1741,14 @@ mod macos {
                         return;
                     }
                     if !error.is_null() || ns_image.is_null() {
-                        job.fail("Could not capture offscreen snapshot tile");
+                        let detail = describe_ns_error(error)
+                            .unwrap_or_else(|| "null snapshot image".to_owned());
+                        job.fail(format!(
+                            "Could not capture offscreen snapshot tile: {detail}"
+                        ));
                         return;
                     }
-                    let cg_image: *mut c_void = unsafe {
+                    let cg_image: *mut CGImage = unsafe {
                         msg_send![
                             ns_image,
                             CGImageForProposedRect: ptr::null_mut::<NSRect>(),
@@ -1635,7 +1769,7 @@ mod macos {
                         CGSize::new((width * scale) as f64, (rows * scale) as f64),
                     );
                     unsafe {
-                        CGContextDrawImage(target.context, dest_rect, cg_image);
+                        CGContextDrawImage(target.context, dest_rect, cg_image.cast::<c_void>());
                     }
                     job.y += rows;
                     (job.progress)("rendering", Some(job.y), Some(height));

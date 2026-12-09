@@ -236,6 +236,29 @@ describe('the native send handoff', () => {
     await vi.advanceTimersByTimeAsync(16);
     expect(flight.composerSnapshot('', false, held)).toBe('');
   });
+
+  it('forwards custom duration to Animated.timing and defaults to sendFlightDuration when omitted', async () => {
+    const timingSpy = vi.spyOn(native.Animated, 'timing');
+    try {
+      const defaultFlight = createNativeSendFlight(false, () => 80);
+      defaultFlight.transcriptRef(view(async () => rect(0, 0, 390, 800)));
+      defaultFlight.begin(id, Promise.resolve(rect(24, 640, 342, 44)), { reserveRow: true });
+      defaultFlight.measureRow(id, 60);
+      defaultFlight.destination(id, view(async () => rect(240, 210, 126, 34)));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(timingSpy).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ duration: plan.sendFlightDuration }));
+
+      const desktopFlight = createNativeSendFlight(false, () => 80);
+      desktopFlight.transcriptRef(view(async () => rect(0, 0, 390, 800)));
+      desktopFlight.begin(id, Promise.resolve(rect(24, 640, 342, 44)), { reserveRow: true, duration: 320 });
+      desktopFlight.measureRow(id, 60);
+      desktopFlight.destination(id, view(async () => rect(240, 210, 126, 34)));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(timingSpy).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ duration: 320 }));
+    } finally {
+      timingSpy.mockRestore();
+    }
+  });
 });
 
 describe('attachment flight row', () => {

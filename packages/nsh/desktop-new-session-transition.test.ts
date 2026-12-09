@@ -7,7 +7,9 @@ import {
   consumeDesktopComposerGlideOrigin,
   DESKTOP_CHAT_COMPOSER_BOTTOM_INSET,
   DESKTOP_CHAT_FIRST_TURN_HEADER_GAP,
+  DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
   DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING,
+  DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS,
   measurementToTransitionRect,
   planChatComposerEntryGlide,
   planNewSessionComposerGlide,
@@ -134,6 +136,9 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(DESKTOP_CHAT_FIRST_TURN_HEADER_GAP).toBe(52);
     expect(newSessionSrc).toContain('paddingTop: DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING');
     expect(newSessionSrc).toContain('marginTop: DESKTOP_CHAT_FIRST_TURN_HEADER_GAP');
+    expect(newSessionSrc).toContain('duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS');
+    expect(DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS).toBeGreaterThan(230);
+    expect(DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS).toBeGreaterThan(230);
     expect(newSessionSrc).toContain('<NativeSendFlightRow');
     expect(newSessionSrc).toContain('sendFlight={previewFlight}');
     // Never leave transform attached on idle composer ancestors (prevents macOS `set_raised` NSTextView misalignment).
@@ -146,6 +151,7 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     // keeps the pending footer gap (32) and top offset (0) identical to the incoming assistant row,
     // and attaches composerEntryMotion ONLY on the composer card wrapper while actively animating (never above DesktopTraySlide/Queue).
     expect(chatSrc).toContain('listRevealed: Boolean(initialFirstSend)');
+    expect(chatSrc).toContain('duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS');
     expect(chatSrc).toContain('gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}');
     expect(chatSrc).not.toContain('paddingTop: 24, opacity: sendFlight.pending()');
     expect(chatSrc).toContain('...(composerEntryAnimating() ? composerEntryMotion.style : {})');

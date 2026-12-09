@@ -1,5 +1,6 @@
-import { colorScheme, computed, lifecycle, platform, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef, type ViewStyle } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, lifecycle, Overlay, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type GestureResponderEvent, type JSX, type ScrollEvent, type ScrollRef, type ViewRef, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
+import { Haptics } from 'nsh/mobile';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
 import { nativeAppearance } from './appearance';
@@ -18,12 +19,13 @@ import {
 import { t } from './i18n';
 import { list, record, text, type Row } from './model';
 import { nativeMessageReferenceContext, nativeReferenceLabel, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction, type NativeMessageReferenceSession } from './message-references';
+import { createProjectsSessionDrag, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
 import type { createChat } from './state';
 import { Icon } from './Icon';
 import { NativeAgentAvatar } from './agent-avatar';
 
 type Chat = ReturnType<typeof createChat>;
-type QueueChat = Pick<Chat, 'inbox' | 'pendingInboxAdmission' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
+type QueueChat = Pick<Chat, 'inbox' | 'pendingInboxAdmission' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'> & Partial<Pick<Chat, 'reorderInbox'>>;
 const actionLabel = { fontSize: 11, lineHeight: 11, fontWeight: '500' } as const, previewStyle = { numberOfLines: 1, lineHeight: 20 } as const;
 const desktopActionLabel = { fontSize: 12, lineHeight: 14, fontWeight: '500' } as const;
 const desktopPreviewBase = { fontSize: 13, lineHeight: 18, numberOfLines: 1, textOverflow: 'ellipsis' } as const;
@@ -106,6 +108,16 @@ function QueuePreview(props: { id: string; payload: unknown; desktop?: boolean; 
   </View>;
 }
 
+function queueOverlayLabel(payload: unknown): string {
+  const raw = text(record(payload).text);
+  const stripped = stripNativeSessionMentionInstruction(raw);
+  const quoted = splitQuotedConversationMessage(stripped);
+  const source = quoted ? (quoted.body.trim() || quoted.quotes[0] || '') : stripped;
+  const nl = source.search(/[\r\n\u2028\u2029]/);
+  const line = nl < 0 ? source : `${source.slice(0, nl)}...`;
+  return line || t('chat.queuedMessage.empty');
+}
+
 export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; docked?: boolean; sessions?: () => readonly NativeMessageReferenceSession[]; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
   const { chat } = props, disabled = () => !!chat.queueBusy() || chat.sending() || !chat.active();
   const desktop = platform?.desktop === true;
@@ -116,7 +128,124 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
     return [...listItems.slice(0, at), held.item, ...listItems.slice(at)];
   });
   const hasQueue = () => items().length > 0;
-  let listView: ViewRef | null = null; const viewport = () => listView;
+  const reorderableIds = computed(() => {
+    const pending = chat.pendingInboxAdmission(), heldID = props.heldSource?.item.id;
+    return items().filter(i => i !== pending && i.delivery === 'queue' && text(i.id) && text(i.id) !== heldID).map(i => text(i.id));
+  });
+  const canReorder = () => typeof chat.reorderInbox === 'function' && !disabled() && !chat.compactionBarrier() && props.visible !== false && reorderableIds().length >= 2;
+  const rowDraggable = (id: string) => canReorder() && reorderableIds().includes(id);
+
+  let listView: ScrollRef | null = null; const viewport = () => listView;
+  let scrollOffset = 0, scrollMax = 0, dragGeneration = 0;
+  const geometry: ProjectsSessionGeometry = new Map();
+  const dragging = signal(false);
+  const overlay = signal<ProjectsSessionDragProjection | null>(null);
+  const draggedID = signal<string | null>(null);
+  const shifts = signal<ReadonlyMap<string, number>>(new Map());
+  const dragScroll: ProjectsOrderScroll = {
+    async viewport() {
+      const m = await listView?.measure();
+      return m ? { top: m.pagePosition.y, height: m.bounds.size.height } : null;
+    },
+    offset: () => scrollOffset,
+    max: () => scrollMax,
+    scrollTo: y => listView?.scrollTo({ y, animated: false }),
+    claim() {
+      if (untracked(dragging)) return null;
+      dragging.set(true);
+      let released = false;
+      return () => {
+        if (!released) {
+          released = true;
+          dragging.set(false);
+        }
+      };
+    },
+  };
+  const drag = createProjectsSessionDrag({
+    ids: () => [...reorderableIds()],
+    geometry,
+    current: canReorder,
+    generation: () => dragGeneration,
+    scroll: dragScroll,
+    batch,
+    activation: desktop ? 'auto' : 'hold',
+    distancePx: 5,
+    holdMs: 200,
+    changed(proj) {
+      const wasActive = untracked(overlay) !== null;
+      batch(() => {
+        overlay.set(proj);
+        const nextId = proj?.id ?? null;
+        if (untracked(draggedID) !== nextId) draggedID.set(nextId);
+        const nextShifts = proj?.shifts ?? new Map<string, number>();
+        if (untracked(shifts) !== nextShifts) shifts.set(nextShifts);
+      });
+      if (!desktop && !wasActive && proj) Haptics.impact('light');
+    },
+    commit(activeId, overId) {
+      void chat.reorderInbox?.(activeId, overId);
+    },
+  });
+  const finishDrag = (id: string, e: GestureResponderEvent) => {
+    const wasClaimed = drag.claimed(id);
+    drag.finish(id, e);
+    if (!desktop && wasClaimed) Haptics.impact('light');
+  };
+  const handleDragHandlers = (id: string) => ({
+    onTouchStartCapture: (e: GestureResponderEvent) => { if (rowDraggable(id)) drag.start(id, e, 'distance'); },
+    onTouchMoveCapture: (e: GestureResponderEvent) => drag.move(id, e),
+    onTouchEndCapture: (e: GestureResponderEvent) => finishDrag(id, e),
+    onTouchCancelCapture: () => drag.cancel(),
+    onStartShouldSetResponder: () => rowDraggable(id),
+    onMoveShouldSetResponderCapture: () => drag.claimed(id),
+    onResponderGrant: () => rowDraggable(id) || drag.claimed(id),
+    onResponderMove: (e: GestureResponderEvent) => drag.move(id, e),
+    onResponderRelease: (e: GestureResponderEvent) => finishDrag(id, e),
+    onResponderTerminate: () => drag.cancel(),
+    onResponderTerminationRequest: () => !rowDraggable(id),
+  });
+  const previewDragHandlers = (id: string) => ({
+    onTouchStartCapture: (e: GestureResponderEvent) => { if (rowDraggable(id)) drag.start(id, e); },
+    onTouchMoveCapture: (e: GestureResponderEvent) => drag.move(id, e),
+    onTouchEndCapture: (e: GestureResponderEvent) => finishDrag(id, e),
+    onTouchCancelCapture: () => drag.cancel(),
+    onMoveShouldSetResponderCapture: () => drag.claimed(id),
+    onResponderGrant: () => drag.claimed(id),
+    onResponderMove: (e: GestureResponderEvent) => drag.move(id, e),
+    onResponderRelease: (e: GestureResponderEvent) => finishDrag(id, e),
+    onResponderTerminate: () => drag.cancel(),
+    onResponderTerminationRequest: () => !drag.claimed(id),
+  });
+  const onListScroll = (e: ScrollEvent) => {
+    scrollOffset = Math.max(0, e.offset.y);
+    scrollMax = Math.max(0, e.contentSize.height - e.size.height);
+  };
+  const draggedItem = computed(() => {
+    const id = draggedID();
+    return id ? items().find(i => text(i.id) === id) ?? null : null;
+  });
+  effect(() => {
+    const members = reorderableIds(), admitted = canReorder();
+    untracked(() => {
+      const keep = new Set(members);
+      for (const key of geometry.keys()) if (!keep.has(key)) geometry.delete(key);
+      if (!admitted) { dragGeneration++; drag.cancel(); }
+      else drag.reconcile(members);
+    });
+  });
+  cleanup(() => { drag.dispose(); geometry.clear(); listView = null; });
+  const rowDragStyle = (id: string): ViewStyle => {
+    const activeId = draggedID();
+    if (!activeId) return {};
+    if (activeId === id) return { opacity: 0.3 };
+    const shift = shifts().get(id) ?? 0;
+    return {
+      transform: [{ translateY: shift }],
+      transitionProperty: 'transform',
+      transitionDuration: reduceMotion() ? 0 : 180,
+    };
+  };
 
   if (desktop) {
     const p = () => desktopPalette();
@@ -176,11 +305,28 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
       <View testID="chat-queue-shell" style={desktopTraySurface()}>
         <View style={{ gap: 2, ...(docked ? { paddingBottom: 5 } : {}) }}>
           <If when={hasQueue()}><View testID="chat-queue" style={{ gap: 2 }}>
-            <Scroll testID="chat-queue-list" ref={v => { listView = v; }} style={{ maxHeight: 160 }} keyboardShouldPersistTaps="always">
+            <Scroll
+              testID="chat-queue-list"
+              ref={v => { listView = v; }}
+              style={{ maxHeight: 160 }}
+              keyboardShouldPersistTaps="always"
+              scrollable={!dragging()}
+              scrollEventThrottle={16}
+              onScroll={onListScroll}
+              onScrollDragStart={() => { if (!untracked(dragging)) drag.cancel(); }}
+              onTouchStartCapture={e => { if (e.touches.length > 1) drag.cancel(); }}
+            >
               <View style={{ gap: 2 }}>
                 <Each of={items()} key={i => text(i.id)}>{item => {
                   const id = text(item().id), queuing = () => item() === chat.pendingInboxAdmission(), status = () => queuing() ? 'queuing' : chat.compactionBarrier() ? 'compacting' : item().delivery === 'steer' ? 'steering' : null, held = () => props.heldSource?.item.id === id;
+                  let rowNode: ViewRef | null = null;
+                  const bindRow = (node: ViewRef | null) => {
+                    if (node) { rowNode = node; geometry.set(id, node); }
+                    else if (rowNode && geometry.get(id) === rowNode) { geometry.delete(id); rowNode = null; }
+                  };
+                  const canDrag = () => rowDraggable(id);
                   return <View
+                    ref={bindRow}
                     testID={`queue-row-${text(item().id)}`}
                     accessibilityElementsHidden={held()}
                     style={{
@@ -194,18 +340,30 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
                       borderRadius: 10,
                       ...desktopBtnTransition,
                       ...(held() ? { pointerEvents: 'none' as const } : {}),
+                      ...rowDragStyle(id),
                     }}
-                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                    hoverStyle={dragging() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
                   >
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-                      <Button
-                        testID={`queue-reorder-disabled-${text(item().id)}`}
-                        disabled
+                      <View
+                        testID={`queue-reorder-${text(item().id)}`}
+                        accessible
                         accessibilityLabel={t('chat.queuedMessage.reorderAria')}
-                        style={{ width: 14, height: 26, borderRadius: 6, alignItems: 'center', justifyContent: 'center', opacity: 0.38 }}
+                        style={{
+                          width: 18,
+                          height: 26,
+                          borderRadius: 6,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          opacity: canDrag() ? 0.72 : 0.32,
+                          cursor: canDrag() ? (draggedID() === id ? 'grabbing' : 'grab') : 'default',
+                          ...desktopBtnTransition,
+                        }}
+                        hoverStyle={canDrag() && !dragging() ? { backgroundColor: desktopGlassHoverFill(), opacity: 1 } : undefined}
+                        {...handleDragHandlers(id)}
                       >
                         <Icon name="draggable" size={12} color={p().mutedForeground} />
-                      </Button>
+                      </View>
                       <Button
                         testID={`queue-remove-${text(item().id)}`}
                         class="disabled:opacity-40"
@@ -219,7 +377,18 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
                         <Icon name="delete-bin" size={13} color={p().mutedForeground} />
                       </Button>
                     </View>
-                    <QueuePreview id={id} payload={item().payload} desktop sessions={props.sessions} onSource={v => props.onFlightSource?.(id, v, viewport)} />
+                    <View
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        ...(canDrag() ? { cursor: draggedID() === id ? 'grabbing' : 'grab' } : {}),
+                      }}
+                      {...previewDragHandlers(id)}
+                    >
+                      <QueuePreview id={id} payload={item().payload} desktop sessions={props.sessions} onSource={v => props.onFlightSource?.(id, v, viewport)} />
+                    </View>
                     <If when={status()} else={<View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                       <Button
                         testID={`queue-edit-${text(item().id)}`}
@@ -299,6 +468,40 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
                 }}</Each>
               </View>
             </Scroll>
+            <If when={overlay() !== null}>
+              <Overlay
+                testID="chat-queue-drag-overlay"
+                onCancel={drag.cancel}
+                style={{
+                  position: 'absolute',
+                  top: overlay()?.y ?? 0,
+                  left: overlay()?.x ?? 0,
+                  width: overlay()?.width ?? 0,
+                  height: overlay()?.height ?? 0,
+                  pointerEvents: 'none',
+                }}
+              >
+                <View
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingHorizontal: 8,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: p().border,
+                    backgroundColor: p().elevated,
+                    boxShadow: colorScheme() === 'dark' ? '0 4px 16px rgba(0, 0, 0, 0.36)' : '0 4px 14px rgba(15, 23, 42, 0.12)',
+                  }}
+                >
+                  <Icon name="draggable" size={12} color={p().mutedForeground} />
+                  <Text style={{ ...desktopPreviewBase, flex: 1, minWidth: 0, color: p().foreground }}>
+                    {queueOverlayLabel(draggedItem()?.payload)}
+                  </Text>
+                </View>
+              </Overlay>
+            </If>
           </View></If>
           <If when={hasQueue() && props.trailingVisible}>
             <View testID="chat-queue-goal-divider" style={{ height: 0.5, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 8, marginVertical: 3 }} />
@@ -316,25 +519,79 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
     <View testID="chat-queue-shell" class="mx-2 rounded-t-2xl bg-card/85 px-2.5 pt-1.5 border border-b-0 border-border/50" style={{ marginBottom: -16 }}>
       <View class="gap-1 pb-1.5">
         <If when={hasQueue()}><View testID="chat-queue">
-          <Scroll testID="chat-queue-list" ref={v => { listView = v; }} class="max-h-48" keyboardShouldPersistTaps="always">
+          <Scroll
+            testID="chat-queue-list"
+            ref={v => { listView = v; }}
+            class="max-h-48"
+            keyboardShouldPersistTaps="always"
+            scrollable={!dragging()}
+            scrollEventThrottle={16}
+            onScroll={onListScroll}
+            onScrollDragStart={() => { if (!untracked(dragging)) drag.cancel(); }}
+            onTouchStartCapture={e => { if (e.touches.length > 1) drag.cancel(); }}
+          >
             <Each of={items()} key={i => text(i.id)}>{item => {
               const id = text(item().id), queuing = () => item() === chat.pendingInboxAdmission(), status = () => queuing() ? 'queuing' : chat.compactionBarrier() ? 'compacting' : item().delivery === 'steer' ? 'steering' : null, held = () => props.heldSource?.item.id === id;
-              return <View testID={`queue-row-${text(item().id)}`} class="flex-row min-w-0 items-center gap-1 py-0.5" accessibilityElementsHidden={held()} style={held() ? { pointerEvents: 'none' } : undefined}>
-                <Button testID={`queue-reorder-disabled-${text(item().id)}`} disabled accessibilityLabel={t('chat.queuedMessage.reorderAria')} class="items-center justify-center" style={{ width: 12, height: 28, flexShrink: 0, opacity: .5 }}><Icon name="draggable" size={12} color={token('muted-foreground')} /></Button>
-                <Button testID={`queue-remove-${text(item().id)}`} class="items-center justify-center disabled:opacity-50" style={{ width: 12, height: 28, flexShrink: 0 }} disabled={queuing() || disabled()} accessibilityLabel={t('chat.queuedMessage.removeAria')} onPress={() => { void chat.cancelInbox(text(item().id)); }}><Icon name="delete-bin" size={12} color={token('muted-foreground')} /></Button>
-                <QueuePreview id={id} payload={item().payload} sessions={props.sessions} onSource={v => props.onFlightSource?.(id, v, viewport)} />
+              let rowNode: ViewRef | null = null;
+              const bindRow = (node: ViewRef | null) => {
+                if (node) { rowNode = node; geometry.set(id, node); }
+                else if (rowNode && geometry.get(id) === rowNode) { geometry.delete(id); rowNode = null; }
+              };
+              const canDrag = () => rowDraggable(id);
+              return <View
+                ref={bindRow}
+                testID={`queue-row-${text(item().id)}`}
+                class="flex-row min-w-0 items-center gap-1 py-0.5"
+                accessibilityElementsHidden={held()}
+                style={{ ...(held() ? { pointerEvents: 'none' as const } : {}), ...rowDragStyle(id) }}
+              >
+                <View
+                  testID={`queue-reorder-${text(item().id)}`}
+                  accessible
+                  accessibilityLabel={t('chat.queuedMessage.reorderAria')}
+                  class="items-center justify-center"
+                  style={{ width: 20, height: 28, flexShrink: 0, opacity: canDrag() ? .85 : .4 }}
+                  {...handleDragHandlers(id)}
+                >
+                  <Icon name="draggable" size={12} color={token('muted-foreground')} />
+                </View>
+                <Button testID={`queue-remove-${text(item().id)}`} class="items-center justify-center disabled:opacity-50" style={{ width: 14, height: 28, flexShrink: 0 }} disabled={queuing() || disabled()} accessibilityLabel={t('chat.queuedMessage.removeAria')} onPress={() => { void chat.cancelInbox(text(item().id)); }}><Icon name="delete-bin" size={12} color={token('muted-foreground')} /></Button>
+                <View class="flex-1 min-w-0 flex-row items-center" {...previewDragHandlers(id)}>
+                  <QueuePreview id={id} payload={item().payload} sessions={props.sessions} onSource={v => props.onFlightSource?.(id, v, viewport)} />
+                </View>
                 <If when={status()} else={<View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
                   <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={async () => { if (await chat.editInbox(id)) props.onEdited?.(); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.edit')}</Text></Button>
                   <Button testID={`queue-steer-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.send')} onPress={() => { void chat.steerInbox(id); }}><Icon name="corner-down-left" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.send')}</Text></Button>
                 </View>}>
-                  <View testID={`queue-${status()}-${text(item().id)}`} class="flex-row items-center gap-1" style={{ height: 28, maxWidth: '60%', flexShrink: 0 }} accessibilityLabel={t(statusText[status()!][1])}>
+                  <View testID={`queue-${status()}-${text(item().id)}`} class="flex-row items-center gap-1" style={{ height: 28, maxWidth: '60%', flexShrink: 0 }} accessibilityLabel={status() ? t(statusText[status()!][1]) : ''}>
                     <View style={{ animationName: props.visible !== false && chat.active() && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 1000, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }}><Icon name="loader-4" size={12} color={token('muted-foreground')} /></View>
-                    <Text class="min-w-0 shrink text-muted-foreground" style={{ ...actionLabel, numberOfLines: 1 }}>{t(statusText[status()!][0])}</Text>
+                    <Text class="min-w-0 shrink text-muted-foreground" style={{ ...actionLabel, numberOfLines: 1 }}>{status() ? t(statusText[status()!][0]) : ''}</Text>
                   </View>
                 </If>
               </View>;
             }}</Each>
           </Scroll>
+          <If when={overlay() !== null}>
+            <Overlay
+              testID="chat-queue-drag-overlay"
+              onCancel={drag.cancel}
+              style={{
+                position: 'absolute',
+                top: overlay()?.y ?? 0,
+                left: overlay()?.x ?? 0,
+                width: overlay()?.width ?? 0,
+                height: overlay()?.height ?? 0,
+                pointerEvents: 'none',
+              }}
+            >
+              <View class="flex-1 flex-row items-center gap-1.5 rounded-xl border border-border bg-card px-2">
+                <Icon name="draggable" size={12} color={token('muted-foreground')} />
+                <Text class="flex-1 min-w-0 text-xs text-foreground" style={previewStyle}>
+                  {queueOverlayLabel(draggedItem()?.payload)}
+                </Text>
+              </View>
+            </Overlay>
+          </If>
         </View></If>
         <If when={hasQueue() && props.trailingVisible}><View testID="chat-queue-goal-divider" class="my-0.5 border-t border-border/40" /></If>
         <If when={props.trailingVisible}>{props.trailing}</If>

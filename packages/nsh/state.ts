@@ -15,7 +15,7 @@ import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
 import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isOversizedHostFileReference, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
-import { inboxDraft } from './inbox';
+import { inboxDraft, inboxRequeueBody, planInboxReorder } from './inbox';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { openNativeHistoryLane } from './transcript-actions-lane';
 import { nativeRevertFrom, type NativeRevert, type NativeSessionHistorySnapshot } from './transcript-actions-core';
@@ -1082,7 +1082,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const pendingRefresh = new Set<ChatDomain>(), liveChatDomains: ChatDomain[] = ['status', 'inbox', 'permissions', 'forms'], allChatDomains: ChatDomain[] = ['messages', ...liveChatDomains];
   let streamDisconnected = false, nativeStreamReady = false, warmOpening = false, startRelayOpening: (() => void) | undefined;
   const seenEvents = new Set<string>(), namelessToolRecoveries = new Set<string>(), inboxTerminals = new Map<string, 'delivered' | 'cancelled'>();
-  let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
+  let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined, reorderingInbox = false;
 
   const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && chatRuntimeReady() && !chatSwitching() && lane.generation === chatEpoch() && sameRuntimeScope(lane.scope, chatRuntimeScope());
   const current = () => laneCurrent(operationLane);
@@ -1775,7 +1775,7 @@ export function createChat(target: ChatTarget, dependencies: {
     snapshotHistoryFlight = messageRead;
     void messageRead.then(() => { if (snapshotHistoryFlight === messageRead) snapshotHistoryFlight = undefined; if (adoptedMessages && valid()) loadInitialHistory(lane); });
     const blockingRead = (domain: 'inbox' | 'permissions' | 'forms', fetchRows: () => Promise<Row[]>) =>
-      selected.includes(domain) ? [apply(async () => { const value = await fetchRows(); if (valid() && blockingAtStart === blockingRevision) pub[domain].set(value); })] : [];
+      selected.includes(domain) ? [apply(async () => { const value = await fetchRows(); if (valid() && blockingAtStart === blockingRevision && !(domain === 'inbox' && reorderingInbox)) pub[domain].set(value); })] : [];
     const work = (async () => {
       await Promise.all([
         ...(selected.includes('goal') && goalObservers ? [goalCore.refresh()] : []), messageRead, sessionStatusRead, historyRead,
@@ -1818,6 +1818,10 @@ export function createChat(target: ChatTarget, dependencies: {
   }
   function terminalInbox(inboxID: string, reason: 'delivered' | 'cancelled') {
     if (inboxTerminals.get(inboxID) === 'delivered') return;
+    if (reason === 'cancelled' && reorderingInbox) {
+      boundedSet(inboxTerminals, inboxID, reason, 4096); blockingRevision++;
+      return;
+    }
     const item = reason === 'delivered' && foreground() ? pub.inbox().find(r => r.id === inboxID) : undefined;
     if (item) { try { dependencies.beforeInboxDelivery?.(item); } catch { /* Presentation does not own inbox reconciliation. */ } }
     boundedSet(inboxTerminals, inboxID, reason, 4096); blockingRevision++;
@@ -1895,6 +1899,59 @@ export function createChat(target: ChatTarget, dependencies: {
     if (inboxTerminals.has(inboxID)) return inboxTerminals.get(inboxID) === 'delivered';
     blockingRevision++; pub.inbox.set(pub.inbox().map(i => i.id === inboxID ? { ...i, delivery: 'steer' } : i)); schedule(['inbox', 'status']); return true;
   });
+  const reorderInbox = (activeID: string, overID: string) => mutateInbox(activeID, async lane => {
+    const curr = () => laneCurrent(lane);
+    if (queueEdit() || pub.compactionBarrier()) return false;
+    const rev = blockingRevision;
+    const rows = inboxFrom(await lane.request(scoped('inbox'))).filter(i => !inboxTerminals.has(text(i.id)));
+    if (!curr() || subagentPromptReadOnly()) return false;
+    if (rev === blockingRevision) pub.inbox.set(rows);
+    const plan = planInboxReorder(rows, activeID, overID);
+    if (!plan) return false;
+    const moves = plan.toMove.map(item => ({ oldID: text(item.id), body: inboxRequeueBody(item) }));
+    const rollbackNew = async (newID: string) => {
+      try {
+        await lane.request(inboxPath(newID), 'DELETE');
+        boundedSet(inboxTerminals, newID, 'cancelled', 4096);
+      } catch { /* Leave visible on authoritative refresh if rollback failed. */ }
+    };
+    reorderingInbox = true;
+    blockingRevision++;
+    pub.inbox.set(plan.reorderedAll);
+    try {
+      for (const move of moves) {
+        if (!curr() || subagentPromptReadOnly()) return false;
+        if (inboxTerminals.get(move.oldID) === 'delivered') return false;
+        const newID = id();
+        await lane.request(scoped('prompt'), 'POST', { id: newID, ...move.body });
+        if (inboxTerminals.get(move.oldID) === 'delivered') {
+          await rollbackNew(newID);
+          return false;
+        }
+        try {
+          await lane.request(inboxPath(move.oldID), 'DELETE');
+          boundedSet(inboxTerminals, move.oldID, 'cancelled', 4096);
+        } catch (deleteError) {
+          await rollbackNew(newID);
+          throw deleteError;
+        }
+      }
+      return true;
+    } finally {
+      reorderingInbox = false;
+      if (curr()) {
+        try {
+          const fresh = inboxFrom(await lane.request(scoped('inbox'))).filter(i => !inboxTerminals.has(text(i.id)));
+          if (curr()) {
+            blockingRevision++;
+            pub.inbox.set(fresh);
+          }
+        } catch {
+          if (curr()) schedule(['inbox']);
+        }
+      }
+    }
+  });
   const editInbox = (inboxID: string) => mutateInbox(inboxID, async lane => {
     const curr = () => laneCurrent(lane), existing = queueEdit();
     if (existing && existing.id !== inboxID) throw new Error('请先确认上一项队列编辑的结果');
@@ -1936,7 +1993,7 @@ export function createChat(target: ChatTarget, dependencies: {
       const pending = pendingSend();
       if (!curr() || !pending || pub.sending()) return false;
       const references = submissionReferences(pending); assertRefScope(references);
-      if (pending.command || pending.inputMode === 'shell') { pub.error.set('上次命令结果未知，请核对会话；不会自动重复执行'); return false; }
+      if (pending.command || pending.inputMode === 'shell') { if (pending.uncertain) pub.error.set('上次命令结果未知，请核对会话；不会自动重复执行'); return false; }
       const rev = durable.draftRevision();
       let found = false;
       try { found = await reconcile(pending, lane); } catch (f) { if (record(f).status !== 404) throw f; }
@@ -2303,7 +2360,7 @@ export function createChat(target: ChatTarget, dependencies: {
       return false;
     } finally {
       releaseHistory();
-      if (curr()) setPub({ ...(editMessageID && pub.committingEdit() === editMessageID ? { committingEdit: null } : {}), ...(pub.pendingInboxAdmission()?.id === submission?.id ? { pendingInboxAdmission: null } : {}), sending: false });
+      if (alive && lane === operationLane) setPub({ ...(editMessageID && pub.committingEdit() === editMessageID ? { committingEdit: null } : {}), ...(pub.pendingInboxAdmission()?.id === submission?.id ? { pendingInboxAdmission: null } : {}), sending: false });
     }
   }
 
@@ -2678,7 +2735,7 @@ export function createChat(target: ChatTarget, dependencies: {
     revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,
     loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope,
     setReferenceDocument, applyPastedContent, setDraftText, insertReference, attachments, pendingSend, queueEdit,
-    editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, editPendingSend, pendingPreview,
+    editInbox, cancelInbox, steerInbox, reorderInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, editPendingSend, pendingPreview,
     draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry,
     load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion, retainFirstSend, dispose,
   };
