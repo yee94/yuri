@@ -7,6 +7,7 @@ import { text, type Row } from './model';
 import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsPluginIcon, SettingsRow, settingsPageLifetime, settingsPalette, settingsType, type SettingsOperation } from './settings-controls';
 import { createCollectionPluginUpdates } from './settings-collection-plugins-core';
 import { pluginItemInfo, readNativePluginInventory, readNativePluginRegistries, type PluginRuntimeInfo } from './settings-plugin-runtime-core';
+import { notifyGuiPluginsChanged } from './gui-live-refresh';
 
 export function SettingsCollectionPlugins(props: { rows: Row[]; ready: boolean; directory?: string; selectedEntity?: string; current: () => boolean; onUpdated: () => void; onOpen: (item: Row) => void }) {
   const isDesktop = () => platform?.desktop === true;
@@ -64,7 +65,7 @@ export function SettingsCollectionPlugins(props: { rows: Row[]; ready: boolean; 
         batch ??= createCollectionPluginUpdates(lane.request, props.current, props.directory);
         await batch.update(props.rows, lane);
         if (!lane.current()) return;
-        setS('revision', s.revision() + 1); props.onUpdated();
+        setS('revision', s.revision() + 1); notifyGuiPluginsChanged(lane.scope); props.onUpdated();
         const next = await readNativePluginInventory(lane.request, props.directory);
         if (lane.current()) setS('inventory', next);
         await loadRegistries(props.rows);

@@ -27,6 +27,8 @@ import {
   type GuiPreviewActionWire,
   type GuiWorkStatusWireInput,
 } from './gui-plugin-preview';
+import { observeGuiPluginLiveRefresh } from './gui-live-refresh';
+import { primeGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
 import { type GuiPluginWireRequest } from './gui-plugin-transport';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
@@ -511,11 +513,39 @@ export function DesktopGuiPluginSurface(props: {
   let currentHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
   let lastWorkStatus = '';
   let lastWorkStatusAppearance: readonly unknown[] | undefined;
+  let pendingPluginRefresh = false;
 
   const setPhase = (next: DesktopGuiPluginPhase) => {
     setSt('phase', next);
     props.onPhaseChange?.(next);
   };
+
+  const dispatchPluginRefresh = () => {
+    if (!alive() || !webViewRef) {
+      pendingPluginRefresh = true;
+      return;
+    }
+    const phase = untracked(st.phase);
+    if (phase === 'loading') {
+      pendingPluginRefresh = true;
+      return;
+    }
+    if (isWorkStatus && props.visible && !untracked(props.visible)) {
+      pendingPluginRefresh = true;
+      return;
+    }
+    pendingPluginRefresh = false;
+    webViewRef.postMessage('{"__yuriGuiRefresh":1}');
+  };
+
+  observeGuiPluginLiveRefresh({
+    scope: readScope,
+    active: alive,
+    onRefresh: scope => {
+      desktopGuiWireCache.invalidateFreshness(scope);
+      dispatchPluginRefresh();
+    },
+  });
 
   const isFilePreview = props.intent.kind !== 'page' && props.intent.kind !== 'work-status';
 
@@ -571,6 +601,7 @@ export function DesktopGuiPluginSurface(props: {
       setSt({ measured: false, reservedHeight: readReservedWorkStatusHeight(scope), previewActions: [] });
       lastWorkStatus = '';
       lastWorkStatusAppearance = undefined;
+      pendingPluginRefresh = false;
       currentHandler = createDesktopGuiPluginBridgeHandler({
         scope,
         owner: surfaceId,
@@ -684,6 +715,19 @@ export function DesktopGuiPluginSurface(props: {
     if (phase === 'loading') return st.reservedHeight();
     return 0;
   };
+
+  // Flush any plugin update that arrived while the surface was loading or hidden.
+  effect(() => {
+    const phase = st.phase();
+    const vis = isWorkStatus && props.visible ? props.visible() : true;
+    if (!pendingPluginRefresh || phase === 'loading' || !vis) return;
+    untracked(() => {
+      if (webViewRef && alive()) {
+        pendingPluginRefresh = false;
+        webViewRef.postMessage('{"__yuriGuiRefresh":1}');
+      }
+    });
+  });
 
   // Live theme / appearance sync to mounted WebView without reloading plugin state
   effect(() => {
@@ -962,12 +1006,16 @@ type CatalogProbeTicket = {
 
 function DesktopGuiPluginCatalogProbeHost() {
   const { setState } = useDesktopWindowState();
-  const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null }>({ ticket: null });
+  const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null; refreshTick: number }>({
+    ticket: null,
+    refreshTick: 0,
+  });
   const alive = createActive(undefined, false);
   const lane = createScopeLane({ requireLifecycleActive: false });
   const probeTimer = createTimeout();
   let probeWebViewRef: WebViewRef | undefined;
   let probeHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
+  let activeBaseKey = '';
   let activeDiscoveryKey = '';
 
   const stopProbe = () => {
@@ -985,18 +1033,29 @@ function DesktopGuiPluginCatalogProbeHost() {
 
   cleanup(stopProbe);
 
+  observeGuiPluginLiveRefresh({
+    scope: () => lane.lane()?.scope ?? null,
+    active: alive,
+    onRefresh: scope => {
+      desktopGuiWireCache.invalidateFreshness(scope);
+      setProbe('refreshTick', v => v + 1);
+    },
+  });
+
   effect(() => {
     const activeLane = lane.lane();
     const loc = currentLocaleTag();
+    const refreshTick = probe.refreshTick();
 
     if (!activeLane || !activeLane.scope) {
       untracked(() => {
-        const prevHostId = activeDiscoveryKey.split(':', 1)[0];
+        const prevHostId = activeBaseKey.split(':', 1)[0];
         if (prevHostId) {
           desktopGuiWireCache.purgeHost(prevHostId);
           desktopGuiSwrCache.purgeHost(prevHostId);
           desktopGuiWorkStatusHeightCache.purgeHost(prevHostId);
         }
+        activeBaseKey = '';
         activeDiscoveryKey = '';
         stopProbe();
         setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
@@ -1005,13 +1064,19 @@ function DesktopGuiPluginCatalogProbeHost() {
     }
 
     const scope = activeLane.scope;
-    const key = `${scope.hostID}:${scope.lease}:${activeLane.generation}:${loc}`;
+    const baseKey = `${scope.hostID}:${scope.lease}:${activeLane.generation}:${loc}`;
+    const key = `${baseKey}#${refreshTick}`;
     if (key === activeDiscoveryKey) return;
+    const isHotRefresh = baseKey === activeBaseKey;
+    activeBaseKey = baseKey;
     activeDiscoveryKey = key;
 
     untracked(() => {
       stopProbe();
-      setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+      void primeGuiFileWhitelist(scope.hostID);
+      if (!isHotRefresh) {
+        setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+      }
 
       const isCurrent = () => alive() && activeLane.current() && activeDiscoveryKey === key;
       void (async () => {
@@ -1027,12 +1092,19 @@ function DesktopGuiPluginCatalogProbeHost() {
           const activeGui = inventory.filter(
             item => item.features.gui && item.state.status === 'active',
           );
-          setState('guiPluginsEnabledCount', activeGui.length);
           if (activeGui.length === 0) {
             // ZERO-COST FAST PATH: no GUI plugins installed/active -> skip server & WebView.
-            setState('guiPluginsLoading', false);
+            setGuiFileWhitelist(scope.hostID, []);
+            setState({
+              guiPluginPages: [],
+              guiPluginsEnabledCount: 0,
+              guiPluginsLoading: false,
+              guiWorkStatusScope: null,
+              guiWorkStatusPluginIds: [],
+            });
             return;
           }
+          setState('guiPluginsEnabledCount', activeGui.length);
 
           const info = await ensureDesktopGuiServerInfo();
           if (!isCurrent()) return;
@@ -1055,6 +1127,7 @@ function DesktopGuiPluginCatalogProbeHost() {
             onCatalog: catalog => {
               if (!isCurrent()) return;
               catalogSettled = true;
+              setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
               setState({
                 guiPluginPages: catalog.apps,
                 guiPluginsEnabledCount: catalog.enabledPluginCount,
@@ -1163,6 +1236,7 @@ export function DesktopGuiPluginCatalogProbe() {
  */
 export function DesktopGuiPluginPageView(props: { pageKey: string }) {
   const p = () => desktopPalette();
+  const hostRuntime = useHostRuntime();
   const [view, setView] = createStore({ reloadTrigger: 0 });
   const page = computed(() =>
     desktopGuiPluginPages().find(item => item.key === props.pageKey) ?? null,
@@ -1228,7 +1302,11 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
               }}
               hoverStyle={{ backgroundColor: p().hover }}
               activeStyle={{ backgroundColor: p().selection }}
-              onPress={() => setView('reloadTrigger', v => v + 1)}
+              onPress={() => {
+                const scope = untracked(hostRuntime?.runtimeScope ?? app.runtimeScope);
+                if (scope) desktopGuiWireCache.invalidateFreshness(scope);
+                setView('reloadTrigger', v => v + 1);
+              }}
             >
               <Icon name="refresh" size={13} color={p().mutedForeground} />
             </Button>

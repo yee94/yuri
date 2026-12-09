@@ -330,6 +330,10 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     if (payload.__yuriGuiDeviceProgress === 1 && record(payload.event)) {
       const CustomEventCtor = (Reflect.get(input.window, 'CustomEvent') as typeof CustomEvent | undefined) ?? CustomEvent;
       input.window.dispatchEvent(new CustomEventCtor('yuri.gui.device.progress', { detail: payload.event }));
+      return;
+    }
+    if (payload.__yuriGuiRefresh === 1) {
+      revalidated();
     }
   };
 

@@ -980,6 +980,7 @@ export const SessionIndexServiceLive = Layer.effect(
 );
 
 const CHECKOUT_CACHE_TTL_MS = 15_000;
+const CHECKOUT_CACHE_MAX_ENTRIES = 2048;
 
 /** Git HEAD of indexed local directories; bounded async reads shared through a 15s cache. */
 export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) => {
@@ -1022,7 +1023,7 @@ export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) 
         if (!lookup || lookup.until <= now()) {
           lookup = { until: now() + CHECKOUT_CACHE_TTL_MS, value: readCheckout(entry.directory).catch(() => undefined) };
           cache.set(entry.directory, lookup);
-          if (cache.size > 512) cache.delete(cache.keys().next().value!);
+          if (cache.size > CHECKOUT_CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
         }
         const checkout = await lookup.value;
         if (checkout) directories[index] = { ...entry, checkout };

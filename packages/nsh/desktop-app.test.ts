@@ -1100,26 +1100,41 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-new-session-composer");
       await app.waitFor("id:desktop-new-session-input");
 
+      const welcomeBounds = app.layout("id:desktop-new-session-welcome");
       const beforeComposer = app.layout("id:desktop-new-session-composer");
       expect(beforeComposer.y).toBeLessThan(500);
 
-      await app.type("id:desktop-new-session-input", "fly from new session to chat");
-      await app.waitUntil(() => app.value("id:desktop-new-session-input") === "fly from new session to chat");
+      // Long multi-line prompt must stay constrained to the chat column (never overflow over the sidebar) AND run the native send-flight.
+      const longPrompt = "nsh gui plugin loading behavior should align with mobile across .eficy previews and regular source files like .md .html .tsx without flashing raw code first when opening from the sidebar";
+      await app.type("id:desktop-new-session-input", longPrompt);
+      await app.waitUntil(() => app.value("id:desktop-new-session-input") === longPrompt);
+      await app.clock.pause();
       await app.press("id:desktop-new-session-send-button");
 
-      // While session creation is in flight, the preview overlay shows the landed first user bubble in exact DesktopChat coordinates
-      await app.waitFor("id:desktop-new-session-send-preview");
+      // Advance into mid-flight: native send-flight must be actively running (not aborted via revealNaturally).
+      await app.clock.runFor(120);
+      expect(app.shows("id:desktop-new-session-send-preview")).toBe(true);
+      expect(app.shows("id:session-send-flight")).toBe(true);
+
+      // Advance past the 400ms flight while session creation (600ms) is still in flight so we can verify landed preview geometry.
+      await app.clock.runFor(340);
+      expect(app.shows("id:session-send-flight")).toBe(false);
       await app.waitFor("id:session-user-text-bubble");
       const previewBubble = app.layout("id:session-user-text-bubble");
       expect(previewBubble.y).toBeLessThan(120);
+      expect(previewBubble.x).toBeGreaterThanOrEqual(welcomeBounds.x);
+      expect(previewBubble.width).toBeLessThanOrEqual(800);
 
-      // Hands off cleanly to DesktopChat at the exact same horizontal column and bottom resting position
+      // Resume clock and hand off cleanly to DesktopChat at identical bubble & composer coordinates.
+      await app.clock.resume();
       await app.waitFor("id:desktop-composer-card");
-      await app.waitFor("fly from new session to chat");
+      await app.waitFor(longPrompt);
 
       const chatBubble = app.layout("id:session-user-text-bubble");
       expect(Math.abs(chatBubble.y - previewBubble.y)).toBeLessThanOrEqual(2);
       expect(Math.abs(chatBubble.x - previewBubble.x)).toBeLessThanOrEqual(2);
+      expect(Math.abs(chatBubble.width - previewBubble.width)).toBeLessThanOrEqual(2);
+      expect(Math.abs(chatBubble.height - previewBubble.height)).toBeLessThanOrEqual(2);
 
       const afterComposer = app.layout("id:desktop-composer-card");
       expect(afterComposer.y).toBeGreaterThan(beforeComposer.y + 100);
@@ -1137,7 +1152,7 @@ describe('Yuri NSH Desktop PC client', () => {
       const existingComposer = app.layout("id:desktop-composer-card");
       expect(existingComposer.y).toBeGreaterThan(beforeComposer.y + 100);
       expect(Math.abs(existingComposer.x - beforeComposer.x)).toBeLessThanOrEqual(2);
-    `, { createSessionDelayMs: 600 });
+    `, { platform: 'macos', clock: true, createSessionDelayMs: 600 });
   }, 60_000);
 
   test('double-clicking a sidebar session opens a Mini Chat window in Projects, Tasks, and Settled views', () => {
@@ -1224,6 +1239,72 @@ describe('Yuri NSH Desktop PC client', () => {
       const settledRow = app.layout("id:desktop-settled-session-ses_desk_settled");
       const settledCard = app.layout("id:desktop-session-hover-details-ses_desk_settled");
       expect(settledCard.x).toBeGreaterThan(settledRow.x + settledRow.width - 12);
+    `, { platform: 'macos' });
+  }, 60_000);
+
+  test('adapts session and welcome column widths responsively across viewports and avoids inline WorkStatus overlap', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("id:desktop-new-session-composer");
+
+      // New Session welcome at 1280px: 800px column box minus 24px*2 padding = 752px composer card
+      const welcome1280 = app.layout("id:desktop-new-session-composer");
+      expect(Math.abs(welcome1280.width - 752)).toBeLessThanOrEqual(2);
+
+      // New Session welcome at 1680px (>=1600px Electron breakpoint): widens to 960 - 48 = 912px
+      await app.setViewport(1680, 960);
+      await app.waitUntil(() => Math.abs(app.layout("id:desktop-new-session-composer").width - 912) <= 2);
+
+      // Open existing session at 1280px: 800 - 48 = 752px composer, no inline WorkStatus
+      await app.setViewport(1280, 800);
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-composer-card");
+      await app.waitUntil(() => Math.abs(app.layout("id:desktop-composer-card").width - 752) <= 2);
+      expect(app.shows("id:desktop-work-status-panel")).toBe(false);
+
+      // Resize to 1440px: inline WorkStatus appears and composer stays centered clear of it
+      await app.setViewport(1440, 900);
+      await app.waitFor("id:desktop-work-status-panel");
+      await app.waitUntil(() => {
+        const c = app.layout("id:desktop-composer-card");
+        const ws = app.layout("id:desktop-work-status-panel");
+        return c && ws && Math.abs(c.width - 752) <= 2 && c.x + c.width <= ws.x;
+      });
+
+      // Resize to 1680px (>=1600px): column widens to 960px (912px inner) and stays clear of inline WorkStatus
+      await app.setViewport(1680, 960);
+      await app.waitUntil(() => {
+        const c = app.layout("id:desktop-composer-card");
+        const ws = app.layout("id:desktop-work-status-panel");
+        return c && ws && Math.abs(c.width - 912) <= 2 && c.x + c.width <= ws.x;
+      });
+      const comp1680 = app.layout("id:desktop-composer-card");
+      const ws1680 = app.layout("id:desktop-work-status-panel");
+      expect(comp1680.x + comp1680.width).toBeLessThanOrEqual(ws1680.x);
+
+      // Toggling inline WorkStatus off re-centers the column across the full pane without resizing
+      await app.press("id:desktop-header-work-status-toggle");
+      await app.waitFor("id:desktop-work-status-panel", { state: "gone" });
+      await app.waitUntil(() => {
+        const c = app.layout("id:desktop-composer-card");
+        return c && Math.abs(c.width - 912) <= 2 && c.x > comp1680.x + 80;
+      });
+      await app.press("id:desktop-header-work-status-toggle");
+      await app.waitFor("id:desktop-work-status-panel");
+      await app.waitUntil(() => {
+        const c = app.layout("id:desktop-composer-card");
+        const ws = app.layout("id:desktop-work-status-panel");
+        return c && ws && Math.abs(c.x - comp1680.x) <= 2 && c.x + c.width <= ws.x;
+      });
+
+      // Resize to narrow 900px (<1024px): shrinks smoothly with 16px responsive padding and no overflow
+      await app.setViewport(900, 800);
+      await app.waitUntil(() => {
+        const c = app.layout("id:desktop-composer-card");
+        return c && c.width < 700 && c.x >= 260 && c.x + c.width <= 900;
+      });
     `, { platform: 'macos' });
   }, 60_000);
 });

@@ -2039,7 +2039,13 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     scope: RuntimeScope,
   ): Promise<DesktopGuiWireResponse>;
   onState?(phase: DesktopGuiPluginPhase): void;
-  onCatalog?(catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; hasWorkStatus: boolean; workStatusPluginIds: readonly string[] }): void;
+  onCatalog?(catalog: {
+    apps: readonly GuiApp[];
+    enabledPluginCount: number;
+    fileExtensions?: readonly string[];
+    hasWorkStatus: boolean;
+    workStatusPluginIds: readonly string[];
+  }): void;
   onResize?(height: number): void;
   nativePreviewControls?: boolean;
   onPreviewActions?(actions: GuiPreviewActionWire[]): void;
@@ -2189,6 +2195,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
       const parsed = readGuiAppCatalog({
         apps: payload.apps,
         enabledPluginCount: payload.enabledPluginCount,
+        ...(payload.fileExtensions !== undefined ? { fileExtensions: payload.fileExtensions } : {}),
       });
       const hasWorkStatus = parsed.enabledPluginCount > 0 && payload.hasWorkStatus === true;
       if (!hasWorkStatus) workStatusPluginIds = [];

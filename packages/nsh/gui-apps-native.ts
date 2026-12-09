@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, effect, lifecycle, locale, resource, signal, Storage, untracked } from 'nsh';
 import { nativeAppearance } from './appearance';
+import { observeGuiPluginLiveRefresh } from './gui-live-refresh';
 import { createGuiAppsOwner } from './gui-plugin-native-context-factory';
 import { readGuiAppCatalog } from './gui-plugin-preview';
 import { primeGuiFileWhitelist, seedGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
@@ -67,6 +68,20 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
   }
 
   const confirmed = signal<{ scope: RuntimeScope; count: number; catalogLoaded: boolean } | null>(null), durable = signal<DurableApps | null>(null);
+  const liveRefresh = signal<{ scope: RuntimeScope; token: number } | null>(null);
+  let alive = true, refreshSeq = 0, appliedRefreshToken = 0;
+  cleanup(() => { alive = false; });
+  observeGuiPluginLiveRefresh({
+    scope,
+    active: () => alive,
+    onRefresh: target => {
+      const token = ++refreshSeq;
+      void native('plugins.preview.refresh', { expectedHost: target }).catch(() => {}).finally(() => {
+        if (!alive || !sameRuntimeScope(target, untracked(scope))) return;
+        liveRefresh.set({ scope: target, token });
+      });
+    },
+  });
   const durableCurrent = () => { const v = durable(), c = app.connection(); return v && c && v.host === c.id && v.url === c.url ? v : null; };
   const updateDurable = (change: (v: DurableApps) => DurableApps) => { const v = untracked(durableCurrent); if (!v) return; const next = change(v); durable.set(next); const { host: _, ...persisted } = next; void Storage.setItem(durableKey(next.host), JSON.stringify(persisted)).catch(() => {}); };
   const knownCount = (expected: RuntimeScope, stored?: DurableApps | null) => { const l = untracked(confirmed); return l && sameRuntimeScope(l.scope, expected) ? l.count : stored?.count; };
@@ -79,12 +94,17 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
   resource(() => {
     const expected = scope(), c = app.connection(), src = nativeAppearance.current()?.sourceHost;
     if (!expected || !c || !matchesConn(src, c) || src!.generation !== epoch()) return null;
-    const latest = untracked(confirmed);
-    return (!latest || !sameRuntimeScope(latest.scope, expected) || (latest.count !== 0 && !latest.catalogLoaded)) && durableCurrent() && active() ? JSON.stringify([expected.hostID, expected.lease]) : null;
-  }, async (_key, { signal: abortSignal }) => {
+    const latest = untracked(confirmed), pending = liveRefresh();
+    const needsInitial = !latest || !sameRuntimeScope(latest.scope, expected) || (latest.count !== 0 && !latest.catalogLoaded);
+    const liveToken = pending && sameRuntimeScope(pending.scope, expected) && pending.token > appliedRefreshToken ? pending.token : 0;
+    return (needsInitial || liveToken > 0) && durableCurrent() && active() ? JSON.stringify([expected.hostID, expected.lease, liveToken]) : null;
+  }, async (key, { signal: abortSignal }) => {
+    const [, , liveToken] = JSON.parse(key) as [string, string, number];
     const expected = scope(), stored = untracked(durableCurrent); if (!expected || !active() || abortSignal.aborted || !stored) return;
+    const isHotRefresh = liveToken > 0;
+    if (isHotRefresh) appliedRefreshToken = Math.max(appliedRefreshToken, liveToken);
     try {
-      let count = knownCount(expected, stored);
+      let count = isHotRefresh ? undefined : knownCount(expected, stored);
       if (count === undefined || count === 0) {
         const op = captureHostOperation(), conn = app.connection(); if (!conn) throw new Error('runtime_host_scope_stale');
         count = await makeOwner(expected, op, conn).listEnabledPlugins(abortSignal); if (abortSignal.aborted) return;
@@ -93,7 +113,7 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
         updateDurable(v => ({ ...v, count }));
       }
       const variant = untracked(catalogLocale), result = await listCatalog(expected, variant, abortSignal); if (!abortSignal.aborted) commitCatalog(expected, variant, result);
-    } catch { if (!abortSignal.aborted) { const fallbackCount = knownCount(expected, stored); if (fallbackCount !== undefined) confirmed.set({ scope: expected, count: fallbackCount, catalogLoaded: true }); } }
+    } catch { if (!abortSignal.aborted && !isHotRefresh) { const fallbackCount = knownCount(expected, stored); if (fallbackCount !== undefined) confirmed.set({ scope: expected, count: fallbackCount, catalogLoaded: true }); } }
   });
   return {
     catalogVariant: catalogLocale, remember: commitCatalog,

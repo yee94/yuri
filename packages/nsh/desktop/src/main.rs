@@ -11,6 +11,7 @@ mod local_server;
 mod modifiers;
 mod os;
 mod ota;
+mod popup_panel_frame;
 mod relay;
 mod remote_desktop;
 mod resources;
@@ -201,6 +202,7 @@ fn main() -> ExitCode {
     }
     modifiers::install(&host);
     text_field_alignment::install();
+    popup_panel_frame::install();
 
     let mut options = platform::AppOptions {
         app_id: app_id.clone(),

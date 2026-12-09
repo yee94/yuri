@@ -421,6 +421,7 @@ export function DesktopChatEmptyState(props: {
   testID?: string;
   logoTestID?: string;
   bottomInset?: number;
+  rightReserve?: number;
   errorTitle?: string;
   errorMessage?: string;
 }) {
@@ -432,7 +433,7 @@ export function DesktopChatEmptyState(props: {
         position: 'absolute',
         top: 0,
         left: 0,
-        right: 0,
+        right: props.rightReserve ?? 0,
         bottom: 0,
         alignItems: 'center',
         justifyContent: 'center',

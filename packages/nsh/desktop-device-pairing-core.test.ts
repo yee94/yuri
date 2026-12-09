@@ -24,7 +24,7 @@ describe('desktop-device-pairing-core', () => {
   it('parses pairing transports and selects defaults', () => {
     const opts = parsePairingTransports(
       {
-        serverName: 'YYEEWANG-MC2',
+        serverName: 'ALICE-MAC',
         local: 'http://127.0.0.1:3000',
         lan: 'http://192.168.1.10:3000',
         relayAvailable: true,
@@ -34,7 +34,7 @@ describe('desktop-device-pairing-core', () => {
       false,
     );
     expect(opts).toEqual({
-      serverName: 'YYEEWANG-MC2',
+      serverName: 'ALICE-MAC',
       localUrl: 'http://127.0.0.1:3000',
       lanUrl: 'http://192.168.1.10:3000',
       relayAvailable: true,
@@ -62,7 +62,7 @@ describe('desktop-device-pairing-core', () => {
   it('maps transport mode + fallback to exact pairing session request payloads', () => {
     const opts = parsePairingTransports(
       {
-        serverName: 'YYEEWANG-MC2',
+        serverName: 'ALICE-MAC',
         local: 'http://127.0.0.1:3000',
         lan: 'http://192.168.1.10:3000',
         relayAvailable: true,
@@ -75,14 +75,14 @@ describe('desktop-device-pairing-core', () => {
       buildCreatePairingRequest({
         transport: 'relay',
         fallback: true,
-        label: 'YYEEWANG-MC2',
+        label: 'ALICE-MAC',
         relayUrlInput: DEFAULT_PAIRING_RELAY_URL,
         opts,
       }),
     ).toEqual({
       ok: true,
       body: {
-        label: 'YYEEWANG-MC2',
+        label: 'ALICE-MAC',
         allowedClientKinds: ['mobile', 'desktop'],
         serverUrl: 'http://192.168.1.10:3000',
         includeRelay: true,
@@ -178,8 +178,8 @@ describe('desktop-device-pairing-core', () => {
     expect(devicePlatformBadge('unknown')).toBeNull();
 
     const pending = parsePendingPairings({
-      pending: [{ id: 'p1', label: 'YYEEWANG-MC2', usesRelay: true }],
+      pending: [{ id: 'p1', label: 'ALICE-MAC', usesRelay: true }],
     });
-    expect(pending).toEqual([{ id: 'p1', label: 'YYEEWANG-MC2', usesRelay: true, expiresAt: undefined }]);
+    expect(pending).toEqual([{ id: 'p1', label: 'ALICE-MAC', usesRelay: true, expiresAt: undefined }]);
   });
 });

@@ -24,6 +24,7 @@ import {
 } from '../ui/src/lib/worktrees/branchSearch';
 import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { NativeAttachmentCard } from './attachment-card';
+import { nativeAppearance } from './appearance';
 import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText } from './assistants-send-flight';
 import { localAttachmentURI } from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
@@ -160,10 +161,15 @@ import {
   desktopOpenSettings,
   desktopSetLastDraftTarget,
   desktopState,
+  desktopWorkStatusFits,
   runWithDesktopWindowState,
   useDesktopWindowState,
   type DesktopFirstSendHandoff,
 } from './desktop-state';
+import {
+  resolveDesktopChatColumnLayout,
+  resolveDesktopChatContentWidth,
+} from './desktop-chat-layout';
 import {
   DESKTOP_GEOMETRY,
   desktopColorWithAlpha,
@@ -923,6 +929,48 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
   const previewStatusPresentation = createNativeReplyStatusPresentation(previewReplyStatus, alive);
 
+  const sendWorkStatusInline = computed(
+    () => !miniChat && desktopWorkStatusFits(windowSize().width) && desktopState.workStatusPanelEnabled(),
+  );
+  const welcomeLayout = computed(() =>
+    resolveDesktopChatColumnLayout({
+      windowWidth: windowSize().width,
+      paddingPercent: nativeAppearance.current()?.padding,
+      wideChatLayout: nativeAppearance.current()?.wideChatLayoutEnabled === true,
+      miniChat,
+      workStatusInline: false,
+    }),
+  );
+  const sendPreviewLayout = computed(() =>
+    resolveDesktopChatColumnLayout({
+      windowWidth: windowSize().width,
+      paddingPercent: nativeAppearance.current()?.padding,
+      wideChatLayout: nativeAppearance.current()?.wideChatLayoutEnabled === true,
+      miniChat,
+      workStatusInline: sendWorkStatusInline(),
+    }),
+  );
+  const welcomePaneWidth = signal(0);
+
+  const estimatePreviewColumnWidth = (): number | undefined => {
+    const winW = untracked(() => windowSize().width);
+    if (!(winW > 0)) return undefined;
+    const sidebarW = untracked(() => (!miniChat && desktopState.sidebarOpen() ? desktopState.sidebarWidth() : 0));
+    const rightW =
+      !miniChat && untracked(() => desktopState.contextPanelOpen())
+        ? untracked(() => desktopState.contextPanelWidth())
+        : 0;
+    const paneW = Math.max(240, winW - sidebarW - rightW);
+    return resolveDesktopChatContentWidth(paneW, untracked(sendPreviewLayout));
+  };
+
+  const previewColumnWidth = signal<number | undefined>(estimatePreviewColumnWidth());
+  effect(() => {
+    const paneW = welcomePaneWidth();
+    if (!(paneW > 0)) return;
+    const next = resolveDesktopChatContentWidth(paneW, sendPreviewLayout());
+    if (next !== untracked(previewColumnWidth)) previewColumnWidth.set(next);
+  });
   const launchTransitionActive = signal(false);
   const submittedDraftHold = signal<{ id?: string; text: string } | null>(null);
   const previewFlight = createNativeSendFlight(false, () => 0, undefined, undefined, () => 0);
@@ -951,8 +999,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   effect(() => {
     const moving = previewFlight.moving();
     const pending = previewFlight.pending();
+    const revealed = pending ? previewFlight.naturalRevealed(pending.id) : false;
     if (!onFlightTakeoff) return;
-    if (moving || !pending) {
+    if (moving || revealed || !pending) {
       const cb = onFlightTakeoff;
       onFlightTakeoff = null;
       flightSyncTimer.clear();
@@ -3204,7 +3253,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         welcomeRootRef = r;
         previewFlight.transcriptRef(r);
       }}
-      onLayout={refreshIdleComposerRect}
+      onLayout={({ bounds }) => {
+        if (bounds.size.width > 0 && Math.abs(bounds.size.width - untracked(welcomePaneWidth)) > 1) {
+          welcomePaneWidth.set(bounds.size.width);
+        }
+        refreshIdleComposerRect();
+      }}
       testID="desktop-new-session-welcome"
       style={{
         flex: 1,
@@ -3238,12 +3292,19 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           backgroundColor: 'transparent',
           alignItems: 'center',
           justifyContent: 'center',
-          paddingHorizontal: miniChat ? 12 : 24,
+          paddingRight: launchTransitionActive() ? sendPreviewLayout().rightReserve : 0,
           paddingTop: DESKTOP_GEOMETRY.headerHeight + (miniChat ? 8 : 0),
           paddingBottom: miniChat ? 16 : 56,
         }}
       >
-        <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth, ...entranceMotion.style }}>
+        <View
+          style={{
+            width: '100%',
+            maxWidth: welcomeLayout().maxWidth,
+            paddingHorizontal: welcomeLayout().paddingInline,
+            ...entranceMotion.style,
+          }}
+        >
           <View
             accessibilityElementsHidden={launchTransitionActive()}
             style={{
@@ -4707,9 +4768,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               bottom: 0,
               zIndex: 5,
               pointerEvents: 'none',
+              overflow: 'hidden',
               backgroundColor: 'transparent',
               alignItems: 'center',
-              paddingHorizontal: 24,
+              paddingRight: sendPreviewLayout().rightReserve,
               paddingTop: DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING,
               paddingBottom: 24,
             }}
@@ -4717,7 +4779,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             <View
               style={{
                 width: '100%',
-                maxWidth: DESKTOP_GEOMETRY.chatMaxWidth,
+                maxWidth: sendPreviewLayout().maxWidth,
+                paddingHorizontal: sendPreviewLayout().paddingInline,
                 flex: 1,
                 minWidth: 0,
               }}
@@ -4737,6 +4800,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       sendFlight={previewFlight}
                       stagedAttachmentPreview
                       userSendState="sending"
+                      containerWidth={previewColumnWidth}
+                      collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null}
                       target={draftAttachmentTarget()}
                       current={alive}
                       renderCard={() => null}

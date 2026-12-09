@@ -70,6 +70,7 @@ export type CanonicalEventType =
   | 'yuri:host-event'
   | 'yuri:assistant-message'
   | 'yuri:assistants-changed'
+  | 'yuri:plugins-changed'
   | 'yuri:contact-turn-start'
   | 'yuri:contact-bubble-delta'
   | 'yuri:contact-turn-end'

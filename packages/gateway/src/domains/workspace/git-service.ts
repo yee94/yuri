@@ -165,6 +165,8 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
   };
 
   const status = async (directory: string, light = false) => {
+    const dirStat = await fsp.stat(directory).catch(() => null);
+    if (!dirStat?.isDirectory()) return { isGitRepository: false as const, files: [], branch: null, ahead: 0, behind: 0 };
     const fast = await Effect.runPromise(native.gitStatusFast(directory));
     if (!fast.isGitRepository) return { isGitRepository: false as const, files: [], branch: null, ahead: 0, behind: 0 };
     const root = await canonicalize(await repoRoot(directory));
@@ -445,9 +447,11 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     router.get('/api/git/global-identity', route(async () => json(await globalIdentity())));
     router.get('/api/git/discover-credentials', route(async () => json(await discoverCredentials())));
 
-    get('check', async (directory) => ({
-      isGitRepository: (await Effect.runPromise(native.gitStatusFast(directory))).isGitRepository,
-    }));
+    get('check', async (directory) => {
+      const dirStat = await fsp.stat(directory).catch(() => null);
+      if (!dirStat?.isDirectory()) return { isGitRepository: false };
+      return { isGitRepository: (await Effect.runPromise(native.gitStatusFast(directory))).isGitRepository };
+    });
     get('remote-url', async (directory, ctx) => ({
       url: await configValue(directory, ['--get', `remote.${ref(ctx.query.get('remote') || 'origin', 'remote')}.url`]),
     }));

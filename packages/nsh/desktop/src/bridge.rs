@@ -2916,6 +2916,7 @@ pub fn register(
         "resources.web.close",
         "plugins.preview.present",
         "plugins.preview.close",
+        "plugins.preview.refresh",
         "plugins.preview.sheetClosed",
     ] {
         host.handle(noop, |call| call.resolve(json!(true)));

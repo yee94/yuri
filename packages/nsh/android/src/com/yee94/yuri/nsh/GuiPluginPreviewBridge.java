@@ -614,6 +614,8 @@ public final class GuiPluginPreviewBridge {
         private final File directory;
         private final Map<String, Response> responses = new HashMap<>();
         private final Map<String, Long> validatedAt = new HashMap<>();
+        private final Map<String, Integer> validatedEpoch = new HashMap<>();
+        private int refreshEpoch = 0;
 
         ResponseCache(File directory) throws Exception {
             if (directory == null || !directory.isAbsolute()) throw ResourceFailure.invalid();
@@ -679,9 +681,17 @@ public final class GuiPluginPreviewBridge {
          * revalidation finishes; refresh those synchronously when the revalidation window is open.
          */
         synchronized boolean shouldRevalidateSynchronously(String key, Response hit, Intent.Kind kind) {
-            if (hit == null || !shouldRevalidate(key)) return false;
+            if (hit == null) return false;
+            if (refreshEpoch > 0 && validatedEpoch.getOrDefault(key, 0) < refreshEpoch) return true;
+            if (!shouldRevalidate(key)) return false;
             if (kind == Intent.Kind.CATALOG) return true;
             return key.startsWith("inventory\0") && activeGuiCount(hit.data) == 0;
+        }
+
+        /** Forces the next read of every cached entry to revalidate synchronously while keeping persisted code intact. */
+        synchronized void invalidateFreshness() {
+            refreshEpoch += 1;
+            validatedAt.clear();
         }
 
         /** Revalidates a served hit at most once per window so repeated opens never fan out to the Relay. */
@@ -694,6 +704,7 @@ public final class GuiPluginPreviewBridge {
         synchronized boolean store(String key, Response response) {
             Response previous = responses.get(key);
             validatedAt.put(key, System.currentTimeMillis());
+            validatedEpoch.put(key, refreshEpoch);
             boolean inventory = key.startsWith("inventory\0");
             byte[] projected = response.status == 200 && inventory ? inventoryProjection(response.data) : null;
             if (response.status != 200 || (inventory && (projected == null || projected.length > MAX_INVENTORY_BYTES))) {
@@ -1236,6 +1247,33 @@ public final class GuiPluginPreviewBridge {
                     dismiss(ticket);
                     ticket.closed.thenRun(() -> reply.resolve(true));
                 }
+            } catch (Exception failure) {
+                reply.reject(ResourceBridge.messageOf(failure));
+            }
+        }));
+        view.handle("plugins.preview.refresh", (data, reply) -> onMain(() -> {
+            try {
+                Map<String, Object> args = ResourceJson.object(data);
+                if (args == null || !args.keySet().equals(Set.of("expectedHost"))) {
+                    throw ResourceFailure.invalid();
+                }
+                RuntimeHostScope expected = ResourceBridge.scope(args.get("expectedHost"));
+                if (provider == null) throw ResourceFailure.unavailable();
+                Capture captured = provider.capture(expected);
+                try {
+                    if (!captured.expectedHost.equals(expected) || !captured.isCurrent.isCurrent(expected) || !captured.resource.isCurrent()) {
+                        throw ResourceFailure.stale();
+                    }
+                    hostHints.invalidate();
+                    if (captured.responseCache != null) captured.responseCache.invalidateFreshness();
+                } finally {
+                    captured.retire.run();
+                }
+                Ownership.Ticket active = ownership.active;
+                if (active != null && active.intent.expectedHost.equals(expected) && active.intent.kind != Intent.Kind.CATALOG && surface != null) {
+                    surface.refreshLive();
+                }
+                reply.resolve(true);
             } catch (Exception failure) {
                 reply.reject(ResourceBridge.messageOf(failure));
             }
@@ -2083,6 +2121,16 @@ public final class GuiPluginPreviewBridge {
                 Response stored = cache.cached(key);
                 return stored != null ? stored : fresh;
             });
+        }
+
+        /** Triggers an in-place live plugin refresh for an active non-catalog surface. */
+        void refreshLive() {
+            WebView target = web;
+            if (stopped || target == null || intent.kind == Intent.Kind.CATALOG || !current.isCurrent(intent.expectedHost)) return;
+            for (CompletableFuture<Response> pending : new ArrayList<>(revalidations)) pending.cancel(true);
+            revalidations.clear();
+            revalidating.clear();
+            target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", null);
         }
 
         /** Background check after a cache hit; a changed answer refreshes the live document in place. */

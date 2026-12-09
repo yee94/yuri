@@ -15,20 +15,20 @@ export type DesktopComposerGlidePlan = Readonly<{
   endY: number;
 }>;
 
-/** Shared crisp deceleration curve so message flight and composer dock glide in lockstep. */
-export const DESKTOP_NEW_SESSION_TRANSITION_EASING: [number, number, number, number] = [0.22, 1, 0.36, 1];
-/** Slightly unhurried cross-canvas message flight from New Session to transcript top. */
-export const DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS = 360;
-/** Desktop chat outgoing message send-flight duration (slightly gentler than 230ms mobile default). */
-export const DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS = 320;
-export const DESKTOP_NEW_SESSION_GLIDE_DURATION_MS = 340;
-export const DESKTOP_NEW_SESSION_CHROME_EXIT_DURATION_MS = 160;
-export const DESKTOP_NEW_SESSION_STARTERS_EXIT_DURATION_MS = 150;
-export const DESKTOP_NEW_SESSION_SCRIM_ENTER_DURATION_MS = 220;
-export const DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS = 200;
-export const DESKTOP_NEW_SESSION_STATUS_ENTER_DURATION_MS = 180;
-export const DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS = 280;
-export const DESKTOP_NEW_SESSION_TRANSITION_TIMEOUT_MS = 650;
+/** Shared smooth ease-in-out glide curve matching `sendFlightEase` so message flight and composer dock move in visual symmetry. */
+export const DESKTOP_NEW_SESSION_TRANSITION_EASING: [number, number, number, number] = [0.46, 0.04, 0.22, 1];
+/** Unhurried cross-canvas message flight from New Session to transcript top. */
+export const DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS = 400;
+/** Desktop chat outgoing message send-flight duration (gentler than 230ms mobile default). */
+export const DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS = 340;
+export const DESKTOP_NEW_SESSION_GLIDE_DURATION_MS = 400;
+export const DESKTOP_NEW_SESSION_CHROME_EXIT_DURATION_MS = 200;
+export const DESKTOP_NEW_SESSION_STARTERS_EXIT_DURATION_MS = 180;
+export const DESKTOP_NEW_SESSION_SCRIM_ENTER_DURATION_MS = 260;
+export const DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS = 220;
+export const DESKTOP_NEW_SESSION_STATUS_ENTER_DURATION_MS = 200;
+export const DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS = 340;
+export const DESKTOP_NEW_SESSION_TRANSITION_TIMEOUT_MS = 750;
 
 /** Exact DesktopChat bottom composer inset (`paddingBottom: 16`). */
 export const DESKTOP_CHAT_COMPOSER_BOTTOM_INSET = 16;

@@ -922,6 +922,11 @@ function createRustFfiEngine(ffi: BunFfiBindings, sidecar: RustNdjsonSidecar | n
     };
   };
 
+  const isNonGitDirectoryError = (message: string) =>
+    message.includes('not a git repository') ||
+    (message.includes('cannot change to') &&
+      (message.includes('No such file or directory') || message.includes('cannot find the path') || message.includes('Not a directory')));
+
   const mapGitStatus = (parsed: {
     branch?: string | null;
     upstream?: string | null;
@@ -935,7 +940,7 @@ function createRustFfiEngine(ffi: BunFfiBindings, sidecar: RustNdjsonSidecar | n
     error?: string;
   }): FastGitStatus => {
     if (parsed.error) {
-      if (parsed.error.includes('not a git repository')) {
+      if (isNonGitDirectoryError(parsed.error)) {
         return {
           isGitRepository: false,
           branch: null,
@@ -1121,7 +1126,7 @@ function createRustFfiEngine(ffi: BunFfiBindings, sidecar: RustNdjsonSidecar | n
               return mapGitStatus(await sidecar.call('git-status', { dir }));
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
-              if (msg.includes('not a git repository')) {
+              if (isNonGitDirectoryError(msg)) {
                 return mapGitStatus({ error: msg });
               }
               throw err;

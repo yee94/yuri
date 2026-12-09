@@ -446,6 +446,119 @@ export function createDesktopSessionDoubleClickDetector() {
   };
 }
 
+export const DESKTOP_DIR_BRANCH_MAX_CONCURRENCY = 2;
+
+/**
+ * Bounded, demand-driven queue for sidebar `/api/git/status?mode=light` branch probes.
+ * Only mounted/visible rows hold demand; queued entries whose rows unmount before starting
+ * are dropped; failures are recorded until an explicit reconnect (`retryFailures`) or host
+ * reset (`reset`) so missing/deleted directories never trigger reactive retry storms.
+ */
+export function createDesktopDirBranchProbeQueue(options: {
+  maxConcurrency?: number;
+  probe: (directory: string) => Promise<string | null>;
+  onResolved: (key: string, branch: string | null) => void;
+  normalizeKey?: (directory: string) => string;
+}) {
+  const maxConcurrency = Math.max(1, options.maxConcurrency ?? DESKTOP_DIR_BRANCH_MAX_CONCURRENCY);
+  const normalizeKey = options.normalizeKey ?? ((value: string) => value.replace(/\\/g, '/').replace(/\/+$/, ''));
+  const loaded = new Set<string>();
+  const failed = new Set<string>();
+  const inFlight = new Set<string>();
+  const demand = new Map<string, { count: number; directory: string }>();
+  const queued = new Map<string, string>();
+  const order: string[] = [];
+  let generation = 0;
+
+  const enqueueIfNeeded = (key: string, directory: string) => {
+    if (loaded.has(key) || failed.has(key) || inFlight.has(key) || queued.has(key)) return;
+    queued.set(key, directory);
+    order.push(key);
+  };
+
+  const pump = () => {
+    while (inFlight.size < maxConcurrency && order.length > 0) {
+      const key = order.shift()!;
+      const directory = queued.get(key);
+      queued.delete(key);
+      if (!directory || loaded.has(key) || failed.has(key) || inFlight.has(key)) continue;
+      if (!demand.has(key)) continue;
+      const runGen = generation;
+      inFlight.add(key);
+      void options
+        .probe(directory)
+        .then(branch => {
+          if (runGen !== generation) return;
+          loaded.add(key);
+          failed.delete(key);
+          options.onResolved(key, branch);
+        })
+        .catch(() => {
+          if (runGen !== generation) return;
+          failed.add(key);
+        })
+        .finally(() => {
+          if (runGen !== generation) return;
+          inFlight.delete(key);
+          pump();
+        });
+    }
+  };
+
+  return {
+    acquire(directory: string): () => void {
+      const trimmed = directory.trim();
+      if (!trimmed) return () => {};
+      const key = normalizeKey(trimmed);
+      if (!key) return () => {};
+      const existing = demand.get(key);
+      if (existing) {
+        existing.count += 1;
+        existing.directory = trimmed;
+      } else {
+        demand.set(key, { count: 1, directory: trimmed });
+      }
+      enqueueIfNeeded(key, trimmed);
+      pump();
+
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const entry = demand.get(key);
+        if (!entry) return;
+        entry.count -= 1;
+        if (entry.count > 0) return;
+        demand.delete(key);
+        if (queued.delete(key)) {
+          const idx = order.indexOf(key);
+          if (idx >= 0) order.splice(idx, 1);
+        }
+      };
+    },
+    hasLoaded: (key: string) => loaded.has(key),
+    hasFailed: (key: string) => failed.has(key),
+    inFlightCount: () => inFlight.size,
+    queuedCount: () => queued.size,
+    retryFailures() {
+      if (failed.size === 0) return;
+      failed.clear();
+      for (const [key, entry] of demand) {
+        enqueueIfNeeded(key, entry.directory);
+      }
+      pump();
+    },
+    reset() {
+      generation++;
+      loaded.clear();
+      failed.clear();
+      inFlight.clear();
+      queued.clear();
+      order.length = 0;
+    },
+  };
+}
+
 /** Partitions sessions into pinned / active / settled buckets matching Electron `taskView.ts`. */
 export function partitionDesktopTaskSessions(input: {
   sessions: readonly Session[];
@@ -1269,8 +1382,21 @@ export function DesktopSidebar(props: {
   const runStartTimes = createKeyValueMap<number>();
   const observedRunStarts = new Map<string, number>();
   const dirBranches = createKeyValueMap<string | null>();
-  const loadedDirBranches = new Set<string>();
-  const inFlightDirBranches = new Set<string>();
+  const dirBranchProbes = createDesktopDirBranchProbeQueue({
+    maxConcurrency: DESKTOP_DIR_BRANCH_MAX_CONCURRENCY,
+    normalizeKey: normalizePath,
+    probe: async directory => {
+      const lane = untracked(() => hostLane.lane());
+      if (!lane?.current()) throw new Error('lane_unavailable');
+      const raw = await lane.request(`/api/git/status?${query(directory)}&mode=light`);
+      if (!lane.current()) throw new Error('lane_stale');
+      const result = record(raw);
+      return result.isGitRepository !== false ? text(result.current).trim() || null : null;
+    },
+    onResolved: (key, branch) => {
+      dirBranches.set(key, branch);
+    },
+  });
   const sessionDoubleClick = createDesktopSessionDoubleClickDetector();
   let canonicalFetchKey = '';
   let canonicalFetchInFlight = false;
@@ -1296,8 +1422,7 @@ export function DesktopSidebar(props: {
     connectionIdentity();
     sessionDoubleClick.reset();
     observedRunStarts.clear();
-    loadedDirBranches.clear();
-    inFlightDirBranches.clear();
+    dirBranchProbes.reset();
     canonicalFetchKey = '';
     canonicalFetchInFlight = false;
     preferredFocusScope = null;
@@ -1397,9 +1522,10 @@ export function DesktopSidebar(props: {
       events: ['yuri:session-order-changed', 'reconnected'],
       active: () => alive() && !!hostLane.lane()?.current(),
     },
-    () => {
+    events => {
       const lane = hostLane.lane();
       if (lane?.current()) void loadSessionOrder(lane);
+      if (events.some(event => event.type === 'reconnected')) dirBranchProbes.retryFailures();
     },
   );
 
@@ -1489,8 +1615,7 @@ export function DesktopSidebar(props: {
     runStartTimes.clear();
     observedRunStarts.clear();
     dirBranches.clear();
-    loadedDirBranches.clear();
-    inFlightDirBranches.clear();
+    dirBranchProbes.reset();
     desktopVisibleSessionSlots.set([]);
   });
 
@@ -2399,53 +2524,6 @@ export function DesktopSidebar(props: {
     desktopVisibleSessionSlots.set(next);
   });
 
-  // Lazily resolve current git branch once per unique session directory when not already provided by session-index checkout.
-  effect(() => {
-    const lane = hostLane.lane();
-    if (!desktopState.sidebarOpen() || !lane?.current()) return;
-    const view = desktopState.sidebarView();
-    const checkouts = sessionIndexCheckouts();
-    const pendingDirs: string[] = [];
-    const seen = new Set<string>();
-    for (const item of sidebarItems()) {
-      if (view === 'tasks') {
-        if (item.kind !== 'task-card') continue;
-      } else {
-        if (item.kind !== 'project-session') continue;
-      }
-      const rawDir = item.session.directory?.trim();
-      if (!rawDir) continue;
-      const key = normalizePath(rawDir);
-      if (checkouts.has(key) || seen.has(key) || loadedDirBranches.has(key) || inFlightDirBranches.has(key)) continue;
-      if (readSessionBranch(item.session)) continue;
-      if (view !== 'tasks') {
-        const owner = resolveProjectForSession(item.session);
-        if (owner && key === normalizePath(owner.path)) continue;
-      }
-      seen.add(key);
-      pendingDirs.push(rawDir);
-    }
-    for (const directory of pendingDirs) {
-      const key = normalizePath(directory);
-      inFlightDirBranches.add(key);
-      void lane
-        .request(`/api/git/status?${query(directory)}&mode=light`)
-        .then(raw => {
-          if (!lane.current()) return;
-          const result = record(raw);
-          const current = result.isGitRepository !== false ? text(result.current).trim() : '';
-          loadedDirBranches.add(key);
-          dirBranches.set(key, current || null);
-        })
-        .catch(() => {
-          // Leave unloaded so a later reconnect can retry cleanly.
-        })
-        .finally(() => {
-          inFlightDirBranches.delete(key);
-        });
-    }
-  });
-
   const formatSlotBadge = (slot: number) =>
     platform?.os === 'macos' ? `⌘ + ${slot}` : `Ctrl + ${slot}`;
 
@@ -3267,6 +3345,17 @@ export function DesktopSidebar(props: {
       const key = normalizePath(dir);
       return sessionIndexCheckouts().get(key)?.branch || dirBranches.read(key) || '';
     });
+    effect(() => {
+      const lane = hostLane.lane();
+      if (!desktopState.sidebarOpen() || !lane?.current()) return;
+      const session = rowProps.session();
+      if (readSessionBranch(session)) return;
+      const rawDir = session.directory?.trim();
+      if (!rawDir) return;
+      if (sessionIndexCheckouts().has(normalizePath(rawDir))) return;
+      const release = untracked(() => dirBranchProbes.acquire(rawDir));
+      cleanup(release);
+    });
     const branchLabel = computed(() => formatDesktopTaskBranchLabel(resolvedBranch(), projectLabel()));
     const shortPath = computed(() => formatShortPath(rowProps.session().directory));
     const showHoverActions = () => hovered() && !isRenaming() && !desktopModHintsVisible() && !sidebarDrag.dragging();
@@ -3692,6 +3781,20 @@ export function DesktopSidebar(props: {
         indexedCheckout: dirKey ? sessionIndexCheckouts().get(dirKey) : undefined,
         liveBranch: dirKey ? dirBranches.read(dirKey) : undefined,
       });
+    });
+    effect(() => {
+      const lane = hostLane.lane();
+      if (!desktopState.sidebarOpen() || !lane?.current()) return;
+      const session = rowProps.session();
+      if (readSessionBranch(session)) return;
+      const rawDir = session.directory?.trim();
+      if (!rawDir) return;
+      const key = normalizePath(rawDir);
+      if (sessionIndexCheckouts().has(key)) return;
+      const owner = project();
+      if (owner && key === normalizePath(owner.path)) return;
+      const release = untracked(() => dirBranchProbes.acquire(rawDir));
+      cleanup(release);
     });
     const padLeft = () => {
       const depth = rowProps.depth();

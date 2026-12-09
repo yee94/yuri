@@ -189,9 +189,17 @@ import {
   desktopShowToast,
   desktopState,
   desktopTogglePromptNavigatorPanel,
+  desktopWorkStatusFits,
   useDesktopWindowState,
   type DesktopContextUsage,
 } from './desktop-state';
+import {
+  DESKTOP_ASSISTANT_CHAT_MAX_WIDTH,
+  DESKTOP_CHAT_COLUMN_WIDTH_BUCKET_PX,
+  quantizeDesktopChatContentWidth,
+  resolveDesktopChatColumnLayout,
+  resolveDesktopChatContentWidth,
+} from './desktop-chat-layout';
 import {
   DESKTOP_GEOMETRY,
   desktopColorWithAlpha,
@@ -324,9 +332,9 @@ import {
   nativeUserActionsVisible,
 } from './transcript-tools-turn-model';
 
-const ASSISTANT_CHAT_MAX_WIDTH = 728;
+const ASSISTANT_CHAT_MAX_WIDTH = DESKTOP_ASSISTANT_CHAT_MAX_WIDTH;
 const ASSISTANT_CATALOG_CLEARANCE_PX = 300;
-const COLUMN_WIDTH_BUCKET_PX = 24;
+const COLUMN_WIDTH_BUCKET_PX = DESKTOP_CHAT_COLUMN_WIDTH_BUCKET_PX;
 const SKELETON_DELAY_MS = 150;
 const REVEAL_FALLBACK_MS = 60;
 const FOOTER_FADE_KEYFRAMES = [{ opacity: 0 }, { opacity: 1 }];
@@ -413,7 +421,15 @@ function DesktopEnterMotion(props: {
   return <View style={props.animate && !reduceMotion() ? motion.style : undefined}>{props.children}</View>;
 }
 
-function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; contextPanel?: boolean; miniChat?: boolean; bottomInset?: number }) {
+function DesktopTranscriptSkeleton(props: {
+  assistantSurface?: boolean;
+  contextPanel?: boolean;
+  miniChat?: boolean;
+  bottomInset?: number;
+  maxWidth?: number;
+  paddingInline?: number;
+  rightReserve?: number;
+}) {
   const p = () => desktopPalette();
   const pulse = createMotion();
   effect(() => {
@@ -433,7 +449,7 @@ function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; contextP
       style={{
         flex: 1,
         alignItems: 'center',
-        paddingHorizontal: props.contextPanel ? 16 : 24,
+        paddingRight: props.rightReserve ?? 0,
         paddingTop: props.assistantSurface && !props.miniChat ? 112 : props.contextPanel ? 24 : 64,
         paddingBottom: props.bottomInset ?? 0,
       }}
@@ -442,7 +458,8 @@ function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; contextP
         style={{
           ...pulse.style,
           width: '100%',
-          maxWidth: props.assistantSurface ? ASSISTANT_CHAT_MAX_WIDTH : DESKTOP_GEOMETRY.chatMaxWidth,
+          maxWidth: props.maxWidth ?? (props.assistantSurface ? ASSISTANT_CHAT_MAX_WIDTH : DESKTOP_GEOMETRY.chatMaxWidth),
+          paddingHorizontal: props.paddingInline ?? (props.contextPanel ? 16 : 24),
           gap: 20,
         }}
       >
@@ -623,7 +640,29 @@ export function DesktopChat(props: DesktopChatProps) {
   const session = props.target.kind === 'session';
   const assistantSurface = () => props.assistantSurface === true;
   const contextPanel = () => props.contextPanel === true;
-  const chatMaxWidth = () => (assistantSurface() ? ASSISTANT_CHAT_MAX_WIDTH : DESKTOP_GEOMETRY.chatMaxWidth);
+  const workStatusInline = computed(
+    () =>
+      session &&
+      !assistantSurface() &&
+      !props.miniChat &&
+      !contextPanel() &&
+      desktopWorkStatusFits(windowSize().width) &&
+      desktopState.workStatusPanelEnabled(),
+  );
+  const chatLayout = computed(() =>
+    resolveDesktopChatColumnLayout({
+      windowWidth: windowSize().width,
+      paddingPercent: nativeAppearance.current()?.padding,
+      wideChatLayout: nativeAppearance.current()?.wideChatLayoutEnabled === true,
+      assistantSurface: assistantSurface(),
+      contextPanel: contextPanel(),
+      miniChat: props.miniChat,
+      workStatusInline: workStatusInline(),
+    }),
+  );
+  const chatMaxWidth = () => chatLayout().maxWidth;
+  const chatPaddingInline = () => chatLayout().paddingInline;
+  const workStatusReserve = () => chatLayout().rightReserve;
   // The tall assistant identity header only exists in the main window; MiniChat floats a 48px header.
   const tallHeader = () => assistantSurface() && !props.miniChat;
   const resolvedContactBot = computed<Row>(
@@ -732,10 +771,8 @@ export function DesktopChat(props: DesktopChatProps) {
       !assistantSurface() && !props.miniChat && untracked(() => desktopState.contextPanelOpen())
         ? untracked(() => desktopState.contextPanelWidth())
         : 0;
-    const available = Math.max(240, winW - sidebarW - assistantW - rightW - (assistantSurface() ? 32 : 48));
-    const maxW = chatMaxWidth();
-    const clamped = Math.min(available, maxW);
-    return clamped >= maxW ? maxW : Math.round(clamped / COLUMN_WIDTH_BUCKET_PX) * COLUMN_WIDTH_BUCKET_PX;
+    const paneW = Math.max(240, winW - sidebarW - assistantW - rightW);
+    return quantizeDesktopChatContentWidth(paneW, untracked(chatLayout), COLUMN_WIDTH_BUCKET_PX);
   }
 
   const hostScope = computed(() => {
@@ -955,9 +992,16 @@ export function DesktopChat(props: DesktopChatProps) {
       ]),
     ),
     onOpenChat: target => {
-      if (current() && chat.active()) desktopOpenSession(scopedChatTarget(target));
+      try {
+        if (current() && chat.active()) desktopOpenSession(scopedChatTarget(target));
+      } finally {
+        setUi('forkStage', null);
+      }
     },
     onForkStage: stage => setUi('forkStage', stage),
+  });
+  effect(() => {
+    if (ui.forkStage() === 'opening' && !viewActive()) setUi('forkStage', null);
   });
   // Row actions offer Fork only when they can open the forked chat; MiniChat does not offer it.
   const rowHistory: typeof history = props.miniChat
@@ -1345,6 +1389,25 @@ export function DesktopChat(props: DesktopChatProps) {
   effect(() => {
     if (!showPromptNavigator() && viewActive() && untracked(desktopState.promptNavigatorPanelOpen)) {
       desktopSetPromptNavigatorPanelOpen(false);
+    }
+  });
+  effect(() => {
+    if (!viewActive()) return;
+    const width = ui.viewportWidth();
+    if (!(width > 0)) return;
+    const layout = chatLayout();
+    const maxContent = Math.max(0, layout.maxWidth - layout.paddingInline * 2);
+    const prev = untracked(ui.columnWidth);
+    if (prev === undefined) {
+      untracked(() => setUi('columnWidth', resolveDesktopChatContentWidth(width, layout)));
+      return;
+    }
+    const quantized = quantizeDesktopChatContentWidth(width, layout, COLUMN_WIDTH_BUCKET_PX);
+    if (Math.abs(quantized - prev) >= COLUMN_WIDTH_BUCKET_PX || (quantized === maxContent && prev !== maxContent)) {
+      untracked(() => {
+        setUi('columnWidth', quantized);
+        if (scroll.following() && ui.listRevealed()) scroll.pinImmediately();
+      });
     }
   });
   beforeOlderHistoryCommitRef = async () => {
@@ -3867,27 +3930,21 @@ export function DesktopChat(props: DesktopChatProps) {
           if (height > 0 && Math.abs(height - untracked(ui.viewportHeight)) > 1) {
             setUi('viewportHeight', height);
           }
-          if (!(width > 0)) return;
-          if (Math.abs(width - untracked(ui.viewportWidth)) > 1) {
+          if (width > 0 && Math.abs(width - untracked(ui.viewportWidth)) > 1) {
             setUi('viewportWidth', width);
-          }
-          const maxW = chatMaxWidth();
-          const clamped = Math.min(width, maxW);
-          const prev = untracked(ui.columnWidth);
-          if (prev === undefined) {
-            setUi('columnWidth', clamped);
-            return;
-          }
-          const quantized =
-            clamped >= maxW ? maxW : Math.round(clamped / COLUMN_WIDTH_BUCKET_PX) * COLUMN_WIDTH_BUCKET_PX;
-          if (Math.abs(quantized - prev) >= COLUMN_WIDTH_BUCKET_PX || (quantized === maxW && prev !== maxW)) {
-            setUi('columnWidth', quantized);
-            if (untracked(scroll.following) && untracked(ui.listRevealed)) scroll.pinImmediately();
           }
         }}
       >
         <If when={openingHistory() && ui.skeletonDelayReady()}>
-          <DesktopTranscriptSkeleton assistantSurface={assistantSurface()} contextPanel={contextPanel()} miniChat={props.miniChat} bottomInset={ui.composerHeight()} />
+          <DesktopTranscriptSkeleton
+            assistantSurface={assistantSurface()}
+            contextPanel={contextPanel()}
+            miniChat={props.miniChat}
+            bottomInset={ui.composerHeight()}
+            maxWidth={chatMaxWidth()}
+            paddingInline={chatPaddingInline()}
+            rightReserve={workStatusReserve()}
+          />
         </If>
 
         <If when={coldHistoryError()}>
@@ -3897,7 +3954,8 @@ export function DesktopChat(props: DesktopChatProps) {
               flex: 1,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: contextPanel() ? 16 : 24,
+              paddingLeft: chatPaddingInline(),
+              paddingRight: chatPaddingInline() + workStatusReserve(),
               paddingTop: tallHeader() ? 120 : contextPanel() ? 16 : 64,
               paddingBottom: ui.composerHeight(),
               gap: 10,
@@ -4027,21 +4085,28 @@ export function DesktopChat(props: DesktopChatProps) {
                     <View
                       style={{
                         alignItems: 'center',
-                        paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+                        paddingRight: workStatusReserve(),
                         paddingTop: tallHeader() ? 120 : contextPanel() ? 16 : 64,
                       }}
                     >
-                      <View style={{ width: '100%', maxWidth: chatMaxWidth() }} />
+                      <View style={{ width: '100%', maxWidth: chatMaxWidth(), paddingHorizontal: chatPaddingInline() }} />
                     </View>
                   )}
                   footer={() => (
                     <View
                       style={{
                         alignItems: 'center',
-                        paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+                        paddingRight: workStatusReserve(),
                       }}
                     >
-                      <View style={{ width: '100%', maxWidth: chatMaxWidth(), alignSelf: 'center' }}>
+                      <View
+                        style={{
+                          width: '100%',
+                          maxWidth: chatMaxWidth(),
+                          paddingHorizontal: chatPaddingInline(),
+                          alignSelf: 'center',
+                        }}
+                      >
                         <If when={session}>
                           <SessionReplyMotionTail
                             motion={replyMotion}
@@ -4238,7 +4303,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                       flexShrink: 0,
                                       minHeight: streaming() && floor() > 0 ? floor() : undefined,
                                       alignItems: 'center',
-                                      paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+                                      paddingRight: workStatusReserve(),
                                     }}
                                     onLayout={
                                       streaming() || sendFlight.reserves(row().head.id)
@@ -4267,7 +4332,13 @@ export function DesktopChat(props: DesktopChatProps) {
                                               ? ''
                                               : 'gap-2'
                                       }
-                                      style={{ width: '100%', maxWidth: chatMaxWidth(), alignSelf: 'center', minWidth: 0 }}
+                                      style={{
+                                        width: '100%',
+                                        maxWidth: chatMaxWidth(),
+                                        paddingHorizontal: chatPaddingInline(),
+                                        alignSelf: 'center',
+                                        minWidth: 0,
+                                      }}
                                     >
                                       <If when={hasTurnHeader()}>
                                         <NativeTurnHeader
@@ -4580,7 +4651,7 @@ export function DesktopChat(props: DesktopChatProps) {
               !chat.sending()
             }
           >
-            <DesktopChatEmptyState bottomInset={ui.composerHeight()} />
+            <DesktopChatEmptyState bottomInset={ui.composerHeight()} rightReserve={workStatusReserve()} />
           </If>
           </View>
         </If>
@@ -4591,7 +4662,7 @@ export function DesktopChat(props: DesktopChatProps) {
             position: 'absolute',
             top: tallHeader() || contextPanel() ? 12 : 60,
             left: 0,
-            right: 0,
+            right: workStatusReserve(),
             alignItems: 'center',
             gap: 8,
             pointerEvents: 'box-none',
@@ -4647,7 +4718,7 @@ export function DesktopChat(props: DesktopChatProps) {
             position: 'absolute',
             bottom: ui.composerHeight() + 12,
             left: 0,
-            right: 0,
+            right: workStatusReserve(),
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'center',
@@ -4692,6 +4763,7 @@ export function DesktopChat(props: DesktopChatProps) {
             viewportWidth={() => ui.viewportWidth()}
             viewportHeight={() => ui.viewportHeight()}
             maxColumnWidth={chatMaxWidth}
+            workStatusReserve={workStatusReserve}
             topInset={() => DESKTOP_GEOMETRY.headerHeight}
             bottomInset={() => Math.max(0, ui.composerHeight())}
             active={() => viewActive() && chat.active() && showPromptNavigator()}
@@ -4708,7 +4780,7 @@ export function DesktopChat(props: DesktopChatProps) {
           left: 0,
           right: 0,
           bottom: 0,
-          paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+          paddingRight: workStatusReserve(),
           paddingTop: 6,
           paddingBottom: 16,
           alignItems: 'center',
@@ -4746,7 +4818,16 @@ export function DesktopChat(props: DesktopChatProps) {
             }}
           />
         </If>
-        <View style={{ width: '100%', maxWidth: chatMaxWidth(), alignSelf: 'center', gap: 8, pointerEvents: 'box-none' }}>
+        <View
+          style={{
+            width: '100%',
+            maxWidth: chatMaxWidth(),
+            paddingHorizontal: chatPaddingInline(),
+            alignSelf: 'center',
+            gap: 8,
+            pointerEvents: 'box-none',
+          }}
+        >
           <If when={!assistantSurface()}>
             <history.Indicator />
           </If>

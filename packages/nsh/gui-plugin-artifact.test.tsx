@@ -62,7 +62,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string } = {}, documentMode?: { intent?: Record<string, unknown>; network?: unknown; closeLabel?: string; workStatus?: GuiWorkStatusWireInput; nativePreviewControls?: boolean }) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string; bundleProvider?: () => { code: string; revision: string; options: Record<string, unknown> } } = {}, documentMode?: { intent?: Record<string, unknown>; network?: unknown; closeLabel?: string; workStatus?: GuiWorkStatusWireInput; nativePreviewControls?: boolean }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -122,7 +122,7 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
         else if (url.searchParams.get('id') === 'failed-plugin') data = { code: "throw Error('synthetic setup failure')", revision: 'failed', options: {} };
         else {
           if (delayed) { delayed.waiting(); await delayed.wait; }
-          data = { code: response.customCode ?? code, revision: 'one', options: { message: 'synthetic-in-memory' } };
+          data = response.bundleProvider ? response.bundleProvider() : { code: response.customCode ?? code, revision: 'one', options: { message: 'synthetic-in-memory' } };
         }
       }
       else if (url.pathname === '/api/fs/stat') data = { isFile: true, size: 15, mtimeMs: 1 };
@@ -518,5 +518,58 @@ module.exports.default=G.Plugin.define({setup(ctx){
     const failed = await launch(false, true);
     expect(failed.counts.render).toBe(0); expect(failed.states).toContain('error');
     expect([...failed.storage.keys()].some(key => key.startsWith('yuri.gui-plugin.'))).toBe(false);
+  });
+  it('reapplies updated GUI plugin bundles in place on __yuriGuiRefresh while preserving unchanged DOM and failing safely', async () => {
+    const makeVersionedPlugin = (label: string) => `
+const G = require('@opencode/plugin/gui');
+const S = require('solid-js');
+const counts = globalThis.__guiArtifact;
+module.exports.default = G.Plugin.define({ setup(ctx) {
+  counts.setup++;
+  S.onCleanup(() => { counts.cleanup++; });
+  ctx.add(G.LinkHandler, { match: l => l.href.endsWith('.report.json'), open(l) { ctx.layout.open(ctx.id + ':' + l.href, ctx.sessions.current()); } });
+  ctx.add(G.Panel, { id: 'versioned', region: 'side', mobile: { title: 'Versioned', kind: 'menu' }, list: i => i.open.map(p => ({ id: p, title: p, file: p })), render() {
+    counts.render++;
+    const el = document.createElement('output');
+    el.dataset.version = ${JSON.stringify(label)};
+    el.textContent = ${JSON.stringify(label)};
+    S.onCleanup(() => { counts.unmount++; });
+    return el;
+  } });
+} });`;
+    let currentBundle: { code: string; revision: string; options: Record<string, unknown> } | 'throw' = {
+      code: makeVersionedPlugin('version-1'),
+      revision: 'rev-1',
+      options: {},
+    };
+    const f = await launch(false, false, undefined, undefined, {
+      bundleProvider: () => {
+        if (currentBundle === 'throw') throw new Error('Transient bundle fetch error');
+        return currentBundle;
+      },
+    });
+    const firstNode = f.root.querySelector('output');
+    expect(firstNode?.textContent).toBe('version-1');
+    expect(f.counts).toMatchObject({ setup: 1, cleanup: 0, render: 1 });
+
+    // Same revision refresh must keep the existing DOM node intact without remounting.
+    window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiRefresh: 1 } }));
+    await settle();
+    expect(f.root.querySelector('output')).toBe(firstNode);
+    expect(f.counts).toMatchObject({ setup: 1, cleanup: 0, render: 1 });
+
+    // Updated revision must clean up v1 and reapply v2 in place.
+    currentBundle = { code: makeVersionedPlugin('version-2'), revision: 'rev-2', options: {} };
+    window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiRefresh: 1 } }));
+    await vi.waitFor(() => expect(f.root.querySelector('output')?.textContent).toBe('version-2'));
+    expect(f.counts).toMatchObject({ setup: 2, cleanup: 1, render: 2 });
+
+    // Transient refresh failure must leave the live v2 DOM mounted instead of blanking out.
+    const v2Node = f.root.querySelector('output');
+    currentBundle = 'throw';
+    window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiRefresh: 1 } }));
+    await settle();
+    expect(f.root.querySelector('output')).toBe(v2Node);
+    expect(f.root.querySelector('output')?.textContent).toBe('version-2');
   });
 });

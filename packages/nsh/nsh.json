@@ -72,6 +72,7 @@
       "resources.web.close",
       "plugins.preview.present",
       "plugins.preview.close",
+      "plugins.preview.refresh",
       "plugins.preview.sheetClosed",
       "plugins.gui.serverInfo",
       "speech.prepare",

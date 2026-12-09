@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
+import { createTestNshRuntime } from './kit/test-signals';
 import type { ChatTarget } from './model';
 import {
   DESKTOP_RETAINED_CHAT_MAX_ENTRIES,
@@ -99,5 +104,122 @@ describe('reconcileDesktopRetainedChats', () => {
 
     expect(onDraft).toBe(pool);
     expect(onDraft.rendered.map(entry => entry.target.id)).toEqual(['s-a', 's-b']);
+  });
+});
+
+function findAstNodes<T extends ts.Node>(source: ts.SourceFile, match: (node: ts.Node) => node is T): T[] {
+  const found: T[] = [];
+  const visit = (node: ts.Node) => {
+    if (match(node)) found.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+function evalProductionSnippet<T>(code: string, ports: Record<string, unknown>): T {
+  const output = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText;
+  return new Function(...Object.keys(ports), output)(...Object.values(ports)) as T;
+}
+
+describe('DesktopChat warm-pool forkStage cleanup', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  const source = ts.createSourceFile(
+    'desktop-chat.tsx',
+    readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+
+  it('clears forkStage after onOpenChat hands off to the forked session and when a warm view deactivates', () => {
+    const rt = createTestNshRuntime();
+    const forkStage = rt.signal<'preparing' | 'copying' | 'opening' | null>(null);
+    const viewActive = rt.signal(true);
+    const opened: ChatTarget[] = [];
+    const ui = { forkStage };
+    const setUi = (key: string, value: 'preparing' | 'copying' | 'opening' | null) => {
+      if (key === 'forkStage') forkStage.set(value);
+    };
+
+    const historyCall = findAstNodes(source, ts.isCallExpression).find(
+      node => node.expression.getText(source) === 'createNativeTranscriptHistory',
+    );
+    expect(historyCall).toBeDefined();
+    const historyArg = historyCall!.arguments[0] as ts.ObjectLiteralExpression;
+    const onOpenChatProp = historyArg.properties.find(
+      prop => ts.isPropertyAssignment(prop) && prop.name.getText(source) === 'onOpenChat',
+    ) as ts.PropertyAssignment | undefined;
+    const onForkStageProp = historyArg.properties.find(
+      prop => ts.isPropertyAssignment(prop) && prop.name.getText(source) === 'onForkStage',
+    ) as ts.PropertyAssignment | undefined;
+    expect(onOpenChatProp).toBeDefined();
+    expect(onForkStageProp).toBeDefined();
+
+    const forkClearEffect = findAstNodes(source, ts.isCallExpression).find(
+      node =>
+        node.expression.getText(source) === 'effect' &&
+        node.arguments[0]?.getText(source).includes("ui.forkStage() === 'opening'") &&
+        node.arguments[0]?.getText(source).includes('!viewActive()'),
+    );
+    expect(forkClearEffect).toBeDefined();
+
+    const desktopOpenSession = vi.fn((target: ChatTarget) => {
+      opened.push(target);
+      // Warm-retained source DesktopChat stays mounted with viewActive = false.
+      viewActive.set(false);
+    });
+
+    const onForkStage = evalProductionSnippet<(stage: 'preparing' | 'copying' | 'opening' | null) => void>(
+      `return (${onForkStageProp!.initializer.getText(source)});`,
+      { setUi },
+    );
+    const onOpenChat = evalProductionSnippet<(target: ChatTarget) => void>(
+      `return (${onOpenChatProp!.initializer.getText(source)});`,
+      {
+        current: () => true,
+        chat: { active: () => true },
+        desktopOpenSession,
+        scopedChatTarget: (t: ChatTarget) => t,
+        setUi,
+      },
+    );
+    evalProductionSnippet<void>(`${forkClearEffect!.getText(source)};`, {
+      effect: rt.effect,
+      ui,
+      viewActive,
+      setUi,
+    });
+
+    // Main-pane warm-pool fork: old view hides, forkStage clears so revisiting never sticks on "3 / 3".
+    onForkStage('preparing');
+    onForkStage('copying');
+    onForkStage('opening');
+    expect(forkStage()).toBe('opening');
+    onOpenChat({ kind: 'session', id: 's-forked', directory: '/repo', title: 'Forked' });
+    expect(opened.map(item => item.id)).toEqual(['s-forked']);
+    expect(forkStage()).toBeNull();
+
+    // Returning to the warm-retained old session stays clean.
+    viewActive.set(true);
+    expect(forkStage()).toBeNull();
+
+    // Context-panel / MiniChat fork where source view stays visible (viewActive remains true):
+    desktopOpenSession.mockImplementationOnce((target: ChatTarget) => {
+      opened.push(target);
+    });
+    onForkStage('opening');
+    onOpenChat({ kind: 'session', id: 's-forked-2', directory: '/repo', title: 'Forked 2' });
+    expect(viewActive()).toBe(true);
+    expect(forkStage()).toBeNull();
+
+    // Safety net: deactivating a view while stuck in 'opening' also clears it without touching 'copying'.
+    onForkStage('copying');
+    viewActive.set(false);
+    expect(forkStage()).toBe('copying');
+    viewActive.set(true);
+    onForkStage('opening');
+    viewActive.set(false);
+    expect(forkStage()).toBeNull();
   });
 });

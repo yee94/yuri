@@ -130,9 +130,13 @@ import { DesktopFilePreviewError } from './desktop-illustrations';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
-  desktopGuiPluginsAvailable,
   type DesktopGuiPluginPhase,
 } from './desktop-gui-plugins';
+import {
+  guiFileWhitelisted,
+  primeGuiFileWhitelist,
+  removeGuiFileFromWhitelist,
+} from './gui-file-hints';
 import {
   DesktopBtwTabContent,
   desktopCanOpenBtw,
@@ -401,10 +405,50 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   }
   cleanup(clearImagePreview);
 
+  const whitelistHost = computed(() => lane.lane()?.scope?.hostID ?? null);
+  effect(() => {
+    const hid = whitelistHost();
+    if (hid) void primeGuiFileWhitelist(hid);
+  });
+  const isWhitelistedGuiFile = computed(() => {
+    const hid = whitelistHost();
+    return !!hid && !!props.tab.path && guiFileWhitelisted(hid, props.tab.path);
+  });
+  const isMarkdownPath = () => previewKind() === 'inspect' && /\.(md|markdown)$/i.test(props.tab.path);
+  // Whitelist-only (aligned with mobile resources.tsx): only files explicitly claimed by
+  // preloaded GUI plugins enter the GUI preview lane; unclaimed files go straight to native rendering.
+  const canTryGuiPlugin = computed(
+    () =>
+      previewKind() === 'inspect' &&
+      !isMarkdownPath() &&
+      isWhitelistedGuiFile() &&
+      !!props.tab.directory &&
+      !!props.tab.path,
+  );
+  const showGuiPluginPreview = computed(
+    () =>
+      canTryGuiPlugin() &&
+      st.pluginPhase() !== 'unmatched' &&
+      st.pluginPhase() !== 'closed',
+  );
+  const showingGuiPreview = computed(
+    () => showGuiPluginPreview() && st.pluginViewMode() === 'preview' && st.content() === st.original(),
+  );
+
+  effect(() => {
+    if (!isWhitelistedGuiFile()) return;
+    untracked(() => {
+      const phase = st.pluginPhase();
+      if (phase === 'unmatched' || phase === 'closed') {
+        setSt('pluginPhase', 'idle');
+      }
+    });
+  });
+
   const fileQuery = createQuery<DesktopLoadedFile>({
     lane,
     key: () =>
-      props.tab.path && previewKind() === 'inspect'
+      props.tab.path && previewKind() === 'inspect' && !showingGuiPreview()
         ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path]
         : null,
     keepPreviousData: false,
@@ -477,22 +521,6 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         : fileQuery.isLoading() || (!fileQuery.isReady() && !fileQuery.error());
   const saving = () => saveMutation.isPending();
   const isMarkdown = () => !isMediaImage() && !isSystemOpen() && /\.(md|markdown)$/i.test(props.tab.path);
-  const canTryGuiPlugin = computed(
-    () => previewKind() === 'inspect' && desktopGuiPluginsAvailable() && !!props.tab.directory && !!props.tab.path,
-  );
-  const pluginMatched = computed(
-    () => st.pluginPhase() === 'mounted' || st.pluginPhase() === 'source',
-  );
-  const showingGuiPreview = computed(
-    () => pluginMatched() && st.pluginViewMode() === 'preview',
-  );
-  const showGuiPluginPreview = computed(
-    () =>
-      canTryGuiPlugin() &&
-      st.pluginPhase() !== 'unmatched' &&
-      st.pluginPhase() !== 'error' &&
-      st.pluginPhase() !== 'closed',
-  );
   const revealLabel = () => t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder');
   const revealFile = () => {
     if (!props.tab.path || !untracked(canOpenLocally)) return;
@@ -1128,7 +1156,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             </Text>
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-            <If when={pluginMatched() && !showingGuiPreview()}>
+            <If when={showGuiPluginPreview() && !showingGuiPreview()}>
               <WorkbenchIconButton
                 testID="desktop-file-plugin-mode-toggle"
                 selected={false}
@@ -1206,6 +1234,10 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             }}
             onPhaseChange={next => {
               setSt('pluginPhase', next);
+              if (next === 'unmatched') {
+                const hid = untracked(whitelistHost);
+                if (hid && props.tab.path) removeGuiFileFromWhitelist(hid, props.tab.path);
+              }
             }}
             onViewSource={() => {
               setSt('pluginViewMode', 'source');

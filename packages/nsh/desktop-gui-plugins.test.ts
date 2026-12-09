@@ -109,6 +109,7 @@ vi.mock('./desktop-titlebar', () => ({
   desktopLeftControlsClearance: () => 78,
   DesktopWindowsWindowControls: () => null,
 }));
+vi.mock('./confirm-dialog', () => ({}));
 
 import { nativeGuiPluginPort, nshWebViewStoragePrompt } from './gui-plugin-entry';
 import {
@@ -749,5 +750,110 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(source).toContain("host.on('desktop.viewExport.progress'");
     expect(source).toContain('desktopGlassToolbarCapsuleStyle(999)');
     expect(source).toContain('desktopGlassPopoverStyle(14)');
+  });
+
+  it('preserves fileExtensions in catalog bridge responses and unifies Desktop GUI file whitelist & live refresh', async () => {
+    const scope = { hostID: 'host-catalog-ext', lease: 'lease-ext-1' };
+    const catalogs: Array<{ apps: readonly unknown[]; enabledPluginCount: number; fileExtensions?: readonly string[]; hasWorkStatus: boolean; workStatusPluginIds: readonly string[] }> = [];
+    const handler = createDesktopGuiPluginBridgeHandler({
+      scope,
+      owner: 'catalog_ext',
+      intent: { kind: 'catalog', directory: '/workspace' },
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+      onCatalog: catalog => catalogs.push(catalog),
+    });
+
+    const reply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 1,
+      payload: {
+        name: 'catalog',
+        expectedHost: scope,
+        apps: [{ key: '["eficy","home"]', pluginId: 'eficy', title: 'Eficy' }],
+        enabledPluginCount: 1,
+        fileExtensions: ['eficy', 'report.json'],
+        hasWorkStatus: false,
+      },
+    })))!);
+    expect(reply).toEqual({ __yuriGuiPort: 1, callId: 1, ok: true, value: true });
+    expect(catalogs).toEqual([{
+      apps: [{ key: '["eficy","home"]', pluginId: 'eficy', title: 'Eficy' }],
+      enabledPluginCount: 1,
+      fileExtensions: ['eficy', 'report.json'],
+      hasWorkStatus: false,
+      workStatusPluginIds: [],
+    }]);
+
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const guiPluginsSource = readFileSync(path.join(dir, 'desktop-gui-plugins.tsx'), 'utf8');
+    const workbenchSource = readFileSync(path.join(dir, 'desktop-workbench.tsx'), 'utf8');
+    const settingsRuntimeSource = readFileSync(path.join(dir, 'settings-plugin-runtime.tsx'), 'utf8');
+    const settingsCollectionsSource = readFileSync(path.join(dir, 'settings-collections.tsx'), 'utf8');
+
+    // Live refresh wires SSE + local settings changes into wire cache invalidation, catalog re-probe, and WebView reapply.
+    expect(guiPluginsSource).toContain('observeGuiPluginLiveRefresh');
+    expect(guiPluginsSource).toContain('{"__yuriGuiRefresh":1}');
+    expect(guiPluginsSource).toContain('primeGuiFileWhitelist(scope.hostID)');
+    expect(guiPluginsSource).toContain('setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? [])');
+    expect(guiPluginsSource).toContain('setGuiFileWhitelist(scope.hostID, [])');
+
+    // Desktop workbench mirrors mobile whitelist-only gating and enters GUI preview directly without code-flash fallback.
+    expect(workbenchSource).toContain('guiFileWhitelisted(hid, props.tab.path)');
+    expect(workbenchSource).toContain('removeGuiFileFromWhitelist(hid, props.tab.path)');
+    expect(workbenchSource).toContain("props.tab.path && previewKind() === 'inspect' && !showingGuiPreview()");
+    expect(workbenchSource).not.toContain('desktopGuiPluginsAvailable');
+
+    // Local settings mutations notify mounted GUI plugin hosts immediately.
+    expect(settingsRuntimeSource).toContain('notifyGuiPluginsChanged(op.scope)');
+    expect(settingsCollectionsSource).toContain("if (domain === 'plugins') notifyGuiPluginsChanged(op.scope)");
+  });
+
+  it('gui-live-refresh coalesces burst events and enforces exact Host lease boundaries', async () => {
+    vi.useFakeTimers();
+    const { notifyGuiPluginsChanged, observeGuiPluginLiveRefresh, subscribeGuiPluginsChanged } = await import('./gui-live-refresh');
+    const received: Array<{ hostID: string; lease: string }> = [];
+    const offA = subscribeGuiPluginsChanged(scope => received.push(scope));
+    const offThrowing = subscribeGuiPluginsChanged(() => { throw new Error('isolated listener failure'); });
+    const receivedAfterThrow: Array<{ hostID: string; lease: string }> = [];
+    const offB = subscribeGuiPluginsChanged(scope => receivedAfterThrow.push(scope));
+    const refreshed: Array<{ hostID: string; lease: string }> = [];
+    let currentScope: { hostID: string; lease: string } | null = { hostID: 'host-a', lease: 'lease-1' };
+    try {
+      observeGuiPluginLiveRefresh({
+        scope: () => currentScope,
+        debounceMs: 120,
+        onRefresh: scope => refreshed.push(scope),
+      });
+
+      notifyGuiPluginsChanged(null);
+      notifyGuiPluginsChanged(undefined);
+      // Multiple rapid updates for the same lease coalesce into one refresh.
+      notifyGuiPluginsChanged({ hostID: 'host-a', lease: 'lease-1' });
+      notifyGuiPluginsChanged({ hostID: 'host-a', lease: 'lease-1' });
+      // Foreign lease notification is ignored.
+      notifyGuiPluginsChanged({ hostID: 'host-b', lease: 'lease-9' });
+      expect(received).toEqual([
+        { hostID: 'host-a', lease: 'lease-1' },
+        { hostID: 'host-a', lease: 'lease-1' },
+        { hostID: 'host-b', lease: 'lease-9' },
+      ]);
+      expect(receivedAfterThrow).toHaveLength(3);
+
+      vi.advanceTimersByTime(120);
+      expect(refreshed).toEqual([{ hostID: 'host-a', lease: 'lease-1' }]);
+
+      // If lease switches before the debounce timer fires, the stale refresh is dropped.
+      notifyGuiPluginsChanged({ hostID: 'host-a', lease: 'lease-1' });
+      currentScope = { hostID: 'host-a', lease: 'lease-2' };
+      vi.advanceTimersByTime(120);
+      expect(refreshed).toEqual([{ hostID: 'host-a', lease: 'lease-1' }]);
+    } finally {
+      offA();
+      offThrowing();
+      offB();
+      vi.useRealTimers();
+    }
   });
 });

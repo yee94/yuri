@@ -364,4 +364,12 @@ test('createNativeGuiAppsSource disables host.call timeout only for page present
   const root = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(path.join(root, 'gui-apps-native.ts'), 'utf8');
   expect(source).toContain("method === 'plugins.preview.present' && args.kind === 'page' ? { timeout: 0 } : undefined");
+  expect(source).toContain('observeGuiPluginLiveRefresh');
+  expect(source).toContain("native('plugins.preview.refresh', { expectedHost: target })");
+  const swift = readFileSync(path.join(root, 'ios/GuiPluginPreviewBridge.swift'), 'utf8');
+  const java = readFileSync(path.join(root, 'android/src/com/yee94/yuri/nsh/GuiPluginPreviewBridge.java'), 'utf8');
+  expect(swift).toContain('app.handle("plugins.preview.refresh")');
+  expect(swift).toContain('invalidateFreshness()');
+  expect(java).toContain('view.handle("plugins.preview.refresh"');
+  expect(java).toContain('invalidateFreshness()');
 });

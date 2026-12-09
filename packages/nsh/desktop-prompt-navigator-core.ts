@@ -4,6 +4,7 @@ import { findShellCommandForMessage, isUserShellMarkerMessage } from '../ui/src/
 import { normalizeUserDisplayParts } from '../ui/src/components/chat/message/normalizeUserDisplayParts';
 import { detectMessageReferences } from '../ui/src/lib/messages/references/detect';
 import { isFullySyntheticMessage } from '../ui/src/lib/messages/synthetic';
+import { resolveDesktopChatColumnLeft } from './desktop-chat-layout';
 import { nativeMessageReferenceContext, type NativeMessageReferenceSession } from './message-references';
 import type { Message } from './model';
 import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
@@ -285,11 +286,16 @@ export function resolvePromptCarouselDirection(
   return 0;
 }
 
-export function resolvePromptNarrowGutter(viewportWidth: number, maxColumnWidth: number): boolean {
+export function resolvePromptNarrowGutter(
+  viewportWidth: number,
+  maxColumnWidth: number,
+  workStatusReserve = 0,
+): boolean {
   if (!(viewportWidth > 0)) return false;
-  const horizontalPadding = 24;
-  const contentWidth = Math.min(Math.max(0, viewportWidth - horizontalPadding * 2), maxColumnWidth);
-  const columnLeft = (viewportWidth - contentWidth) / 2;
+  const columnLeft = resolveDesktopChatColumnLeft(viewportWidth, {
+    maxWidth: maxColumnWidth,
+    rightReserve: workStatusReserve,
+  });
   const fullGutterRight = PROMPT_NAV_GUTTER_LEFT_OFFSET_PX + PROMPT_NAV_GUTTER_WIDTH_PX;
   return columnLeft < fullGutterRight;
 }

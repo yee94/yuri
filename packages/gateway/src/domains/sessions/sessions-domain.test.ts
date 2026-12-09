@@ -1006,4 +1006,30 @@ describe('sessions domain composition', () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(tips).toEqual([8]);
   });
+
+  it('caches checkout projections beyond 512 directories without evicting active working sets', async () => {
+    const { createCheckoutProjector } = await import('./session-index.ts');
+    let nowMs = 10_000;
+    const project = createCheckoutProjector(() => true, () => nowMs);
+    const root = tempDir();
+    const directories = Array.from({ length: 660 }, (_, i) => ({
+      directory: path.join(root, `missing-${i}`),
+      sessions: [{ id: `ses_${i}` }],
+    }));
+
+    const statSpy = vi.spyOn(fs.promises, 'stat');
+    try {
+      await project({ directories });
+      const firstPassStats = statSpy.mock.calls.length;
+      expect(firstPassStats).toBeGreaterThan(0);
+
+      statSpy.mockClear();
+      nowMs += 1_000;
+      await project({ directories });
+      // All 660 directories remain cached within the 15s TTL; zero redundant fs.stat scans.
+      expect(statSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
 });

@@ -144,7 +144,7 @@ public final class ResourcesPreviewTest {
         check("Apps refuses HTTP and local or credential URLs", List.of("http://example.com/", "https://127.0.0.2/", "https://test.localhost/",
                 "https://owner.yuri-plugin.invalid/", "https://user@example.com/").stream().noneMatch(GuiPluginPreviewScope::externalHttps));
         check("Proxied GUI allows HTTP intranet and loopback URLs", List.of(
-                "http://devcloud.example.internal:3456/?embedOrigin=https%3A%2F%2Fowner.yuri-plugin.invalid#/summary",
+                "http://buildbox.example.internal:3456/?embedOrigin=https%3A%2F%2Fowner.yuri-plugin.invalid#/summary",
                 "http://localhost:3000/app",
                 "http://127.0.0.1:8080/api",
                 "http://[::1]:5173/",

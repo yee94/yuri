@@ -137,6 +137,8 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(newSessionSrc).toContain('paddingTop: DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING');
     expect(newSessionSrc).toContain('marginTop: DESKTOP_CHAT_FIRST_TURN_HEADER_GAP');
     expect(newSessionSrc).toContain('duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS');
+    expect(newSessionSrc).toContain('containerWidth={previewColumnWidth}');
+    expect(newSessionSrc).toContain("overflow: 'hidden'");
     expect(DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS).toBeGreaterThan(230);
     expect(DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS).toBeGreaterThan(230);
     expect(newSessionSrc).toContain('<NativeSendFlightRow');

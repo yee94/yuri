@@ -717,3 +717,125 @@ describe('project context menu and Liquid Glass project settings parity', () => 
     expect(projectSettingsSource).toContain('testID="settings-workspace-cancel"');
   });
 });
+
+function extractDirBranchProbeQueue(): {
+  DESKTOP_DIR_BRANCH_MAX_CONCURRENCY: number;
+  createDesktopDirBranchProbeQueue: (options: {
+    maxConcurrency?: number;
+    probe: (directory: string) => Promise<string | null>;
+    onResolved: (key: string, branch: string | null) => void;
+    normalizeKey?: (directory: string) => string;
+  }) => {
+    acquire: (directory: string) => () => void;
+    hasLoaded: (key: string) => boolean;
+    hasFailed: (key: string) => boolean;
+    inFlightCount: () => number;
+    queuedCount: () => number;
+    retryFailures: () => void;
+    reset: () => void;
+  };
+} {
+  const start = sidebarSource.indexOf('export const DESKTOP_DIR_BRANCH_MAX_CONCURRENCY =');
+  const end = sidebarSource.indexOf('\n/** Partitions sessions into pinned', start);
+  if (start < 0 || end < 0) throw new Error('createDesktopDirBranchProbeQueue not found');
+  const snippet = sidebarSource.slice(start, end);
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports as ReturnType<typeof extractDirBranchProbeQueue>;
+}
+
+const { DESKTOP_DIR_BRANCH_MAX_CONCURRENCY, createDesktopDirBranchProbeQueue } = extractDirBranchProbeQueue();
+
+describe('desktop sidebar directory branch probe queue', () => {
+  it('bounds concurrent git status probes, drops unmounted queued dirs, caches failures until reconnect, and ignores stale completions after reset', async () => {
+    type Deferred = { resolve: (branch: string | null) => void; reject: (err: Error) => void };
+    const pending = new Map<string, Deferred>();
+    const started: string[] = [];
+    const resolved = new Map<string, string | null>();
+    let activeNow = 0;
+    let peakInFlight = 0;
+
+    const queue = createDesktopDirBranchProbeQueue({
+      maxConcurrency: DESKTOP_DIR_BRANCH_MAX_CONCURRENCY,
+      probe: directory => {
+        started.push(directory);
+        activeNow += 1;
+        peakInFlight = Math.max(peakInFlight, activeNow);
+        return new Promise<string | null>((resolve, reject) => {
+          pending.set(directory, {
+            resolve: value => {
+              activeNow -= 1;
+              resolve(value);
+            },
+            reject: err => {
+              activeNow -= 1;
+              reject(err);
+            },
+          });
+        });
+      },
+      onResolved: (key, branch) => {
+        resolved.set(key, branch);
+      },
+    });
+
+    // Simulate 20 visible/mounted rows requesting probes at once: concurrency stays bounded to 2.
+    const releases = Array.from({ length: 20 }, (_, i) => queue.acquire(`/wt/dir-${i}`));
+    expect(DESKTOP_DIR_BRANCH_MAX_CONCURRENCY).toBe(2);
+    expect(queue.inFlightCount()).toBe(2);
+    expect(queue.queuedCount()).toBe(18);
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1']);
+
+    // Simulate fast scrolling past rows 3..19 before they start: their queued work is cancelled.
+    for (let i = 3; i < 20; i += 1) releases[i]!();
+    expect(queue.queuedCount()).toBe(1);
+
+    // Duplicate demand on dir-2 keeps it alive when only one consumer releases.
+    const extraDir2 = queue.acquire('/wt/dir-2');
+    releases[2]!();
+    expect(queue.queuedCount()).toBe(1);
+
+    // dir-0 succeeds, dir-1 fails (e.g. deleted worktree 500 on legacy gateway).
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    pending.get('/wt/dir-0')!.resolve('feat/main');
+    pending.get('/wt/dir-1')!.reject(new Error('HTTP 500'));
+    await flush();
+
+    expect(resolved.get('/wt/dir-0')).toBe('feat/main');
+    expect(queue.hasLoaded('/wt/dir-0')).toBe(true);
+    expect(queue.hasFailed('/wt/dir-1')).toBe(true);
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1', '/wt/dir-2']);
+    expect(queue.inFlightCount()).toBe(1);
+
+    // Re-acquiring failed dir-1 (simulating SSE reactive updates) must NOT re-fire a probe storm.
+    const retryRelease = queue.acquire('/wt/dir-1');
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1', '/wt/dir-2']);
+
+    // Explicit reconnect retries demanded failures cleanly.
+    queue.retryFailures();
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1', '/wt/dir-2', '/wt/dir-1']);
+
+    // Reset invalidates any in-flight probes from a previous host connection.
+    const staleDir2 = pending.get('/wt/dir-2')!;
+    queue.reset();
+    staleDir2.resolve('stale-branch');
+    await flush();
+    expect(resolved.has('/wt/dir-2')).toBe(false);
+
+    extraDir2();
+    retryRelease();
+    releases[0]!();
+    releases[1]!();
+    expect(peakInFlight).toBe(2);
+  });
+
+  it('probes branches on demand from mounted virtualized rows instead of fanning out across all sidebarItems()', () => {
+    expect(sidebarSource).toContain('const dirBranchProbes = createDesktopDirBranchProbeQueue(');
+    expect(sidebarSource).toContain('dirBranchProbes.acquire(rawDir)');
+    expect(sidebarSource).not.toContain('inFlightDirBranches');
+    expect(sidebarSource).not.toContain('loadedDirBranches');
+  });
+});

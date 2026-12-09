@@ -65,6 +65,18 @@ export function createGuiAppsController(input: { source: GuiAppsSource; scope: (
 
   effect(() => { const t = store.catalog(); if (t && !current(t)) untracked(() => { if (t.presenting) saveResumable(t); t.cancelled = true; dismiss(t); if (t.presenting) void retire(t); }); });
   effect(() => {
+    const t = store.catalog(), open = store.sheetOpen(), v = variant();
+    if (!t || !open) return;
+    const updated = input.source.cachedApps?.(t.scope, v);
+    if (!updated) return;
+    untracked(() => {
+      if (!current(t)) return;
+      const prev = store.known();
+      if (prev && sameRuntimeScope(prev.scope, t.scope) && prev.variant === v && prev.apps === updated) return;
+      setStore({ known: { scope: t.scope, variant: v, apps: updated }, state: { phase: 'ready', apps: updated } });
+    });
+  });
+  effect(() => {
     const hostKey = input.hostKey?.() ?? null, active = input.active(), nextScope = input.scope(), cur = store.catalog();
     untracked(() => {
       if (!resumablePage) return;

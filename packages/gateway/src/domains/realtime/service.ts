@@ -69,6 +69,15 @@ const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null 
   // A published `yuri:session-work` is re-projected so a raw body can never pass through.
   const isWork = event.type === 'yuri:session-work';
   if (event.type.startsWith('yuri:') && !isWork) return { ...base, payload: { type: event.type, properties: event.properties } };
+  if (event.type === 'plugin.updated' || event.type === 'config.updated') {
+    return {
+      ...base,
+      payload: {
+        type: 'yuri:plugins-changed',
+        properties: { source: event.type, occurredAt: event.timestamp },
+      },
+    };
+  }
   const inner = event.properties as { type?: unknown; properties?: unknown; directory?: unknown };
   const work = isWork
     ? projectSessionWork(

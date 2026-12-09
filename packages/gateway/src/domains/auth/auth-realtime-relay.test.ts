@@ -557,6 +557,34 @@ describe('notifications', () => {
     expect(onUnread.properties.revision).toBeGreaterThan(onRead.properties.revision);
   });
 
+  it('projects plugin.updated and config.updated into yuri:plugins-changed on /api/yuri/events without leaking raw properties', async () => {
+    const h = await harness();
+    const yuriNext = sseReader(await h.call('/api/yuri/events'));
+    const globalNext = sseReader(await h.call('/api/global/event'));
+    expect((await yuriNext()).type).toBe('ready');
+    expect((await globalNext()).type).toBe('ready');
+
+    await h.publish({ type: 'plugin.updated', properties: { secret: 'do-not-leak', id: 'demo' } });
+    const yuriPlugin = await yuriNext();
+    expect(yuriPlugin.type).toBe('yuri:plugins-changed');
+    expect(yuriPlugin.properties).toEqual({
+      source: 'plugin.updated',
+      occurredAt: expect.any(Number),
+    });
+    const globalPlugin = await globalNext();
+    expect(globalPlugin.payload.type).toBe('plugin.updated');
+
+    await h.publish({ type: 'config.updated', properties: { token: 'do-not-leak' } });
+    const yuriConfig = await yuriNext();
+    expect(yuriConfig.type).toBe('yuri:plugins-changed');
+    expect(yuriConfig.properties).toEqual({
+      source: 'config.updated',
+      occurredAt: expect.any(Number),
+    });
+    const globalConfig = await globalNext();
+    expect(globalConfig.payload.type).toBe('config.updated');
+  });
+
   it('suppresses child completion and holds the root until its family is idle', async () => {
     const dataDir = tempDir();
     settings(dataDir);

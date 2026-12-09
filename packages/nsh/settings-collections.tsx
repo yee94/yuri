@@ -20,6 +20,7 @@ import { createNativeAgentScopeMove } from './settings-collection-scope';
 import { SettingsCollectionKV } from './settings-collection-kv';
 import { SettingsCollectionPicker } from './settings-collection-picker';
 import { SettingsCollectionPlugins } from './settings-collection-plugins';
+import { notifyGuiPluginsChanged } from './gui-live-refresh';
 import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -214,6 +215,7 @@ export function SettingsCollection(props: Props) {
       if (!(op.current() && current())) return;
       setS({ committed: true, ...(domain === 'plugins' ? { original: { ...s.original(), ...s.draft(), ...('options' in body ? { options: body.options } : {}) } } : {}) });
       invalidate();
+      if (domain === 'plugins') notifyGuiPluginsChanged(op.scope);
       const success: I18nKey = domain === 'commands' ? 'settings.commands.page.toast.updated' : domain === 'skills.installed' ? 'settings.skills.page.toast.skillUpdated'
         : domain === 'plugins' ? (creating ? 'settings.plugins.toast.created' : 'settings.plugins.toast.updated') : domain === 'mcp' ? 'settings.mcp.page.toast.savedReloading' : 'settings.agents.page.toast.savedNextRequest';
       state.notice.set(t(result.requiresManualRestart ? 'settings.agents.page.toast.savedManualRestart' : result.reloadFailed ? (domain === 'plugins' ? 'settings.plugins.toast.reloadFailed' : 'settings.mcp.page.toast.savedReloadFailed') : success));
@@ -274,7 +276,7 @@ export function SettingsCollection(props: Props) {
     if (!(await confirmSettingsAction({ title: domain === 'plugins' ? t('settings.plugins.sidebar.deleteDialog.title') : t('settings.mcp.page.deleteDialog.title', { name: displayName }), description: domain === 'plugins' ? t('settings.plugins.sidebar.deleteDialog.description', { name: displayName }) : undefined, cancelLabel: t('settings.plugins.dialog.add.action.cancel'), confirmLabel: t('mobile.instances.delete'), confirmId: 'delete', current: () => op.current() && current() }))) return;
     const mutation = settingsMutation(domain, s.name(), {}, false, directory);
     await op.transaction(s.original().file ? scopedSettingsPath(`/api/config/plugins/file/${encodeURIComponent(s.name())}`, directory) : mutation.path, 'DELETE', domain === 'agents' ? { scope: s.draft().scope } : undefined);
-    if (op.current() && current()) { invalidate(); props.onBack(); }
+    if (op.current() && current()) { invalidate(); if (domain === 'plugins') notifyGuiPluginsChanged(op.scope); props.onBack(); }
   });
 
   const canSaveEntity = () => !locked() && !s.importing() && (domain === 'plugins'

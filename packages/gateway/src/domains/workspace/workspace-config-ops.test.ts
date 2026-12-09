@@ -395,6 +395,28 @@ describe('workspace git', () => {
       }
     }
   });
+
+  it('fast-paths nonexistent directories as non-git without returning 500', async () => {
+    const missingDir = path.join(project, '__deleted_worktree_missing__');
+
+    const light = await call('GET', `/api/git/status?${query(missingDir)}&mode=light`);
+    expect(light.status).toBe(200);
+    expect(light.data).toEqual({
+      isGitRepository: false,
+      files: [],
+      branch: null,
+      ahead: 0,
+      behind: 0,
+    });
+
+    const full = await call('GET', `/api/git/status?${query(missingDir)}`);
+    expect(full.status).toBe(200);
+    expect(full.data.isGitRepository).toBe(false);
+
+    const check = await call('GET', `/api/git/check?${query(missingDir)}`);
+    expect(check.status).toBe(200);
+    expect(check.data).toEqual({ isGitRepository: false });
+  });
 });
 
 describe('preview proxy', () => {

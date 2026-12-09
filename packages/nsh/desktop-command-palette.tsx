@@ -2364,6 +2364,26 @@ export function mapAddProjectError(
   }
 }
 
+export function shouldShowAddProjectRemoteSettingsAction(params: {
+  visibleError: string;
+  dialogErrorContext: DesktopAddProjectErrorContext | null;
+  hasRemoteTarget: boolean;
+}): boolean {
+  const error = params.visibleError.trim();
+  if (!error) return false;
+  if (params.dialogErrorContext === 'machine') return true;
+  if (error === t('remoteProjects.host-unavailable')) return true;
+  if (
+    params.hasRemoteTarget &&
+    error !== t('workspace.create.nameRequired') &&
+    error !== t('directoryExplorerDialog.toast.selectValidDirectoryPath') &&
+    error !== t('directoryExplorerDialog.toast.cloneUrlRequired')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const ADD_PROJECT_CAPTURE_KEYS = ['up', 'down', 'enter', 'escape', 'mod+enter'];
 const ADD_PROJECT_AUX_CAPTURE_KEYS = ['escape', 'mod+enter'];
 
@@ -2381,6 +2401,7 @@ export function DesktopAddProjectDialog() {
     machineMenuOpen: false,
     identityMenuOpen: false,
     dialogError: '',
+    dialogErrorContext: null as DesktopAddProjectErrorContext | null,
   });
 
   let recentRev = 0;
@@ -2432,6 +2453,7 @@ export function DesktopAddProjectDialog() {
           machineMenuOpen: false,
           identityMenuOpen: false,
           dialogError: '',
+          dialogErrorContext: null,
         });
         lastRecentClick = null;
 

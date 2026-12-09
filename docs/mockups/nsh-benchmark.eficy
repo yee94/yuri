@@ -1,945 +1,2078 @@
-import { signal, computed, component, batch } from 'eficy';
+import { signal, computed, component } from 'eficy';
 import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
-import { RotateCcw, ChevronDown, ArrowUpDown } from 'https://esm.sh/lucide-react@0.468.0?external=react';
+import {
+  ArrowUpDown,
+  Columns2,
+  RectangleVertical,
+  Cpu,
+  HardDrive,
+  Gauge,
+  Zap,
+  Layers,
+  Activity,
+  Table2,
+  CheckCircle2,
+  MinusCircle,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
 
 type Lang = 'zh' | 'en';
-type MetricKey = 'peak' | 'idle' | 'speed';
-type SortKey = 'idleCpu' | 'idleRam' | 'n5' | 'n10' | 'n20' | 'postGc' | 'tti';
+type LayoutMode = 'poster' | 'wide';
+type SortKey = 'idleCpu' | 'idleRam' | 'n5' | 'n10' | 'turnP95' | 'n20Peak' | 'postGc' | 'tti' | 'procsMax';
 
-interface AdeRow {
+interface AdeRecord {
   id: string;
   name: string;
+  shortName: string;
+  version: string;
   winner?: boolean;
-  idleCpu: number;
-  idleRam: number;
-  n5: number | null;
-  n10: number | null;
-  n20: number;
-  postGc: number;
-  tti: number;
+  fullConcurrent: boolean;
+  color: string;
+  tti: number; // ms
+  ttiNoteZh?: string;
+  ttiNoteEn?: string;
+  idleCpu: number; // % mean
+  idleCpuPeak: number; // % max
+  idleRam: number; // MB mean
+  idlePeak: number; // MB max
+  n5Peak: number; // MB max
+  n10Peak: number; // MB max
+  n20Peak: number; // MB max
+  n20Mean: number; // MB mean
+  postGc: number; // MB
+  n5Wall: number | null; // s
+  n10Wall: number | null; // s
+  n20Wall: number | null; // s
+  n20TurnP95: number | null; // s
+  n20CpuMean: number; // %
+  n20CpuP95: number; // %
+  n20CpuPeak: number; // %
+  // N=20 process tree breakdown (mean MB)
+  uiMb: number; // main + renderer + gpu
+  rendererGpuMb: number; // renderer + gpu
+  backendMb: number; // backend / agent runtime (or other for Cursor)
+  procsMax: number;
+  threads: number;
+  fds: number;
+  summaryZh: string;
+  summaryEn: string;
 }
 
-const DATA: AdeRow[] = [
-  { id: 'yuri-nsh', name: 'Yuri (NSH)', winner: true, idleCpu: 1.0, idleRam: 398, n5: 3.9, n10: 5.2, n20: 454, postGc: 451, tti: 210 },
-  { id: 'yuri-electron', name: 'Yuri (Electron)', idleCpu: 7.8, idleRam: 1452, n5: 14.5, n10: 5.2, n20: 1829, postGc: 1442, tti: 22662 },
-  { id: 't3', name: 'T3 Code', idleCpu: 35.9, idleRam: 1828, n5: 67.7, n10: 34.7, n20: 2153, postGc: 1571, tti: 1177 },
-  { id: 'codex', name: 'Codex', idleCpu: 63.0, idleRam: 2183, n5: 70.6, n10: 93.5, n20: 1668, postGc: 1574, tti: 8768 },
-  { id: 'dsh', name: 'DeepSeek Harness', idleCpu: 3.8, idleRam: 1046, n5: 22.9, n10: 27.6, n20: 5613, postGc: 624, tti: 948 },
-  { id: 'paseo', name: 'Paseo', idleCpu: 7.2, idleRam: 1291, n5: 26.3, n10: 28.9, n20: 1164, postGc: 1034, tti: 1596 },
-  { id: 'cursor', name: 'Cursor', idleCpu: 66.4, idleRam: 2741, n5: null, n10: null, n20: 1945, postGc: 1989, tti: 1843 },
+const ADES: AdeRecord[] = [
+  {
+    id: 'yuri-nsh',
+    name: 'Yuri (NSH)',
+    shortName: 'Yuri NSH',
+    version: '0.1.0 · NSH + Rust',
+    winner: true,
+    fullConcurrent: true,
+    color: '#4ade80',
+    tti: 210,
+    ttiNoteZh: '全 API 就绪 285 ms',
+    ttiNoteEn: 'Full API ready 285 ms',
+    idleCpu: 1.0,
+    idleCpuPeak: 2.3,
+    idleRam: 398,
+    idlePeak: 400,
+    n5Peak: 420,
+    n10Peak: 436,
+    n20Peak: 454,
+    n20Mean: 450,
+    postGc: 451,
+    n5Wall: 3.9,
+    n10Wall: 5.2,
+    n20Wall: 25.6,
+    n20TurnP95: 4.1,
+    n20CpuMean: 17.5,
+    n20CpuP95: 39.6,
+    n20CpuPeak: 40.6,
+    uiMb: 210,
+    rendererGpuMb: 0,
+    backendMb: 240,
+    procsMax: 2,
+    threads: 55,
+    fds: 163,
+    summaryZh: '0→20 并发内存仅增 +56 MB，固定 2 进程、0 浏览器渲染开销',
+    summaryEn: '+56 MB RAM from idle to 20 tasks; fixed 2 processes, zero browser overhead',
+  },
+  {
+    id: 'paseo',
+    name: 'Paseo',
+    shortName: 'Paseo',
+    version: '0.20.2 / 0.17.4',
+    fullConcurrent: true,
+    color: '#818cf8',
+    tti: 1596,
+    idleCpu: 7.2,
+    idleCpuPeak: 10.1,
+    idleRam: 1291,
+    idlePeak: 1496,
+    n5Peak: 1290,
+    n10Peak: 1221,
+    n20Peak: 1164,
+    n20Mean: 1051,
+    postGc: 1034,
+    n5Wall: 26.3,
+    n10Wall: 28.9,
+    n20Wall: 35.0,
+    n20TurnP95: 26.9,
+    n20CpuMean: 20.2,
+    n20CpuP95: 93.7,
+    n20CpuPeak: 164.3,
+    uiMb: 548,
+    rendererGpuMb: 341,
+    backendMb: 503,
+    procsMax: 8,
+    threads: 119,
+    fds: 382,
+    summaryZh: '并发内存曲线平稳，但常驻基线偏高且并发耗时为 Yuri NSH 的 5.6–6.7×',
+    summaryEn: 'Flat memory under load, but 2.6× peak RAM and 5.6–6.7× slower on 5/10 tasks',
+  },
+  {
+    id: 'codex',
+    name: 'Codex',
+    shortName: 'Codex',
+    version: '26.1201.41126',
+    fullConcurrent: true,
+    color: '#22d3ee',
+    tti: 8768,
+    idleCpu: 63.0,
+    idleCpuPeak: 234.4,
+    idleRam: 2183,
+    idlePeak: 2299,
+    n5Peak: 2244,
+    n10Peak: 1962,
+    n20Peak: 1668,
+    n20Mean: 1578,
+    postGc: 1574,
+    n5Wall: 70.6,
+    n10Wall: 93.5,
+    n20Wall: 117.2,
+    n20TurnP95: 105.7,
+    n20CpuMean: 3.1,
+    n20CpuP95: 10.1,
+    n20CpuPeak: 47.8,
+    uiMb: 878,
+    rendererGpuMb: 517,
+    backendMb: 673,
+    procsMax: 14,
+    threads: 280,
+    fds: 1028,
+    summaryZh: '空载资源重（2.18 GB / 63% CPU / 14 进程），并发排队拉长至 117s',
+    summaryEn: 'Heavy idle footprint (2.18 GB / 63% CPU); 20-task round stretched to 117s',
+  },
+  {
+    id: 'yuri-electron',
+    name: 'Yuri (Electron)',
+    shortName: 'Yuri Electron',
+    version: '0.4.0-beta.30',
+    fullConcurrent: true,
+    color: '#60a5fa',
+    tti: 22662,
+    idleCpu: 7.8,
+    idleCpuPeak: 33.8,
+    idleRam: 1452,
+    idlePeak: 1540,
+    n5Peak: 1607,
+    n10Peak: 1703,
+    n20Peak: 1829,
+    n20Mean: 1784,
+    postGc: 1442,
+    n5Wall: 14.5,
+    n10Wall: 5.2,
+    n20Wall: 15.4,
+    n20TurnP95: 5.3,
+    n20CpuMean: 41.8,
+    n20CpuP95: 112.6,
+    n20CpuPeak: 112.6,
+    uiMb: 922,
+    rendererGpuMb: 465,
+    backendMb: 810,
+    procsMax: 6,
+    threads: 130,
+    fds: 427,
+    summaryZh: '同产品 Electron 对照组：并发吞吐快，但冷启动 22.7s、内存占 NSH 的 4.0×',
+    summaryEn: 'Same-product Electron baseline: fast throughput, but 22.7s cold start & 4.0× RAM',
+  },
+  {
+    id: 'cursor',
+    name: 'Cursor',
+    shortName: 'Cursor',
+    version: '3.32.4',
+    fullConcurrent: false,
+    color: '#94a3b8',
+    tti: 1843,
+    idleCpu: 66.4,
+    idleCpuPeak: 190.7,
+    idleRam: 2741,
+    idlePeak: 4376,
+    n5Peak: 2007,
+    n10Peak: 1938,
+    n20Peak: 1945,
+    n20Mean: 1936,
+    postGc: 1989,
+    n5Wall: null,
+    n10Wall: null,
+    n20Wall: null,
+    n20TurnP95: null,
+    n20CpuMean: 8.7,
+    n20CpuP95: 21.4,
+    n20CpuPeak: 21.4,
+    uiMb: 1359,
+    rendererGpuMb: 1049,
+    backendMb: 577,
+    procsMax: 10,
+    threads: 203,
+    fds: 594,
+    summaryZh: '空载最重（2.74 GB / 峰值 4.38 GB / 66.4% CPU）；无统一本地模型路由未测并发',
+    summaryEn: 'Heaviest idle load (2.74 GB / 4.38 GB peak); concurrency excluded (no local routing)',
+  },
+  {
+    id: 't3',
+    name: 'T3 Code',
+    shortName: 'T3 Code',
+    version: '0.1.14-nightly',
+    fullConcurrent: true,
+    color: '#c084fc',
+    tti: 1177,
+    idleCpu: 35.9,
+    idleCpuPeak: 193.3,
+    idleRam: 1828,
+    idlePeak: 2225,
+    n5Peak: 1906,
+    n10Peak: 1827,
+    n20Peak: 2153,
+    n20Mean: 2001,
+    postGc: 1571,
+    n5Wall: 67.7,
+    n10Wall: 34.7,
+    n20Wall: 33.4,
+    n20TurnP95: 33.3,
+    n20CpuMean: 77.9,
+    n20CpuP95: 164.1,
+    n20CpuPeak: 224.6,
+    uiMb: 592,
+    rendererGpuMb: 393,
+    backendMb: 1407,
+    procsMax: 10,
+    threads: 180,
+    fds: 538,
+    summaryZh: '并发全通但高负载极吃资源：N=20 平均 CPU 77.9%、峰值 2.15 GB',
+    summaryEn: 'Completes all stages but heavy under load: 77.9% mean CPU & 2.15 GB peak at N=20',
+  },
+  {
+    id: 'dsh',
+    name: 'DeepSeek Harness',
+    shortName: 'DS Harness',
+    version: '0.2.2-rc.1',
+    fullConcurrent: true,
+    color: '#f472b6',
+    tti: 641,
+    idleCpu: 5.9,
+    idleCpuPeak: 24.1,
+    idleRam: 1010,
+    idlePeak: 1079,
+    n5Peak: 995,
+    n10Peak: 870,
+    n20Peak: 994,
+    n20Mean: 964,
+    postGc: 813,
+    n5Wall: 28.1,
+    n10Wall: 28.2,
+    n20Wall: 28.3,
+    n20TurnP95: 27.6,
+    n20CpuMean: 26.3,
+    n20CpuP95: 111.9,
+    n20CpuPeak: 140.2,
+    uiMb: 503,
+    rendererGpuMb: 303,
+    backendMb: 412,
+    procsMax: 5,
+    threads: 106,
+    fds: 438,
+    summaryZh: '单实例固定 5 进程，内存约 1 GB（Yuri NSH 的 2.2×），5/10/20 并发单任务约 28s',
+    summaryEn: 'Fixed 5 processes (~1 GB RAM, 2.2× Yuri NSH); ~28s wall time across 5/10/20 stages',
+  },
 ];
 
-const METRICS: Record<MetricKey, {
-  zh: string;
-  en: string;
-  unit: string;
-  decimals: number;
-  scaleMax: number;
-  defaultCompareId: string;
-  verbZh: string;
-  verbEn: string;
-  nounZh: string;
-  nounEn: string;
-  extract: (r: AdeRow) => number | null;
-}> = {
-  peak: {
-    zh: '20 并发内存',
-    en: '20-Task RAM',
-    unit: ' MB',
-    decimals: 0,
-    scaleMax: 5700,
-    defaultCompareId: 'dsh',
-    verbZh: '低于',
-    verbEn: 'Less RAM than',
-    nounZh: '峰值内存',
-    nounEn: '',
-    extract: (r) => r.n20,
-  },
-  idle: {
-    zh: '空载 CPU',
-    en: 'Idle CPU',
-    unit: '%',
-    decimals: 1,
-    scaleMax: 70,
-    defaultCompareId: 'cursor',
-    verbZh: '低于',
-    verbEn: 'Lower idle CPU than',
-    nounZh: '空载 CPU',
-    nounEn: '',
-    extract: (r) => r.idleCpu,
-  },
-  speed: {
-    zh: '并发速度',
-    en: 'Speed',
-    unit: ' s',
-    decimals: 1,
-    scaleMax: 75,
-    defaultCompareId: 'codex',
-    verbZh: '快于',
-    verbEn: 'Faster than',
-    nounZh: '完成耗时',
-    nounEn: '',
-    extract: (r) => r.n5,
-  },
-};
-
-const COPY = {
-  zh: {
-    eyebrow: 'NSH · Rust',
-    title1: '20 路并发，',
-    title2: '仅占 454 MB。',
-    sub: '由 NSH 与 Rust 驱动。同一台 Apple M4 Pro 实测 7 款桌面 ADE。',
-    replay: '重播动效',
-    langBtn: 'EN',
-    kpi1: '20 并发峰值内存',
-    kpi2: '空载 CPU 占用',
-    kpi3: '5 路并发耗时',
-    compareHint: '点击任意条目切换对比基准',
-    idleRam: '空载内存',
-    postGc: 'Post-GC 稳态',
-    tti: '冷启动 TTI',
-    detailsToggle: '展开完整实测数据',
-    cols: {
-      ade: '桌面 ADE',
-      idleCpu: '空载 CPU',
-      idleRam: '空载内存',
-      n5: '5 路并发',
-      n10: '10 路并发',
-      n20: '20 并发峰值',
-      postGc: 'Post-GC 稳态',
-      tti: '冷启动 TTI',
-    },
-    method: 'Apple M4 Pro（12 核 · 64 GB RAM · macOS）· 60 模块 TypeScript 仓库 · 统一 DeepSeek Flash 模型 · 整棵进程树 RSS 与 CPU 串行独占采样（6 款 ADE 完成 5/10/20 全量并发，Cursor 正式版禁用 CDP 且无统一模型接口，仅保留实测空载与编辑器内存）。',
-  },
-  en: {
-    eyebrow: 'NSH · Rust',
-    title1: '20 concurrent tasks.',
-    title2: 'Only 454 MB.',
-    sub: 'Powered by NSH and Rust. Seven desktop ADEs tested on the same Apple M4 Pro.',
-    replay: 'Replay',
-    langBtn: '中文',
-    kpi1: '20-task peak RAM',
-    kpi2: 'Idle CPU',
-    kpi3: '5-task wall time',
-    compareHint: 'Click any row to compare directly',
-    idleRam: 'Idle RAM',
-    postGc: 'Post-GC',
-    tti: 'Cold TTI',
-    detailsToggle: 'Full benchmark dataset',
-    cols: {
-      ade: 'Desktop ADE',
-      idleCpu: 'Idle CPU',
-      idleRam: 'Idle RAM',
-      n5: '5-Task',
-      n10: '10-Task',
-      n20: '20-Task Peak',
-      postGc: 'Post-GC',
-      tti: 'Cold TTI',
-    },
-    method: 'Apple M4 Pro (12 cores · 64 GB RAM · macOS) · 60-module TypeScript repo · Unified DeepSeek Flash model · Full process-tree RSS & CPU sampled serially (6 ADEs completed 5/10/20 concurrency; Cursor disables CDP and local model routing, retaining measured idle & editor-load memory).',
-  },
-} as const;
+const YURI = ADES[0];
 
 const lang = signal<Lang>('zh');
-const activeMetric = signal<MetricKey>('peak');
-const compareId = signal<string>('dsh');
-const animCycle = signal<number>(1);
-const animProgress = signal<number>(0);
-const kpiProgress = signal<number>(0);
-const detailsOpen = signal<boolean>(false);
-const sortBy = signal<SortKey>('n20');
+const layout = signal<LayoutMode>('poster');
+const focusedAdeId = signal<string | null>(null);
+const sortBy = signal<SortKey>('n20Peak');
 const sortAsc = signal<boolean>(true);
 
-let barRaf = 0;
-let kpiRaf = 0;
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-}
-
-function runNumberEase(targetSignal: { value: number }, duration: number, slot: 'bar' | 'kpi') {
-  if (prefersReducedMotion() || typeof requestAnimationFrame === 'undefined') {
-    targetSignal.value = 1;
-    return;
-  }
-  if (slot === 'bar' && barRaf) cancelAnimationFrame(barRaf);
-  if (slot === 'kpi' && kpiRaf) cancelAnimationFrame(kpiRaf);
-  targetSignal.value = 0;
-  const start = performance.now();
-  const step = (now: number) => {
-    const t = Math.min(1, (now - start) / duration);
-    targetSignal.value = 1 - Math.pow(1 - t, 3);
-    if (t < 1) {
-      const id = requestAnimationFrame(step);
-      if (slot === 'bar') barRaf = id;
-      else kpiRaf = id;
-    } else {
-      targetSignal.value = 1;
-    }
-  };
-  const id = requestAnimationFrame(step);
-  if (slot === 'bar') barRaf = id;
-  else kpiRaf = id;
-}
-
-function triggerStageAnimation(includeKpis = false) {
-  animCycle.value += 1;
-  runNumberEase(animProgress, 780, 'bar');
-  if (includeKpis) runNumberEase(kpiProgress, 820, 'kpi');
-}
-
-function selectMetric(next: MetricKey) {
-  batch(() => {
-    activeMetric.value = next;
-    compareId.value = METRICS[next].defaultCompareId;
-  });
-  triggerStageAnimation(false);
-}
-
-function selectCompare(id: string) {
-  if (id === 'yuri-nsh') return;
-  compareId.value = id;
-  runNumberEase(animProgress, 480, 'bar');
-}
-
 function toggleSort(key: SortKey) {
-  batch(() => {
-    if (sortBy.value === key) {
-      sortAsc.value = !sortAsc.value;
-    } else {
-      sortBy.value = key;
-      sortAsc.value = true;
-    }
-  });
+  if (sortBy.value === key) {
+    sortAsc.value = !sortAsc.value;
+  } else {
+    sortBy.value = key;
+    sortAsc.value = true;
+  }
 }
 
-// Kick off initial entrance animation on mount
-if (typeof requestAnimationFrame !== 'undefined') {
-  requestAnimationFrame(() => triggerStageAnimation(true));
-} else {
-  animProgress.value = 1;
-  kpiProgress.value = 1;
+function toggleFocus(id: string) {
+  focusedAdeId.value = focusedAdeId.value === id ? null : id;
 }
 
-function formatNum(value: number, decimals: number, suffix: string): string {
-  const body = decimals > 0 ? value.toFixed(decimals) : Math.round(value).toLocaleString('en-US');
-  return `${body}${suffix}`;
+function fmtRatio(target: number, base: number): string {
+  const r = target / base;
+  if (r >= 20) return `${Math.round(r)}×`;
+  return `${r.toFixed(1)}×`;
 }
 
-const currentMetricDef = computed(() => METRICS[activeMetric.value]);
-
-const rankedRows = computed(() => {
-  const def = currentMetricDef.value;
-  return DATA
-    .map((row) => ({ row, value: def.extract(row) }))
-    .filter((entry): entry is { row: AdeRow; value: number } => entry.value !== null)
-    .sort((a, b) => a.value - b.value);
-});
-
-const yuriRow = DATA[0];
-
-const comparedEntry = computed(() => {
-  const rows = rankedRows.value;
-  const matched = rows.find((item) => item.row.id === compareId.value && !item.row.winner);
-  return matched || rows[rows.length - 1];
-});
-
-const heroMultiplier = computed(() => {
-  const def = currentMetricDef.value;
-  const yuriVal = def.extract(yuriRow) ?? 1;
-  const targetVal = comparedEntry.value?.value ?? yuriVal;
-  return targetVal / yuriVal;
-});
-
-const sidePeers = computed(() => {
-  const def = currentMetricDef.value;
-  const yuriVal = def.extract(yuriRow) ?? 1;
-  const targetId = comparedEntry.value?.row.id;
-  return rankedRows.value
-    .filter((item) => !item.row.winner && item.row.id !== targetId)
-    .slice(-3)
-    .reverse()
-    .map((item) => ({
-      id: item.row.id,
-      name: item.row.name,
-      ratio: item.value / yuriVal,
-    }));
-});
+function fmtNum(v: number, decimals = 0): string {
+  return decimals > 0 ? v.toFixed(decimals) : Math.round(v).toLocaleString('en-US');
+}
 
 const sortedTableRows = computed(() => {
   const key = sortBy.value;
-  const asc = sortAsc.value;
-  return [...DATA].sort((a, b) => {
-    const va = a[key];
-    const vb = b[key];
+  const dir = sortAsc.value ? 1 : -1;
+  const extract = (r: AdeRecord): number | null => {
+    switch (key) {
+      case 'idleCpu': return r.idleCpu;
+      case 'idleRam': return r.idleRam;
+      case 'n5': return r.n5Wall;
+      case 'n10': return r.n10Wall;
+      case 'turnP95': return r.n20TurnP95;
+      case 'n20Peak': return r.n20Peak;
+      case 'postGc': return r.postGc;
+      case 'tti': return r.tti;
+      case 'procsMax': return r.procsMax;
+    }
+  };
+  return [...ADES].sort((a, b) => {
+    const va = extract(a);
+    const vb = extract(b);
     if (va === null && vb === null) return 0;
     if (va === null) return 1;
     if (vb === null) return -1;
-    return asc ? va - vb : vb - va;
+    return (va - vb) * dir;
   });
 });
 
+// Pure SVG scaling line chart for Idle -> N=5 -> N=10 -> N=20 -> Post-GC Peak RSS
+const RSS_STAGES = [
+  { key: 'idlePeak' as const, zh: '空载峰值', en: 'Idle Peak' },
+  { key: 'n5Peak' as const, zh: '5 并发', en: 'N=5' },
+  { key: 'n10Peak' as const, zh: '10 并发', en: 'N=10' },
+  { key: 'n20Peak' as const, zh: '20 并发', en: 'N=20' },
+  { key: 'postGc' as const, zh: 'Post-GC', en: 'Post-GC' },
+];
+
+function RssScalingSvg({ isZh, focused }: { isZh: boolean; focused: string | null }) {
+  const W = 680;
+  const H = 310;
+  const padL = 54;
+  const padR = 116;
+  const padT = 24;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxY = 2500;
+  const yTicks = [0, 500, 1000, 1500, 2000, 2500];
+
+  const xAt = (idx: number) => padL + (idx / (RSS_STAGES.length - 1)) * plotW;
+  const yAt = (val: number) => padT + plotH - (val / maxY) * plotH;
+
+  // Plot only the 6 full-pass ADEs so every point is real concurrent data on a clean 0–2.5 GB scale
+  const concurrentAdes = ADES.filter((a) => a.fullConcurrent);
+  const drawOrder = [...concurrentAdes.filter((a) => !a.winner), YURI];
+
+  // Right-side endpoint label de-overlap positions (using Post-GC y)
+  const endLabels = concurrentAdes.map((a) => ({
+    id: a.id,
+    name: a.shortName,
+    val: a.postGc,
+    color: a.color,
+    winner: !!a.winner,
+    rawY: yAt(a.postGc),
+    y: yAt(a.postGc),
+  })).sort((a, b) => a.rawY - b.rawY);
+
+  const minGap = 16;
+  for (let i = 1; i < endLabels.length; i++) {
+    if (endLabels[i].y - endLabels[i - 1].y < minGap) {
+      endLabels[i].y = endLabels[i - 1].y + minGap;
+    }
+  }
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="nf-svg"
+      role="img"
+      aria-label={isZh ? '0 至 20 并发峰值内存扩展曲线' : 'Peak RSS scaling curve from idle to 20 tasks'}
+    >
+      <defs>
+        <linearGradient id="nshAreaGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#4ade80" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#4ade80" stopOpacity="0.01" />
+        </linearGradient>
+      </defs>
+
+      {/* Grid lines */}
+      {yTicks.map((tick) => {
+        const y = yAt(tick);
+        return (
+          <g key={tick}>
+            <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="rgba(255,255,255,0.07)" strokeDasharray={tick === 0 ? undefined : '3 4'} />
+            <text x={padL - 10} y={y + 4} textAnchor="end" fontSize="10.5" fill="#7c7b74" fontFamily="ui-monospace, SFMono-Regular, monospace">
+              {tick === 0 ? '0' : tick >= 1000 ? `${(tick / 1000).toFixed(tick % 1000 === 0 ? 0 : 1)}k` : `${tick}`}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Vertical stage guides & labels */}
+      {RSS_STAGES.map((st, idx) => {
+        const x = xAt(idx);
+        return (
+          <g key={st.key}>
+            <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke="rgba(255,255,255,0.035)" />
+            <text x={x} y={H - 10} textAnchor="middle" fontSize="11" fill="#a3a29a" fontWeight={idx === 3 ? '600' : '400'}>
+              {isZh ? st.zh : st.en}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Highlight area under Yuri NSH */}
+      {(() => {
+        const pts = RSS_STAGES.map((st, i) => `${xAt(i).toFixed(1)},${yAt(YURI[st.key]).toFixed(1)}`).join(' ');
+        const areaD = `M ${xAt(0)},${yAt(0)} L ${pts} L ${xAt(RSS_STAGES.length - 1)},${yAt(0)} Z`;
+        return <path d={areaD} fill="url(#nshAreaGrad)" />;
+      })()}
+
+      {/* Lines & points */}
+      {drawOrder.map((ade) => {
+        const isDim = focused !== null && focused !== ade.id && !ade.winner;
+        const isHot = focused === ade.id || ade.winner;
+        const pts = RSS_STAGES.map((st, i) => ({ x: xAt(i), y: yAt(ade[st.key]), v: ade[st.key] }));
+        const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+        return (
+          <g key={ade.id} opacity={isDim ? 0.22 : 1} style={{ transition: 'opacity 0.2s ease' }}>
+            <path
+              d={d}
+              fill="none"
+              stroke={ade.color}
+              strokeWidth={ade.winner ? 3 : isHot ? 2.4 : 1.7}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            {pts.map((p, i) => (
+              <circle
+                key={i}
+                cx={p.x}
+                cy={p.y}
+                r={ade.winner ? 4 : isHot ? 3.2 : 2.6}
+                fill={ade.winner ? '#4ade80' : '#0f1011'}
+                stroke={ade.color}
+                strokeWidth={ade.winner ? 2 : 1.7}
+              />
+            ))}
+          </g>
+        );
+      })}
+
+      {/* Key callouts on the chart */}
+      <g>
+        <text x={xAt(3)} y={yAt(2153) - 9} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#d8b4fe" fontFamily="ui-monospace, SFMono-Regular, monospace">
+          T3 Code · 2,153 MB
+        </text>
+      </g>
+      <g>
+        <text x={xAt(3)} y={yAt(994) - 9} textAnchor="middle" fontSize="10" fontWeight="500" fill="#f9a8d4" fontFamily="ui-monospace, SFMono-Regular, monospace">
+          DS Harness · 994 MB
+        </text>
+      </g>
+      <g>
+        <text x={xAt(3)} y={yAt(454) - 10} textAnchor="middle" fontSize="11" fontWeight="700" fill="#6ee7a0" fontFamily="ui-monospace, SFMono-Regular, monospace">
+          Yuri NSH · 454 MB (+56)
+        </text>
+      </g>
+
+      {/* Right-hand direct endpoint labels */}
+      {endLabels.map((lbl) => {
+        const isDim = focused !== null && focused !== lbl.id && !lbl.winner;
+        return (
+          <g key={lbl.id} opacity={isDim ? 0.28 : 1}>
+            <circle cx={padL + plotW + 10} cy={lbl.y - 3} r={3} fill={lbl.color} />
+            <text
+              x={padL + plotW + 17}
+              y={lbl.y}
+              fontSize={lbl.winner ? '10.8' : '10'}
+              fontWeight={lbl.winner ? '700' : '500'}
+              fill={lbl.winner ? '#6ee7a0' : '#c9c8c0'}
+            >
+              {lbl.name}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Unit caption */}
+      <text x={padL} y={13} fontSize="10" fill="#73726c">
+        {isZh ? '峰值内存 RSS（MB，统计 6 款完成 5/10/20 全量并发的桌面 ADE · 越低越平直越好）' : 'Peak RSS (MB, 6 full-concurrency ADEs · lower & flatter is better)'}
+      </text>
+    </svg>
+  );
+}
+
 const STYLES = `
-.nsh-page {
-  --canvas: #0a0a09;
-  --ink: #eeede8;
-  --muted: #a9a8a0;
-  --border: rgba(255, 255, 255, 0.09);
-  --signal: #b3d4c7;
+.nf-shell {
+  --bg-outer: #08090a;
+  --bg-canvas: #0f1011;
+  --bg-panel: rgba(255, 255, 255, 0.025);
+  --bg-panel-hi: rgba(74, 222, 128, 0.055);
+  --ink: #f1f0eb;
+  --ink-soft: #c9c8c0;
+  --muted: #8b8a82;
+  --faint: #61605a;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-soft: rgba(255, 255, 255, 0.055);
   --emerald: #4ade80;
+  --emerald-soft: #6ee7a0;
+  --mint: #b3d4c7;
   min-height: 100vh;
-  background: var(--canvas);
+  background: var(--bg-outer);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
-  position: relative;
-  overflow-x: clip;
+  padding: 20px 16px 56px;
 }
-.nsh-glow {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse 68% 46% at 74% 12%, rgba(179, 212, 199, 0.09), transparent 64%),
-    radial-gradient(ellipse 50% 38% at 16% 84%, rgba(74, 222, 128, 0.05), transparent 64%);
+.nf-shell * {
+  box-sizing: border-box;
 }
-.nsh-wrap {
-  position: relative;
-  max-width: 1220px;
-  margin: 0 auto;
-  padding: 56px clamp(20px, 4vw, 48px) 72px;
-  display: flex;
-  flex-direction: column;
-  gap: 52px;
-}
-.nsh-topbar {
+.nf-controls {
+  max-width: 760px;
+  margin: 0 auto 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px;
+  transition: max-width 0.25s ease;
 }
-.nsh-eyebrow {
-  font-size: 13px;
+.nf-controls.is-wide {
+  max-width: 1060px;
+}
+.nf-controls-note {
+  font-size: 12px;
   color: var(--muted);
-  letter-spacing: 0.02em;
-}
-.nsh-tools {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
-.nsh-tool-btn {
-  display: inline-flex;
+.nf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--emerald);
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.7);
+}
+.nf-ctrl-group {
+  display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 13px;
+}
+.nf-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.nf-btn:hover {
+  color: var(--ink);
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.06);
+}
+.nf-btn.is-active {
+  color: #f4fcf7;
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.12);
+}
+
+/* Main Vertical Long-Form Poster Canvas */
+.nf-poster {
+  position: relative;
+  max-width: 760px;
+  margin: 0 auto;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+  transition: max-width 0.25s ease;
+}
+.nf-poster.is-wide {
+  max-width: 1060px;
+}
+.nf-glow {
+  position: absolute;
+  inset: -140px -100px auto;
+  height: 460px;
+  background:
+    radial-gradient(60% 70% at 50% 0%, rgba(74, 222, 128, 0.14), transparent 72%),
+    radial-gradient(40% 50% at 88% 8%, rgba(179, 212, 199, 0.09), transparent 70%);
+  pointer-events: none;
+}
+.nf-inner {
+  position: relative;
+  z-index: 1;
+  padding: 40px 38px 44px;
+}
+
+/* Section wrapper */
+.nf-sec {
+  padding-top: 34px;
+  margin-top: 34px;
+  border-top: 1px solid var(--border);
+}
+.nf-sec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.nf-sec-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mint);
+  margin-bottom: 6px;
+}
+.nf-sec-num {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  color: var(--emerald-soft);
+}
+.nf-sec-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  line-height: 1.25;
+}
+.nf-sec-desc {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.nf-sec-badge {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: rgba(74, 222, 128, 0.1);
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  color: var(--emerald-soft);
+  white-space: nowrap;
+}
+
+/* Hero */
+.nf-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.nf-eyebrow {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--mint);
+}
+.nf-env-pill {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.025);
-  color: var(--muted);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+  font-variant-numeric: tabular-nums;
 }
-.nsh-tool-btn:hover {
-  color: var(--ink);
-  border-color: rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.055);
-}
-.nsh-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
-  gap: 56px;
-  align-items: end;
-}
-.nsh-title {
+.nf-title {
   margin: 0;
-  font-size: clamp(38px, 4.6vw, 64px);
-  font-weight: 480;
-  line-height: 1.12;
+  font-size: clamp(34px, 5vw, 48px);
+  font-weight: 580;
+  line-height: 1.1;
   letter-spacing: -0.04em;
+  color: var(--ink);
 }
-.nsh-title span {
-  display: block;
+.nf-title-em {
+  background: linear-gradient(125deg, #f4fcf7 10%, #b3d4c7 52%, #4ade80 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
-.nsh-sub {
-  margin: 20px 0 0;
-  max-width: 32em;
-  font-size: 17px;
-  line-height: 1.6;
+.nf-sub {
+  margin: 14px 0 0;
+  font-size: 14.5px;
+  line-height: 1.65;
   color: var(--muted);
+  max-width: 60ch;
 }
-.nsh-kpis {
-  margin: 0;
+
+/* 4-card Hero KPI Grid */
+.nf-kpis {
+  margin-top: 26px;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 28px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
 }
-.nsh-kpis > div {
-  padding-top: 18px;
-  border-top: 1px solid var(--border);
+.nf-kpi {
+  padding: 15px 15px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
-.nsh-kpi-val {
-  margin: 0;
-  font-size: clamp(32px, 3.2vw, 44px);
-  font-weight: 550;
-  line-height: 1.04;
-  letter-spacing: -0.045em;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
+.nf-kpi.is-primary {
+  background: var(--bg-panel-hi);
+  border-color: rgba(74, 222, 128, 0.28);
 }
-.nsh-kpi-label {
-  font-size: 13.5px;
+.nf-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
   color: var(--muted);
 }
-.nsh-tabs {
+.nf-kpi-val {
+  font-size: 26px;
+  font-weight: 620;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ink);
+}
+.nf-kpi.is-primary .nf-kpi-val {
+  color: var(--emerald-soft);
+}
+.nf-kpi-sub {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.nf-kpi-sub strong {
+  color: var(--ink-soft);
+  font-weight: 560;
+}
+
+/* SVG Chart Frame */
+.nf-chart-box {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.018);
+  padding: 16px 14px 12px;
+}
+.nf-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.nf-legend {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
   display: flex;
   flex-wrap: wrap;
-  gap: 36px;
-  border-bottom: 1px solid var(--border);
+  gap: 6px 10px;
 }
-.nsh-tab {
-  position: relative;
-  padding: 0 0 18px;
-  border: 0;
+.nf-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--muted);
-  font-size: 16px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  color: var(--ink-soft);
+  font-size: 11.5px;
   cursor: pointer;
-  transition: color 0.18s ease;
+  transition: all 0.15s ease;
 }
-.nsh-tab:hover,
-.nsh-tab[aria-pressed="true"] {
+.nf-legend-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.nf-legend-item.is-active {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--ink);
 }
-.nsh-tab::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: linear-gradient(90deg, var(--signal), var(--emerald));
-  transform: scaleX(0);
-  transform-origin: left center;
-  transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+.nf-swatch {
+  width: 9px;
+  height: 3px;
+  border-radius: 2px;
 }
-.nsh-tab[aria-pressed="true"]::after {
-  transform: scaleX(1);
-}
-.nsh-stage {
+
+/* 3-col Insight Strip */
+.nf-insights {
+  margin-top: 14px;
   display: grid;
-  grid-template-columns: minmax(0, 1.62fr) minmax(280px, 0.78fr);
-  gap: 64px;
-  align-items: center;
-  padding-block: 44px 28px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
-.nsh-bars {
+.nf-insight {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.02);
+}
+.nf-insight-label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.nf-insight-val {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.nf-insight-val em {
+  font-style: normal;
+  color: var(--emerald-soft);
+}
+.nf-insight-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+/* Ranked Bar Panels */
+.nf-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.nf-panel {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  padding: 18px 18px 16px;
+}
+.nf-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.nf-panel-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.nf-panel-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.nf-bars {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 10px;
 }
-.nsh-row {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 6px 10px;
-  margin-inline: -10px;
-  border-radius: 12px;
-  transition: background 0.18s ease;
-}
-.nsh-row.is-interactive {
+.nf-bar-row {
+  display: grid;
+  grid-template-columns: 142px minmax(0, 1fr) 82px 58px;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
   cursor: pointer;
+  transition: background 0.15s ease, opacity 0.18s ease;
 }
-.nsh-row.is-interactive:hover {
+.nf-bar-row:hover {
   background: rgba(255, 255, 255, 0.035);
 }
-.nsh-row.is-compared {
-  background: rgba(255, 255, 255, 0.05);
+.nf-bar-row.is-dim {
+  opacity: 0.35;
 }
-.nsh-row-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
+.nf-bar-row.is-winner {
+  background: rgba(74, 222, 128, 0.055);
 }
-.nsh-name {
-  font-size: 16px;
-  font-weight: 480;
-  letter-spacing: -0.01em;
-  color: rgba(238, 237, 232, 0.82);
+.nf-bar-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.nsh-row.is-winner .nsh-name {
-  font-size: 17px;
-  font-weight: 600;
+.nf-bar-row.is-winner .nf-bar-name {
   color: #f4fcf7;
+  font-weight: 620;
 }
-.nsh-row.is-compared .nsh-name {
-  color: var(--ink);
-  font-weight: 550;
-}
-.nsh-val {
-  flex: none;
-  font-size: 16px;
-  font-weight: 520;
-  font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: rgba(238, 237, 232, 0.78);
-}
-.nsh-row.is-winner .nsh-val {
-  font-size: 19px;
-  font-weight: 600;
-  color: #6ee7a0;
-}
-.nsh-track {
+.nf-bar-track {
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  overflow: hidden;
   position: relative;
-  height: 14px;
+}
+.nf-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.38));
+}
+.nf-bar-row.is-winner .nf-bar-fill {
+  background: linear-gradient(90deg, #b3d4c7 0%, #4ade80 100%);
+  box-shadow: 0 0 18px rgba(74, 222, 128, 0.45);
+}
+.nf-bar-val {
+  text-align: right;
+  font-size: 13px;
+  font-weight: 560;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.nf-bar-row.is-winner .nf-bar-val {
+  color: var(--emerald-soft);
+  font-weight: 650;
+}
+.nf-bar-ratio {
+  text-align: right;
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.nf-bar-row.is-winner .nf-bar-ratio {
+  color: var(--emerald-soft);
+  font-weight: 600;
+}
+.nf-panel-foot {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* Multi-stage Speed Grid (5 / 10 / 20 Turn p95) */
+.nf-speed-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.nf-speed-head {
+  display: grid;
+  grid-template-columns: 138px repeat(3, minmax(0, 1fr)) 74px;
+  gap: 12px;
+  padding: 0 6px 6px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--muted);
+}
+.nf-speed-row {
+  display: grid;
+  grid-template-columns: 138px repeat(3, minmax(0, 1fr)) 74px;
+  align-items: center;
+  gap: 12px;
+  padding: 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.nf-speed-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.nf-speed-row.is-winner {
+  background: rgba(74, 222, 128, 0.055);
+}
+.nf-speed-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nf-speed-num {
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+  display: flex;
+  justify-content: space-between;
+}
+.nf-speed-row.is-winner .nf-speed-num {
+  color: var(--emerald-soft);
+  font-weight: 650;
+}
+.nf-mini-track {
+  height: 7px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.055);
   overflow: hidden;
 }
-.nsh-fill {
-  position: relative;
+.nf-mini-fill {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.36));
-  transform-origin: left center;
-  overflow: hidden;
-  animation: nsh-grow 0.78s cubic-bezier(0.16, 1, 0.3, 1) both;
+  background: rgba(255, 255, 255, 0.28);
 }
-.nsh-row.is-compared .nsh-fill {
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.56));
+.nf-speed-row.is-winner .nf-mini-fill {
+  background: linear-gradient(90deg, #b3d4c7, #4ade80);
 }
-.nsh-row.is-winner .nsh-fill {
-  background: linear-gradient(90deg, #b3d4c7 0%, #4ade80 100%);
-  box-shadow: 0 0 26px rgba(74, 222, 128, 0.5);
+.nf-speed-wall {
+  text-align: right;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted);
 }
-.nsh-row.is-winner .nsh-fill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(105deg, transparent 25%, rgba(255, 255, 255, 0.65) 50%, transparent 75%);
-  animation: nsh-sheen 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.55s both;
-}
-.nsh-readout {
-  padding-left: 48px;
-  border-left: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  animation: nsh-rise 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.nsh-hero-num {
-  margin: 0;
-  font-size: clamp(68px, 6.8vw, 104px);
-  font-weight: 550;
-  line-height: 0.96;
-  letter-spacing: -0.055em;
-  font-variant-numeric: tabular-nums;
-  background: linear-gradient(135deg, #f4fcf7 8%, #b3d4c7 52%, #4ade80 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.nsh-hero-label {
-  margin: 16px 0 0;
-  font-size: 17px;
-  font-weight: 500;
-  line-height: 1.4;
+.nf-speed-row.is-winner .nf-speed-wall {
   color: var(--ink);
 }
-.nsh-stats {
-  margin: 30px 0 0;
+
+/* Process Tree & Memory Anatomy */
+.nf-anatomy-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
-.nsh-stats > div {
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
+.nf-anatomy-item {
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.018);
+  cursor: pointer;
+}
+.nf-anatomy-item.is-winner {
+  border-color: rgba(74, 222, 128, 0.28);
+  background: rgba(74, 222, 128, 0.045);
+}
+.nf-anatomy-top {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
 }
-.nsh-stats dt {
+.nf-anatomy-name {
   font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nf-anatomy-item.is-winner .nf-anatomy-name {
+  color: var(--emerald-soft);
+}
+.nf-anatomy-ver {
+  font-size: 11px;
+  font-weight: 450;
   color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
 }
-.nsh-stats dd {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 550;
+.nf-anatomy-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
-  color: var(--ink);
+  color: var(--ink-soft);
 }
-.nsh-hint {
-  margin: 22px 0 0;
-  font-size: 12px;
-  color: rgba(169, 168, 160, 0.65);
+.nf-stack-track {
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+  display: flex;
 }
-.nsh-details {
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+.nf-seg-ui {
+  height: 100%;
+  background: #60a5fa;
 }
-.nsh-details-trigger {
-  width: 100%;
-  padding: 20px 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 500;
+.nf-anatomy-item.is-winner .nf-seg-ui {
+  background: #b3d4c7;
+}
+.nf-seg-be {
+  height: 100%;
+  background: #f472b6;
+}
+.nf-anatomy-item.is-winner .nf-seg-be {
+  background: #4ade80;
+}
+.nf-anatomy-foot {
+  margin-top: 7px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  cursor: pointer;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-wrap: wrap;
 }
-.nsh-details-body {
-  padding-bottom: 26px;
+.nf-stack-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.nf-stack-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+
+/* CPU Load Matrix (Idle vs N=20 Mean vs N=20 Peak) */
+.nf-cpu-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.nf-cpu-card {
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.018);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 9px;
 }
-.nsh-table-scroll {
-  overflow-x: auto;
+.nf-cpu-card.is-winner {
+  grid-column: 1 / -1;
+  border-color: rgba(74, 222, 128, 0.3);
+  background: rgba(74, 222, 128, 0.05);
 }
-.nsh-table {
-  width: 100%;
-  min-width: 680px;
-  border-collapse: collapse;
-  font-size: 13.5px;
+.nf-cpu-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nf-cpu-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.nf-cpu-card.is-winner .nf-cpu-name {
+  color: var(--emerald-soft);
+}
+.nf-cpu-nums {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.nf-cpu-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nf-cpu-metric span {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.nf-cpu-metric strong {
+  font-size: 14.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
-  text-align: left;
+  color: var(--ink);
 }
-.nsh-table th,
-.nsh-table td {
-  padding: 13px 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+.nf-cpu-card.is-winner .nf-cpu-metric strong {
+  color: var(--emerald-soft);
+}
+.nf-cpu-note {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* Full Data Table (always expanded) */
+.nf-table-wrap {
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.015);
+}
+.nf-table {
+  width: 100%;
+  min-width: 660px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.nf-table th,
+.nf-table td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--border-soft);
   white-space: nowrap;
 }
-.nsh-table th:first-child,
-.nsh-table td:first-child {
-  padding-left: 0;
+.nf-table th:first-child,
+.nf-table td:first-child {
+  text-align: left;
+  padding-left: 14px;
 }
-.nsh-table th:last-child,
-.nsh-table td:last-child {
-  padding-right: 0;
+.nf-table th:last-child,
+.nf-table td:last-child {
+  padding-right: 14px;
 }
-.nsh-sort-btn {
+.nf-table thead th {
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--muted);
+  font-weight: 550;
+  font-size: 11px;
+}
+.nf-sort-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   border: 0;
   padding: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 550;
   cursor: pointer;
 }
-.nsh-sort-btn:hover,
-.nsh-sort-btn.is-active {
+.nf-sort-btn:hover,
+.nf-sort-btn.is-active {
   color: var(--ink);
 }
-.nsh-table tbody tr:last-child td {
+.nf-table tbody tr:last-child td {
   border-bottom: 0;
 }
-.nsh-table tbody tr.is-winner td {
-  color: #f4fcf7;
+.nf-table tbody td {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ink-soft);
+}
+.nf-table tbody td:first-child {
+  font-family: inherit;
+  color: var(--ink);
   font-weight: 550;
 }
-.nsh-table tbody tr.is-winner td:first-child {
-  color: #6ee7a0;
+.nf-table tbody tr.is-winner {
+  background: rgba(74, 222, 128, 0.065);
 }
-.nsh-method {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.6;
+.nf-table tbody tr.is-winner td {
+  color: #f4fcf7;
+  font-weight: 620;
+}
+.nf-table tbody tr.is-winner td:first-child {
+  color: var(--emerald-soft);
+}
+.nf-td-sub {
+  display: block;
+  font-size: 10px;
+  font-weight: 400;
   color: var(--muted);
+  margin-top: 1px;
+}
+.nf-status-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--emerald-soft);
+  font-size: 11px;
+}
+.nf-status-na {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
 }
 
-@keyframes nsh-grow {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
+/* Methodology Footer */
+.nf-method-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
-@keyframes nsh-sheen {
-  from { transform: translateX(-120%); }
-  to { transform: translateX(160%); }
+.nf-method-card {
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.018);
 }
-@keyframes nsh-rise {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: none; }
+.nf-method-k {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mint);
+  margin-bottom: 4px;
+  letter-spacing: 0.03em;
 }
-@media (prefers-reduced-motion: reduce) {
-  .nsh-fill,
-  .nsh-row.is-winner .nsh-fill::after,
-  .nsh-readout {
-    animation: none !important;
+.nf-method-v {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.nf-footer-brand {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+@media (max-width: 700px) {
+  .nf-shell {
+    padding: 0 0 32px;
   }
-}
-@media (max-width: 960px) {
-  .nsh-head {
-    grid-template-columns: 1fr;
-    gap: 32px;
+  .nf-controls {
+    padding: 12px 14px 0;
   }
-  .nsh-stage {
-    grid-template-columns: 1fr;
-    gap: 36px;
-  }
-  .nsh-readout {
-    padding-left: 0;
-    padding-top: 28px;
+  .nf-poster {
+    border-radius: 0;
     border-left: 0;
-    border-top: 1px solid var(--border);
+    border-right: 0;
   }
-}
-@media (max-width: 600px) {
-  .nsh-wrap {
-    padding: 36px 20px 56px;
-    gap: 36px;
+  .nf-inner {
+    padding: 28px 18px 34px;
   }
-  .nsh-kpis {
-    gap: 14px;
+  .nf-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .nsh-kpi-val {
-    font-size: 24px;
+  .nf-insights,
+  .nf-cpu-grid,
+  .nf-method-grid {
+    grid-template-columns: 1fr;
   }
-  .nsh-tabs {
-    gap: 22px;
+  .nf-bar-row {
+    grid-template-columns: 112px minmax(0, 1fr) 68px 46px;
+    gap: 8px;
   }
-  .nsh-hero-num {
-    font-size: 62px;
+  .nf-speed-head,
+  .nf-speed-row {
+    grid-template-columns: 104px repeat(3, minmax(0, 1fr)) 54px;
+    gap: 7px;
   }
 }
 `;
 
 const App = component(() => {
-  const t = COPY[lang.value];
-  const metric = activeMetric.value;
-  const def = currentMetricDef.value;
-  const rows = rankedRows.value;
-  const target = comparedEntry.value;
-  const ratio = heroMultiplier.value;
-  const p = animProgress.value;
-  const kp = kpiProgress.value;
-  const cycle = animCycle.value;
-  const peers = sidePeers.value;
+  const isZh = lang.value === 'zh';
+  const isWide = layout.value === 'wide';
+  const focused = focusedAdeId.value;
   const tableRows = sortedTableRows.value;
 
-  const heroLabel = lang.value === 'zh'
-    ? `${def.verbZh} ${target.row.name} ${def.nounZh}`
-    : `${def.verbEn} ${target.row.name}`;
+  const byN20Peak = [...ADES].sort((a, b) => a.n20Peak - b.n20Peak);
+  const byIdleCpu = [...ADES].sort((a, b) => a.idleCpu - b.idleCpu);
+  const byTti = [...ADES].sort((a, b) => a.tti - b.tti);
+  const bySpeed = ADES.filter((a) => a.fullConcurrent).sort((a, b) => (a.n5Wall ?? 999) - (b.n5Wall ?? 999));
+  const byAnatomy = [...ADES].sort((a, b) => a.n20Mean - b.n20Mean);
 
-  const ratioDecimals = ratio >= 20 ? 0 : 1;
-
-  const sortCols: { key: SortKey; label: string }[] = [
-    { key: 'idleCpu', label: t.cols.idleCpu },
-    { key: 'idleRam', label: t.cols.idleRam },
-    { key: 'n5', label: t.cols.n5 },
-    { key: 'n10', label: t.cols.n10 },
-    { key: 'n20', label: t.cols.n20 },
-    { key: 'postGc', label: t.cols.postGc },
-    { key: 'tti', label: t.cols.tti },
+  const sortCols: { key: SortKey; zh: string; en: string }[] = [
+    { key: 'tti', zh: '冷启动', en: 'Cold TTI' },
+    { key: 'idleCpu', zh: '空载 CPU', en: 'Idle CPU' },
+    { key: 'idleRam', zh: '空载内存', en: 'Idle RAM' },
+    { key: 'n5', zh: '5 并发', en: 'N=5' },
+    { key: 'n10', zh: '10 并发', en: 'N=10' },
+    { key: 'turnP95', zh: 'N=20 p95', en: 'N=20 p95' },
+    { key: 'n20Peak', zh: '20 峰值内存', en: 'N=20 Peak' },
+    { key: 'postGc', zh: 'Post-GC', en: 'Post-GC' },
+    { key: 'procsMax', zh: '峰值进程', en: 'Max Procs' },
   ];
 
   return (
-    <main className="nsh-page">
+    <main className="nf-shell">
       <style>{STYLES}</style>
-      <div className="nsh-glow" aria-hidden="true" />
-      <div className="nsh-wrap">
-        <div className="nsh-topbar">
-          <span className="nsh-eyebrow">{t.eyebrow}</span>
-          <div className="nsh-tools">
-            <button
-              type="button"
-              className="nsh-tool-btn"
-              onClick={() => triggerStageAnimation(true)}
-            >
-              <RotateCcw size={13} />
-              <span>{t.replay}</span>
-            </button>
-            <button
-              type="button"
-              className="nsh-tool-btn"
-              onClick={() => { lang.value = lang.value === 'zh' ? 'en' : 'zh'; }}
-            >
-              {t.langBtn}
-            </button>
-          </div>
+
+      {/* Lightweight top control bar (outside poster canvas for clean cropping) */}
+      <div className={`nf-controls${isWide ? ' is-wide' : ''}`}>
+        <div className="nf-controls-note">
+          <span className="nf-dot" />
+          <span>{isZh ? '长图版 · 7 款桌面 ADE 全维度基准实测' : 'Long-Form Poster · 7 Desktop ADE Benchmark'}</span>
         </div>
-
-        <header className="nsh-head">
-          <div>
-            <h1 className="nsh-title">
-              <span>{t.title1}</span>
-              <span>{t.title2}</span>
-            </h1>
-            <p className="nsh-sub">{t.sub}</p>
-          </div>
-          <dl className="nsh-kpis">
-            <div>
-              <dd className="nsh-kpi-val">{formatNum(454 * kp, 0, ' MB')}</dd>
-              <dt className="nsh-kpi-label">{t.kpi1}</dt>
-            </div>
-            <div>
-              <dd className="nsh-kpi-val">{formatNum(1.0 * kp, 1, '%')}</dd>
-              <dt className="nsh-kpi-label">{t.kpi2}</dt>
-            </div>
-            <div>
-              <dd className="nsh-kpi-val">{formatNum(3.9 * kp, 1, ' s')}</dd>
-              <dt className="nsh-kpi-label">{t.kpi3}</dt>
-            </div>
-          </dl>
-        </header>
-
-        <section>
-          <div className="nsh-tabs" role="group" aria-label={t.eyebrow}>
-            {(['peak', 'idle', 'speed'] as MetricKey[]).map((key) => (
-              <button
-                key={key}
-                type="button"
-                className="nsh-tab"
-                aria-pressed={metric === key}
-                onClick={() => selectMetric(key)}
-              >
-                {lang.value === 'zh' ? METRICS[key].zh : METRICS[key].en}
-              </button>
-            ))}
-          </div>
-
-          <div className="nsh-stage">
-            <ol className="nsh-bars" key={`${metric}-${cycle}`}>
-              {rows.map(({ row, value }, idx) => {
-                const widthPct = Math.max(2.2, Math.min(100, (value / def.scaleMax) * 100));
-                const isCompared = !row.winner && row.id === target.row.id;
-                const rowClass = [
-                  'nsh-row',
-                  row.winner ? 'is-winner' : 'is-interactive',
-                  isCompared ? 'is-compared' : '',
-                ].filter(Boolean).join(' ');
-
-                return (
-                  <li
-                    key={row.id}
-                    className={rowClass}
-                    onClick={() => selectCompare(row.id)}
-                  >
-                    <div className="nsh-row-head">
-                      <span className="nsh-name">{row.name}</span>
-                      <strong className="nsh-val">
-                        {formatNum(value * p, def.decimals, def.unit)}
-                      </strong>
-                    </div>
-                    <div className="nsh-track">
-                      <span
-                        className="nsh-fill"
-                        style={{
-                          width: `${widthPct.toFixed(1)}%`,
-                          animationDelay: `${idx * 60}ms`,
-                        }}
-                      />
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-
-            <aside className="nsh-readout" key={`readout-${metric}-${target.row.id}`}>
-              <p className="nsh-hero-num">
-                {formatNum(ratio * p, ratioDecimals, '×')}
-              </p>
-              <p className="nsh-hero-label">{heroLabel}</p>
-              <dl className="nsh-stats">
-                {peers.map((peer) => {
-                  const text = lang.value === 'zh'
-                    ? `${metric === 'speed' ? '快' : '低'} ${peer.ratio >= 20 ? Math.round(peer.ratio) : peer.ratio.toFixed(1)}×`
-                    : `${peer.ratio >= 20 ? Math.round(peer.ratio) : peer.ratio.toFixed(1)}× ${metric === 'speed' ? 'faster' : 'lower'}`;
-                  return (
-                    <div key={peer.id}>
-                      <dt>{peer.name}</dt>
-                      <dd>{text}</dd>
-                    </div>
-                  );
-                })}
-                <div>
-                  <dt>{t.idleRam}</dt>
-                  <dd>398 MB</dd>
-                </div>
-              </dl>
-              <p className="nsh-hint">{t.compareHint}</p>
-            </aside>
-          </div>
-        </section>
-
-        <section className="nsh-details">
+        <div className="nf-ctrl-group">
           <button
             type="button"
-            className="nsh-details-trigger"
-            aria-expanded={detailsOpen.value}
-            onClick={() => { detailsOpen.value = !detailsOpen.value; }}
+            className={`nf-btn${!isWide ? ' is-active' : ''}`}
+            onClick={() => { layout.value = 'poster'; }}
           >
-            <span>{t.detailsToggle}</span>
-            <ChevronDown
-              size={18}
-              style={{
-                transform: detailsOpen.value ? 'rotate(180deg)' : 'none',
-                transition: 'transform 0.2s ease',
-              }}
-            />
+            <RectangleVertical size={13} />
+            <span>{isZh ? '长图 760px' : 'Poster 760px'}</span>
           </button>
-
-          {detailsOpen.value && (
-            <div className="nsh-details-body">
-              <div className="nsh-table-scroll">
-                <table className="nsh-table">
-                  <thead>
-                    <tr>
-                      <th style={{ color: 'var(--muted)', fontSize: 12, fontWeight: 500 }}>{t.cols.ade}</th>
-                      {sortCols.map((col) => (
-                        <th key={col.key}>
-                          <button
-                            type="button"
-                            className={`nsh-sort-btn${sortBy.value === col.key ? ' is-active' : ''}`}
-                            onClick={() => toggleSort(col.key)}
-                          >
-                            <span>{col.label}</span>
-                            <ArrowUpDown size={12} />
-                          </button>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tableRows.map((row) => (
-                      <tr key={row.id} className={row.winner ? 'is-winner' : undefined}>
-                        <td>{row.name}</td>
-                        <td>{row.idleCpu.toFixed(1)}%</td>
-                        <td>{row.idleRam.toLocaleString('en-US')} MB</td>
-                        <td>{row.n5 === null ? '—' : `${row.n5.toFixed(1)} s`}</td>
-                        <td>{row.n10 === null ? '—' : `${row.n10.toFixed(1)} s`}</td>
-                        <td>{row.n20.toLocaleString('en-US')} MB</td>
-                        <td>{row.postGc.toLocaleString('en-US')} MB</td>
-                        <td>{row.tti.toLocaleString('en-US')} ms</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p className="nsh-method">{t.method}</p>
-            </div>
-          )}
-        </section>
+          <button
+            type="button"
+            className={`nf-btn${isWide ? ' is-active' : ''}`}
+            onClick={() => { layout.value = 'wide'; }}
+          >
+            <Columns2 size={13} />
+            <span>{isZh ? '宽幅' : 'Wide'}</span>
+          </button>
+          <button
+            type="button"
+            className="nf-btn"
+            onClick={() => { lang.value = isZh ? 'en' : 'zh'; }}
+          >
+            {isZh ? 'EN' : '中文'}
+          </button>
+        </div>
       </div>
+
+      {/* Main Long-Form Vertical Poster */}
+      <article className={`nf-poster${isWide ? ' is-wide' : ''}`}>
+        <div className="nf-glow" aria-hidden="true" />
+        <div className="nf-inner">
+          {/* 00. HERO & CORE KPIs */}
+          <header>
+            <div className="nf-hero-top">
+              <span className="nf-eyebrow">YURI DESKTOP · NSH + RUST</span>
+              <span className="nf-env-pill">
+                {isZh ? 'Apple M4 Pro · 64 GB · 7 款桌面 ADE 实测' : 'Apple M4 Pro · 64 GB · 7 Desktop ADEs'}
+              </span>
+            </div>
+
+            <h1 className="nf-title">
+              {isZh ? (
+                <>
+                  20 路并发，<span className="nf-title-em">仅占 454 MB。</span>
+                </>
+              ) : (
+                <>
+                  20 concurrent tasks. <span className="nf-title-em">Only 454 MB.</span>
+                </>
+              )}
+            </h1>
+            <p className="nf-sub">
+              {isZh
+                ? '由 NSH 与 Rust 原生驱动。在相同 60 模块 TypeScript 仓库与统一 DeepSeek Flash 模型下，对 7 款主流桌面 ADE 进行空载、5 / 10 / 20 路并发与 Post-GC 整棵进程树串行独占采样。'
+                : 'Powered by NSH and Rust. Seven desktop ADEs benchmarked serially on the same 60-module TypeScript repo and DeepSeek Flash model across idle, 5 / 10 / 20 concurrency, and Post-GC stages.'}
+            </p>
+
+            <div className="nf-kpis">
+              <div className="nf-kpi is-primary">
+                <div className="nf-kpi-head">
+                  <span>{isZh ? '20 并发峰值内存' : 'N=20 Peak RAM'}</span>
+                  <HardDrive size={13} color="#6ee7a0" />
+                </div>
+                <div className="nf-kpi-val">454 MB</div>
+                <div className="nf-kpi-sub">
+                  {isZh ? <>比 T3 Code 低 <strong>4.7×</strong> · 比 Electron 低 <strong>4.0×</strong></> : <><strong>4.7×</strong> less than T3 · <strong>4.0×</strong> vs Electron</>}
+                </div>
+              </div>
+
+              <div className="nf-kpi">
+                <div className="nf-kpi-head">
+                  <span>{isZh ? '空载 CPU 均值' : 'Idle CPU Mean'}</span>
+                  <Cpu size={13} color="#b3d4c7" />
+                </div>
+                <div className="nf-kpi-val">1.0%</div>
+                <div className="nf-kpi-sub">
+                  {isZh ? <>低于 Cursor <strong>66×</strong> · 低于 Codex <strong>63×</strong></> : <><strong>66×</strong> lower than Cursor · <strong>63×</strong> vs Codex</>}
+                </div>
+              </div>
+
+              <div className="nf-kpi">
+                <div className="nf-kpi-head">
+                  <span>{isZh ? '冷启动就绪 TTI' : 'Cold Start TTI'}</span>
+                  <Zap size={13} color="#b3d4c7" />
+                </div>
+                <div className="nf-kpi-val">210 ms</div>
+                <div className="nf-kpi-sub">
+                  {isZh ? <>快于 Electron <strong>108×</strong> · 快于 Paseo <strong>7.6×</strong></> : <><strong>108×</strong> faster than Electron · <strong>7.6×</strong> vs Paseo</>}
+                </div>
+              </div>
+
+              <div className="nf-kpi">
+                <div className="nf-kpi-head">
+                  <span>{isZh ? '0→20 并发增量' : 'Idle→N=20 ΔRAM'}</span>
+                  <Layers size={13} color="#b3d4c7" />
+                </div>
+                <div className="nf-kpi-val">+56 MB</div>
+                <div className="nf-kpi-sub">
+                  {isZh ? <>固定 <strong>2 进程</strong> · 单任务仅 <strong>+2.8 MB</strong></> : <>Fixed <strong>2 procs</strong> · <strong>+2.8 MB</strong> per task</>}
+                </div>
+              </div>
+            </div>
+          </header>
+
+          {/* 01. MEMORY SCALING CURVE */}
+          <section className="nf-sec">
+            <div className="nf-sec-head">
+              <div>
+                <div className="nf-sec-kicker">
+                  <span className="nf-sec-num">01</span>
+                  <span>{isZh ? '内存扩展曲线' : 'MEMORY SCALING CURVE'}</span>
+                </div>
+                <h2 className="nf-sec-title">
+                  {isZh ? '从空载到 20 路并发，内存近乎水平直线' : 'Near-Flat Memory From Idle to 20 Concurrent Tasks'}
+                </h2>
+                <p className="nf-sec-desc">
+                  {isZh
+                    ? '6 款全量并发桌面 ADE 同刻度对比：Yuri NSH 全程维持 400–454 MB，显著低于 DeepSeek Harness（994 MB）、Paseo（1,164 MB）与 T3 Code（2,153 MB）。'
+                    : 'All 6 full-concurrency ADEs on a unified 0–2.5 GB scale: Yuri NSH stays at 400–454 MB, well below DS Harness (994 MB), Paseo (1,164 MB) and T3 Code (2,153 MB).'}
+                </p>
+              </div>
+              <span className="nf-sec-badge">{isZh ? '增量 +56 MB' : '+56 MB Delta'}</span>
+            </div>
+
+            <div className="nf-chart-box">
+              <RssScalingSvg isZh={isZh} focused={focused} />
+              <div className="nf-legend">
+                {ADES.filter((a) => a.fullConcurrent).map((ade) => (
+                  <button
+                    key={ade.id}
+                    type="button"
+                    className={`nf-legend-item${focused === ade.id ? ' is-active' : ''}`}
+                    onClick={() => toggleFocus(ade.id)}
+                  >
+                    <span
+                      className="nf-swatch"
+                      style={{
+                        background: ade.color,
+                      }}
+                    />
+                    <span>{ade.shortName}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="nf-panel-foot" style={{ marginTop: 10 }}>
+                {isZh
+                  ? '注：Cursor 3.32.4 未执行 5/10/20 模型并发，故不纳入并发折线（其实测空载均值 2,741 MB、启动峰值 4,376 MB、静置 1,989 MB）。'
+                  : 'Note: Cursor 3.32.4 omitted from the concurrency curve (no unified local model routing); measured idle mean 2,741 MB, launch peak 4,376 MB, Post-GC 1,989 MB.'}
+              </p>
+            </div>
+
+            <div className="nf-insights">
+              <div className="nf-insight">
+                <div className="nf-insight-label">{isZh ? '单任务边际内存 (0→20)' : 'Marginal RAM / Task'}</div>
+                <div className="nf-insight-val"><em>+2.8 MB</em> / task</div>
+                <div className="nf-insight-note">
+                  {isZh ? '对比 Yuri Electron 增量 +377 MB（+18.9 MB/任务）' : 'vs Yuri Electron +377 MB (+18.9 MB/task)'}
+                </div>
+              </div>
+              <div className="nf-insight">
+                <div className="nf-insight-label">{isZh ? 'Post-GC 静置稳态内存' : 'Post-GC Steady RAM'}</div>
+                <div className="nf-insight-val"><em>451 MB</em></div>
+                <div className="nf-insight-note">
+                  {isZh ? '低于 DS Harness (813) · Paseo (1,034) · Electron (1,442 MB)' : 'Lower than DS Harness (813), Paseo (1,034) & Electron (1,442)'}
+                </div>
+              </div>
+              <div className="nf-insight">
+                <div className="nf-insight-label">{isZh ? 'N=20 系统资源规模' : 'N=20 OS Footprint'}</div>
+                <div className="nf-insight-val"><em>2</em> {isZh ? '进程 · 55 线程' : 'procs · 55 thr'}</div>
+                <div className="nf-insight-note">
+                  {isZh ? '仅 163 FDs，约为 DS Harness (438) 的 1/3、Codex (1,028) 的 1/6' : '163 FDs — ~1/3 of DS Harness (438) and ~1/6 of Codex (1,028)'}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 02. CORE METRICS RANKED BARS (ALL EXPANDED) */}
+          <section className="nf-sec">
+            <div className="nf-sec-head">
+              <div>
+                <div className="nf-sec-kicker">
+                  <span className="nf-sec-num">02</span>
+                  <span>{isZh ? '核心指标横向排名' : 'HEAD-TO-HEAD RANKINGS'}</span>
+                </div>
+                <h2 className="nf-sec-title">
+                  {isZh ? '内存、空载 CPU、冷启动与并发耗时四项全领先' : 'Leading Across RAM, Idle CPU, Cold Start & Concurrency Speed'}
+                </h2>
+                <p className="nf-sec-desc">
+                  {isZh
+                    ? '右侧倍率均以 Yuri (NSH) 为 1.0× 基准；点击任意条目可在全图高亮聚焦。'
+                    : 'Right-hand multipliers are relative to Yuri (NSH) as 1.0× baseline. Click any row to highlight.'}
+                </p>
+              </div>
+              <span className="nf-sec-badge">{isZh ? '越低越好' : 'Lower is Better'}</span>
+            </div>
+
+            <div className="nf-panel-stack">
+              {/* Panel A: N=20 Peak RAM */}
+              <div className="nf-panel">
+                <div className="nf-panel-head">
+                  <h3 className="nf-panel-title">
+                    <HardDrive size={15} color="#6ee7a0" />
+                    <span>{isZh ? 'A. 20 路并发峰值内存（Peak RSS @ N=20）' : 'A. 20-Task Peak Memory (Peak RSS @ N=20)'}</span>
+                  </h3>
+                  <span className="nf-panel-sub">{isZh ? '单位：MB' : 'Unit: MB'}</span>
+                </div>
+                <ol className="nf-bars">
+                  {byN20Peak.map((ade) => {
+                    const pct = Math.max(3, (ade.n20Peak / 2200) * 100);
+                    const dim = focused !== null && focused !== ade.id && !ade.winner;
+                    return (
+                      <li
+                        key={ade.id}
+                        className={`nf-bar-row${ade.winner ? ' is-winner' : ''}${dim ? ' is-dim' : ''}`}
+                        onClick={() => toggleFocus(ade.id)}
+                      >
+                        <span className="nf-bar-name">
+                          {ade.name}{!ade.fullConcurrent ? ' *' : ''}
+                        </span>
+                        <div className="nf-bar-track">
+                          <span className="nf-bar-fill" style={{ width: `${pct.toFixed(1)}%` }} />
+                        </div>
+                        <span className="nf-bar-val">{fmtNum(ade.n20Peak)} MB</span>
+                        <span className="nf-bar-ratio">
+                          {ade.winner ? (isZh ? '基准' : 'Base') : fmtRatio(ade.n20Peak, YURI.n20Peak)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+                <p className="nf-panel-foot">
+                  {isZh
+                    ? '* Cursor 正式版禁用 CDP 且无统一本地模型路由，此处保留实测多标签编辑器内存（1,945 MB），其空载峰值达 4,376 MB。'
+                    : '* Cursor disables CDP and unified local model routing; 1,945 MB reflects measured multi-tab editor load (idle peak 4,376 MB).'}
+                </p>
+              </div>
+
+              {/* Panel B: Idle CPU */}
+              <div className="nf-panel">
+                <div className="nf-panel-head">
+                  <h3 className="nf-panel-title">
+                    <Cpu size={15} color="#6ee7a0" />
+                    <span>{isZh ? 'B. 空载后台 CPU 占用（Idle CPU Mean）' : 'B. Idle Background CPU Usage (Mean)'}</span>
+                  </h3>
+                  <span className="nf-panel-sub">{isZh ? '单位：%（多核口径）' : 'Unit: % (multi-core)'}</span>
+                </div>
+                <ol className="nf-bars">
+                  {byIdleCpu.map((ade) => {
+                    const pct = Math.max(2, (ade.idleCpu / 70) * 100);
+                    const dim = focused !== null && focused !== ade.id && !ade.winner;
+                    return (
+                      <li
+                        key={ade.id}
+                        className={`nf-bar-row${ade.winner ? ' is-winner' : ''}${dim ? ' is-dim' : ''}`}
+                        onClick={() => toggleFocus(ade.id)}
+                      >
+                        <span className="nf-bar-name">{ade.name}</span>
+                        <div className="nf-bar-track">
+                          <span className="nf-bar-fill" style={{ width: `${pct.toFixed(1)}%` }} />
+                        </div>
+                        <span className="nf-bar-val">{ade.idleCpu.toFixed(1)}%</span>
+                        <span className="nf-bar-ratio">
+                          {ade.winner ? (isZh ? '基准' : 'Base') : fmtRatio(ade.idleCpu, YURI.idleCpu)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
+
+              {/* Panel C: Concurrency Execution Speed (5 / 10 / 20 Turn p95 + N=20 Wall) */}
+              <div className="nf-panel">
+                <div className="nf-panel-head">
+                  <h3 className="nf-panel-title">
+                    <Gauge size={15} color="#6ee7a0" />
+                    <span>{isZh ? 'C. 多路并发完成耗时（5 / 10 / 20 路全通 6 款）' : 'C. Concurrent Execution Time (6 Full-Pass ADEs)'}</span>
+                  </h3>
+                  <span className="nf-panel-sub">{isZh ? '单位：秒（越低越快）' : 'Unit: sec (lower is faster)'}</span>
+                </div>
+                <div className="nf-speed-grid">
+                  <div className="nf-speed-head">
+                    <span>{isZh ? '桌面 ADE' : 'Desktop ADE'}</span>
+                    <span>{isZh ? '5 路整轮' : 'N=5 Wall'}</span>
+                    <span>{isZh ? '10 路整轮' : 'N=10 Wall'}</span>
+                    <span>{isZh ? '20 路单任务 p95' : 'N=20 Turn p95'}</span>
+                    <span style={{ textAlign: 'right' }}>{isZh ? '20 路整轮' : 'N=20 Wall'}</span>
+                  </div>
+                  {bySpeed.map((ade) => {
+                    const n5 = ade.n5Wall ?? 0;
+                    const n10 = ade.n10Wall ?? 0;
+                    const p95 = ade.n20TurnP95 ?? 0;
+                    const wall20 = ade.n20Wall ?? 0;
+                    const dim = focused !== null && focused !== ade.id && !ade.winner;
+                    return (
+                      <div
+                        key={ade.id}
+                        className={`nf-speed-row${ade.winner ? ' is-winner' : ''}`}
+                        style={{ opacity: dim ? 0.35 : 1 }}
+                        onClick={() => toggleFocus(ade.id)}
+                      >
+                        <span className="nf-bar-name">{ade.name}</span>
+                        <div className="nf-speed-cell">
+                          <div className="nf-speed-num">
+                            <span>{n5.toFixed(1)} s</span>
+                            {!ade.winner && <span style={{ color: '#73726c', fontSize: 10.5 }}>{fmtRatio(n5, YURI.n5Wall!)}</span>}
+                          </div>
+                          <div className="nf-mini-track">
+                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (n5 / 72) * 100).toFixed(1)}%` }} />
+                          </div>
+                        </div>
+                        <div className="nf-speed-cell">
+                          <div className="nf-speed-num">
+                            <span>{n10.toFixed(1)} s</span>
+                            {!ade.winner && <span style={{ color: '#73726c', fontSize: 10.5 }}>{fmtRatio(n10, YURI.n10Wall!)}</span>}
+                          </div>
+                          <div className="nf-mini-track">
+                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (n10 / 96) * 100).toFixed(1)}%` }} />
+                          </div>
+                        </div>
+                        <div className="nf-speed-cell">
+                          <div className="nf-speed-num">
+                            <span>{p95.toFixed(1)} s</span>
+                            {!ade.winner && <span style={{ color: '#73726c', fontSize: 10.5 }}>{fmtRatio(p95, YURI.n20TurnP95!)}</span>}
+                          </div>
+                          <div className="nf-mini-track">
+                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (p95 / 108) * 100).toFixed(1)}%` }} />
+                          </div>
+                        </div>
+                        <span className="nf-speed-wall">{wall20.toFixed(1)} s</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="nf-panel-foot">
+                  {isZh
+                    ? 'Yuri (NSH) 在 N=20 阶段中 19/20 任务于 4.1s 内完成（单任务 p95 全场最快），仅 1 条长尾受上游模型响应波动拉至 25.6s。'
+                    : 'At N=20, 19 of 20 Yuri (NSH) tasks finish within 4.1s (fastest Turn p95); one tail turn stretched wall time to 25.6s due to upstream latency.'}
+                </p>
+              </div>
+
+              {/* Panel D: Cold Start TTI */}
+              <div className="nf-panel">
+                <div className="nf-panel-head">
+                  <h3 className="nf-panel-title">
+                    <Zap size={15} color="#6ee7a0" />
+                    <span>{isZh ? 'D. 冷启动就绪耗时（Cold Start TTI）' : 'D. Cold Start Time-to-Interactive (TTI)'}</span>
+                  </h3>
+                  <span className="nf-panel-sub">{isZh ? '单位：ms（对数比例展示）' : 'Unit: ms (log scale)'}</span>
+                </div>
+                <ol className="nf-bars">
+                  {byTti.map((ade) => {
+                    // Use sqrt/log blended scale so 210ms vs 22,662ms remains visually readable
+                    const pct = Math.max(4, (Math.log10(ade.tti) / Math.log10(25000)) * 100);
+                    const dim = focused !== null && focused !== ade.id && !ade.winner;
+                    return (
+                      <li
+                        key={ade.id}
+                        className={`nf-bar-row${ade.winner ? ' is-winner' : ''}${dim ? ' is-dim' : ''}`}
+                        onClick={() => toggleFocus(ade.id)}
+                      >
+                        <span className="nf-bar-name">{ade.name}</span>
+                        <div className="nf-bar-track">
+                          <span className="nf-bar-fill" style={{ width: `${pct.toFixed(1)}%` }} />
+                        </div>
+                        <span className="nf-bar-val">{fmtNum(ade.tti)} ms</span>
+                        <span className="nf-bar-ratio">
+                          {ade.winner ? (isZh ? '基准' : 'Base') : fmtRatio(ade.tti, YURI.tti)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+                <p className="nf-panel-foot">
+                  {isZh
+                    ? '注：Yuri (NSH) 核心服务就绪 210 ms、全量 API 就绪 285 ms；因跨度超 100 倍（210 ms → 22,662 ms），条形采用对数比例绘制。'
+                    : 'Note: Yuri (NSH) reaches core ready in 210 ms (full API in 285 ms). Bars use a log scale across the 108× range.'}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* 03. PROCESS TREE & MEMORY ANATOMY */}
+          <section className="nf-sec">
+            <div className="nf-sec-head">
+              <div>
+                <div className="nf-sec-kicker">
+                  <span className="nf-sec-num">03</span>
+                  <span>{isZh ? '进程树与内存结构拆解' : 'PROCESS TREE & MEMORY ANATOMY'}</span>
+                </div>
+                <h2 className="nf-sec-title">
+                  {isZh ? '为什么更轻：0 浏览器渲染进程 + 固定 2 进程架构' : 'Why It Stays Light: Zero Browser Renderers & Fixed 2 Processes'}
+                </h2>
+                <p className="nf-sec-desc">
+                  {isZh
+                    ? '以下为 N=20 阶段各产品整棵进程树的平均内存构成（前端界面/渲染/GPU vs 后端执行进程）及系统句柄规模。'
+                    : 'Mean RSS breakdown at N=20 separating UI/Renderer/GPU processes from backend runtimes, alongside max processes, threads, and FDs.'}
+                </p>
+              </div>
+              <span className="nf-sec-badge">{isZh ? 'N=20 实测拆解' : 'N=20 Breakdown'}</span>
+            </div>
+
+            <div className="nf-stack-legend">
+              <span>
+                <i className="nf-stack-dot" style={{ background: '#60a5fa' }} />
+                {isZh ? '前端壳 / Renderer / GPU（Yuri NSH 为原生界面，Renderer+GPU = 0 MB）' : 'UI / Renderer / GPU (Yuri NSH native UI: 0 MB Renderer/GPU)'}
+              </span>
+              <span>
+                <i className="nf-stack-dot" style={{ background: '#f472b6' }} />
+                {isZh ? '后端与执行进程（Yuri NSH 为绿色高亮）' : 'Backend / Runtime (emerald for Yuri NSH)'}
+              </span>
+            </div>
+
+            <div className="nf-anatomy-list">
+              {byAnatomy.map((ade) => {
+                const totalScale = 2100;
+                const uiPct = (ade.uiMb / totalScale) * 100;
+                const bePct = (ade.backendMb / totalScale) * 100;
+                const dim = focused !== null && focused !== ade.id && !ade.winner;
+                return (
+                  <div
+                    key={ade.id}
+                    className={`nf-anatomy-item${ade.winner ? ' is-winner' : ''}`}
+                    style={{ opacity: dim ? 0.35 : 1 }}
+                    onClick={() => toggleFocus(ade.id)}
+                  >
+                    <div className="nf-anatomy-top">
+                      <div className="nf-anatomy-name">
+                        <span>{ade.name}</span>
+                        <span className="nf-anatomy-ver">{ade.version}</span>
+                      </div>
+                      <div className="nf-anatomy-meta">
+                        <span>{isZh ? `均 ${fmtNum(ade.n20Mean)} MB` : `Mean ${fmtNum(ade.n20Mean)} MB`}</span>
+                        <span>·</span>
+                        <span>{ade.procsMax} {isZh ? '进程' : 'procs'}</span>
+                        <span>·</span>
+                        <span>{ade.threads} {isZh ? '线程' : 'thr'}</span>
+                        <span>·</span>
+                        <span>{fmtNum(ade.fds)} FDs</span>
+                      </div>
+                    </div>
+                    <div className="nf-stack-track">
+                      <div className="nf-seg-ui" style={{ width: `${Math.max(1.5, uiPct).toFixed(1)}%` }} />
+                      <div className="nf-seg-be" style={{ width: `${Math.max(1.5, bePct).toFixed(1)}%` }} />
+                    </div>
+                    <div className="nf-anatomy-foot">
+                      <span>
+                        {isZh
+                          ? `前端 ${fmtNum(ade.uiMb)} MB（其中 Renderer+GPU ${fmtNum(ade.rendererGpuMb)} MB） · 后端 ${fmtNum(ade.backendMb)} MB`
+                          : `UI ${fmtNum(ade.uiMb)} MB (Renderer+GPU ${fmtNum(ade.rendererGpuMb)} MB) · Backend ${fmtNum(ade.backendMb)} MB`}
+                      </span>
+                      <span>{isZh ? ade.summaryZh : ade.summaryEn}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 04. CPU LOAD UNDER STRESS */}
+          <section className="nf-sec">
+            <div className="nf-sec-head">
+              <div>
+                <div className="nf-sec-kicker">
+                  <span className="nf-sec-num">04</span>
+                  <span>{isZh ? '空载与高压 CPU 负载对比' : 'CPU LOAD: IDLE VS N=20 STRESS'}</span>
+                </div>
+                <h2 className="nf-sec-title">
+                  {isZh ? '20 路高并发峰值 CPU 仅 40.6%，风扇静默' : 'Only 40.6% Peak CPU at 20 Concurrent Tasks'}
+                </h2>
+                <p className="nf-sec-desc">
+                  {isZh
+                    ? '对比空载均值、20 并发均值与 20 并发瞬时峰值 CPU（macOS 多核百分比口径，12 核上限 1200%）。'
+                    : 'Comparing idle mean, N=20 mean, and N=20 peak CPU (macOS multi-core %, 12 cores = 1200% max).'}
+                </p>
+              </div>
+              <span className="nf-sec-badge">
+                <Activity size={12} style={{ display: 'inline', marginRight: 4, verticalAlign: -2 }} />
+                {isZh ? '峰值 40.6%' : '40.6% Peak'}
+              </span>
+            </div>
+
+            <div className="nf-cpu-grid">
+              {ADES.map((ade) => (
+                <div key={ade.id} className={`nf-cpu-card${ade.winner ? ' is-winner' : ''}`}>
+                  <div className="nf-cpu-top">
+                    <span className="nf-cpu-name">{ade.name}</span>
+                    <span className="nf-anatomy-ver">
+                      {ade.fullConcurrent
+                        ? (isZh ? '35/35 全通' : '35/35 Passed')
+                        : (isZh ? '未测并发' : 'Idle / Editor Only')}
+                    </span>
+                  </div>
+                  <div className="nf-cpu-nums">
+                    <div className="nf-cpu-metric">
+                      <span>{isZh ? '空载均值' : 'Idle Mean'}</span>
+                      <strong>{ade.idleCpu.toFixed(1)}%</strong>
+                    </div>
+                    <div className="nf-cpu-metric">
+                      <span>{isZh ? 'N=20 均值' : 'N=20 Mean'}</span>
+                      <strong>{ade.fullConcurrent ? `${ade.n20CpuMean.toFixed(1)}%` : '—'}</strong>
+                    </div>
+                    <div className="nf-cpu-metric">
+                      <span>{isZh ? 'N=20 峰值' : 'N=20 Peak'}</span>
+                      <strong>{ade.fullConcurrent ? `${ade.n20CpuPeak.toFixed(1)}%` : `${ade.idleCpuPeak.toFixed(1)}%*`}</strong>
+                    </div>
+                  </div>
+                  <div className="nf-cpu-note">
+                    {ade.id === 'codex'
+                      ? (isZh ? '空载峰值达 234.4%；N=20 因任务排队拉长至 117s 导致均值被摊薄。' : 'Idle spikes to 234.4%; N=20 mean is diluted by 117s queueing.')
+                      : ade.id === 'dsh'
+                        ? (isZh ? '单实例固定 5 进程，N=20 均值 26.3%、峰值 140.2% CPU。' : 'Fixed 5 processes; 26.3% mean and 140.2% peak CPU at N=20.')
+                        : ade.id === 'cursor'
+                          ? (isZh ? '* 标注为空载实测峰值（190.7%）；正式版未执行并发模型压测。' : '* Shows measured idle peak (190.7%); concurrency not run.')
+                          : (isZh ? ade.summaryZh : ade.summaryEn)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 05. COMPLETE BENCHMARK DATASET (ALWAYS EXPANDED) */}
+          <section className="nf-sec">
+            <div className="nf-sec-head">
+              <div>
+                <div className="nf-sec-kicker">
+                  <span className="nf-sec-num">05</span>
+                  <span>{isZh ? '完整实测数据集' : 'FULL BENCHMARK DATASET'}</span>
+                </div>
+                <h2 className="nf-sec-title">
+                  {isZh ? '7 款桌面 ADE 关键指标总览表' : 'All 7 Desktop ADEs — Complete Measurements'}
+                </h2>
+                <p className="nf-sec-desc">
+                  {isZh
+                    ? '默认按「20 并发峰值内存」升序排列；点击任意列标题可重新排序。'
+                    : 'Sorted by N=20 Peak RAM ascending by default; click any column header to re-sort.'}
+                </p>
+              </div>
+              <span className="nf-sec-badge">
+                <Table2 size={12} style={{ display: 'inline', marginRight: 4, verticalAlign: -2 }} />
+                {isZh ? '6/7 全通' : '6/7 Full Pass'}
+              </span>
+            </div>
+
+            <div className="nf-table-wrap">
+              <table className="nf-table">
+                <thead>
+                  <tr>
+                    <th>{isZh ? '桌面 ADE' : 'Desktop ADE'}</th>
+                    {sortCols.map((col) => (
+                      <th key={col.key}>
+                        <button
+                          type="button"
+                          className={`nf-sort-btn${sortBy.value === col.key ? ' is-active' : ''}`}
+                          onClick={() => toggleSort(col.key)}
+                        >
+                          <span>{isZh ? col.zh : col.en}</span>
+                          <ArrowUpDown size={11} />
+                        </button>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {tableRows.map((row) => (
+                    <tr key={row.id} className={row.winner ? 'is-winner' : undefined}>
+                      <td>
+                        <span>{row.name}</span>
+                        <span className="nf-td-sub">
+                          {row.fullConcurrent ? (
+                            <span className="nf-status-ok">
+                              <CheckCircle2 size={10} />
+                              {row.version}
+                            </span>
+                          ) : (
+                            <span className="nf-status-na">
+                              <MinusCircle size={10} />
+                              {row.version}
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                      <td>{fmtNum(row.tti)} ms</td>
+                      <td>{row.idleCpu.toFixed(1)}%</td>
+                      <td>{fmtNum(row.idleRam)} MB</td>
+                      <td>{row.n5Wall === null ? '—' : `${row.n5Wall.toFixed(1)} s`}</td>
+                      <td>{row.n10Wall === null ? '—' : `${row.n10Wall.toFixed(1)} s`}</td>
+                      <td>{row.n20TurnP95 === null ? '—' : `${row.n20TurnP95.toFixed(1)} s`}</td>
+                      <td>{fmtNum(row.n20Peak)} MB</td>
+                      <td>{fmtNum(row.postGc)} MB</td>
+                      <td>{row.procsMax}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* 06. METHODOLOGY & TEST ENVIRONMENT */}
+          <section className="nf-sec">
+            <div className="nf-sec-head">
+              <div>
+                <div className="nf-sec-kicker">
+                  <span className="nf-sec-num">06</span>
+                  <span>{isZh ? '测试环境与方法学口径' : 'TESTBED & METHODOLOGY'}</span>
+                </div>
+                <h2 className="nf-sec-title">
+                  {isZh ? '同机、同仓库、同模型的透明实测条件' : 'Reproducible Single-Machine Serial Protocol'}
+                </h2>
+              </div>
+            </div>
+
+            <div className="nf-method-grid">
+              <div className="nf-method-card">
+                <div className="nf-method-k">{isZh ? '硬件与操作系统' : 'Hardware & OS'}</div>
+                <div className="nf-method-v">
+                  {isZh
+                    ? 'Apple M4 Pro（12 核 CPU · 64 GB 统一内存 · macOS），各产品串行独占运行，避免后台竞争干扰。'
+                    : 'Apple M4 Pro (12-core CPU · 64 GB unified memory · macOS). Each ADE ran serially in isolation.'}
+                </div>
+              </div>
+              <div className="nf-method-card">
+                <div className="nf-method-k">{isZh ? '工作负载与模型' : 'Workload & Model'}</div>
+                <div className="nf-method-v">
+                  {isZh
+                    ? '标准 60 模块 TypeScript 仓库，统一路由至 DeepSeek Flash 模型，依次执行空载、5 并发、10 并发、20 并发（共 35 任务）。'
+                    : '60-module TypeScript repository routed to the same DeepSeek Flash model across Idle, N=5, N=10, and N=20 (35 tasks).'}
+                </div>
+              </div>
+              <div className="nf-method-card">
+                <div className="nf-method-k">{isZh ? '整棵进程树采样' : 'Process-Tree Sampling'}</div>
+                <div className="nf-method-v">
+                  {isZh
+                    ? '统计主进程、渲染进程、GPU 及所有后端子进程的合计 RSS、多核 CPU、线程与 FD；每轮结束后静置 60s 记录 Post-GC 稳态。'
+                    : 'Aggregates RSS, multi-core CPU, threads, and FDs across main, renderer, GPU, and backend child processes, plus 60s Post-GC rest.'}
+                </div>
+              </div>
+              <div className="nf-method-card">
+                <div className="nf-method-k">{isZh ? '产品边界说明' : 'Product Boundaries'}</div>
+                <div className="nf-method-v">
+                  {isZh
+                    ? '6 款 ADE 均完成 5/10/20 全量并发（35/35 全通）；Cursor 3.32.4 正式版禁用 CDP 且无统一本地模型路由，仅保留实测空载与多标签编辑器内存。'
+                    : '6 of 7 ADEs passed 35/35 tasks. Cursor 3.32.4 disables CDP and unified local model routing, retaining measured idle and editor-load metrics.'}
+                </div>
+              </div>
+            </div>
+
+            <footer className="nf-footer-brand">
+              <span>Yuri Desktop · Powered by NSH &amp; Rust</span>
+              <span>{isZh ? '同机全量实测数据 · 2026' : 'Measured Dataset · 2026'}</span>
+            </footer>
+          </section>
+        </div>
+      </article>
     </main>
   );
 });
