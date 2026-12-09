@@ -1,4 +1,3 @@
-import { unique } from 'radashi';
 import type { ScopedReferenceDocument } from './composer-references';
 import type { RemoteRuntimeTarget } from './runtime-scope';
 
@@ -123,7 +122,7 @@ export function projectOrderFrom(settings: unknown): {
       ? sortRaw
       : undefined;
   return {
-    layoutOrder: rawOrder.length > 0 ? unique(rawOrder) : undefined,
+    layoutOrder: rawOrder.length > 0 ? [...new Set(rawOrder)] : undefined,
     sortOrder,
   };
 }

@@ -95,6 +95,7 @@ export type DesktopSidebarRowEnv = Readonly<{
   onShowProjectMenu: (project: UnifiedProjectRecord, at?: Point) => void;
   onShowMoreProject: (project: UnifiedProjectRecord) => void;
   onOpenSession: (item: UnifiedSessionRecord, event: PressEvent, options: { rowKey: string; allowDoubleClick?: boolean }) => void;
+  onPrefetchSession?: (item: UnifiedSessionRecord | null) => void;
   onToggleSessionPin: (item: UnifiedSessionRecord, pinned: boolean) => void;
   onArchiveSession: (item: UnifiedSessionRecord, options: { taskView: boolean }) => void;
   onShowSessionMenu: (item: UnifiedSessionRecord, pinned: boolean, at?: Point, options?: { taskView?: boolean }) => void;
@@ -513,8 +514,14 @@ export function DesktopUnifiedSessionRow(props: {
 
   const trigger = () => (
     <View
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => {
+        setHovered(true);
+        if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item());
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        props.env.onPrefetchSession?.(null);
+      }}
       onContextMenu={e => {
         props.env.cancelDrag();
         setHovered(false);
@@ -760,8 +767,14 @@ export function DesktopUnifiedTaskCardRow(props: {
   const trigger = () => (
     <View
       testID={cardTestID()}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => {
+        setHovered(true);
+        if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item());
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        props.env.onPrefetchSession?.(null);
+      }}
       onContextMenu={e => {
         props.env.cancelDrag();
         setHovered(false);

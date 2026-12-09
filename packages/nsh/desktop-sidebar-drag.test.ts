@@ -134,6 +134,22 @@ describe('session-order (Electron parity)', () => {
     // New unseen session promotes above stable rows while folded saved rows stay unbumped.
     const withNew = [...base, { id: 's5', updated: 400 }];
     expect(orderScopedSessions(withNew, '/repo', snapshot).map(s => s.id)).toEqual(['s5', 's3', 's1', 's2', 's4']);
+
+    // Older unseen sessions loaded asynchronously (e.g. remote SSH sessions from days ago)
+    // must NOT jump ahead of newer saved rows; they merge by activity while keeping saved order.
+    const withOlderRemote = [
+      ...base,
+      { id: 'remote-mid', updated: 150 },
+      { id: 'remote-old', updated: 20 },
+    ];
+    expect(orderScopedSessions(withOlderRemote, '/repo', snapshot).map(s => s.id)).toEqual([
+      's3',
+      's1',
+      's2',
+      'remote-mid',
+      's4',
+      'remote-old',
+    ]);
   });
 
   it('builds visible-subset reorder payloads preserving hidden ranks and empty activity for __pinned__', () => {
@@ -239,6 +255,42 @@ describe('session-order (Electron parity)', () => {
       overId: step.overId,
     });
     expect(mutation?.order).toEqual(['s1', 's3', 's2', 's4']);
+  });
+
+  it('orders large already-sorted and unsorted scopes accurately via O(N) map reconstruction and handles duplicate IDs', () => {
+    const sessions = Array.from({ length: 120 }, (_, i) => ({
+      id: `s${i + 1}`,
+      updated: 10000 - i * 10,
+    }));
+    const savedOrder = ['s50', 's1', 's99', 's50']; // duplicate in savedOrder should be ignored
+    const snapshot = {
+      revision: 3,
+      sessionOrderByScope: { '/big': savedOrder },
+      sessionOrderActivityByScope: {
+        '/big': Object.fromEntries(sessions.map(s => [s.id, s.updated])),
+      },
+    };
+    const ordered = orderScopedSessions(sessions, '/big', snapshot);
+    expect(ordered.slice(0, 5).map(s => s.id)).toEqual(['s50', 's1', 's99', 's2', 's3']);
+    expect(ordered).toHaveLength(120);
+
+    // Unsorted input still orders remaining items by descending activity
+    const reversed = [...sessions].reverse();
+    const orderedFromUnsorted = orderScopedSessions(reversed, '/big', snapshot);
+    expect(orderedFromUnsorted.map(s => s.id)).toEqual(ordered.map(s => s.id));
+
+    // Duplicate session IDs fall back cleanly to rank sort without dropping entries
+    const withDupes = [
+      { id: 'a', updated: 10 },
+      { id: 'b', updated: 20 },
+      { id: 'a', updated: 5 },
+    ];
+    const dupeSnap = {
+      revision: 1,
+      sessionOrderByScope: { '/dup': ['a', 'b'] },
+      sessionOrderActivityByScope: { '/dup': { a: 10, b: 20 } },
+    };
+    expect(orderScopedSessions(withDupes, '/dup', dupeSnap).map(s => s.id)).toEqual(['a', 'a', 'b']);
   });
 });
 

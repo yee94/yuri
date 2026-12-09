@@ -98,15 +98,31 @@ export function consumeDesktopWindowFirstSend(
   return handoff;
 }
 
-/** Ordered first 9 logically visible sidebar session rows (for global Mod+1..9 & Cmd-hold badges). */
-export const desktopVisibleSessionSlots = signal<readonly Session[]>([]);
+export type DesktopNavigableSession = Session | Extract<ChatTarget, { kind: 'session' }>;
 
-const windowNavigableSessionReaders = new Map<string, () => readonly Session[]>();
+/**
+ * Stable lookup key for Mod+1..9 shortcut slots & prev/next session navigation.
+ * Returns bare `session.id` for local sessions (preserving full backwards compatibility)
+ * and a Hub/Host/Directory-scoped key for remote sessions.
+ */
+export function desktopSessionSlotKey(
+  item: Pick<Session, 'id'> | Pick<Extract<ChatTarget, { kind: 'session' }>, 'id' | 'directory' | 'remote'>,
+): string {
+  if ('remote' in item && item.remote) {
+    return `remote:${item.remote.hubId}:${item.remote.hostId}:${item.remote.instanceId}:${item.directory}:${item.id}`;
+  }
+  return item.id;
+}
+
+/** Ordered first 9 logically visible sidebar session rows (for global Mod+1..9 & Cmd-hold badges). */
+export const desktopVisibleSessionSlots = signal<readonly DesktopNavigableSession[]>([]);
+
+const windowNavigableSessionReaders = new Map<string, () => readonly DesktopNavigableSession[]>();
 
 /** Registers a window's full logically visible sidebar session reader (unbounded past the 9 shortcut slots). */
 export function registerDesktopNavigableSessions(
   windowId: string,
-  read: () => readonly Session[],
+  read: () => readonly DesktopNavigableSession[],
 ): () => void {
   windowNavigableSessionReaders.set(windowId, read);
   return () => {
@@ -117,7 +133,7 @@ export function registerDesktopNavigableSessions(
 }
 
 /** Reads the window's full ordered sidebar sessions, falling back to `desktopVisibleSessionSlots` when unregistered. */
-export function readDesktopNavigableSessions(windowId?: string): readonly Session[] {
+export function readDesktopNavigableSessions(windowId?: string): readonly DesktopNavigableSession[] {
   if (windowId) {
     const reader = windowNavigableSessionReaders.get(windowId);
     if (reader) return reader();
@@ -153,10 +169,11 @@ export function isDesktopTerminalFocused(windowId?: string): boolean {
 export const desktopShortcutCaptureActive = signal(false);
 
 /** O(1) lookup of a session's 1..9 shortcut slot (null if outside top 9). */
-export function desktopSessionSlotNumber(sessionId: string): number | null {
+export function desktopSessionSlotNumber(sessionIdOrKey: string): number | null {
   const slots = desktopVisibleSessionSlots();
   for (let i = 0; i < Math.min(9, slots.length); i++) {
-    if (slots[i]?.id === sessionId) return i + 1;
+    const slot = slots[i];
+    if (slot && desktopSessionSlotKey(slot) === sessionIdOrKey) return i + 1;
   }
   return null;
 }

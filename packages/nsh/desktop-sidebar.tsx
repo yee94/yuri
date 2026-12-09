@@ -30,7 +30,7 @@ import {
   type ScopeLane,
   type ScopeLaneController,
 } from './kit';
-import { id as randomId, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, text, unwrap, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
+import { id as randomId, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, text, unwrap, type ChatTarget, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
 import { resolveActiveProjectsAttention } from './desktop-host-pool';
 import { readProjectsBlocking, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { NativeProjectIcon } from './projects-icon';
@@ -38,7 +38,7 @@ import { configuredProjectIcon } from './projects-presentation';
 import { resolveProjectAccentColor } from './settings-projects-core';
 import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, native, query, sessionPath } from './runtime';
-import { app, epoch, invalidateSessionHistoryCache, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
+import { app, epoch, invalidateSessionHistoryCache, prefetchSessionHistory, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
 import {
   desktopBumpSessionSync,
   desktopOpenAddProject,
@@ -76,11 +76,13 @@ import {
 import {
   DesktopShortcutKbd,
   desktopModHintsVisible,
+  desktopSessionSlotKey,
   desktopSessionSlotNumber,
   desktopVisibleSessionSlots,
   registerDesktopNavigableSessions,
   subscribeDesktopPrimaryModifier,
   subscribeDesktopShortcutCommand,
+  type DesktopNavigableSession,
 } from './desktop-shortcuts';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
@@ -886,10 +888,53 @@ const NO_BLOCKING = { hasPendingQuestion: false, hasPendingPermission: false } a
 const KEYBOARD_SESSION_ORDER_DEBOUNCE_MS = 250;
 const KEYBOARD_REORDER_RAPID_WINDOW_MS = 220;
 
-/** Local rows feed Mod+1..9 slots / quick-switch navigation (`Session[]` contract); remote rows have no slot. */
-function toNavigableItem(row: UnifiedSidebarRow): DesktopSidebarNavigableItem<Session> {
-  if ((row.kind === 'session-row' || row.kind === 'task-card') && row.item.origin.kind === 'local') {
-    return { kind: row.kind === 'session-row' ? 'project-session' : 'task-card', session: row.item.origin.session };
+function toUnifiedSessionSlotKey(item: UnifiedSessionRecord): string | null {
+  if (item.origin.kind === 'local') return item.sessionId;
+  const target = item.origin.entry.target;
+  if (!target) return null;
+  return desktopSessionSlotKey({
+    id: item.sessionId,
+    directory: item.directory,
+    remote: {
+      hubId: target.hubId,
+      hostId: target.hostId,
+      instanceId: target.instanceId,
+      ...(target.scopeGeneration ? { scopeGeneration: target.scopeGeneration } : {}),
+    },
+  });
+}
+
+function toNavigableRemoteTarget(item: UnifiedSessionRecord): Extract<ChatTarget, { kind: 'session' }> | null {
+  if (item.origin.kind !== 'remote') return null;
+  const { entry, row } = item.origin;
+  const target = entry.target;
+  if (!target) return null;
+  const chatTarget = buildRemoteSessionChatTarget(
+    {
+      ...target,
+      projectId: entry.project.id,
+      remoteProjectId: entry.project.remoteProjectId,
+      projectDirectory: entry.project.path,
+      projectPaths: entry.project.paths ?? [entry.project.path],
+      sessionId: row.id,
+      directory: row.directory,
+      title: row.title,
+      updated: row.updated,
+    },
+    entry,
+  );
+  return chatTarget.kind === 'session' ? chatTarget : null;
+}
+
+/** Both local and remote rows feed Mod+1..9 slots and prev/next session navigation in exact visual order. */
+function toNavigableItem(row: UnifiedSidebarRow): DesktopSidebarNavigableItem<DesktopNavigableSession> {
+  if (row.kind === 'session-row' || row.kind === 'task-card') {
+    const kind = row.kind === 'session-row' ? 'project-session' : 'task-card';
+    if (row.item.origin.kind === 'local') {
+      return { kind, session: row.item.origin.session };
+    }
+    const remoteTarget = toNavigableRemoteTarget(row.item);
+    if (remoteTarget) return { kind, session: remoteTarget };
   }
   return { kind: row.kind };
 }
@@ -2164,27 +2209,44 @@ export function DesktopSidebar(props: {
 
   let prevSidebarItems: UnifiedSidebarRow[] = [];
   let prevSidebarItemsByKey = new Map<string, UnifiedSidebarRow>();
+  const emptyRemoteProjectSources = new Map();
   const sidebarItems = computed<UnifiedSidebarRow[]>(() => {
     const view = desktopState.sidebarView();
     const q = searchQuery();
     const isProjects = view === 'projects';
-    const remote = isProjects ? remoteSidebar.snapshot() : null;
-    const rawRows = buildUnifiedSidebarRows({
-      view,
-      pinnedLabel: t('directoryTree.section.pinned'),
-      searchQuery: q,
-      pinned: unifiedPinned(),
-      activeTasks: view === 'tasks' ? unifiedActiveTasks() : EMPTY_UNIFIED_SESSIONS,
-      projects: isProjects ? unifiedProjects() : EMPTY_UNIFIED_PROJECTS,
-      localSessionsByProjectId: isProjects ? localSessionsByProjectId() : EMPTY_LOCAL_SESSIONS_BY_PROJECT,
-      remoteSourceByProjectId: remote ? remote.projectById : new Map(),
-      collapsedProjects: isProjects ? desktopState.collapsedProjects() : EMPTY_ID_SET,
-      localVisibleLimits: isProjects ? sidebar.projectVisibleLimits() : EMPTY_VISIBLE_LIMITS,
-      remoteVisibleLimitFor: remoteSidebar.visibleLimitFor,
-      alwaysVisibleLocalIds: isProjects && !q ? alwaysVisibleProjectSessionIds() : null,
-      activeRemoteSessionMatchKey: isProjects && !q ? activeRemoteSessionMatchKey() : null,
-      worktreeBranchForRemote: remoteSidebar.worktreeBranchFor,
-    });
+    const rawRows = isProjects
+      ? buildUnifiedSidebarRows({
+          view,
+          pinnedLabel: t('directoryTree.section.pinned'),
+          searchQuery: q,
+          pinned: unifiedPinned(),
+          activeTasks: EMPTY_UNIFIED_SESSIONS,
+          projects: unifiedProjects(),
+          localSessionsByProjectId: localSessionsByProjectId(),
+          remoteSourceByProjectId: remoteSidebar.snapshot().projectById,
+          collapsedProjects: desktopState.collapsedProjects(),
+          localVisibleLimits: sidebar.projectVisibleLimits(),
+          remoteVisibleLimitFor: remoteSidebar.visibleLimitFor,
+          alwaysVisibleLocalIds: q ? null : alwaysVisibleProjectSessionIds(),
+          activeRemoteSessionMatchKey: q ? null : activeRemoteSessionMatchKey(),
+          worktreeBranchForRemote: remoteSidebar.worktreeBranchFor,
+        })
+      : buildUnifiedSidebarRows({
+          view,
+          pinnedLabel: t('directoryTree.section.pinned'),
+          searchQuery: q,
+          pinned: unifiedPinned(),
+          activeTasks: unifiedActiveTasks(),
+          projects: EMPTY_UNIFIED_PROJECTS,
+          localSessionsByProjectId: EMPTY_LOCAL_SESSIONS_BY_PROJECT,
+          remoteSourceByProjectId: emptyRemoteProjectSources,
+          collapsedProjects: EMPTY_ID_SET,
+          localVisibleLimits: EMPTY_VISIBLE_LIMITS,
+          remoteVisibleLimitFor: remoteSidebar.visibleLimitFor,
+          alwaysVisibleLocalIds: null,
+          activeRemoteSessionMatchKey: null,
+          worktreeBranchForRemote: remoteSidebar.worktreeBranchFor,
+        });
     // Structural sharing keeps unchanged row references so mounted `<List>` cells skip re-evaluation.
     const stable = stabilizeUnifiedSidebarRows(prevSidebarItems, prevSidebarItemsByKey, rawRows);
     prevSidebarItems = stable.rows;
@@ -2876,12 +2938,13 @@ export function DesktopSidebar(props: {
     return [...rows.values()];
   });
 
-  const navigableSessions = computed<readonly Session[]>(() =>
-    collectDesktopSidebarNavigableSessions({
+  const navigableSessions = computed<readonly DesktopNavigableSession[]>(() =>
+    collectDesktopSidebarNavigableSessions<DesktopNavigableSession>({
       items: sidebarItems().map(toNavigableItem),
       view: desktopState.sidebarView(),
       settledShelfOpen: desktopState.settledShelfOpen(),
       settledSessions: settledTaskSessions(),
+      keyOf: desktopSessionSlotKey,
     }),
   );
 
@@ -2890,12 +2953,17 @@ export function DesktopSidebar(props: {
   );
 
   // Top-9 logically visible sidebar sessions matching exact visual top-to-bottom order
-  const visibleSessionSlots = computed<readonly Session[]>(() => navigableSessions().slice(0, 9));
+  const visibleSessionSlots = computed<readonly DesktopNavigableSession[]>(() => navigableSessions().slice(0, 9));
 
   effect(() => {
     const next = visibleSessionSlots();
     const prev = untracked(desktopVisibleSessionSlots);
-    if (prev.length === next.length && prev.every((s, idx) => s.id === next[idx]?.id)) return;
+    if (
+      prev.length === next.length &&
+      prev.every((s, idx) => desktopSessionSlotKey(s) === (next[idx] ? desktopSessionSlotKey(next[idx]!) : ''))
+    ) {
+      return;
+    }
     desktopVisibleSessionSlots.set(next);
   });
 
@@ -3900,6 +3968,7 @@ export function DesktopSidebar(props: {
     );
   }
 
+  const hoverPrefetchTimer = createTimeout();
   const rowEnv: DesktopSidebarRowEnv = {
     alive: () => alive(),
     sidebarOpen: () => desktopState.sidebarOpen(),
@@ -3913,7 +3982,10 @@ export function DesktopSidebar(props: {
     isUnread: entityKey => unreadEntityFlags.has(entityKey),
     isPinned: entityKey => pinnedEntityFlags.has(entityKey),
     isRenaming: item => item.origin.kind === 'local' && renamingSessionFlags.has(item.sessionId),
-    slotNumber: item => (item.origin.kind === 'local' ? desktopSessionSlotNumber(item.sessionId) : null),
+    slotNumber: item => {
+      const key = toUnifiedSessionSlotKey(item);
+      return key ? desktopSessionSlotNumber(key) : null;
+    },
     blockingState: item =>
       item.origin.kind === 'local'
         ? readProjectsBlocking(sidebar.blockingByDirectory(), item.directory, item.sessionId)
@@ -3984,6 +4056,7 @@ export function DesktopSidebar(props: {
       setSidebar('projectVisibleLimits', prev => ({ ...prev, [project.id]: (prev[project.id] ?? 5) + 10 }));
     },
     onOpenSession: (item, event, options) => {
+      hoverPrefetchTimer.clear();
       const origin = item.origin;
       if (origin.kind === 'local') {
         handleSessionRowPress(origin.session, event, {
@@ -3995,6 +4068,20 @@ export function DesktopSidebar(props: {
       }
       sessionDoubleClick.reset();
       remoteSidebar.openSession(origin.entry, origin.row, origin.orderedRows);
+    },
+    onPrefetchSession: item => {
+      hoverPrefetchTimer.clear();
+      if (!item || item.origin.kind !== 'local') return;
+      const target = {
+        kind: 'session' as const,
+        id: item.origin.session.id,
+        directory: item.origin.session.directory,
+        title: item.origin.session.title,
+      };
+      hoverPrefetchTimer.schedule(() => {
+        if (!alive() || desktopState.activeChat()?.id === target.id) return;
+        prefetchSessionHistory(target);
+      }, 65);
     },
     onToggleSessionPin: (item, pinned) => {
       const origin = item.origin;

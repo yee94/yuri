@@ -19,24 +19,28 @@ cover screenshots are shared by both languages.
 
 ## Current capture set
 
-The desktop covers (2026-11) are user-supplied 3348×1936 captures, converted to
-lossless sRGB WebP without resizing or cropping and with embedded metadata removed.
-They show a customized workspace, including plugin branding, and are not separate
-localized captures. They replace the former `home.webp` / `en-home.webp` pair.
+The current capture set (2026-12) is captured directly from the native NSH
+clients — NSH Desktop (macOS AppKit + Rust host) and NSH iOS (UIKit on iPhone
+Simulator) — stored as sRGB WebP with embedded metadata stripped:
 
-The remaining set contains four theme previews
-(`theme-cursor-dark`, `theme-tokyonight-dark`, `theme-vitesse-dark-dark`,
-`theme-nord-dark`, plus the English equivalents), 2× Remote Projects captures
-(`2880×1800` full window and `520×760` sidebar focus), desktop captures at
-`1440×900`, and 3× Retina phone captures at `1170×2532` (`390×844` @ 3×) stored
-as sRGB WebP.
+- Desktop covers (`workspace-diff.webp`, `workspace-preview.webp`): `3348×1936`
+  (2× Retina), shared by both languages, showcasing real Yuri repository code,
+  multi-hunk syntax-highlighted diffs, staged Git file trees, and the live
+  interactive preview pane.
+- Desktop views (`remote-projects`, `ssh`, `add-device`, `settings-remote`,
+  `schedule`, `assistant`, and four native theme previews `theme-cursor-dark`,
+  `theme-tokyonight-dark`, `theme-vitesse-dark-dark`, `theme-nord-dark`, plus
+  their `en-` English equivalents): `2880×1800` (2× Retina for `1440×900`
+  frames).
+- Sidebar focus (`remote-projects-sidebar`, `en-remote-projects-sidebar`):
+  `520×760` (2× crop showing local `yuri` alongside `Dev Server` and `GPU Box`).
+- Desktop voice close-ups (`asr-desk-close`, `en-asr-desk-close`): `1970×674`.
+- Native iOS captures (`m-home`, `m-swipe`, `m-assistants`, `m-schedule`,
+  `m-asr-send`, plus `en-` equivalents): `1170×2532` (3× Retina, status bar and
+  home indicator masked cleanly for the website's `.ti-phone` frame).
 
-Those captures come from the running web UI. Before each shot, visible copy is
-rewritten to neutral examples: project and worktree names, session titles,
-assistant names and messages, and scheduled task names. Where an internal label
-could not be rewritten in place, the row is rebuilt from the application's own
-card markup so the layout, icons and controls stay real while the text stays
-neutral. Account identity chrome (the header avatar) is hidden.
+All captures use authentic Yuri repository code and sanitized remote host
+examples (`Dev Server`, `GPU Box`) with no internal or personal workspace data.
 
 Update this list and the captions together when the entry points shown change.
 Use repository-relative image paths in the root READMEs and `/assets/shots/`

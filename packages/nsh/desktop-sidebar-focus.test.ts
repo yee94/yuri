@@ -467,9 +467,10 @@ describe('desktop sidebar focus wiring alignment', () => {
     expect(appSource).toContain("{ when: 'always', overFocused: true, repeat: true }");
     expect(appSource).toContain("{ when: 'always', overFocused: true, repeat: true, scope: 'window' }");
     expect(appSource).toContain('readDesktopNavigableSessions(props.windowId)');
-    expect(appSource).toContain('resolveDesktopAdjacentSession(sessions, activeId, delta)');
+    expect(appSource).toContain('resolveDesktopAdjacentSession(sessions, activeKey, delta, desktopSessionSlotKey)');
 
-    expect(sidebarSource).toContain('collectDesktopSidebarNavigableSessions(');
+    expect(sidebarSource).toContain('collectDesktopSidebarNavigableSessions<DesktopNavigableSession>(');
+    expect(sidebarSource).toContain('keyOf: desktopSessionSlotKey');
     expect(sidebarSource).toContain('registerDesktopNavigableSessions(desktopWindow.windowId');
     expect(sidebarSource).toContain('pendingSessionOrderWrites === 0 && seqAtStart === sessionOrderWriteSeq');
     expect(sidebarSource).toContain('resolveDesktopSidebarSessionReorderTarget(');
@@ -481,6 +482,23 @@ describe('desktop sidebar focus wiring alignment', () => {
 
     expect(paletteSource).toContain("actionCombos('move_session_up')");
     expect(paletteSource).toContain("actionCombos('move_session_down')");
+  });
+
+  it('coalesces rapid Cmd+Up/Down navigation and debounces rapid Cmd+Shift+Up/Down reorders with modifier-release flush', () => {
+    const appSource = readFileSync(path.join(root, 'desktop-application.tsx'), 'utf8');
+    const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
+    const stateSource = readFileSync(path.join(root, 'desktop-state.ts'), 'utf8');
+
+    expect(stateSource).toContain('navPreviewChat: null as ChatTarget | null');
+    expect(stateSource).toContain('export function desktopSetNavPreviewChat(');
+    expect(appSource).toContain('desktopSetNavPreviewChat(target)');
+    expect(appSource).toContain('subscribeDesktopPrimaryModifier(');
+    expect(appSource).toContain('flushPendingSessionStep');
+
+    expect(sidebarSource).toContain('desktopState.navPreviewChat() ?? desktopState.activeChat()');
+    expect(sidebarSource).toContain('KEYBOARD_SESSION_ORDER_DEBOUNCE_MS');
+    expect(sidebarSource).toContain('if (isRapid) sidebarListMotion.suppressNext();');
+    expect(sidebarSource).toContain('flushPendingSessionOrderWrites');
   });
 });
 
@@ -551,6 +569,37 @@ describe('collectDesktopSidebarNavigableSessions & resolveDesktopAdjacentSession
     expect(resolveDesktopAdjacentSession(sessions, null, -1)?.id).toBe('ses-14');
     expect(resolveDesktopAdjacentSession(sessions, 'unlisted', 1)?.id).toBe('ses-1');
     expect(resolveDesktopAdjacentSession([], 'ses-1', 1)).toBeNull();
+  });
+
+  it('collects and steps across mixed local and remote sessions using custom slot keys without colliding on raw id', () => {
+    type NavItem = { id: string; key: string; host?: string };
+    const localA: NavItem = { id: 'ses-1', key: 'ses-1' };
+    const remoteA: NavItem = { id: 'ses-1', key: 'remote:hub:h1:inst1:/srv/a:ses-1', host: 'h1' };
+    const remoteB: NavItem = { id: 'ses-2', key: 'remote:hub:h1:inst1:/srv/a:ses-2', host: 'h1' };
+    const localB: NavItem = { id: 'ses-2', key: 'ses-2' };
+    const keyOf = (item: NavItem) => item.key;
+
+    const collected = collectDesktopSidebarNavigableSessions({
+      items: [
+        { kind: 'task-card', session: localA },
+        { kind: 'task-card', session: remoteA },
+        // Duplicate of remoteA should dedupe by keyOf, NOT suppress localA
+        { kind: 'task-card', session: remoteA },
+        { kind: 'task-card', session: remoteB },
+        { kind: 'task-card', session: localB },
+      ],
+      view: 'tasks',
+      settledShelfOpen: false,
+      settledSessions: [],
+      keyOf,
+    });
+
+    expect(collected.map(keyOf)).toEqual([localA.key, remoteA.key, remoteB.key, localB.key]);
+    expect(resolveDesktopAdjacentSession(collected, localA.key, 1, keyOf)).toBe(remoteA);
+    expect(resolveDesktopAdjacentSession(collected, remoteA.key, 1, keyOf)).toBe(remoteB);
+    expect(resolveDesktopAdjacentSession(collected, remoteB.key, 1, keyOf)).toBe(localB);
+    expect(resolveDesktopAdjacentSession(collected, localB.key, 1, keyOf)).toBe(localA);
+    expect(resolveDesktopAdjacentSession(collected, remoteA.key, -1, keyOf)).toBe(localA);
   });
 });
 

@@ -153,23 +153,38 @@ export function orderScopedSessions<T extends OrderableSession>(
   if (!savedActivity) return baseOrder;
 
   let savedSet: Set<string> | null = null;
-  const isBumped = (item: T): boolean => {
-    const baseline = savedActivity[item.id];
-    if (baseline === undefined) {
-      if (!savedSet) savedSet = new Set(saved);
-      return !savedSet.has(item.id);
-    }
-    return getActivity(item) > baseline;
-  };
+  let maxSavedBaseline = 0;
+  for (const ts of Object.values(savedActivity)) {
+    if (ts > maxSavedBaseline) maxSavedBaseline = ts;
+  }
 
   const bumped: T[] = [];
-  const stable: T[] = [];
+  const savedStable: T[] = [];
+  const unseenUnbumped: T[] = [];
   for (let i = 0; i < baseOrder.length; i++) {
     const item = baseOrder[i]!;
-    if (isBumped(item)) bumped.push(item);
-    else stable.push(item);
+    const baseline = savedActivity[item.id];
+    if (baseline !== undefined) {
+      if (getActivity(item) > baseline) bumped.push(item);
+      else savedStable.push(item);
+      continue;
+    }
+    if (!savedSet) savedSet = new Set(saved);
+    if (savedSet.has(item.id)) {
+      savedStable.push(item);
+      continue;
+    }
+    // Only promote an unseen session above manual order if its activity is genuinely newer than
+    // the recorded manual-order baseline. Older sessions loaded asynchronously (e.g. remote SSH
+    // hosts connecting after local tasks were ordered) merge by activity among stable rows.
+    if (maxSavedBaseline > 0 && getActivity(item) > maxSavedBaseline) {
+      bumped.push(item);
+    } else {
+      unseenUnbumped.push(item);
+    }
   }
-  if (bumped.length === 0) return baseOrder;
+
+  if (bumped.length === 0 && unseenUnbumped.length === 0) return baseOrder;
 
   const baseIndex = new Map(baseOrder.map((item, i) => [item.id, i]));
   bumped.sort((left, right) => {
@@ -177,7 +192,41 @@ export function orderScopedSessions<T extends OrderableSession>(
     if (activityDelta !== 0) return activityDelta;
     return (baseIndex.get(left.id) ?? 0) - (baseIndex.get(right.id) ?? 0);
   });
-  return [...bumped, ...stable];
+
+  if (unseenUnbumped.length === 0) {
+    return [...bumped, ...savedStable];
+  }
+
+  unseenUnbumped.sort((left, right) => {
+    const activityDelta = getActivity(right) - getActivity(left);
+    if (activityDelta !== 0) return activityDelta;
+    return (baseIndex.get(left.id) ?? 0) - (baseIndex.get(right.id) ?? 0);
+  });
+
+  // Merge unseen older sessions into savedStable using suffix-max baselines so an older
+  // remote session never jumps above a newer saved row (or a row manually dragged above it),
+  // while preserving savedStable's exact manual relative order.
+  const suffixMax = new Array<number>(savedStable.length);
+  for (let i = savedStable.length - 1; i >= 0; i--) {
+    const item = savedStable[i]!;
+    const stamp = savedActivity[item.id] ?? getActivity(item);
+    suffixMax[i] = i + 1 < savedStable.length ? Math.max(stamp, suffixMax[i + 1]!) : stamp;
+  }
+  const mergedStable: T[] = [];
+  let sIdx = 0;
+  let uIdx = 0;
+  while (sIdx < savedStable.length && uIdx < unseenUnbumped.length) {
+    const unseenItem = unseenUnbumped[uIdx]!;
+    if (getActivity(unseenItem) > suffixMax[sIdx]!) {
+      mergedStable.push(unseenItem);
+      uIdx++;
+    } else {
+      mergedStable.push(savedStable[sIdx++]!);
+    }
+  }
+  while (sIdx < savedStable.length) mergedStable.push(savedStable[sIdx++]!);
+  while (uIdx < unseenUnbumped.length) mergedStable.push(unseenUnbumped[uIdx++]!);
+  return [...bumped, ...mergedStable];
 }
 
 /**

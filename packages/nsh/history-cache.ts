@@ -191,6 +191,15 @@ export function createNativeHistoryCache(storage: Storage, limits: { sessions: n
         return result;
       });
     },
+    /** Memory-only opportunistic seed (e.g., sidebar hover prefetch). Never overwrites an existing memory entry or touches disk. */
+    retainMemory(key: string | null, snapshot: Snapshot, current: () => boolean, validation?: Validation): boolean {
+      if (!key || isRetired(key) || !current() || memory.has(key)) return false;
+      const messages = snapshot.messages.map(presentationRow);
+      if (!messages.length && !snapshot.complete) return false;
+      const data: Snapshot = { ...snapshot, messages, provisional: undefined };
+      retain(key, data, messages.reduce((s, m) => s + memoryRowSize(m), 256), isSettledHistorySnapshot(data) ? validation : undefined);
+      return true;
+    },
     write(key: string | null, snapshot: Snapshot, current: () => boolean, validation?: Validation): Promise<void> {
       if (!key || isRetired(key) || !current()) return Promise.resolve();
       const revision = ++nextRevision, version = clearVersion; revisions.set(key, revision);

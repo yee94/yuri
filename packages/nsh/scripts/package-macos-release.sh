@@ -11,7 +11,7 @@ ARCH="${4:-arm64}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ENTITLEMENTS="${YURI_MAC_ENTITLEMENTS:-$REPO_ROOT/packages/electron/resources/entitlements.mac.plist}"
+ENTITLEMENTS="${YURI_MAC_ENTITLEMENTS:-$SCRIPT_DIR/macos-entitlements.plist}"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
   echo "App bundle not found: $APP_BUNDLE" >&2
@@ -125,6 +125,6 @@ if [[ "${YURI_SKIP_NOTARIZE:-0}" != "1" ]]; then
   xcrun stapler validate "$DMG_PATH"
 fi
 
-node "$REPO_ROOT/packages/electron/scripts/write-installer-feed.mjs" "$OUT_DIR" "$VERSION" darwin "$ARCH"
+node "$SCRIPT_DIR/write-installer-feed.mjs" "$OUT_DIR" "$VERSION" darwin "$ARCH"
 
 ls -lh "$ZIP_PATH" "$DMG_PATH" "$OUT_DIR/full-mac.yml"

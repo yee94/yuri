@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $ResolvedStage = (Resolve-Path $StageDir).Path
 $ResolvedOut = (Resolve-Path $OutDir).Path
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
-$IconPath = Join-Path $RepoRoot "packages\electron\resources\icons\icon.ico"
+$IconPath = Join-Path $PSScriptRoot "windows-installer.ico"
 $ExePath = Join-Path $ResolvedOut "Yuri-$Version-win-x64.exe"
 if (Test-Path $ExePath) { Remove-Item -Force $ExePath }
 
@@ -87,7 +87,7 @@ if (-not (Test-Path $ExePath)) {
   throw "Expected installer not produced: $ExePath"
 }
 
-& node (Join-Path $RepoRoot "packages\electron\scripts\write-installer-feed.mjs") $ResolvedOut $Version win32 x64
+& node (Join-Path $PSScriptRoot "write-installer-feed.mjs") $ResolvedOut $Version win32 x64
 if ($LASTEXITCODE -ne 0) {
   throw "write-installer-feed.mjs failed with exit code $LASTEXITCODE"
 }

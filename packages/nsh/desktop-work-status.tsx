@@ -106,9 +106,11 @@ export function DesktopWorkStatusPanel(props: {
   messages: () => readonly Message[];
   busy: () => boolean;
   active?: () => boolean;
+  ready?: () => boolean;
 }) {
   const p = () => desktopPalette();
   const active = () => props.active?.() ?? true;
+  const ready = () => props.ready?.() ?? true;
   const fits = computed(() => desktopWorkStatusFits(windowSize().width));
   const isOverlay = computed(() => !fits());
   const visible = computed(() =>
@@ -130,7 +132,7 @@ export function DesktopWorkStatusPanel(props: {
 
   const panelMounted = computed(() => {
     if (fits()) {
-      return desktopState.workStatusPanelEnabled() && (active() || ui.panelWarmed());
+      return desktopState.workStatusPanelEnabled() && ((active() && ready()) || ui.panelWarmed());
     }
     return (active() && desktopState.workStatusOverlayOpen()) || ui.panelWarmed();
   });
@@ -142,12 +144,13 @@ export function DesktopWorkStatusPanel(props: {
     const isFits = fits();
     const inlineEnabled = desktopState.workStatusPanelEnabled();
     const isVis = visible();
+    const isReady = ready();
     untracked(() => {
       if (isFits && !inlineEnabled) {
         if (ui.panelWarmed()) setUi('panelWarmed', false);
         return;
       }
-      if (isVis && !ui.panelWarmed()) {
+      if (isVis && (!isFits || isReady) && !ui.panelWarmed()) {
         setUi('panelWarmed', true);
       }
     });
@@ -201,10 +204,11 @@ export function DesktopWorkStatusPanel(props: {
   });
 
   // Fetch child sessions per session ID while keeping its own cache entry across LRU eviction.
+  // Deferred until the chat transcript reveals so it never contends with initial cold open.
   const childrenQuery = createQuery<readonly ChildSessionRow[]>({
     lane,
-    key: () => (visible() && props.target.directory ? ['desktop-work-status-children', props.target.directory, props.target.id] : null),
-    staleTime: 5_000,
+    key: () => (visible() && ready() && props.target.directory ? ['desktop-work-status-children', props.target.directory, props.target.id] : null),
+    staleTime: 15_000,
     initialData: EMPTY_CHILDREN,
     keepPreviousData: true,
     queryFn: async ({ request, previous }) => {

@@ -44,12 +44,16 @@ export function collectDesktopSidebarNavigableSessions<T extends Readonly<{ id: 
   view: 'projects' | 'tasks';
   settledShelfOpen: boolean;
   settledSessions: readonly T[];
+  keyOf?: (session: T) => string;
 }): T[] {
   const result: T[] = [];
   const seen = new Set<string>();
+  const keyOf = input.keyOf ?? ((session: T) => session.id);
   const push = (session: T | undefined) => {
-    if (!session || seen.has(session.id)) return;
-    seen.add(session.id);
+    if (!session) return;
+    const key = keyOf(session);
+    if (seen.has(key)) return;
+    seen.add(key);
     result.push(session);
   };
   for (const item of input.items) {
@@ -71,11 +75,12 @@ export function collectDesktopSidebarNavigableSessions<T extends Readonly<{ id: 
  */
 export function resolveDesktopAdjacentSession<T extends Readonly<{ id: string }>>(
   sessions: readonly T[],
-  activeSessionId: string | null,
+  activeSessionKey: string | null,
   delta: -1 | 1,
+  keyOf: (session: T) => string = s => s.id,
 ): T | null {
   if (sessions.length === 0) return null;
-  const currentIdx = activeSessionId ? sessions.findIndex(s => s.id === activeSessionId) : -1;
+  const currentIdx = activeSessionKey ? sessions.findIndex(s => keyOf(s) === activeSessionKey) : -1;
   const nextIdx =
     currentIdx < 0
       ? delta > 0

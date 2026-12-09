@@ -371,6 +371,7 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
           success: '#22c55e',
         }),
       },
+      './model': { errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)) },
     };
     const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-changes-workspace.tsx');
     const lazyIf: ts.TransformerFactory<ts.SourceFile> = context => sourceFile => {

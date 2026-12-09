@@ -437,7 +437,7 @@ const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); sin
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire(); generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); nativeCatalogCache.clear(); clearQueryClient(); }
+    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); clearQueryClient(); }
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
@@ -455,7 +455,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       rootErrorActions.retire();
       if (!sameHostResume) {
         if (pendingRetirement !== 'host') resetHostDisplay();
-        historyCache.clearMemory(); nativeCatalogCache.clear();
+        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear();
         if (typeof clearQueryClient === 'function') clearQueryClient();
       }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
@@ -815,14 +815,106 @@ export type SendOptions = {
 
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage, { sessions: 24, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
-export const clearHistoryCache = async (): Promise<void> => { clearDesktopImageCache(); await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
+export const clearHistoryCache = async (): Promise<void> => { clearDesktopImageCache(); clearSessionPrefetchCache(); await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise<void> => {
   const key = nativeHistoryCacheKey(app.connection(), target);
   historyCache.invalidateValidation(key);
   await historyCache.invalidate(key).catch(() => {});
 };
-export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
+
+type PrefetchedSessionFlight = {
+  session: Promise<Row>;
+  messages: Promise<unknown>;
+};
+const prefetchedSessionFlights = new Map<string, PrefetchedSessionFlight>();
+const prefetchedSessionRecords = new Map<string, { at: number; value: Row }>();
+const PREFETCH_SESSION_RECORD_TTL_MS = 12_000;
+const PREFETCH_SESSION_RECORD_MAX = 16;
+
+function clearSessionPrefetchCache() {
+  prefetchedSessionFlights.clear();
+  prefetchedSessionRecords.clear();
+}
+
+function prefetchScopeKey(scope: RuntimeScope | null | undefined, target: Pick<ChatTarget, 'kind' | 'id' | 'directory' | 'remote'>): string | null {
+  if (!scope || target.kind !== 'session' || target.remote || !target.id || !target.directory) return null;
+  return JSON.stringify([scope.hostID, scope.lease, target.directory, target.id]);
+}
+
+function rememberPrefetchedSessionRecord(key: string, value: Row) {
+  prefetchedSessionRecords.delete(key);
+  prefetchedSessionRecords.set(key, { at: Date.now(), value });
+  while (prefetchedSessionRecords.size > PREFETCH_SESSION_RECORD_MAX) {
+    const oldest = prefetchedSessionRecords.keys().next().value;
+    if (oldest === undefined) break;
+    prefetchedSessionRecords.delete(oldest);
+  }
+}
+
+/** Synchronous peek of a recently hover-prefetched session metadata record for the current host scope. */
+export function peekPrefetchedSessionRecord(target: ChatTarget, maxAgeMs = PREFETCH_SESSION_RECORD_TTL_MS): Row | null {
+  const key = prefetchScopeKey(untracked(app.runtimeScope), target);
+  if (!key) return null;
+  const cached = prefetchedSessionRecords.get(key);
+  if (!cached) return null;
+  if (Date.now() - cached.at > maxAgeMs) {
+    prefetchedSessionRecords.delete(key);
+    return null;
+  }
+  return cached.value;
+}
+
+/**
+ * Opportunistic, host-scoped hover prefetch for local sidebar sessions.
+ * Populates in-memory `historyCache` (never disk, never overwriting an existing entry, and
+ * without skipping authoritative reconciliation on open) plus deduplicates in-flight reads
+ * if the user clicks before the prefetch settles.
+ */
+export function prefetchSessionHistory(target: ChatTarget): void {
+  if (target.kind !== 'session' || target.remote || !untracked(app.online) || !untracked(runtimeReady)) return;
+  const hostOp = captureHostOperation();
+  const key = prefetchScopeKey(hostOp.scope, target);
+  if (!key || prefetchedSessionFlights.has(key) || prefetchedSessionFlights.size >= 2) return;
+  const connection = untracked(app.connection);
+  const cacheKey = nativeHistoryCacheKey(connection, target);
+  if (cacheKey && historyCache.peek(cacheKey)) return;
+  const cachedRecord = prefetchedSessionRecords.get(key);
+  if (!cacheKey && cachedRecord && Date.now() - cachedRecord.at <= PREFETCH_SESSION_RECORD_TTL_MS) return;
+
+  const readFence = historyCache.captureRead(cacheKey);
+  const startGen = hostOp.generation;
+  const dirQuery = query(target.directory);
+  const encodedId = encodeURIComponent(target.id);
+  const sessionPromise = hostOp.request(`/api/session/${encodedId}?${dirQuery}`).then(raw => {
+    const session = record(unwrap(raw));
+    if (!hostOp.current()) throw new Error('Session history source changed');
+    if (session.id !== target.id) throw new Error('Invalid session history authority');
+    rememberPrefetchedSessionRecord(key, session);
+    return session;
+  });
+  const messagesPromise = hostOp.request(`/api/session/${encodedId}/message?${dirQuery}&limit=20&order=desc`);
+  const flight: PrefetchedSessionFlight = { session: sessionPromise, messages: messagesPromise };
+  prefetchedSessionFlights.set(key, flight);
+  void Promise.all([sessionPromise, messagesPromise]).then(
+    ([session, messagesRaw]) => {
+      if (!hostOp.current()) return;
+      if (cacheKey && readFence()) {
+        const page = messagesFrom(messagesRaw, false, 20);
+        const revert = session.revert ? nativeRevertFrom(session.revert) : null;
+        const idle = record(session.execution).type !== 'running' && !untracked(sessionWork).executing.has(target.id);
+        const validation = idle ? { generation: startGen, at: Date.now() } : undefined;
+        historyCache.retainMemory(cacheKey, { ...page, revert }, () => hostOp.current() && readFence(), validation);
+      }
+    },
+    () => {
+      // Opportunistic prefetch never surfaces errors; actual open performs authoritative load.
+    },
+  ).finally(() => {
+    if (prefetchedSessionFlights.get(key) === flight) prefetchedSessionFlights.delete(key);
+  });
+}
 
 const turnChangeFlights = new Map<string, Promise<readonly HistoricalChange[]>>();
 // Legacy connections without an authorization generation have no disk partition. They still keep
@@ -1356,11 +1448,45 @@ export function createChat(target: ChatTarget, dependencies: {
     request: activityFill.request, hasFailed: () => { priv.activityRevision(); return activityFill.hasFailed(); }, retryFailed: activityFill.retryFailed,
   };
 
-  async function readSessionRecord(lane: OperationLane, valid: () => boolean) {
-    const session = record(unwrap(await lane.request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
-    if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
-    if (session.id !== target.id) throw new Error('Invalid session history authority');
-    return session;
+  let inFlightSessionRecord: { lane: OperationLane; promise: Promise<Row> } | null = null;
+  let lastSessionRecord: { lane: OperationLane; at: number; value: Row } | null = null;
+  async function readSessionRecord(lane: OperationLane, valid: () => boolean, opts?: { reuseFreshMs?: number }) {
+    if (opts?.reuseFreshMs && lastSessionRecord && lastSessionRecord.lane === lane && Date.now() - lastSessionRecord.at <= opts.reuseFreshMs) {
+      if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+      return lastSessionRecord.value;
+    }
+    const pKey = !remote ? prefetchScopeKey(lane.scope, target) : null;
+    if (opts?.reuseFreshMs && pKey) {
+      const prefetchedRecord = prefetchedSessionRecords.get(pKey);
+      if (prefetchedRecord && Date.now() - prefetchedRecord.at <= opts.reuseFreshMs) {
+        if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+        lastSessionRecord = { lane, at: prefetchedRecord.at, value: prefetchedRecord.value };
+        return prefetchedRecord.value;
+      }
+    }
+    if (inFlightSessionRecord && inFlightSessionRecord.lane === lane) {
+      const session = await inFlightSessionRecord.promise;
+      if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+      return session;
+    }
+    const prefetchFlight = pKey ? prefetchedSessionFlights.get(pKey) : undefined;
+    const promise = (async () => {
+      const session = prefetchFlight
+        ? await prefetchFlight.session
+        : record(unwrap(await lane.request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
+      if (!laneCurrent(lane)) throw new Error('Session history source changed');
+      if (session.id !== target.id) throw new Error('Invalid session history authority');
+      lastSessionRecord = { lane, at: Date.now(), value: session };
+      return session;
+    })();
+    inFlightSessionRecord = { lane, promise };
+    try {
+      const session = await promise;
+      if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+      return session;
+    } finally {
+      if (inFlightSessionRecord?.promise === promise) inFlightSessionRecord = null;
+    }
   }
   async function refreshHistory(valid: () => boolean = current, lane = operationLane, syncDuringEdit = false) {
     if (!isSession) return null;
@@ -1724,9 +1850,13 @@ export function createChat(target: ChatTarget, dependencies: {
         // so the opening fill costs a few round trips instead of one per 20 rows.
         const pageLimit = isAssistant ? 30 : opening ? [40, 80][opening.requests] ?? 100 : 20;
         const path = historyPagePath(pageLimit, older ? cursor : null), initialGeneration = pub.historyGeneration();
-        // Make the Relay round trips concurrent. Publish only after the metadata fence, and
-        // refetch if its revert boundary changed while this first page was in flight.
-        const initialPage = !older && !messagesLoaded && localRelaySession() ? request(path).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f })) : undefined;
+        // Make metadata and first-page message reads concurrent on cold open, joining any
+        // matching in-flight hover prefetch for the same host scope to avoid duplicate HTTP.
+        const pKey = !older && !messagesLoaded && !reuseHistory && !remote && pageLimit === 20 ? prefetchScopeKey(lane.scope, target) : null;
+        const prefetchFlight = pKey ? prefetchedSessionFlights.get(pKey) : undefined;
+        const initialPage = !older && !messagesLoaded && !reuseHistory
+          ? (prefetchFlight ? prefetchFlight.messages : request(path)).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f }))
+          : undefined;
         await historyRead;
         if (reuseHistory) await sessionStatusRead;
         if (!valid()) return;
@@ -2730,6 +2860,7 @@ export function createChat(target: ChatTarget, dependencies: {
     activityMaterialization, observeMessageCommits, get messageScope() { priv.laneRevision(); return messageScope; },
     messagesResolved, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn,
     revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,
+    readSessionRecord: (reuseFreshMs?: number) => readSessionRecord(operationLane, current, reuseFreshMs ? { reuseFreshMs } : undefined),
     loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope,
     setReferenceDocument, applyPastedContent, setDraftText, insertReference, attachments, pendingSend, queueEdit,
     editInbox, cancelInbox, steerInbox, reorderInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, editPendingSend, pendingPreview,

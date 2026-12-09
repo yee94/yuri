@@ -137,6 +137,7 @@ import {
 import {
   clearDesktopModHints,
   desktopLeaderKey,
+  desktopSessionSlotKey,
   desktopShortcutCaptureActive,
   emitDesktopShortcutCommand,
   ensureDesktopModifierMonitor,
@@ -144,6 +145,7 @@ import {
   readDesktopNavigableSessions,
   subscribeDesktopPrimaryModifier,
   subscribeDesktopShortcutCommand,
+  type DesktopNavigableSession,
 } from './desktop-shortcuts';
 import { resolveDesktopAdjacentSession } from './desktop-sidebar-focus';
 import { DesktopQuitShortcutHint } from './desktop-quit-shortcut-hint';
@@ -1154,7 +1156,7 @@ function YuriDesktopShell(props: {
   const DESKTOP_SESSION_STEP_RAPID_WINDOW_MS = 380;
   const DESKTOP_SESSION_STEP_COMMIT_DELAY_MS = 140;
   let lastSessionStepAt = 0;
-  let pendingStepTarget: Session | null = null;
+  let pendingStepTarget: DesktopNavigableSession | null = null;
   let pendingStepTimer: ReturnType<typeof setTimeout> | undefined;
 
   const cancelPendingSessionStep = () => {
@@ -1185,9 +1187,7 @@ function YuriDesktopShell(props: {
     const sameActive =
       untracked(desktopState.activeMainTab) === 'chat' &&
       active?.kind === 'session' &&
-      !active.remote &&
-      active.id === target.id &&
-      active.directory === target.directory;
+      desktopSessionSlotKey(active) === desktopSessionSlotKey(target);
     if (sameActive) {
       desktopClearNavPreviewChat();
       return;
@@ -1223,8 +1223,12 @@ function YuriDesktopShell(props: {
     if (!app.connection() || desktopHasOpenModal()) return;
     const sessions = readDesktopNavigableSessions(props.windowId);
     const active = untracked(desktopState.activeChat);
-    const activeId = pendingStepTarget?.id ?? (active?.kind === 'session' && !active.remote ? active.id : null);
-    const target = resolveDesktopAdjacentSession(sessions, activeId, delta);
+    const activeKey = pendingStepTarget
+      ? desktopSessionSlotKey(pendingStepTarget)
+      : active?.kind === 'session'
+        ? desktopSessionSlotKey(active)
+        : null;
+    const target = resolveDesktopAdjacentSession(sessions, activeKey, delta, desktopSessionSlotKey);
     if (!target) return;
 
     const now = Date.now();

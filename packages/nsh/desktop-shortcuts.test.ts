@@ -58,14 +58,17 @@ interface DesktopShortcutsModule {
   subscribeDesktopShortcutCommand: (
     listener: (cmd: DesktopShortcutCommand, targetWindowId?: string) => void,
   ) => () => void;
-  desktopVisibleSessionSlots: SignalBox<readonly Session[]>;
-  registerDesktopNavigableSessions: (windowId: string, read: () => readonly Session[]) => () => void;
-  readDesktopNavigableSessions: (windowId?: string) => readonly Session[];
+  desktopVisibleSessionSlots: SignalBox<readonly (Session | { kind: 'session'; id: string; title: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } })[]>;
+  registerDesktopNavigableSessions: (windowId: string, read: () => readonly (Session | { kind: 'session'; id: string; title: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } })[]) => () => void;
+  readDesktopNavigableSessions: (windowId?: string) => readonly (Session | { kind: 'session'; id: string; title: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } })[];
+  desktopSessionSlotKey: (item: { id: string; directory?: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } }) => string;
   desktopTerminalFocused: SignalBox<boolean>;
   setDesktopTerminalFocused: (focused: boolean, windowId?: string) => void;
   isDesktopTerminalFocused: (windowId?: string) => boolean;
-  desktopSessionSlotNumber: (sessionId: string) => number | null;
+  desktopSessionSlotNumber: (sessionKey: string) => number | null;
   desktopModHintsVisible: SignalBox<boolean>;
+  isDesktopPrimaryModifierHeld: () => boolean;
+  subscribeDesktopPrimaryModifier: (listener: (held: boolean) => void) => () => void;
   createDelayedModHintController: (options: {
     setVisible: (visible: boolean) => void;
     delayMs?: number;
@@ -479,6 +482,36 @@ describe('desktopSessionSlotNumber', () => {
     expect(mod.desktopSessionSlotNumber('ses-12')).toBeNull();
     expect(mod.desktopSessionSlotNumber('non-existent')).toBeNull();
   });
+
+  it('assigns 1..9 slots to mixed local and remote sessions without colliding on identical raw session IDs', () => {
+    const { mod } = loadDesktopShortcuts();
+    const local1 = makeSession(1);
+    const remote1 = {
+      kind: 'session' as const,
+      id: 'ses-1',
+      title: 'Remote Session 1',
+      directory: '/data/workspace/mmbiz',
+      remote: { hubId: 'hub-a', hostId: 'ssh-1', instanceId: 'inst-1' },
+    };
+    const remote2 = {
+      kind: 'session' as const,
+      id: 'ses-remote-2',
+      title: 'Remote Session 2',
+      directory: '/data/workspace/mmbiz',
+      remote: { hubId: 'hub-a', hostId: 'ssh-1', instanceId: 'inst-1' },
+    };
+    const local2 = makeSession(2);
+
+    mod.desktopVisibleSessionSlots.set([local1, remote1, remote2, local2]);
+
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(local1))).toBe(1);
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(remote1))).toBe(2);
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(remote2))).toBe(3);
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(local2))).toBe(4);
+    // Raw id matches local slot 1 only, never the remote session sharing id 'ses-1'
+    expect(mod.desktopSessionSlotNumber('ses-1')).toBe(1);
+    expect(mod.desktopSessionSlotNumber('ses-remote-2')).toBeNull();
+  });
 });
 
 describe('registerDesktopNavigableSessions & readDesktopNavigableSessions', () => {
@@ -573,6 +606,35 @@ describe('ensureDesktopModifierMonitor', () => {
     emitNative({ primary: false, command: false, control: false, alt: false, shift: false });
     vi.advanceTimersByTime(1000);
     expect(mod.desktopModHintsVisible()).toBe(false);
+  });
+
+  it('notifies subscribeDesktopPrimaryModifier on primary key press/release even with Shift held', () => {
+    const { mod, hostListeners } = loadDesktopShortcuts('macos');
+    mod.ensureDesktopModifierMonitor();
+    const listeners = hostListeners.get('desktop.modifiers');
+    const emitNative = (payload: Record<string, unknown>) => {
+      for (const listener of listeners ?? []) listener(payload);
+    };
+
+    const transitions: boolean[] = [];
+    const unsub = mod.subscribeDesktopPrimaryModifier(held => transitions.push(held));
+    expect(mod.isDesktopPrimaryModifierHeld()).toBe(false);
+
+    // Cmd+Shift held: primary becomes true
+    emitNative({ primary: true, command: true, control: false, alt: false, shift: true });
+    expect(mod.isDesktopPrimaryModifierHeld()).toBe(true);
+    // Repeated event with same primary state does not re-emit
+    emitNative({ primary: true, command: true, control: false, alt: false, shift: false });
+    expect(transitions).toEqual([true]);
+
+    // Releasing Cmd emits false immediately
+    emitNative({ primary: false, command: false, control: false, alt: false, shift: true });
+    expect(mod.isDesktopPrimaryModifierHeld()).toBe(false);
+    expect(transitions).toEqual([true, false]);
+
+    unsub();
+    emitNative({ primary: true, command: true, control: false, alt: false, shift: false });
+    expect(transitions).toEqual([true, false]);
   });
 });
 

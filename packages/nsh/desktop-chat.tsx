@@ -296,7 +296,7 @@ import {
   NativeSpeechFollowButton,
 } from './speech';
 import { createDesktopFirstSendController } from './desktop-first-send';
-import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
+import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, peekPrefetchedSessionRecord, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
 import { nextStreamingHeightFloor } from './streaming-height-floor';
 import { NativeShimmerText } from './text-motion';
 import {
@@ -826,11 +826,35 @@ export function DesktopChat(props: DesktopChatProps) {
     historyPrimed: false,
     activityChoices: {} as Record<string, boolean>,
   });
+  const initialCatalogModels = (cachedCatalogFor(untracked(hostScope), props.target.directory) ?? []) as DesktopCatalogModel[];
+  const initialPrefetchedSession = session && !remote ? peekPrefetchedSessionRecord(props.target) : null;
+  const initialModelInfo: DesktopModelInfo = (() => {
+    if (!initialPrefetchedSession) return { modelLabel: '', agentLabel: 'build' };
+    const model = record(initialPrefetchedSession.model);
+    const agent = text(initialPrefetchedSession.agent);
+    const providerId = text(model.providerID) || text(initialPrefetchedSession.providerID);
+    const modelId = text(model.id) || text(model.modelID) || text(initialPrefetchedSession.modelID);
+    const variant = text(model.variant) || text(initialPrefetchedSession.variant);
+    const usage = record(initialPrefetchedSession.contextUsage ?? initialPrefetchedSession.usage);
+    const catalogMatch = initialCatalogModels.find(m => (!providerId || m.providerID === providerId) && m.id === modelId);
+    const contextLimit =
+      typeof usage.contextLimit === 'number' && usage.contextLimit > 0
+        ? usage.contextLimit
+        : catalogMatch?.contextLimit ?? 200_000;
+    return {
+      modelLabel: resolveModelDisplayName(providerId || undefined, modelId || undefined, initialCatalogModels),
+      agentLabel: agent || 'build',
+      providerId: providerId || undefined,
+      modelId: modelId || undefined,
+      variant: variant || undefined,
+      contextLimit,
+    };
+  })();
   const [meta, setMeta] = createStore({
     primaryAgents: ['build', 'plan'] as string[],
-    catalogModels: (cachedCatalogFor(untracked(hostScope), props.target.directory) ?? []) as DesktopCatalogModel[],
-    modelInfo: { modelLabel: '', agentLabel: 'build' } as DesktopModelInfo,
-    sessionRow: {} as Row,
+    catalogModels: initialCatalogModels,
+    modelInfo: initialModelInfo,
+    sessionRow: (initialPrefetchedSession ?? {}) as Row,
   });
 
   const toastTimer = createTimeout();
@@ -844,6 +868,8 @@ export function DesktopChat(props: DesktopChatProps) {
     revealed: () => ui.listRevealed(),
     active: viewActive,
     transitionToken: props.transitionToken,
+    durationMs: 120,
+    offsetY: 6,
   });
 
   let composerEntryMotion: ReturnType<typeof createMotion> | null = null;
@@ -1117,10 +1143,12 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   // Real NSH transcript row grouping + virtualized list projection.
-  // Align local windowing to an authored-user turn boundary so we never slice a turn in half,
-  // and expand automatically via proactive top-lead scroll and short-viewport fill.
-  const INITIAL_TAIL_MESSAGES = 48;
-  const TAIL_WINDOW_STEP = 36;
+  // Align local windowing to an authored-user turn boundary so we never slice a turn in half.
+  // Start with the latest 3 turns (6 messages) so cold opens fill a typical desktop viewport
+  // without triggering post-reveal autofill bursts; short-turn viewports still auto-fill gently.
+  const INITIAL_TAIL_MESSAGES = 6;
+  const VIEWPORT_AUTOFILL_STEP = 6;
+  const TAIL_WINDOW_STEP = 24;
   const MAX_VIEWPORT_AUTOFILL_STEPS = 3;
   const scrollSnapshotKey = JSON.stringify([
     desktopWindow.windowId,
@@ -1399,12 +1427,34 @@ export function DesktopChat(props: DesktopChatProps) {
     }
     return next;
   });
+  // Defer secondary peripheral rails (PromptNavigator + WorkStatus inline body) by one animation frame
+  // after listRevealed so they never contend with Frame 0 of the transcript reveal transition.
+  const postRevealReady = signal(Boolean(initialFirstSend));
+  let postRevealRaf: number | undefined;
+  effect(() => {
+    if (!ui.listRevealed() || untracked(postRevealReady)) return;
+    if (untracked(reduceMotion) || typeof requestAnimationFrame !== 'function') {
+      postRevealReady.set(true);
+      return;
+    }
+    if (postRevealRaf !== undefined) return;
+    postRevealRaf = requestAnimationFrame(() => {
+      postRevealRaf = undefined;
+      if (mounted()) postRevealReady.set(true);
+    });
+  });
+  cleanup(() => {
+    if (postRevealRaf !== undefined) {
+      cancelAnimationFrame(postRevealRaf);
+      postRevealRaf = undefined;
+    }
+  });
   const showPromptNavigator = computed(
     () =>
       promptNavigatorAvailable() &&
       !openingHistory() &&
       !coldHistoryError() &&
-      ui.listRevealed() &&
+      postRevealReady() &&
       promptNavigatorModel().entries.length >= 2,
   );
   const sessionGallery = createSessionMediaGallery({
@@ -1512,7 +1562,7 @@ export function DesktopChat(props: DesktopChatProps) {
     scroll.dispose();
   });
 
-  async function loadOlderMessages(automatic = false) {
+  async function loadOlderMessages(automatic = false, step = TAIL_WINDOW_STEP) {
     if (untracked(hasLocalPrefix)) {
       if (untracked(expandingLocalPrefix)) return;
       expandingLocalPrefix.set(true);
@@ -1527,7 +1577,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 all,
                 start,
                 untracked(visibleTailCount),
-                TAIL_WINDOW_STEP,
+                step,
                 session,
               ),
             );
@@ -1562,7 +1612,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (viewportAutofillSteps >= MAX_VIEWPORT_AUTOFILL_STEPS) return;
     if (metrics.viewportHeight > 0 && metrics.contentHeight <= metrics.viewportHeight + 80) {
       viewportAutofillSteps += 1;
-      untracked(() => { void loadOlderMessages(true); });
+      untracked(() => { void loadOlderMessages(true, VIEWPORT_AUTOFILL_STEP); });
     }
   });
 
@@ -2272,6 +2322,7 @@ export function DesktopChat(props: DesktopChatProps) {
     }
   });
 
+  let forceSessionMetaRead = false;
   const sessionMetaQuery = createQuery<DesktopSessionMetaSnapshot>({
     active: () => mounted() && viewActive(),
     remote: props.target.remote,
@@ -2296,6 +2347,8 @@ export function DesktopChat(props: DesktopChatProps) {
       const sessionId = props.target.id;
       const dir = props.target.directory;
       const scopeKey = untracked(hostScope);
+      const forceFresh = forceSessionMetaRead;
+      forceSessionMetaRead = false;
       const cachedCatalog = scopeKey ? cachedCatalogFor(scopeKey, dir) : undefined;
       if (cachedCatalog && cachedCatalog.length > 0 && untracked(meta.catalogModels).length === 0) {
         setMeta('catalogModels', cachedCatalog);
@@ -2306,7 +2359,9 @@ export function DesktopChat(props: DesktopChatProps) {
       }
 
       const [sessionRes, agentsRes, catalogRes] = await Promise.allSettled([
-        request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`),
+        !forceFresh && chat.readSessionRecord
+          ? chat.readSessionRecord(5_000).catch(() => request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`))
+          : request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`),
         cachedAgents && cachedAgents.length > 0
           ? Promise.resolve(null)
           : request(`/api/agent?${query(dir)}`),
@@ -2444,6 +2499,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   const refreshSessionMeta = async (): Promise<boolean> => {
+    forceSessionMetaRead = true;
     const result = await sessionMetaQuery.refetch(true);
     return result !== undefined;
   };
@@ -5017,7 +5073,7 @@ export function DesktopChat(props: DesktopChatProps) {
             <history.Indicator />
           </If>
 
-          <If when={session && !assistantSurface() && !remote}>
+          <If when={session && !assistantSurface() && !remote && rawMessages().length > 0}>
             <NativeChatBackgroundWork
               sessionID={props.target.id}
               directory={props.target.directory}
@@ -5997,7 +6053,7 @@ export function DesktopChat(props: DesktopChatProps) {
       </DesktopModalOverlay>
 
       <If when={session && !assistantSurface() && !props.miniChat && !contextPanel()}>
-        <DesktopWorkStatusPanel target={props.target} messages={rawMessages} busy={chat.busy} active={viewActive} />
+        <DesktopWorkStatusPanel target={props.target} messages={rawMessages} busy={chat.busy} active={viewActive} ready={postRevealReady} />
       </If>
 
       <DesktopSelectionActionMenu

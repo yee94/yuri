@@ -111,12 +111,15 @@ type MotionBoxProps = { motion: SessionReplyMotion; rowKey: string; track: boole
 function MotionBox(props: MotionBoxProps) {
   // A recycled List cell needs a nonzero footprint to mount and measure its contents.
   const height = signal<number | undefined>(props.entering && props.motion.active() ? 1 : undefined), registered = signal(false);
-  let natural: { width: number; height: number } | undefined, bound: ReturnType<SessionReplyMotion['register']> | undefined, boundKey: string | undefined, previousKey: string | undefined, held = false;
-  const detachBound = () => { if (bound) { const old = bound; bound = boundKey = undefined; old.dispose(); } }, keptAbove = () => { const shown = height(); return held && natural && shown !== undefined && shown > natural.height ? { shown, natural: natural.height } : undefined; };
-  const unhold = props.motion.hold({
-    relax() { const k = keptAbove(); if (!k) return; const next = Math.max(k.natural, k.shown - props.motion.distance()); if (next < k.shown) { props.motion.claim(k.shown - next); height.set(next); } },
-    release(animated) { const k = keptAbove(); if (!k) return; if (animated) props.motion.schedule(props.rowKey, k.natural - k.shown, () => height.set(k.natural)); else { props.motion.remove(props.rowKey); height.set(k.natural); } },
-  });
+  let natural: { width: number; height: number } | undefined, bound: ReturnType<SessionReplyMotion['register']> | undefined, boundKey: string | undefined, previousKey: string | undefined, held = false, unhold: (() => void) | undefined;
+  const detachBound = () => { if (bound) { const old = bound; bound = boundKey = undefined; old.dispose(); } }, detachHold = () => { if (unhold) { const fn = unhold; unhold = undefined; fn(); } }, keptAbove = () => { const shown = height(); return held && natural && shown !== undefined && shown > natural.height ? { shown, natural: natural.height } : undefined; };
+  const ensureHold = () => {
+    if (unhold) return;
+    unhold = props.motion.hold({
+      relax() { const k = keptAbove(); if (!k) return; const next = Math.max(k.natural, k.shown - props.motion.distance()); if (next < k.shown) { props.motion.claim(k.shown - next); height.set(next); } },
+      release(animated) { const k = keptAbove(); if (!k) return; if (animated) props.motion.schedule(props.rowKey, k.natural - k.shown, () => height.set(k.natural)); else { props.motion.remove(props.rowKey); height.set(k.natural); } },
+    });
+  };
   effect(() => {
     const active = props.motion.active(), holding = props.motion.holding(), bindable = props.motion.bindable(), key = props.rowKey;
     untracked(() => {
@@ -125,12 +128,14 @@ function MotionBox(props: MotionBoxProps) {
       if (bindable) { if (bound && boundKey !== key) detachBound(); if (!bound) { boundKey = key; bound = props.motion.register(key, () => props.translationPaused === true); } registered.set(true); }
       else { props.motion.remove(key); detachBound(); registered.set(false); }
       const released = held; held = props.track && holding;
+      if (held) ensureHold();
+      else detachHold();
       if (props.track && active) { /* The reader followed again: a held footprint settles like any reply change, from where it is shown. */ if (natural) { const next = natural.height, shown = height(); if (released && shown !== undefined && shown !== next) props.motion.schedule(key, next - shown, () => height.set(next)); else height.set(next); } }
       else if (held) { const shown = height(); if (natural && (shown === undefined || natural.height > shown)) height.set(natural.height); }
       else { props.motion.remove(key); height.set(undefined); }
     });
   });
-  cleanup(() => { unhold(); props.motion.remove(boundKey ?? props.rowKey); detachBound(); });
+  cleanup(() => { detachHold(); props.motion.remove(boundKey ?? props.rowKey); detachBound(); });
   // Translations sit on views whose style never follows the height lock: restyling a view rebinds its translation a frame late.
   const activeTransform = () => registered() && props.motion.bindable() && !props.translationPaused && bound ? [{ translateY: bound.translateY }] : undefined;
   return <View style={{ transform: activeTransform() }}><View testID={props.testID} style={{ height: height(), opacity: height() === 1 && props.entering ? 0 : undefined }}>
