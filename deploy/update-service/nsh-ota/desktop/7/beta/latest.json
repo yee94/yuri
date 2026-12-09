@@ -1,24 +1,15 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.42",
-  "notes": "## [0.4.0-beta.43] - 2026-12-09\n\n- ✨ **Yuri Native Markdown 与文件预览新增原生下载能力**：桌面端文件预览工具栏新增下载按钮，支持在 Markdown 预览、源码及图片预览中调用系统原生保存弹窗导出文件（取消保存不误报失败）；移动端会话内 Markdown 预览弹窗同步开放下载按钮并接入原生保存面板。\n",
+  "version": "0.4.0-beta.44",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.42"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44"
     },
     "macos-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.42"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44"
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.42"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44"
     }
-  },
-  "package": {
-    "version": "0.4.0-beta.43",
-    "build": 1150,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/7/bundles/yuri-nsh-desktop-beta-1150.nshpkg",
-    "sha256": "696ff90fea064358b391e3a15816a36f93d5468ee0f0b4c95c8edba775c1f245",
-    "size": 22483748,
-    "minRuntime": "0.9.0"
   }
 }
