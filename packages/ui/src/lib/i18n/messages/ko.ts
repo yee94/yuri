@@ -2590,6 +2590,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.permissionCard.responseFormat': '응답 형식:',
   'chat.permissionCard.allowOnce': '한 번 허용',
   'chat.permissionCard.alwaysAgree': '항상 허용',
+  'chat.permissionCard.addNote': '메모 추가(선택)…',
   'chat.permissionToast.sessionFallback': '세션',
   'chat.permissionToast.permissionFallback': '권한 상세 정보를 사용할 수 없음',
   'chat.permissionToast.labels.session': '세션:',

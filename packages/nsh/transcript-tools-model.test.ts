@@ -350,11 +350,13 @@ describe('production native tool projection', () => {
       const tree = exports.NativeToolRow({ tool, target: { kind: 'session', id: 's1', title: 's1', directory: '/fixture' }, current: () => true, disclosure });
       const fadeTexts: VNode[] = [];
       const texts: VNode[] = [];
+      const all: VNode[] = [];
       walk(tree, v => {
+        all.push(v);
         if (v.type === 'NativeFadeInText') fadeTexts.push(v);
         if (v.type === 'Text') texts.push(v);
       });
-      return { fadeTexts, texts };
+      return { fadeTexts, texts, all };
     };
 
     const readRow = renderRow({ id: 't1', name: 'read', state: { status: 'completed', input: { filePath: '/fixture/packages/gateway/src/domains/relay/session.ts' } } });
@@ -379,5 +381,27 @@ describe('production native tool projection', () => {
     const summaryBashText = taskRow.texts.find(t => t.children.includes('bun run test'));
     expect((summaryReadText?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis-middle');
     expect((summaryBashText?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis');
+
+    const todoRow = renderRow({
+      id: 't7',
+      name: 'todowrite',
+      state: {
+        status: 'completed',
+        input: {
+          todos: [
+            { content: 'Done item', status: 'completed' },
+            { content: 'Active item', status: 'in_progress' },
+            { content: 'Pending item', status: 'pending' },
+          ],
+        },
+      },
+    }, true);
+    expect(todoRow.fadeTexts).toHaveLength(0);
+    const todoCount = todoRow.texts.find(t => t.props.testID === 'tool-todo-count-t7');
+    expect(todoCount?.children.join('')).toBe('1/3');
+    const todoScroll = todoRow.all.find(n => n.props.testID === 'tool-todo-scroll-t7');
+    expect(todoScroll?.props.contentClass).toContain('ml-2 pl-3 border-l');
+    const todoItem0 = todoRow.all.find(n => n.props.testID === 'tool-todo-t7-0');
+    expect(typeof todoItem0?.props.current).toBe('function');
   });
 });

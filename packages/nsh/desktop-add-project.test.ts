@@ -28,13 +28,16 @@ type PaletteExports = Pick<
   | 'resolveAddProjectTargetPath'
   | 'nextHighlightIndex'
   | 'mapAddProjectError'
+  | 'shouldShowAddProjectRemoteSettingsAction'
 >;
 
 let mod: PaletteExports;
+let paletteSource = '';
 
 beforeAll(() => {
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(path.join(dir, 'desktop-command-palette.tsx'), 'utf8');
+  paletteSource = source;
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -379,6 +382,84 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     );
     expect(mod.mapAddProjectError('Invalid project catalog', 'add')).toBe(
       'directoryExplorerDialog.toast.failedToAddProject',
+    );
+  });
+
+  it('shows the remote settings action only for machine/remote connection errors', () => {
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: '',
+        dialogErrorContext: 'machine',
+        hasRemoteTarget: true,
+      }),
+    ).toBe(false);
+
+    // Failed SSH/remote machine switch that fell back to local
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: 'remoteProjects.host-unavailable',
+        dialogErrorContext: 'machine',
+        hasRemoteTarget: false,
+      }),
+    ).toBe(true);
+
+    // Host-unavailable surfaced without explicit machine context
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: 'remoteProjects.host-unavailable',
+        dialogErrorContext: null,
+        hasRemoteTarget: false,
+      }),
+    ).toBe(true);
+
+    // Remote browse/add failure while on an active remote target
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: 'directoryExplorerDialog.toast.unableToAccessDirectory',
+        dialogErrorContext: null,
+        hasRemoteTarget: true,
+      }),
+    ).toBe(true);
+
+    // Local errors must not show remote settings button
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: 'directoryExplorerDialog.toast.unableToAccessDirectory',
+        dialogErrorContext: null,
+        hasRemoteTarget: false,
+      }),
+    ).toBe(false);
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: 'directoryExplorerDialog.toast.failedToSelectDirectory',
+        dialogErrorContext: 'picker',
+        hasRemoteTarget: false,
+      }),
+    ).toBe(false);
+
+    // Form validation errors on a remote target are not connection failures
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: 'workspace.create.nameRequired',
+        dialogErrorContext: null,
+        hasRemoteTarget: true,
+      }),
+    ).toBe(false);
+    expect(
+      mod.shouldShowAddProjectRemoteSettingsAction({
+        visibleError: 'directoryExplorerDialog.toast.selectValidDirectoryPath',
+        dialogErrorContext: null,
+        hasRemoteTarget: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('wires the error banner settings button to the remote instances settings page', () => {
+    expect(paletteSource).toMatch(
+      /testID="desktop-add-project-error"[\s\S]*?when=\{showRemoteSettingsAction\(\)\}[\s\S]*?testID="desktop-add-project-open-settings"[\s\S]*?onPress=\{openRemoteInstanceSettings\}[\s\S]*?desktopHostSwitcher\.sshError\.openRemoteSettings/,
+    );
+    expect(paletteSource).toMatch(
+      /function openRemoteInstanceSettings\(\)[\s\S]*?desktopState\.addProjectDialogOpen\.set\(false\)[\s\S]*?desktopOpenSettings\(\{\s*page:\s*'instances'\s*\}\)/,
     );
   });
 });

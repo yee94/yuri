@@ -2569,7 +2569,13 @@ export function DesktopAddProjectDialog() {
     if (c.error()) {
       return mapAddProjectError(
         c.error(),
-        c.workspace() ? 'workspace' : c.clone() ? 'clone' : 'add',
+        c.remoteTarget() && !c.home()
+          ? 'machine'
+          : c.workspace()
+            ? 'workspace'
+            : c.clone()
+              ? 'clone'
+              : 'add',
       );
     }
     if (c.browseError() && !c.missingPath()) {
@@ -2577,6 +2583,21 @@ export function DesktopAddProjectDialog() {
     }
     return '';
   });
+
+  const showRemoteSettingsAction = computed(() =>
+    shouldShowAddProjectRemoteSettingsAction({
+      visibleError: visibleError(),
+      dialogErrorContext: state.dialogError() ? state.dialogErrorContext() : null,
+      hasRemoteTarget: !!ctrl()?.remoteTarget(),
+    }),
+  );
+
+  function setDialogError(message: string, context: DesktopAddProjectErrorContext | null = null) {
+    setState({
+      dialogError: message,
+      dialogErrorContext: message ? context : null,
+    });
+  }
 
   const canSubmitPrimary = computed(() => {
     const c = ctrl();
@@ -2612,7 +2633,7 @@ export function DesktopAddProjectDialog() {
     desktopState.addProjectDialogOpen.set(false);
   }
 
-  function openAddSshInstance() {
+  function openRemoteInstanceSettings() {
     if (isBusy()) return;
     setState({
       machineMenuOpen: false,
@@ -2639,9 +2660,9 @@ export function DesktopAddProjectDialog() {
   async function submitWorkspace() {
     const c = ctrl();
     if (!c || isBusy()) return;
-    setState('dialogError', '');
+    setDialogError('');
     if (!c.workspaceName().trim()) {
-      setState('dialogError', t('workspace.create.nameRequired'));
+      setDialogError(t('workspace.create.nameRequired'));
       return;
     }
     const target = c.remoteTarget();
@@ -2650,7 +2671,7 @@ export function DesktopAddProjectDialog() {
       if (added && c.current()) {
         await finalizeAddedProject({ id: added.id, path: added.path, remote: true });
       } else if (c.current() && c.error()) {
-        setState('dialogError', mapAddProjectError(c.error(), 'workspace'));
+        setDialogError(mapAddProjectError(c.error(), 'workspace'), 'workspace');
       }
       return;
     }
@@ -2658,21 +2679,21 @@ export function DesktopAddProjectDialog() {
     if (added && c.current()) {
       await finalizeAddedProject(added);
     } else if (c.current() && c.error()) {
-      setState('dialogError', mapAddProjectError(c.error(), 'workspace'));
+      setDialogError(mapAddProjectError(c.error(), 'workspace'), 'workspace');
     }
   }
 
   async function submitTarget(targetPath: string, options: { quick?: boolean } = {}) {
     const c = ctrl();
     if (!c || isBusy()) return;
-    setState('dialogError', '');
+    setDialogError('');
     if (c.workspace() && !options.quick) {
       await submitWorkspace();
       return;
     }
     const normalized = normalizePath(targetPath) ?? '';
     if (!normalized) {
-      setState('dialogError', t('directoryExplorerDialog.toast.selectValidDirectoryPath'));
+      setDialogError(t('directoryExplorerDialog.toast.selectValidDirectoryPath'));
       return;
     }
     if (!c.remoteTarget() && singleProjectPaths().has(normalized)) return;
@@ -2687,14 +2708,14 @@ export function DesktopAddProjectDialog() {
           await finalizeAddedProject({ id: added.id, path: added.path, remote: true });
         }
       } else if (c.current() && c.error()) {
-        setState('dialogError', mapAddProjectError(c.error(), 'add'));
+        setDialogError(mapAddProjectError(c.error(), 'add'), 'add');
       }
       return;
     }
 
     const isClone = !options.quick && c.clone();
     if (isClone && !c.remote().trim()) {
-      setState('dialogError', t('directoryExplorerDialog.toast.cloneUrlRequired'));
+      setDialogError(t('directoryExplorerDialog.toast.cloneUrlRequired'));
       return;
     }
     const added = await c.add(normalized, { clone: isClone, quick: !!options.quick });
@@ -2705,14 +2726,15 @@ export function DesktopAddProjectDialog() {
         await finalizeAddedProject(added);
       }
     } else if (c.current() && c.error()) {
-      setState('dialogError', mapAddProjectError(c.error(), isClone ? 'clone' : 'add'));
+      const ctx = isClone ? 'clone' : 'add';
+      setDialogError(mapAddProjectError(c.error(), ctx), ctx);
     }
   }
 
   async function handleOpenInFinder() {
     const c = ctrl();
     if (!c || isBusy() || c.clone() || c.remoteTarget()) return;
-    setState({ dialogError: '', openingFinder: true });
+    setState({ dialogError: '', dialogErrorContext: null, openingFinder: true });
     try {
       const res = await native<{ path?: string | null }>('desktop.pickDirectory');
       if (!c.current()) return;
@@ -2733,7 +2755,7 @@ export function DesktopAddProjectDialog() {
       }
     } catch {
       if (c.current()) {
-        setState('dialogError', mapAddProjectError('', 'picker'));
+        setDialogError(mapAddProjectError('', 'picker'), 'picker');
       }
     } finally {
       setState('openingFinder', false);
@@ -2748,6 +2770,7 @@ export function DesktopAddProjectDialog() {
     if (nextId === currentId) return;
     setState({
       dialogError: '',
+      dialogErrorContext: null,
       selectedRecentPath: '',
       recentRepos: [],
       showFolders: false,
@@ -2761,7 +2784,8 @@ export function DesktopAddProjectDialog() {
       const rawErr = c.error();
       c.chooseMachine('');
       await c.enterMachine();
-      setState('dialogError', mapAddProjectError(rawErr, 'machine'));
+      if (!c.current()) return;
+      setDialogError(mapAddProjectError(rawErr, 'machine'), 'machine');
       return;
     }
     if (!c.remoteTarget()) {
@@ -3170,7 +3194,7 @@ export function DesktopAddProjectDialog() {
                 ...DESKTOP_BTN_TRANSITION,
               }}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={openAddSshInstance}
+              onPress={openRemoteInstanceSettings}
             >
               <Icon name="add" size={13} color={p().mutedForeground} />
               <Text style={{ fontSize: 12, color: p().mutedForeground, numberOfLines: 1, flexShrink: 1 }}>
@@ -3535,6 +3559,33 @@ export function DesktopAddProjectDialog() {
               <Text style={{ fontSize: 11, color: p().error, flex: 1 }}>
                 {visibleError()}
               </Text>
+              <If when={showRemoteSettingsAction()}>
+                <Button
+                  testID="desktop-add-project-open-settings"
+                  disabled={isBusy()}
+                  accessibilityLabel={t('desktopHostSwitcher.sshError.openRemoteSettings')}
+                  style={{
+                    height: 24,
+                    paddingHorizontal: 8,
+                    borderRadius: 6,
+                    backgroundColor: desktopGlassInsetFill(),
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    flexShrink: 0,
+                    opacity: isBusy() ? 0.5 : 1,
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={desktopGlassPillHoverStyle()}
+                  activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                  onPress={openRemoteInstanceSettings}
+                >
+                  <Icon name="settings-3" size={12} color={p().foreground} />
+                  <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
+                    {t('desktopHostSwitcher.sshError.openRemoteSettings')}
+                  </Text>
+                </Button>
+              </If>
             </View>
           </If>
         </View>

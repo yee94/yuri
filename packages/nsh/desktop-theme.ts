@@ -32,6 +32,7 @@ export type DesktopPalette = Readonly<{
   buttonSolid: string;
   buttonSolidHover: string;
   success: string;
+  successForeground: string;
   warning: string;
   error: string;
   info: string;
@@ -174,6 +175,7 @@ export const ELECTRON_LIGHT_PALETTE: DesktopPalette = Object.freeze({
   buttonSolid: '#F4F4F4',
   buttonSolidHover: '#E8E8E8',
   success: '#198038',
+  successForeground: '#FFFFFF',
   warning: '#F1C21B',
   error: '#DA1E28',
   info: '#0043CE',
@@ -210,6 +212,7 @@ export const ELECTRON_DARK_PALETTE: DesktopPalette = Object.freeze({
   buttonSolid: '#2E2E2E',
   buttonSolidHover: '#383838',
   success: '#A3BE8C',
+  successForeground: '#000000',
   warning: '#EBCB8B',
   error: '#BF616A',
   info: '#81A1C1',
@@ -320,6 +323,7 @@ function resolveDesktopPaletteFromTheme(
     buttonSolid,
     buttonSolidHover,
     success: normalizeDesktopColor(status.success, base.success),
+    successForeground: normalizeDesktopColor(status.successForeground, base.successForeground),
     warning: normalizeDesktopColor(status.warning, base.warning),
     error: normalizeDesktopColor(status.error, base.error),
     info: normalizeDesktopColor(status.info, base.info),

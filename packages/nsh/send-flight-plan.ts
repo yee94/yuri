@@ -7,7 +7,7 @@ type Decision = { kind: 'wait' | 'capture' | 'reveal' } | { kind: 'animate'; lan
 
 export const initialSendRowHeight = 1;
 // Covers markdown layout of long text and the media stability + snapshot handshake; the composer keeps showing the sent text meanwhile.
-export const sendFlightLayoutDeadline = 300, sendFlightDuration = 230, sendFlightEase: [number, number, number, number] = [.46, .04, .22, 1];
+export const sendFlightLayoutDeadline = 300, sendFlightDuration = 400, sendFlightEase: [number, number, number, number] = [.46, .04, .22, 1];
 const tolerance = .5;
 
 export function createSendFlightLayoutGate() {

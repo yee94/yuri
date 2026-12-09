@@ -2550,6 +2550,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.permissionCard.responseFormat": "Formato da resposta:",
   "chat.permissionCard.allowOnce": "Permitir uma vez",
   "chat.permissionCard.alwaysAgree": "Permitir sempre",
+  "chat.permissionCard.addNote": "Adicionar uma nota (opcional)…",
   "chat.permissionToast.sessionFallback": "Sessão",
   "chat.permissionToast.permissionFallback": "Detalhes de permissão indisponíveis",
   "chat.permissionToast.labels.session": "Sessão:",

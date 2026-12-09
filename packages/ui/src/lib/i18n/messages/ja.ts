@@ -2589,6 +2589,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.permissionCard.responseFormat': 'レスポンス形式:',
   'chat.permissionCard.allowOnce': '一度だけ許可',
   'chat.permissionCard.alwaysAgree': '常に許可',
+  'chat.permissionCard.addNote': 'メモを追加（任意）…',
   'chat.permissionToast.sessionFallback': 'セッション',
   'chat.permissionToast.permissionFallback': '権限の詳細は利用できません',
   'chat.permissionToast.labels.session': 'セッション:',

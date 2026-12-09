@@ -986,10 +986,10 @@ describe('Yuri NSH Desktop PC client', () => {
         await app.waitUntil(() => app.value("id:desktop-composer-input") === text);
         await app.clock.pause();
         await app.press("id:desktop-composer-send");
-        // Desktop send-flight runs at 320ms (> 230ms mobile default): still mid-flight after 260ms, then settles cleanly.
+        // Unified send-flight runs at 400ms across New Session, Session, and Assistant chats: still mid-flight after 340ms, then settles cleanly.
         await app.clock.runFor(100);
         expect(app.shows(flightId)).toBe(true);
-        await app.clock.runFor(160);
+        await app.clock.runFor(240);
         expect(app.shows(flightId)).toBe(true);
         await app.clock.resume();
         await app.waitFor(flightId, { state: "gone" });

@@ -2560,6 +2560,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.permissionCard.responseFormat': '回應格式：',
   'chat.permissionCard.allowOnce': '允許一次',
   'chat.permissionCard.alwaysAgree': '始終同意',
+  'chat.permissionCard.addNote': '新增說明（選填）…',
   'chat.permissionToast.sessionFallback': '會話',
   'chat.permissionToast.permissionFallback': '權限詳情無法使用',
   'chat.permissionToast.labels.session': '會話：',

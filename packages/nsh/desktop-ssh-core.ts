@@ -473,6 +473,51 @@ export function sshPhaseLabel(phase: SshConnectionPhase | undefined | null): str
   return t(sshPhaseLabelKey(phase));
 }
 
+export function extractSshErrorCode(error: unknown): string {
+  if (typeof error === 'string') return error.trim();
+  if (error instanceof Error) return error.message.trim();
+  if (error && typeof error === 'object' && 'message' in error && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message.trim();
+  }
+  return '';
+}
+
+export function isSshAuthErrorCode(raw: string | undefined | null): boolean {
+  const code = typeof raw === 'string' ? raw.trim() : '';
+  return code === 'auth_required' || code === 'unlock_failed';
+}
+
+export function formatSshErrorMessage(raw: string | undefined | null): string {
+  const code = typeof raw === 'string' ? raw.trim() : '';
+  if (!code) return t('settings.remoteInstances.sidebar.toast.connectFailed');
+  if (code === 'auth_required') {
+    return t('mobile.connect.error.authRequired');
+  }
+  if (code === 'unlock_failed') {
+    return t('mobile.connect.error.passwordFailed');
+  }
+  if (code === 'ssh_tunnel_timeout') {
+    return t('desktopHostSwitcher.sshError.timeout.title');
+  }
+  if (code === 'ssh_health_probe_failed') {
+    return t('desktopHostSwitcher.sshError.serverStart.title');
+  }
+  if (code === 'ssh_host_not_found' || code === 'invalid_ssh_host') {
+    return t('desktopHostSwitcher.state.instanceUnreachable');
+  }
+  if (code === 'ssh_not_connected') {
+    return t('mobile.connect.error.sshNotConnected');
+  }
+  if (
+    code === 'ssh_tunnel_closed' ||
+    code.startsWith('ssh_process_exited_') ||
+    code.startsWith('ssh_spawn_failed')
+  ) {
+    return t('desktopHostSwitcher.sshError.sshUnreachable.title');
+  }
+  return t('settings.remoteInstances.sidebar.toast.connectFailed');
+}
+
 export function formatSshVersion(version: string | undefined | null): string {
   const trimmed = typeof version === 'string' ? version.trim() : '';
   if (!trimmed) return '';

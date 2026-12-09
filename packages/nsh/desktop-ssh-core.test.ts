@@ -50,6 +50,7 @@ vi.mock('nsh', () => ({
   },
 }));
 
+import { ensureLocaleLoaded } from './i18n';
 import {
   DEFAULT_SSH_PORT,
   DEFAULT_SSH_REMOTE_PORT,
@@ -58,11 +59,14 @@ import {
   disconnectSshHost,
   discoverSshConfig,
   draftFromDiscoveryEntry,
+  extractSshErrorCode,
+  formatSshErrorMessage,
   formatSshTargetSummary,
   formatSshUpdateSummary,
   formatSshVersion,
   getSshLogs,
   getSshStatuses,
+  isSshAuthErrorCode,
   isSshBackgroundUpdateBusy,
   isSshPhaseBusy,
   isSshPhaseConnected,
@@ -634,5 +638,27 @@ describe('bridge wrappers and status subscriptions', () => {
     expect(normalizeSshBackgroundUpdate({ state: 'bogus' })).toBeUndefined();
     expect(normalizeSshBackgroundUpdate(null)).toBeUndefined();
     expect(normalizeSshHostStatus({ id: '' })).toBeNull();
+  });
+
+  test('formatSshErrorMessage maps internal error codes to localized copy without leaking raw codes', async () => {
+    expect(extractSshErrorCode(new Error('auth_required'))).toBe('auth_required');
+    expect(extractSshErrorCode('  unlock_failed ')).toBe('unlock_failed');
+    expect(isSshAuthErrorCode('auth_required')).toBe(true);
+    expect(isSshAuthErrorCode('unlock_failed')).toBe(true);
+    expect(isSshAuthErrorCode('ssh_tunnel_timeout')).toBe(false);
+
+    mocks.setLocale('zh-CN');
+    await ensureLocaleLoaded('zh-CN');
+    expect(formatSshErrorMessage('auth_required')).toBe('该服务器需要密码或客户端令牌。');
+    expect(formatSshErrorMessage('unlock_failed')).toBe('无法解锁该服务器。请检查密码。');
+    expect(formatSshErrorMessage('ssh_tunnel_timeout')).toBe('SSH 连接超时');
+    expect(formatSshErrorMessage('ssh_health_probe_failed')).toBe('远程 Yuri 服务没有启动');
+    expect(formatSshErrorMessage('ssh_process_exited_255')).toBe('无法连接到 SSH 主机');
+    expect(formatSshErrorMessage('some_internal_raw_code')).toBe('连接实例失败');
+
+    mocks.setLocale('en');
+    expect(formatSshErrorMessage('auth_required')).toBe('This server needs a password or client token.');
+    expect(formatSshErrorMessage('unlock_failed')).toBe('Could not unlock that server. Check the password.');
+    expect(formatSshErrorMessage('some_internal_raw_code')).toBe('Failed to connect instance');
   });
 });

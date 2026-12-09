@@ -2591,6 +2591,7 @@ export const dict = {
   'chat.permissionCard.responseFormat': 'Response format:',
   'chat.permissionCard.allowOnce': 'Allow once',
   'chat.permissionCard.alwaysAgree': 'Always agree',
+  'chat.permissionCard.addNote': 'Add a note (optional)…',
   'chat.permissionToast.sessionFallback': 'Session',
   'chat.permissionToast.permissionFallback': 'Permission details unavailable',
   'chat.permissionToast.labels.session': 'Session:',

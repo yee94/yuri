@@ -2283,6 +2283,7 @@ export const dict = {
   'chat.permissionCard.responseFormat': 'Format de réponse :',
   'chat.permissionCard.allowOnce': 'Autoriser une fois',
   'chat.permissionCard.alwaysAgree': 'Toujours autoriser',
+  'chat.permissionCard.addNote': 'Ajouter une note (facultatif)…',
   'chat.permissionToast.sessionFallback': 'Session',
   'chat.permissionToast.permissionFallback': 'Détails de l\'autorisation indisponibles',
   'chat.permissionToast.labels.session': 'Session:',

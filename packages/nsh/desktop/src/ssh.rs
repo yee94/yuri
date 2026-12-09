@@ -345,6 +345,46 @@ fn detect_live_remote_yuri_port(cfg: &SshHostConfig) -> Option<u16> {
         .find_map(|line| line.parse::<u16>().ok().filter(|&p| p > 0))
 }
 
+fn parse_managed_ui_password_json(raw: &[u8]) -> Option<String> {
+    let val = serde_json::from_slice::<Value>(raw).ok()?;
+    val.get("uiPassword")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Reads the ephemeral `uiPassword` from the remote managed Yuri daemon's
+/// owner-only (0600) run metadata file (`yuri-<port>.json`) over the already
+/// authorized SSH channel. Used purely in memory to mint a long-lived
+/// `clientToken` over the local tunnel when stored tokens are missing or stale;
+/// never logged or persisted.
+fn read_remote_managed_ui_password(cfg: &SshHostConfig, remote_port: u16) -> Option<String> {
+    if remote_port == 0 {
+        return None;
+    }
+    let remote_cmd = format!(
+        r#"f="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri/run/yuri-{remote_port}.json"; if [ -r "$f" ]; then cat "$f"; elif [ -r "$HOME/.config/yuri/run/yuri-{remote_port}.json" ]; then cat "$HOME/.config/yuri/run/yuri-{remote_port}.json"; fi"#
+    );
+    let args = build_ssh_exec_args(cfg, &remote_cmd).ok()?;
+    let mut cmd = Command::new("ssh");
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return None;
+    }
+    parse_managed_ui_password_json(&output.stdout)
+}
+
 pub fn build_ssh_exec_args(cfg: &SshHostConfig, remote_cmd: &str) -> Result<Vec<String>, String> {
     validate_ssh_host_config(cfg)?;
     let mut args = vec![
@@ -965,6 +1005,125 @@ fn http_post_json(
     Ok((status, body))
 }
 
+fn exchange_password_for_token(probe_url: &str, pwd: &str) -> Result<String, String> {
+    let login_payload = json!({
+        "password": pwd,
+        "issueClientToken": true,
+        "trustDevice": true,
+        "clientKind": "desktop",
+        "clientLabel": format!("Yuri Native {}", crate::os::platform_name()),
+        "devicePlatform": crate::os::platform_name(),
+        "dedupeKey": format!("yuri-nsh-desktop-{}", crate::os::platform_name()),
+        "appVersion": env!("CARGO_PKG_VERSION"),
+    });
+    for auth_path in ["/auth/session", "/auth/login"] {
+        match http_post_json(&format!("{probe_url}{auth_path}"), "", &login_payload, 10) {
+            Ok((200, Some(body))) => {
+                if let Some(cred) = body
+                    .get("clientToken")
+                    .or_else(|| body.get("token"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok(cred.to_owned());
+                }
+            }
+            Ok((404, _)) => continue,
+            Ok((401 | 403, _)) => return Err("unlock_failed".to_owned()),
+            _ => {}
+        }
+    }
+    Err("unlock_failed".to_owned())
+}
+
+fn probe_and_authenticate_tunnel<F>(
+    probe_url: &str,
+    password: Option<&str>,
+    candidate_tokens: &[String],
+    fetch_managed_password: F,
+) -> Result<(String, Option<String>), String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut health_body: Option<Value> = None;
+    let mut last_err = "ssh_health_probe_failed".to_owned();
+    while Instant::now() < deadline {
+        match http_get_json(&format!("{probe_url}/health"), "", 3) {
+            Ok((200, body)) => {
+                health_body = body;
+                break;
+            }
+            Ok((status, _)) => {
+                last_err = format!("health_http_{status}");
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if health_body.is_none() {
+        return Err(last_err);
+    }
+    let remote_version = health_body
+        .as_ref()
+        .and_then(|b| {
+            b.get("version")
+                .or_else(|| b.get("yuriVersion"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_owned);
+
+    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
+        let token = exchange_password_for_token(probe_url, pwd)?;
+        return match http_get_json(&format!("{probe_url}/api/config/settings"), &token, 8) {
+            Ok((200, _)) => Ok((token, remote_version)),
+            Ok((401 | 403, _)) => Err("auth_required".to_owned()),
+            Ok((status, _)) => Err(format!("probe_http_{status}")),
+            Err(e) => Err(e),
+        };
+    }
+
+    let mut tokens_to_try: Vec<&str> = Vec::new();
+    for tok in candidate_tokens {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() && !tokens_to_try.contains(&trimmed) {
+            tokens_to_try.push(trimmed);
+        }
+    }
+    if tokens_to_try.is_empty() {
+        tokens_to_try.push("");
+    }
+
+    let mut saw_auth_error = false;
+    for tok in tokens_to_try {
+        match http_get_json(&format!("{probe_url}/api/config/settings"), tok, 8) {
+            Ok((200, _)) => return Ok((tok.to_owned(), remote_version)),
+            Ok((401 | 403, _)) => {
+                saw_auth_error = true;
+            }
+            Ok((status, _)) => return Err(format!("probe_http_{status}")),
+            Err(e) => return Err(e),
+        }
+    }
+
+    if saw_auth_error
+        && let Some(managed_pwd) = fetch_managed_password().filter(|p| !p.is_empty())
+        && let Ok(minted) = exchange_password_for_token(probe_url, &managed_pwd)
+    {
+        return match http_get_json(&format!("{probe_url}/api/config/settings"), &minted, 8) {
+            Ok((200, _)) => Ok((minted, remote_version)),
+            Ok((401 | 403, _)) => Err("auth_required".to_owned()),
+            Ok((status, _)) => Err(format!("probe_http_{status}")),
+            Err(e) => Err(e),
+        };
+    }
+
+    Err("auth_required".to_owned())
+}
+
 fn fetch_remote_health_and_update(
     local_url: &str,
     token: &str,
@@ -1191,12 +1350,13 @@ pub fn parse_legacy_electron_ssh_instances(raw: &Value) -> Vec<SshHostConfig> {
     out
 }
 
-pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option<String> {
+pub fn lookup_legacy_ssh_tokens_from_paths(id: &str, paths: &[PathBuf]) -> Vec<String> {
     let target = id.trim();
     if target.is_empty() {
-        return None;
+        return Vec::new();
     }
-    for path in paths {
+    let mut entries: Vec<(std::time::SystemTime, usize, String)> = Vec::new();
+    for (idx, path) in paths.iter().enumerate() {
         let Ok(raw) = std::fs::read_to_string(path) else {
             continue;
         };
@@ -1206,6 +1366,9 @@ pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option
         let Some(hosts) = val.get("desktopHosts").and_then(Value::as_array) else {
             continue;
         };
+        let mtime = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
         for host in hosts {
             if host.get("id").and_then(Value::as_str).map(str::trim) != Some(target) {
                 continue;
@@ -1216,15 +1379,31 @@ pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                return Some(tok.to_owned());
+                entries.push((mtime, idx, tok.to_owned()));
             }
         }
     }
-    None
+    // Prefer tokens from the most recently updated settings file first while
+    // keeping deterministic path order for equal timestamps.
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut deduped = Vec::new();
+    for (_, _, tok) in entries {
+        if !deduped.contains(&tok) {
+            deduped.push(tok);
+        }
+    }
+    deduped
 }
 
-pub fn lookup_legacy_ssh_token(id: &str) -> Option<String> {
-    lookup_legacy_ssh_token_from_paths(id, &legacy_settings_paths(&app_data_dir()))
+pub fn lookup_legacy_ssh_tokens(id: &str) -> Vec<String> {
+    lookup_legacy_ssh_tokens_from_paths(id, &legacy_settings_paths(&app_data_dir()))
+}
+
+#[cfg(test)]
+pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option<String> {
+    lookup_legacy_ssh_tokens_from_paths(id, paths)
+        .into_iter()
+        .next()
 }
 
 impl SshManager {
@@ -1603,7 +1782,7 @@ impl SshManager {
         self: &Arc<Self>,
         id: &str,
         password: Option<&str>,
-        existing_token: Option<&str>,
+        candidate_tokens: &[String],
     ) -> Result<(SshHostConfig, String, String, Option<String>), String> {
         let cfg = self
             .get_host(id)
@@ -1776,78 +1955,15 @@ impl SshManager {
         // Probe /health and optional login over the local forwarded port.
         let probe_url = local_url.clone();
         let password_owned = password.map(str::to_owned);
-        let existing_token_owned = existing_token.map(str::to_owned);
+        let candidate_tokens_owned = candidate_tokens.to_vec();
+        let managed_pwd_cfg = cfg.clone();
         let probe_res = tokio::task::spawn_blocking(move || {
-            let deadline = Instant::now() + Duration::from_secs(8);
-            let mut health_body: Option<Value> = None;
-            let mut last_err = "ssh_health_probe_failed".to_owned();
-            while Instant::now() < deadline {
-                match http_get_json(&format!("{probe_url}/health"), "", 3) {
-                    Ok((200, body)) => {
-                        health_body = body;
-                        break;
-                    }
-                    Ok((status, _)) => {
-                        last_err = format!("health_http_{status}");
-                    }
-                    Err(e) => {
-                        last_err = e;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            if health_body.is_none() {
-                return Err(last_err);
-            }
-            let remote_version = health_body
-                .as_ref()
-                .and_then(|b| b.get("version").and_then(Value::as_str))
-                .map(str::to_owned);
-
-            let mut token = existing_token_owned.unwrap_or_default();
-            if let Some(pwd) = password_owned.as_deref().filter(|p| !p.is_empty()) {
-                let login_payload = json!({
-                    "password": pwd,
-                    "issueClientToken": true,
-                    "trustDevice": true,
-                    "clientKind": "desktop",
-                    "clientLabel": format!("Yuri Native {}", crate::os::platform_name()),
-                    "devicePlatform": crate::os::platform_name(),
-                    "dedupeKey": format!("yuri-nsh-desktop-{}", crate::os::platform_name()),
-                    "appVersion": env!("CARGO_PKG_VERSION"),
-                });
-                let mut authed = false;
-                for auth_path in ["/auth/session", "/auth/login"] {
-                    match http_post_json(&format!("{probe_url}{auth_path}"), "", &login_payload, 10)
-                    {
-                        Ok((200, Some(body))) => {
-                            if let Some(cred) = body
-                                .get("clientToken")
-                                .or_else(|| body.get("token"))
-                                .and_then(Value::as_str)
-                            {
-                                token = cred.to_owned();
-                                authed = true;
-                                break;
-                            }
-                        }
-                        Ok((404, _)) => continue,
-                        Ok((401 | 403, _)) => return Err("unlock_failed".to_owned()),
-                        _ => {}
-                    }
-                }
-                if !authed {
-                    return Err("unlock_failed".to_owned());
-                }
-            }
-
-            // Verify authenticated settings endpoint.
-            match http_get_json(&format!("{probe_url}/api/config/settings"), &token, 8) {
-                Ok((200, _)) => Ok((token, remote_version)),
-                Ok((401 | 403, _)) => Err("auth_required".to_owned()),
-                Ok((status, _)) => Err(format!("probe_http_{status}")),
-                Err(e) => Err(e),
-            }
+            probe_and_authenticate_tunnel(
+                &probe_url,
+                password_owned.as_deref(),
+                &candidate_tokens_owned,
+                || read_remote_managed_ui_password(&managed_pwd_cfg, effective_remote_port),
+            )
         })
         .await
         .map_err(|e| format!("ssh_probe_join: {e}"))
@@ -2839,5 +2955,192 @@ Host devbox
         assert!(mgr2.list().0.is_empty());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lookup_legacy_ssh_tokens_prefers_newer_settings_and_returns_all_unique_candidates() {
+        let dir = std::env::temp_dir().join(format!("yuri-ssh-tokens-order-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let older = dir.join("old-settings.json");
+        let newer = dir.join("new-settings.json");
+        std::fs::write(
+            &older,
+            serde_json::to_vec(&json!({
+                "desktopHosts": [{ "id": "ssh-1", "clientToken": "stale-token" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // Ensure a strictly newer mtime on the second file.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(
+            &newer,
+            serde_json::to_vec(&json!({
+                "desktopHosts": [{ "id": "ssh-1", "clientToken": "fresh-token" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let tokens = lookup_legacy_ssh_tokens_from_paths("ssh-1", &[older, newer]);
+        assert_eq!(tokens, vec!["fresh-token".to_owned(), "stale-token".to_owned()]);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_managed_ui_password_json_extracts_non_empty_password() {
+        assert_eq!(
+            parse_managed_ui_password_json(br#"{"port":48250,"uiPassword":"  ephemeral-pw  "}"#)
+                .as_deref(),
+            Some("ephemeral-pw")
+        );
+        assert_eq!(
+            parse_managed_ui_password_json(br#"{"port":48250,"uiPassword":"   "}"#),
+            None
+        );
+        assert_eq!(parse_managed_ui_password_json(b"not-json"), None);
+    }
+
+    #[test]
+    fn probe_and_authenticate_tunnel_falls_back_to_second_valid_candidate_token() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","yuriVersion":"0.4.0-beta.25"}"#)
+                } else if first_line.starts_with("GET /api/config/settings") {
+                    if req.contains("Bearer fresh-token") {
+                        ("200 OK", r#"{"ok":true}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":"UI authentication required","locked":true}"#)
+                    }
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (token, version) = probe_and_authenticate_tunnel(
+            &format!("http://127.0.0.1:{port}"),
+            None,
+            &["stale-token".to_owned(), "fresh-token".to_owned()],
+            || panic!("managed password fallback should not run when a candidate token succeeds"),
+        )
+        .expect("should authenticate with second token");
+        server.join().expect("server thread");
+
+        assert_eq!(token, "fresh-token");
+        assert_eq!(version.as_deref(), Some("0.4.0-beta.25"));
+    }
+
+    #[test]
+    fn probe_and_authenticate_tunnel_mints_token_via_managed_password_when_tokens_are_stale() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","yuriVersion":"0.4.0-beta.25"}"#)
+                } else if first_line.starts_with("POST /auth/session") {
+                    if req.contains("\"password\":\"managed-secret-32\"") {
+                        ("200 OK", r#"{"authenticated":true,"clientToken":"minted-client-token"}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":"invalid"}"#)
+                    }
+                } else if first_line.starts_with("GET /api/config/settings") {
+                    if req.contains("Bearer minted-client-token") {
+                        ("200 OK", r#"{"ok":true}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":"UI authentication required","locked":true}"#)
+                    }
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (token, version) = probe_and_authenticate_tunnel(
+            &format!("http://127.0.0.1:{port}"),
+            None,
+            &["stale-token".to_owned()],
+            || Some("managed-secret-32".to_owned()),
+        )
+        .expect("should mint token using managed password");
+        server.join().expect("server thread");
+
+        assert_eq!(token, "minted-client-token");
+        assert_eq!(version.as_deref(), Some("0.4.0-beta.25"));
+    }
+
+    #[test]
+    fn probe_and_authenticate_tunnel_returns_auth_required_without_managed_password_and_unlock_failed_on_bad_password() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","version":"0.5.0"}"#)
+                } else if first_line.starts_with("POST /auth/session") {
+                    ("401 Unauthorized", r#"{"error":"bad_password"}"#)
+                } else if first_line.starts_with("GET /api/config/settings") {
+                    ("401 Unauthorized", r#"{"error":"UI authentication required","locked":true}"#)
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{port}");
+        let err1 = probe_and_authenticate_tunnel(&url, None, &[], || None).unwrap_err();
+        assert_eq!(err1, "auth_required");
+
+        let err2 = probe_and_authenticate_tunnel(&url, Some("wrong-pw"), &[], || {
+            panic!("explicit password failure must not fall back to managed password")
+        })
+        .unwrap_err();
+        assert_eq!(err2, "unlock_failed");
+
+        server.join().expect("server thread");
     }
 }

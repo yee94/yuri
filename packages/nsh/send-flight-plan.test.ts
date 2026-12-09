@@ -154,13 +154,13 @@ describe('text flight geometry', () => {
     { name: 'two wrapped lines', height: 56, y: 530 },
     { name: 'ten-line collapsed preview with disclosure control', height: 260, y: 320 },
     { name: 'unfolded long text which fits the transcript', height: 530, y: 70 },
-  ])('keeps the measured $name inside the transcript throughout a 230ms flight', ({ height, y }) => {
+  ])('keeps the measured $name inside the transcript throughout a 400ms flight', ({ height, y }) => {
     const landing = { ...target, y, height };
     const visible = { ...surface, height: surface.height - sample.composerHeight };
     const { dx, dy } = textPlan(22).flightOffset(source, landing, visible);
     expect(dx).toBeLessThan(0);
     expect(dy).toBeGreaterThan(0);
-    expect(sendFlightDuration).toBe(230);
+    expect(sendFlightDuration).toBe(400);
     const [, y1, , y2] = sendFlightEase;
     let previous = Infinity;
     for (let frame = 0; frame <= 14; frame += 1) {

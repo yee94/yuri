@@ -1,5 +1,6 @@
 import { colorScheme, host, nativeComponent, platform, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
+import { desktopGlassPillStyle } from './desktop-theme';
 import { androidFlatSurface } from './glass-surface';
 import { Icon } from './Icon';
 import type { IconName } from '../ui/src/components/icon/icons';
@@ -26,10 +27,21 @@ export function GlassButton(props: {
     return <SystemButton testID={props.testID} identifier={`${props.testID}-control`} title={props.label} symbol={props.symbol} prominent={!!props.prominent} busy={!!props.busy} disabled={!!props.disabled}
       dark={colorScheme() === 'dark'} tint={token('primary') ?? undefined} content={token('primary-foreground') ?? undefined} onPress={() => props.onPress()} />;
   }
-  return <Button testID={props.testID} class="h-11 justify-center disabled:opacity-40" disabled={props.disabled} onPress={() => { if (!props.busy) props.onPress(); }}>
-    <View class="h-9 px-3.5 rounded-full flex-row items-center gap-1" style={props.prominent ? { backgroundColor: token('primary') } : { backgroundColor: token('secondary'), ...androidFlatSurface() }}>
-      <If when={props.icon}>{icon => <Icon name={icon()} size={14} color={String(token(props.prominent ? 'primary-foreground' : 'foreground'))} />}</If>
-      <Text class={props.prominent ? 'text-sm font-semibold text-primary-foreground' : 'text-sm font-semibold text-foreground'} style={{ numberOfLines: 1 }}>{props.label}</Text>
+  const desktop = platform?.desktop === true;
+  const macDesktop = desktop && platform?.os === 'macos';
+  const displayIcon = (): IconName | undefined => props.busy ? 'loader-4' : props.icon;
+  const capsuleStyle = () => ({
+    ...(props.prominent
+      ? { backgroundColor: token('primary'), ...(macDesktop ? { borderCurve: 'continuous' as const } : {}) }
+      : macDesktop
+        ? desktopGlassPillStyle(999)
+        : { backgroundColor: token('secondary'), ...androidFlatSurface() }),
+    ...(props.busy ? { opacity: 0.72 } : {}),
+  });
+  return <Button testID={props.testID} class={desktop ? 'h-8 justify-center hover:opacity-85 active:opacity-75 disabled:opacity-40' : 'h-11 justify-center active:opacity-80 disabled:opacity-40'} disabled={props.disabled} onPress={() => { if (!props.busy) props.onPress(); }}>
+    <View class={desktop ? 'h-7 px-3 rounded-full flex-row items-center gap-1' : 'h-9 px-3.5 rounded-full flex-row items-center gap-1'} style={capsuleStyle()}>
+      <If when={displayIcon()}>{icon => <Icon name={icon()} size={desktop ? 13 : 14} color={String(token(props.prominent ? 'primary-foreground' : 'foreground'))} />}</If>
+      <Text class={desktop ? (props.prominent ? 'text-xs font-semibold text-primary-foreground' : 'text-xs font-semibold text-foreground') : (props.prominent ? 'text-sm font-semibold text-primary-foreground' : 'text-sm font-semibold text-foreground')} style={{ numberOfLines: 1 }}>{props.label}</Text>
     </View>
   </Button>;
 }

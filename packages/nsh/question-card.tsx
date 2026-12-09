@@ -1,12 +1,23 @@
 import { Clipboard, cleanup, computed, effect, platform, signal, Text, token, untracked, View } from 'nsh';
-import { Button, Input, MenuButton } from 'nsh/base';
+import { Button, MenuButton } from 'nsh/base';
+import {
+  BlockingCardFailure,
+  BlockingCardFooter,
+  BlockingCardFrame,
+  BlockingCardHeader,
+  BlockingCardInlineInputRow,
+  BlockingCardPrompt,
+  BlockingCardSeparator,
+  BlockingCardSurface,
+  blockingCardRowClass,
+  blockingCardRowHoverClass,
+} from './blocking-card';
 import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createStore, createTimeout } from './kit';
 import type { Row } from './model';
 import { GlassButton, GlassSteps } from './native-glass-controls';
-import { androidFlatSurface } from './glass-surface';
 import { createQuestionDelegation, QuestionDelegateStatus } from './question-delegate';
 import { EMPTY_QUESTION_DRAFT, SUMMARY_TAB, activeQuestionIndex, answerDisplay, buildAnswers, isQuestionRequestNotFound, isQuestionSubmissionClaimed, isRecommended, nextUnansweredIndex, optionTitle, questionAction, questionFromForm, questionScope, questionTabs, selectCustom, setCustomText, toggleOption, unansweredIndexes, type QuestionDraft } from './question-model';
 import type { createChat } from './state';
@@ -29,11 +40,6 @@ const draftOf = (scope: string) => drafts()[scope] ?? EMPTY_QUESTION_DRAFT;
 const patchDraft = (scope: string, update: (draft: QuestionDraft) => QuestionDraft) => drafts.set({ ...drafts(), [scope]: update(draftOf(scope)) });
 const discardDraft = (scope: string) => { if (scope in drafts()) { const next = { ...drafts() }; delete next[scope]; drafts.set(next); } };
 
-const mobileRow = 'w-full min-h-11 px-3 py-2 flex-row items-center gap-2.5';
-const desktopRow = 'w-full min-h-8 px-2.5 py-1.5 flex-row items-center gap-2';
-// The same two layers as the turn changes card: a quiet tray and a lighter list inside it.
-const layer = (percent: number) => `color-mix(in srgb, ${token('foreground')} ${percent}%, ${token('background')})`;
-const Separator = (p: { inset: number }) => <View class="absolute right-0 top-0 bg-border/60" style={{ left: p.inset, height: 0.5, pointerEvents: 'none' }} />;
 const Mark = (p: { selected: boolean; multiple: boolean }) => (
   <View class={p.selected ? 'shrink-0 items-center justify-center bg-primary' : 'shrink-0 items-center justify-center border border-muted-foreground/40'} style={{ width: 20, height: 20, borderRadius: p.multiple ? 6 : 10 }}>
     <If when={p.selected}><Icon name="check" size={12} strokeWidth={3} color={String(token('primary-foreground'))} /></If>
@@ -42,7 +48,7 @@ const Mark = (p: { selected: boolean; multiple: boolean }) => (
 
 function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionScope }) {
   const desktop = platform?.desktop === true;
-  const row = desktop ? desktopRow : mobileRow;
+  const row = blockingCardRowClass(desktop);
   const req = props.request, scope = () => questionScope(req()), draft = () => draftOf(scope());
   const questions = () => req().questions ?? [], summary = () => draft().activeTab === SUMMARY_TAB;
   const index = () => activeQuestionIndex(draft(), questions().length), active = () => summary() ? null : questions()[index()];
@@ -90,31 +96,33 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
     if (action() === 'submit' && !disabled()) void runQuestion(() => props.scope.chat.replyQuestion(req().id, buildAnswers(questions(), draft())), 'submitFailed', true);
   };
   const copyButtonClass = 'h-7 w-7 items-center justify-center rounded-md hover:bg-accent active:bg-accent';
-  const rowHover = desktop ? 'hover:bg-accent active:bg-accent' : 'active:bg-accent';
+  const rowHover = blockingCardRowHoverClass(desktop);
 
-  return <View testID={`question-card-${req().id}`} class="w-full pb-2">
-    <View class="p-1.5" style={{ borderRadius: desktop ? 14 : 22, ...(platform.os === 'android' ? androidFlatSurface(token('card')) : { backgroundColor: layer(5.5) }) }}>
-      <View class="min-h-9 pl-2.5 flex-row items-center gap-2">
-        <Icon name="question" size={14} color={String(token('muted-foreground'))} />
-        <Text testID="question-caption" class="flex-1 min-w-0 text-xs font-semibold text-muted-foreground" style={{ numberOfLines: 1 }}>{caption()}</Text>
-        <If when={steps().length > 1}><GlassSteps testID="question-tab" label={t('chat.questionCard.inputNeeded')} steps={steps()} selected={summary() ? SUMMARY_TAB : String(index())} onChange={setTab} /></If>
-        <If when={desktop} else={
-          <MenuButton testID="question-copy" class="size-9 items-center justify-center rounded-full" accessibilityLabel={t('chat.generatedResult.actions.copy')} items={[{ id: 'markdown', label: t('chat.questionCard.copyMarkdown'), icon: 'doc.text' }, { id: 'json', label: t('chat.questionCard.copyJson'), icon: 'curlybraces' }]} onSelect={({ id }) => { interact(); void (id === 'json' ? copy(serializeQuestionAsJson, 'copiedJson') : copy(serializeQuestionAsMarkdown, 'copiedMarkdown')); }}><Icon name="file-copy" size={14} color={String(token('muted-foreground'))} /></MenuButton>
-        }>
-          <Button testID="question-copy-markdown" class={copyButtonClass} hitSlop={2} accessibilityLabel={t('chat.questionCard.copyMarkdown')} onPress={() => { interact(); void copy(serializeQuestionAsMarkdown, 'copiedMarkdown'); }}><Icon name="file-text" size={14} color={String(token('muted-foreground'))} /></Button>
-          <Button testID="question-copy-json" class={copyButtonClass} hitSlop={2} accessibilityLabel={t('chat.questionCard.copyJson')} onPress={() => { interact(); void copy(serializeQuestionAsJson, 'copiedJson'); }}><Icon name="code-box" size={14} color={String(token('muted-foreground'))} /></Button>
-        </If>
-      </View>
-      <If when={!!active()}><Text class={desktop ? 'px-2.5 pt-0.5 pb-2 text-xs font-semibold text-foreground' : 'px-2.5 pt-0.5 pb-2 text-sm font-semibold text-foreground'}>{active()!.question}</Text></If>
-      <View class={desktop ? 'overflow-hidden rounded-xl' : 'overflow-hidden rounded-2xl'} style={{ backgroundColor: platform.os === 'android' ? token('background') : layer(1) }}>
+  return <BlockingCardFrame testID={`question-card-${req().id}`}>
+      <BlockingCardHeader
+        icon="question"
+        caption={caption()}
+        captionTestID="question-caption"
+        trailing={<>
+          <If when={steps().length > 1}><GlassSteps testID="question-tab" label={t('chat.questionCard.inputNeeded')} steps={steps()} selected={summary() ? SUMMARY_TAB : String(index())} onChange={setTab} /></If>
+          <If when={desktop} else={
+            <MenuButton testID="question-copy" class="size-9 items-center justify-center rounded-full" accessibilityLabel={t('chat.generatedResult.actions.copy')} items={[{ id: 'markdown', label: t('chat.questionCard.copyMarkdown'), icon: 'doc.text' }, { id: 'json', label: t('chat.questionCard.copyJson'), icon: 'curlybraces' }]} onSelect={({ id }) => { interact(); void (id === 'json' ? copy(serializeQuestionAsJson, 'copiedJson') : copy(serializeQuestionAsMarkdown, 'copiedMarkdown')); }}><Icon name="file-copy" size={14} color={String(token('muted-foreground'))} /></MenuButton>
+          }>
+            <Button testID="question-copy-markdown" class={copyButtonClass} hitSlop={2} accessibilityLabel={t('chat.questionCard.copyMarkdown')} onPress={() => { interact(); void copy(serializeQuestionAsMarkdown, 'copiedMarkdown'); }}><Icon name="file-text" size={14} color={String(token('muted-foreground'))} /></Button>
+            <Button testID="question-copy-json" class={copyButtonClass} hitSlop={2} accessibilityLabel={t('chat.questionCard.copyJson')} onPress={() => { interact(); void copy(serializeQuestionAsJson, 'copiedJson'); }}><Icon name="code-box" size={14} color={String(token('muted-foreground'))} /></Button>
+          </If>
+        </>}
+      />
+      <If when={!!active()}><BlockingCardPrompt text={active()!.question} /></If>
+      <BlockingCardSurface>
         <If when={summary()}>
-          <Each of={summaryRows()} key={e => String(e.position)}>{(e, pos) => <Button testID={`question-summary-${e().position}`} class={desktop ? 'w-full min-h-8 px-2.5 py-1.5 gap-0.5 items-start justify-center hover:bg-accent active:bg-accent' : 'w-full min-h-11 px-3 py-2 gap-0.5 items-start justify-center active:bg-accent'} onPress={() => setTab(String(e().position))}><If when={pos() > 0}><Separator inset={12} /></If><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{e().title}</Text><Text class={e().answer ? (desktop ? 'text-xs font-medium text-foreground' : 'text-sm font-medium text-foreground') : (desktop ? 'text-xs text-muted-foreground/60' : 'text-sm text-muted-foreground/60')}>{e().answer || t('chat.questionCard.noAnswer')}</Text></Button>}</Each>
+          <Each of={summaryRows()} key={e => String(e.position)}>{(e, pos) => <Button testID={`question-summary-${e().position}`} class={desktop ? 'w-full min-h-8 px-2.5 py-1.5 gap-0.5 items-start justify-center hover:bg-accent active:bg-accent' : 'w-full min-h-11 px-3 py-2 gap-0.5 items-start justify-center active:bg-accent'} onPress={() => setTab(String(e().position))}><If when={pos() > 0}><BlockingCardSeparator inset={12} /></If><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{e().title}</Text><Text class={e().answer ? (desktop ? 'text-xs font-medium text-foreground' : 'text-sm font-medium text-foreground') : (desktop ? 'text-xs text-muted-foreground/60' : 'text-sm text-muted-foreground/60')}>{e().answer || t('chat.questionCard.noAnswer')}</Text></Button>}</Each>
         </If>
         <If when={!!active()}>
           <Each of={options()} key={o => o.id}>{(o, pos) => {
             const selected = () => (draft().selectedOptions[index()] ?? []).includes(o().label);
             return <Button testID={`question-option-${o().id}`} role={multiple() ? 'checkbox' : 'radio'} class={`${row} ${rowHover} disabled:opacity-60`} selected={selected()} disabled={disabled()} onPress={() => { chatPressFeedback(); interact(); patchDraft(scope(), cur => toggleOption(cur, index(), o().label, multiple())); }}>
-              <If when={pos() > 0}><Separator inset={42} /></If>
+              <If when={pos() > 0}><BlockingCardSeparator inset={42} /></If>
               <Mark selected={selected()} multiple={multiple()} />
               <View class="flex-1 min-w-0 gap-0.5">
                 <View class="flex-row items-center gap-1.5"><Text class={desktop ? 'shrink text-xs font-medium text-foreground' : 'shrink text-sm font-medium text-foreground'}>{optionTitle(o().label)}</Text><If when={isRecommended(o().label)}><Text class="shrink-0 px-1.5 rounded-full bg-secondary text-xs text-muted-foreground">{t('chat.questionCard.recommended')}</Text></If></View>
@@ -122,25 +130,32 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
               </View>
             </Button>;
           }}</Each>
-          <If when={custom()} else={
-            <Button testID="question-option-other" class={`${row} ${rowHover} disabled:opacity-60`} disabled={disabled()} onPress={() => { chatPressFeedback(); interact(); patchDraft(scope(), cur => selectCustom(cur, index())); }}><If when={options().length > 0}><Separator inset={42} /></If><View class="w-5 items-center"><Icon name="edit" size={14} color={String(token('muted-foreground'))} /></View><Text class={desktop ? 'text-xs text-muted-foreground' : 'text-sm text-muted-foreground'}>{t('chat.questionCard.other')}</Text></Button>
-          }>
-            <View class={row}>
-              <If when={options().length > 0}><Separator inset={42} /></If>
-              <View class="w-5 items-center"><Icon name="edit" size={14} color={String(token('foreground'))} /></View>
-              <Input testID="question-custom-input" class={desktop ? 'flex-1 min-w-0 text-xs text-foreground' : 'flex-1 min-w-0 text-sm text-foreground android:placeholder:text-foreground/70'} multiline autoFocus value={draft().customText[index()] ?? ''} disabled={disabled()} onFocus={() => { reportAnswerFocus(true); interact(); }} onBlur={() => reportAnswerFocus(false)} onCompositionChange={e => { if (e.composing) interact(); }} onChange={e => { interact(); patchDraft(scope(), cur => setCustomText(cur, index(), e.value)); }} placeholder={t('chat.questionCard.yourAnswer')} accessibilityLabel={t('chat.questionCard.yourAnswer')} />
-            </View>
-          </If>
+          <BlockingCardInlineInputRow
+            expanded={custom()}
+            separated={options().length > 0}
+            separatorInset={42}
+            toggleTestID="question-option-other"
+            inputTestID="question-custom-input"
+            toggleLabel={t('chat.questionCard.other')}
+            placeholder={t('chat.questionCard.yourAnswer')}
+            value={draft().customText[index()] ?? ''}
+            disabled={disabled()}
+            onOpen={() => { chatPressFeedback(); interact(); patchDraft(scope(), cur => selectCustom(cur, index())); }}
+            onFocus={() => { reportAnswerFocus(true); interact(); }}
+            onBlur={() => reportAnswerFocus(false)}
+            onCompositionChange={composing => { if (composing) interact(); }}
+            onChange={value => { interact(); patchDraft(scope(), cur => setCustomText(cur, index(), value)); }}
+          />
         </If>
-      </View>
-      <If when={!!ui.failure()}><Text testID="question-failure" class="px-2.5 pt-2 text-xs text-muted-foreground">{`${ui.failure()} · ${t('chat.questionCard.tryAgain')}`}</Text></If>
-      <View class="flex-row items-center gap-2 pl-2.5 pr-0.5 pt-1">
-        <If when={!!delegation && !ui.notice()} else={<Text testID="question-notice" class="flex-1 min-w-0 text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>{ui.notice()}</Text>}><View testID="question-delegate" class="flex-1 min-w-0"><QuestionDelegateStatus delegation={delegation!} /></View></If>
+      </BlockingCardSurface>
+      <BlockingCardFailure testID="question-failure" message={ui.failure() ? `${ui.failure()} · ${t('chat.questionCard.tryAgain')}` : ''} />
+      <BlockingCardFooter
+        leading={<If when={!!delegation && !ui.notice()} else={<Text testID="question-notice" class="flex-1 min-w-0 text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>{ui.notice()}</Text>}><View testID="question-delegate" class="flex-1 min-w-0"><QuestionDelegateStatus delegation={delegation!} /></View></If>}
+      >
         <GlassButton testID="question-dismiss" label={t('chat.questionCard.dismiss')} disabled={disabled()} onPress={() => { interact(); if (!disabled()) void runQuestion(() => props.scope.chat.dismissQuestion(req().id), 'dismissFailed'); }} />
         <GlassButton testID="question-submit" prominent={action() !== 'next'} busy={ui.submitting()} disabled={disabled() || action() === 'blocked'} label={t(action() === 'next' ? 'chat.questionCard.next' : 'chat.questionCard.submit')} icon={action() === 'next' ? 'arrow-right-s' : 'check'} symbol={action() === 'next' ? 'chevron.forward' : 'checkmark'} onPress={onPrimary} />
-      </View>
-    </View>
-  </View>;
+      </BlockingCardFooter>
+  </BlockingCardFrame>;
 }
 
 export function QuestionCard(props: { item: () => Row; scope: QuestionScope }) {

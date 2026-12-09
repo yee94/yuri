@@ -9,13 +9,17 @@ import {
   DESKTOP_CHAT_FIRST_TURN_HEADER_GAP,
   DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
   DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING,
+  DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS,
+  DESKTOP_NEW_SESSION_GLIDE_DURATION_MS,
   DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS,
+  DESKTOP_NEW_SESSION_TRANSITION_EASING,
   measurementToTransitionRect,
   planChatComposerEntryGlide,
   planNewSessionComposerGlide,
   planShellPreviewGlide,
   stageDesktopComposerGlideOrigin,
 } from './desktop-new-session-transition';
+import { sendFlightDuration, sendFlightEase } from './send-flight-plan';
 
 const nshDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -139,8 +143,12 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(newSessionSrc).toContain('duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS');
     expect(newSessionSrc).toContain('containerWidth={previewColumnWidth}');
     expect(newSessionSrc).toContain("overflow: 'hidden'");
-    expect(DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS).toBeGreaterThan(230);
-    expect(DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS).toBeGreaterThan(230);
+    expect(sendFlightDuration).toBe(400);
+    expect(DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_NEW_SESSION_GLIDE_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_NEW_SESSION_TRANSITION_EASING).toEqual(sendFlightEase);
     expect(newSessionSrc).toContain('<NativeSendFlightRow');
     expect(newSessionSrc).toContain('sendFlight={previewFlight}');
     // Never leave transform attached on idle composer ancestors (prevents macOS `set_raised` NSTextView misalignment).

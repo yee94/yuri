@@ -31,10 +31,13 @@ import {
   disconnectSshHost,
   discoverSshConfig,
   draftFromDiscoveryEntry,
+  extractSshErrorCode,
+  formatSshErrorMessage,
   formatSshTargetSummary,
   formatSshUpdateSummary,
   formatSshVersion,
   getSshLogs,
+  isSshAuthErrorCode,
   isSshBackgroundUpdateBusy,
   isSshPhaseBusy,
   isSshPhaseConnected,
@@ -390,10 +393,19 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
           'success',
         );
       } else if (result.status.phase === 'error') {
-        setNotice(t('settings.remoteInstances.sidebar.toast.connectFailed'), 'error');
+        const errCode = result.status.error ?? '';
+        if (isSshAuthErrorCode(errCode)) {
+          setState({ passwordHostId: host.id, oneTimePassword: '' });
+        }
+        setNotice(formatSshErrorMessage(errCode), 'error');
       }
-    } catch {
-      setNotice(t('settings.remoteInstances.sidebar.toast.connectFailed'), 'error');
+    } catch (err) {
+      if (!alive()) return;
+      const errCode = extractSshErrorCode(err);
+      if (isSshAuthErrorCode(errCode)) {
+        setState({ passwordHostId: host.id, oneTimePassword: '' });
+      }
+      setNotice(formatSshErrorMessage(errCode), 'error');
     } finally {
       if (alive()) setState('busyHostId', null);
     }
@@ -1241,7 +1253,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {status()?.error ?? ''}
+                          {formatSshErrorMessage(status()?.error)}
                         </Text>
                       </If>
                     </View>

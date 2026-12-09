@@ -66,7 +66,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `settings-about*.ts*` / `ios/DiagnosticsBridge.swift` | 三版本、Host 更新确认/执行/进度/恢复、默认关闭的有界安全 runtime 事件日志与分享 |
 | `settings-client-update.tsx` / `settings-about-update-view.tsx` / `scripts/build-ota-sdk.mjs` | 客户端签名更新、设备 Beta 偏好，以及客户端和 Host 共用的原生更新半浮层。iOS／Android 共用 NSH 0.8.0 的验签、冷启动试运行和回退，兼容性按原生壳代际隔离。配置与分发见 [README](README.md#生产-ota) |
 | `connection-editor*.ts*` / `ios/connection-editor.swift` | 已保存连接提供一个编辑入口，同页显示名称和地址，使用导航栏保存和脏稿离页保护。改名仅写元数据，替换地址沿用原生重新授权和版本检查 |
-| `blocking.tsx` | 原生权限确认、条件表单、输入校验和答案提交 |
+| `blocking.tsx` / `blocking-card.tsx` / `permission-card.tsx` / `permission-model.ts` | `QuestionCard` 与 `PermissionCard` 共用的双层托盘、顶栏、内层分组卡、细分隔线、可展开内联输入行与 `GlassButton` 胶囊底栏原语（`blocking-card.tsx`）；原生权限确认卡（工具徽章、按工具分流的命令/Diff/代码/请求预览与备注草稿）、条件表单、输入校验和答案提交 |
 | `Icon.tsx` | 将现有 Yuri 图标路径绘制为 NSH 原生 SVG 图片 |
 | `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件、Tab 和展开的选择面板使用主题纯色与细描边。四 Tab 使用悬浮胶囊与共享 SVG 图标，iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
 | `state.ts` | 按 Host 与页面生命周期隔离的服务端快照、聊天同步、发送与重试 |

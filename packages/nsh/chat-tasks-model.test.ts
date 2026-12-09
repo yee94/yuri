@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createChatStatusPopovers, createTasksProjection, resolveTaskSources, summarizeTasks, type NativeTask } from './chat-tasks-model';
+import { createChatStatusPopovers, createTasksProjection, resolveTaskSources, summarizeTasks, summarizeWorkStatusTasks, type NativeTask } from './chat-tasks-model';
 import { messageFrom, type Row } from './model';
 
 const task = (content: string, status = 'pending'): NativeTask => ({ content, status, priority: 'medium' });
@@ -80,5 +80,27 @@ describe('phone Tasks/Changes presentation contract', () => {
     owner.tasks(true); expect(owner.opened()).toBe('tasks');
     owner.changes(false); expect(owner.opened()).toBe('tasks');
     owner.close(); owner.close(); expect(owner.opened()).toBeNull(); expect(notify).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('work-status todos presentation contract', () => {
+  it('keeps cancelled items, filters empty content, and marks allDone once completed or cancelled', () => {
+    const mixed = summarizeWorkStatusTasks(
+      [task('done', 'completed'), task('skip', 'cancelled'), task('', 'pending'), task('next', 'pending')],
+      true,
+    );
+    expect(mixed).toMatchObject({ completed: 1, total: 3, allDone: false, spinning: true, activeIndex: 2 });
+    expect(mixed.rows().map(row => [row.todo.content, row.status])).toEqual([
+      ['done', 'completed'],
+      ['skip', 'cancelled'],
+      ['next', 'in_progress'],
+    ]);
+
+    const finished = summarizeWorkStatusTasks(
+      [task('done', 'completed'), task('skip', 'cancelled')],
+      true,
+    );
+    expect(finished).toMatchObject({ completed: 1, total: 2, allDone: true, spinning: false });
+    expect(finished.rows().map(row => row.status)).toEqual(['completed', 'cancelled']);
   });
 });

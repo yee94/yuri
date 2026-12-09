@@ -1802,6 +1802,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.permissionCard.responseFormat': 'Format odpowiedzi:',
   'chat.permissionCard.allowOnce': 'Zezwól raz',
   'chat.permissionCard.alwaysAgree': 'Zawsze zezwalaj',
+  'chat.permissionCard.addNote': 'Dodaj notatkę (opcjonalnie)…',
   'chat.permissionCard.request': 'Żądanie:',
   'chat.permissionCard.timeout': 'Limit czasu:',
   'chat.permissionCard.workingDirectory': 'Katalog roboczy:',

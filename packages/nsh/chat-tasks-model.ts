@@ -1,4 +1,4 @@
-import { toTodoStatus, type TodoListItem } from '../ui/src/components/chat/todo/todoStatus';
+import { isTodoFinished, toTodoStatus, type TodoListItem } from '../ui/src/components/chat/todo/todoStatus';
 import { record, text, type Message } from './model';
 
 export type NativeTask = TodoListItem & { priority: string };
@@ -52,6 +52,40 @@ export function summarizeTasks(todos: readonly TodoListItem[], liveWorking: bool
   };
 }
 export type TasksSummary = ReturnType<typeof summarizeTasks>;
+
+/**
+ * Work-status column todo projection matching Web `WorkStatusTodos` + `TodoList`.
+ * Cancelled items stay visible (struck through) and `allDone` is true once every
+ * item is completed or cancelled.
+ */
+export function summarizeWorkStatusTasks(todos: readonly TodoListItem[], liveWorking: boolean) {
+  const items = todos.filter(todo => todo.content.length > 0);
+  const completed = items.filter(todo => todo.status === 'completed').length;
+  const finished = items.filter(isTodoFinished).length;
+  const total = items.length;
+  const allDone = total > 0 && finished === total;
+  const working = items.findIndex(todo => todo.status === 'in_progress');
+  const activeIndex = working >= 0 ? working : items.findIndex(todo => todo.status === 'pending');
+  return {
+    items,
+    completed,
+    total,
+    allDone,
+    spinning: liveWorking && !allDone,
+    activeIndex,
+    rows: () =>
+      items.map((todo, i) => {
+        const rawStatus = toTodoStatus(todo.status);
+        return {
+          todo,
+          key: todo.id ? `${todo.id}:${i}` : `${i}:${todo.content}`,
+          current: i === activeIndex,
+          status: liveWorking && working < 0 && i === activeIndex && rawStatus === 'pending' ? ('in_progress' as const) : rawStatus,
+        };
+      }),
+  };
+}
+export type WorkStatusTasksSummary = ReturnType<typeof summarizeWorkStatusTasks>;
 
 export type ChatStatusPopover = 'tasks' | 'changes' | null;
 /** Phone StatusRow has exactly one open surface. Changes must consume this same owner. */

@@ -25,7 +25,7 @@ use crate::resources::{
     file_uri_from_host_path, materialize_lease, remote_headers_and_prefix, remove_lease_files,
     resource_leases_root, sha256_hex, validate_resource_path,
 };
-use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_token};
+use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_tokens};
 use crate::store::{
     ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection, StagedAttachment,
     StagedAttachmentStore, staged_attachments_dir,
@@ -895,25 +895,32 @@ pub fn register(
                 let rt_clone = rt_clone.clone();
                 Box::pin(async move {
                     let conn_id = format!("ssh:{id}");
-                    let existing_token = {
+                    let mut candidate_tokens: Vec<String> = Vec::new();
+                    if let Some(stored) = {
                         let guard = st.lock().unwrap_or_else(|e| e.into_inner());
                         guard
                             .store
                             .get(&conn_id)
                             .map(|c| c.token.clone())
                             .filter(|t| !t.is_empty())
+                    } {
+                        candidate_tokens.push(stored);
                     }
-                    .or_else(|| lookup_legacy_ssh_token(&id));
+                    for legacy in lookup_legacy_ssh_tokens(&id) {
+                        if !candidate_tokens.contains(&legacy) {
+                            candidate_tokens.push(legacy);
+                        }
+                    }
 
                     if let Some(active_url) = ssh.active_connected_url(&id) {
                         return Ok(PreparedHostTarget {
                             base_url: active_url,
-                            token: existing_token.unwrap_or_default(),
+                            token: candidate_tokens.into_iter().next().unwrap_or_default(),
                         });
                     }
 
                     let (cfg, local_url, token, remote_version) = ssh
-                        .establish_tunnel(&id, None, existing_token.as_deref())
+                        .establish_tunnel(&id, None, &candidate_tokens)
                         .await
                         .map_err(|err| match err.as_str() {
                             "auth_required" | "unlock_failed" => {
@@ -4240,18 +4247,25 @@ pub fn register(
                     .unwrap_or(false);
 
                 let conn_id = format!("ssh:{id}");
-                let existing_token = {
+                let mut candidate_tokens: Vec<String> = Vec::new();
+                if let Some(stored) = {
                     let guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     guard
                         .store
                         .get(&conn_id)
                         .map(|c| c.token.clone())
                         .filter(|t| !t.is_empty())
+                } {
+                    candidate_tokens.push(stored);
                 }
-                .or_else(|| lookup_legacy_ssh_token(&id));
+                for legacy in lookup_legacy_ssh_tokens(&id) {
+                    if !candidate_tokens.contains(&legacy) {
+                        candidate_tokens.push(legacy);
+                    }
+                }
 
                 let (cfg, local_url, token, remote_version) = match ssh
-                    .establish_tunnel(&id, password.as_deref(), existing_token.as_deref())
+                    .establish_tunnel(&id, password.as_deref(), &candidate_tokens)
                     .await
                 {
                     Ok(v) => v,
