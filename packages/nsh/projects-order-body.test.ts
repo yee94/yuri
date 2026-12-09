@@ -18,7 +18,7 @@ function mount(scope: string) {
   const nodes: Node[] = [], effects: Array<() => void> = [], cleanups: Array<() => void> = [], refs: Array<{ measure: ReturnType<typeof vi.fn> }> = [], leaves: Array<() => unknown> = [];
   const declarations = ['createProjectsScroll', 'ProjectsSessionGroup', 'SessionRow'].map(name => parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(parsed).replace(/^export /, '')).join('\n');
   const code = ts.transpileModule(`${declarations}\nresult = { createProjectsScroll, ProjectsSessionGroup };`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
-  const context = vm.createContext({ ...touchOwner, signal: (value: unknown) => { const leaf = signal(value); leaves.push(leaf); return leaf; }, computed: (work: () => unknown) => work, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work), epoch: () => generation,
+  const context = vm.createContext({ ...touchOwner, batch: (work: () => void) => work(), signal: (value: unknown) => { const leaf = signal(value); leaves.push(leaf); return leaf; }, computed: (work: () => unknown) => work, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work), epoch: () => generation,
     React: { createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
       if (typeof type === 'function') return type({ ...props, children: children.length === 1 ? children[0] : children });
       const node = { type, props: props ?? {}, children }; nodes.push(node);

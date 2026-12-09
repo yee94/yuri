@@ -14,7 +14,7 @@ import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, 
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
-import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isImagePromptAttachment, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
+import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isOversizedHostFileReference, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
 import { inboxDraft } from './inbox';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { openNativeHistoryLane } from './transcript-actions-lane';
@@ -31,7 +31,7 @@ import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
 import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
-import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues } from './session-catalog';
 import type { NativeHistoryPresentation } from './history-presentation';
 import { hasEnoughInitialContext, isAuthoredUser } from './history-context';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
@@ -543,24 +543,37 @@ export async function refresh() {
         if (liveEventsDuringSessionsFetch === pendingLiveEvents) liveEventsDuringSessionsFetch = null;
       }
       if (!catalogCurrent()) return;
-      const value = sessionCatalogFrom(raw, singletonApp.sessions());
+      const prevSessions = untracked(singletonApp.sessions);
+      const value = sessionCatalogFrom(raw, prevSessions);
       let mergedSessions: readonly Session[] = value.sessions;
       for (const liveEvent of pendingLiveEvents) mergedSessions = applySessionLiveEvent(mergedSessions, liveEvent);
-      const finalSessions = mergedSessions === value.sessions ? value.sessions : [...mergedSessions];
+      const stabilized = stabilizeSessions(prevSessions, mergedSessions);
+      const finalSessions = stabilized === prevSessions ? prevSessions : [...stabilized];
       const indexRecord = record(raw);
-      singletonSessionIndexCheckouts.set(
-        indexSessionCheckouts(
+      batch(() => {
+        const prevCheckouts = untracked(singletonSessionIndexCheckouts);
+        const nextCheckouts = indexSessionCheckouts(
           list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
-          singletonSessionIndexCheckouts(),
-        ),
-      );
-      if (Array.isArray(indexRecord.pinnedSessionIds)) {
-        singletonSessionIndexPins.set(indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
-      }
-      if (typeof indexRecord.supportsTaskSettle === 'boolean') {
-        singletonSessionIndexSupportsTaskSettle.set(indexRecord.supportsTaskSettle);
-      }
-      singletonApp.sessions.set(finalSessions); catalogSources.sessions = finalSessions; sessionIssues = value.issues;
+          prevCheckouts,
+        );
+        if (nextCheckouts !== prevCheckouts) {
+          singletonSessionIndexCheckouts.set(nextCheckouts);
+        }
+        if (Array.isArray(indexRecord.pinnedSessionIds)) {
+          const nextPins = indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string');
+          const prevPins = untracked(singletonSessionIndexPins);
+          if (nextPins.length !== prevPins.length || nextPins.some((v, idx) => prevPins[idx] !== v)) {
+            singletonSessionIndexPins.set(nextPins);
+          }
+        }
+        if (typeof indexRecord.supportsTaskSettle === 'boolean' && untracked(singletonSessionIndexSupportsTaskSettle) !== indexRecord.supportsTaskSettle) {
+          singletonSessionIndexSupportsTaskSettle.set(indexRecord.supportsTaskSettle);
+        }
+        if (finalSessions !== prevSessions) {
+          singletonApp.sessions.set(finalSessions);
+        }
+      });
+      catalogSources.sessions = finalSessions; sessionIssues = value.issues;
       return value.complete;
     },
     bots: async () => {
@@ -2019,14 +2032,13 @@ export function createChat(target: ChatTarget, dependencies: {
       }
       return submission;
     }
-    const needsHostImageStat = (file: CompiledFile) =>
+    const needsHostFileStat = (file: CompiledFile) =>
       file.kind !== 'contact'
       && !file.referenceOnly
       && !file.sourceUri
       && !localAttachmentURI(file.uri)
-      && file.uri.toLowerCase().startsWith('file://')
-      && isImagePromptAttachment(file);
-    if (!isSession || (!prepared.some(isLocalFile) && !prepared.some(needsHostImageStat))) return submission;
+      && file.uri.toLowerCase().startsWith('file://');
+    if (!isSession || (!prepared.some(isLocalFile) && !prepared.some(needsHostFileStat))) return submission;
     const files = [...prepared];
     let updated = false;
     for (const [index, file] of prepared.entries()) {
@@ -2054,12 +2066,12 @@ export function createChat(target: ChatTarget, dependencies: {
         await persistPending(submission);
         continue;
       }
-      if (needsHostImageStat(file)) {
+      if (needsHostFileStat(file)) {
         if (!canDispatch() || (!pub.active() && !retainedCurrent())) throw new Error('host_operation_stale');
         try {
           const stat = record(unwrap(await lane.request(`/api/fs/stat?path=${encodeURIComponent(filePathFromUri(file.uri))}`)));
           if (!curr()) return null;
-          if (typeof stat.size === 'number' && isOversizedImageAttachment({ uri: file.uri, name: file.name, size: stat.size })) {
+          if (typeof stat.size === 'number' && isOversizedHostFileReference({ uri: file.uri, name: file.name, size: stat.size })) {
             files[index] = { ...file, referenceOnly: true };
             updated = true;
           }

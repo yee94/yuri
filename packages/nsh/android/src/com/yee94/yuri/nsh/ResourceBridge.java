@@ -1740,7 +1740,7 @@ public final class ResourceBridge {
             throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件");
         }
         String route = request.contact != null ? request.contact.route
-                : "/api/fs/serve" + encodePathSegments(path);
+                : "/api/fs/raw?path=" + encodedPath;
         HostLease.RawResponse response;
         if (request.contact != null) {
             try {
@@ -1905,16 +1905,6 @@ public final class ResourceBridge {
         if (scope != generation || !lease.current() || Thread.currentThread().isInterrupted()) throw ResourceFailure.stale();
         if (held.size() >= 32) throw new ResourceFailure("busy", "打开文件过多，请关闭部分预览后重试");
         held.put(key, lease);
-    }
-
-    private static String encodePathSegments(String path) {
-        StringBuilder out = new StringBuilder();
-        String[] parts = path.split("/", -1);
-        for (int index = 0; index < parts.length; index++) {
-            if (index > 0) out.append('/');
-            out.append(ResourceWebPreviewScope.percentEncode(parts[index]));
-        }
-        return out.toString();
     }
 
     private static boolean probeImage(File file) {

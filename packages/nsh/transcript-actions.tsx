@@ -143,7 +143,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   const isEditStaged = () => isSession() && isUser() && !isEditCommitting() && props.history.stagedEdit?.() === message().id;
   const historyDisabled = () => disabled() || !!props.provisional;
   return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'} accessibilityElementsHidden={props.concealed} style={props.concealed || props.style ? { ...props.style, ...(props.concealed ? { pointerEvents: 'none' as const, opacity: 0 } : undefined) } : undefined}>
-    <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() && !isShellUser() ? 'flex-row items-center justify-end gap-2' : 'flex-row flex-wrap items-center gap-2'}>
+    <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() && !isShellUser() ? 'flex-row items-center justify-end gap-2' : props.desktop ? 'flex-row items-center gap-2' : 'flex-row flex-wrap items-center gap-2'}>
       <If when={isEditCommitting()}><Text testID={`history-editing-${message().id}`} class="text-xs text-primary">{t('chat.messageBody.actions.editing')}</Text></If>
       <If when={isEditStaged()}><View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5"><Icon name="edit" size={actionIconSize()} color={token('primary')} /><Text class="text-xs text-primary">{t('chat.messageBody.actions.editStaged')}</Text><ActionIcon testID={`history-edit-cancel-${message().id}`} icon="close" label={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }} /></View></If>
       <If when={!isEditCommitting() && !isEditStaged()}>

@@ -43,6 +43,7 @@ type DeleteBatch = MutationScope & {
 const pendingDeletedIds = signal<ReadonlySet<string>>(new Set<string>());
 const archiveBatches = new WeakMap<DesktopWindowState, ArchiveBatch>();
 const deleteBatches = new WeakMap<DesktopWindowState, DeleteBatch>();
+const sidebarOrders = new WeakMap<DesktopWindowState, () => readonly Session[]>();
 
 /** Sessions removed optimistically while their delete is pending or done; a refresh must not revive them. */
 export const desktopPendingDeletedSessionIds = () => pendingDeletedIds();
@@ -99,6 +100,23 @@ function activeLocalSessionId(): string | null {
   return chat?.kind === 'session' && !chat.remote ? chat.id : null;
 }
 
+/** The sidebar publishes its full top-to-bottom row order so archiving can advance past the 9 shortcut slots. */
+export function provideDesktopSidebarSessionOrder(read: () => readonly Session[]): void {
+  sidebarOrders.set(useDesktopWindowState(), read);
+}
+
+/** Moves off an archived active session to the row below it, else the row above. */
+export function openDesktopSessionAfterArchive(removedIds: ReadonlySet<string>): void {
+  const activeId = activeLocalSessionId();
+  if (!activeId || !removedIds.has(activeId)) return;
+  const order = sidebarOrders.get(useDesktopWindowState())?.() ?? [];
+  const index = order.findIndex(row => row.id === activeId);
+  const stays = (row: Session) => !removedIds.has(row.id);
+  const next = order.slice(index + 1).find(stays) ?? order.slice(0, Math.max(index, 0)).reverse().find(stays);
+  if (next) desktopOpenSession(next);
+  else desktopOpenNewSession();
+}
+
 const refreshQuietly = () => { void refresh()?.catch(() => {}); };
 
 const writeArchive = (lane: MutationLane, row: Session, archivedAt: number) =>
@@ -144,9 +162,9 @@ export async function archiveDesktopSessions(
   const archivedAt = Date.now();
   const archivedPatch = (row: Session): Partial<Session> =>
     ({ archivedAt, ...(row.id === settleId ? { settledAt: archivedAt } : {}) });
+  // Switch before patching: the order still contains the rows that are about to leave.
+  openDesktopSessionAfterArchive(new Set(rows.map(row => row.id)));
   patchSessions(new Map(rows.map(row => [row.id, archivedPatch(row)])));
-  const activeId = activeLocalSessionId();
-  if (activeId && rows.some(row => row.id === activeId)) desktopOpenNewSession();
 
   const settle = settleId
     ? writeSettle(lane, settleId, true).then(() => true, () => false)

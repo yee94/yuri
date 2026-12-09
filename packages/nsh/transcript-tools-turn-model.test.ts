@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applySessionContent, messageFrom, messagesFrom, type Message } from './model';
 import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnPresentation } from './transcript-tools-turn-model';
-import { createNativePendingHeaders, nativeTurnError, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnInterruption } from './transcript-tools-turn-model';
+import { createNativePendingHeaders, isEmptyInitialAssistantRow, nativeTurnError, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnInterruption } from './transcript-tools-turn-model';
 import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 import { createHost } from './tests/transcript-host.js';
 const message = (raw: Record<string, unknown>) => messageFrom(raw)!;
@@ -224,5 +224,37 @@ describe('authoritative native turn identity and settle metadata', () => {
       variant: 'error',
     });
     expect(nativeTurnError(nativeBodyRows([stopped])[0]!, key => key)).toBeUndefined();
+  });
+  it('never collapses a normal user row 28pt gap when suppressTailGap is set', () => {
+    const u1 = message({ id: 'u1', type: 'user', text: 'Hello' });
+    const rows = nativeBodyRows([u1]);
+    expect(nativeSessionRowGap(rows, 0, { suppressTailGap: true })).toBe(28);
+  });
+  it('does not attach sendingMessage onto a previously settled assistant row before optimistic preview arrives', () => {
+    const u1 = message({ id: 'u1', type: 'user', time: { created: 1000 }, text: 'Old question' });
+    const a1 = message({ id: 'a1', type: 'assistant', parentID: 'u1', finish: 'stop', content: [{ type: 'text', text: 'Done' }] });
+    const settledRow = nativeBodyRows([u1, a1]).at(-1);
+    expect(nativeSessionReplyStatus(settledRow, {
+      sending: true, pendingID: undefined, live: false, sessionID: 'ses_1', translate: key => key,
+    })).toBeNull();
+    // Empty session or unsettled user row still reports sendingMessage when sending without a pendingID.
+    expect(nativeSessionReplyStatus(undefined, {
+      sending: true, pendingID: undefined, live: false, sessionID: 'ses_1', translate: key => key,
+    })).toMatchObject({ label: 'chat.assistantStatus.sendingMessage' });
+    expect(nativeSessionReplyStatus(nativeBodyRows([u1])[0], {
+      sending: true, pendingID: undefined, live: false, sessionID: 'ses_1', translate: key => key,
+    })).toMatchObject({ label: 'chat.assistantStatus.sendingMessage' });
+  });
+  it('detects empty initial assistant rows for zero-flash footer handoff', () => {
+    const u1 = message({ id: 'u1', type: 'user', text: 'Hello' });
+    const emptyA = message({ id: 'a-empty', type: 'assistant', parentID: 'u1', content: [] });
+    const stepStartA = message({ id: 'a-step', type: 'assistant', parentID: 'u1', content: [{ type: 'step-start' }] });
+    const textA = message({ id: 'a-text', type: 'assistant', parentID: 'u1', content: [{ type: 'text', text: 'Hi' }] });
+    const toolA = message({ id: 'a-tool', type: 'assistant', parentID: 'u1', content: [{ type: 'tool', tool: 'read', state: { status: 'running' } }] });
+    expect(isEmptyInitialAssistantRow(nativeBodyRows([u1])[0])).toBe(false);
+    expect(isEmptyInitialAssistantRow(nativeBodyRows([u1, emptyA]).at(-1))).toBe(true);
+    expect(isEmptyInitialAssistantRow(nativeBodyRows([u1, stepStartA]).at(-1))).toBe(true);
+    expect(isEmptyInitialAssistantRow(nativeBodyRows([u1, textA]).at(-1))).toBe(false);
+    expect(isEmptyInitialAssistantRow(nativeBodyRows([u1, toolA]).at(-1))).toBe(false);
   });
 });

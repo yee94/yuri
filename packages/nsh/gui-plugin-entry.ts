@@ -3,7 +3,7 @@ import { createGuiPluginComposition } from './gui-plugin-composition';
 import { createGuiPluginChannel, type GuiPluginReplyPort } from './gui-plugin-channel';
 import { createGuiPluginStorage } from './gui-plugin-storage';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
-import { readGuiPluginDocumentIntent, type GuiWorkStatusWireInput } from './gui-plugin-preview';
+import { readGuiPluginDocumentIntent, type GuiPreviewActionItemWire, type GuiPreviewActionWire, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { createGuiPluginDevice } from './gui-plugin-browser/device';
 import { installGuiPluginResourceURLs } from './gui-plugin-browser/resource-urls';
 import { installWorkStatusSwr, type WorkStatusSwrHit } from './gui-plugin-work-status-swr';
@@ -12,7 +12,7 @@ import { iconSpriteData } from '../ui/src/components/icon/sprite';
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const toolbarIcon = (artwork: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`;
 const text = (v: unknown): string => { if (typeof v !== 'string' || !v) throw new Error('GUI_INVALID_BOOTSTRAP'); return v; };
-const BOOTSTRAP_KEYS = ['intent', 'labels', 'runtimeKey', 'themeCSS', 'locale', 'preferenceKey', 'mode', 'network', 'workStatus'], LABEL_KEYS = ['loading', 'failed', 'retry', 'source', 'preview', 'close'];
+const BOOTSTRAP_KEYS = ['intent', 'labels', 'runtimeKey', 'themeCSS', 'locale', 'preferenceKey', 'mode', 'network', 'workStatus', 'nativePreviewControls'], LABEL_KEYS = ['loading', 'failed', 'retry', 'source', 'preview', 'close'];
 
 /** Emitted IIFE entry for the native document and synthetic bundle fixture. */
 export async function startGuiPluginPreview(input: { window: Window; port: GuiPluginReplyPort; storagePrompt(prompt: string, request: string): string | null }) {
@@ -23,6 +23,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   const intent = readGuiPluginDocumentIntent(rawIntent), network = bootstrap.network;
   if (Object.hasOwn(bootstrap, 'network') && (!record(network) || Object.keys(network).some(k => k !== 'ready' && k !== 'mode') || !Object.hasOwn(network, 'ready') || typeof network.ready !== 'boolean' || (Object.hasOwn(network, 'mode') && (network.mode !== 'direct' || !network.ready)))) throw new Error('GUI_INVALID_BOOTSTRAP');
   if (Object.hasOwn(bootstrap, 'workStatus') && (intent.kind !== 'work-status' || !record(bootstrap.workStatus))) throw new Error('GUI_INVALID_BOOTSTRAP');
+  if (Object.hasOwn(bootstrap, 'nativePreviewControls') && typeof bootstrap.nativePreviewControls !== 'boolean') throw new Error('GUI_INVALID_BOOTSTRAP');
   const initialWorkStatus = intent.kind === 'work-status' && record(bootstrap.workStatus) ? (bootstrap.workStatus as unknown as GuiWorkStatusWireInput) : undefined;
   const networkReady = record(network) && network.ready === true, mode = bootstrap.mode;
   if (mode !== 'light' && mode !== 'dark') throw new Error('GUI_INVALID_BOOTSTRAP');
@@ -69,7 +70,8 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   };
   applyDocumentAppearance(mode, locale);
   const hasClose = Object.hasOwn(bootstrap.labels, 'close'), floating = !hasClose;
-  const toolbar = el('header', floating ? 'gui-toolbar gui-toolbar-floating' : 'gui-toolbar'), actions = el('div', 'gui-actions'), content = el('section', 'gui-content'), source = el('pre', 'gui-source'), status = el('div', 'gui-status'), retry = el('button', 'gui-retry'), toggle = el('button', 'gui-mode-toggle');
+  const nativePreviewControls = isDesktopPort && floating && !!file && bootstrap.nativePreviewControls === true;
+  const toolbar = el('header', floating ? (nativePreviewControls ? 'gui-toolbar gui-toolbar-floating gui-toolbar-native-hosted' : 'gui-toolbar gui-toolbar-floating') : 'gui-toolbar'), actions = el('div', 'gui-actions'), content = el('section', 'gui-content'), source = el('pre', 'gui-source'), status = el('div', 'gui-status'), retry = el('button', 'gui-retry'), toggle = el('button', 'gui-mode-toggle');
   if (floating) toolbar.setAttribute('data-gui-preview-controls', '');
   status.setAttribute('role', 'status'); retry.textContent = labels.retry; source.hidden = retry.hidden = true;
   const setModeAction = (showing: boolean) => { const label = showing ? labels.preview : labels.source; toggle.setAttribute('aria-label', label); toggle.title = label; toggle.innerHTML = toolbarIcon(floating ? (showing ? iconSpriteData['eye-off'] : iconSpriteData.eye) : (showing ? iconSpriteData.eye : iconSpriteData['file-code'])); };
@@ -94,6 +96,173 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   } else if (intent.kind === 'page') root.append(content);
 
   let resizeObserver: ResizeObserver | undefined;
+  let actionObserver: MutationObserver | undefined;
+  let actionSyncQueued = false;
+  let lastPreviewActionsJSON = '';
+  let nextActionSeq = 0;
+  const actionElements = new Map<string, HTMLElement>();
+  const elementActionIds = new WeakMap<HTMLElement, string>();
+
+  const actionIdFor = (node: HTMLElement) => {
+    let id = elementActionIds.get(node);
+    if (!id) {
+      id = `act_${++nextActionSeq}`;
+      elementActionIds.set(node, id);
+    }
+    actionElements.set(id, node);
+    return id;
+  };
+  const isNodeHidden = (node: Element) => {
+    let cur: Element | null = node;
+    while (cur && cur !== actions) {
+      if (cur.hasAttribute('hidden') || (cur as HTMLElement).style?.display === 'none') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+  const extractIconSvg = (node: Element): string | undefined => {
+    const svgs = Array.from(node.querySelectorAll('svg'));
+    const chosen = svgs.find(svg => svg.getAttribute('role') !== 'progressbar') ?? svgs[0];
+    if (!chosen) return undefined;
+    const clone = chosen.cloneNode(true) as SVGSVGElement;
+    for (const unsafe of Array.from(clone.querySelectorAll('script, foreignObject'))) unsafe.remove();
+    for (const elNode of [clone, ...Array.from(clone.querySelectorAll('*'))]) {
+      for (const attr of Array.from(elNode.attributes)) {
+        if (/^on/i.test(attr.name)) elNode.removeAttribute(attr.name);
+      }
+    }
+    if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const html = clone.outerHTML;
+    return html.length <= 16384 ? html : undefined;
+  };
+  const readActionLabel = (node: Element) =>
+    (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '').trim().slice(0, 256);
+  const readMenuItems = (container: Element, exclude?: Element): GuiPreviewActionItemWire[] => {
+    const items: GuiPreviewActionItemWire[] = [];
+    for (const raw of Array.from(container.querySelectorAll('button, [role="menuitem"]'))) {
+      if (exclude && (raw === exclude || exclude.contains(raw))) continue;
+      if (isNodeHidden(raw)) continue;
+      const btn = raw as HTMLElement;
+      const label = readActionLabel(btn);
+      if (!label) continue;
+      const disabled = (btn as HTMLButtonElement).disabled === true || btn.getAttribute('aria-disabled') === 'true';
+      const iconSvg = extractIconSvg(btn);
+      items.push({
+        id: actionIdFor(btn),
+        label,
+        ...(disabled ? { disabled: true } : {}),
+        ...(iconSvg ? { iconSvg } : {}),
+      });
+    }
+    return items;
+  };
+  const collectPreviewActions = (): GuiPreviewActionWire[] => {
+    actionElements.clear();
+    const collected: GuiPreviewActionWire[] = [];
+    const visit = (container: Element) => {
+      for (const child of Array.from(container.children)) {
+        if (isNodeHidden(child)) continue;
+        const tag = child.tagName.toUpperCase();
+        if (tag === 'DETAILS') {
+          const summary = Array.from(child.children).find(c => c.tagName.toUpperCase() === 'SUMMARY') as HTMLElement | undefined;
+          if (!summary || isNodeHidden(summary)) continue;
+          const items = readMenuItems(child, summary);
+          const label = readActionLabel(summary);
+          const disabled = summary.getAttribute('aria-disabled') === 'true' || summary.hasAttribute('disabled');
+          const iconSvg = extractIconSvg(summary);
+          collected.push({
+            id: actionIdFor(summary),
+            kind: 'menu',
+            label,
+            ...(disabled ? { disabled: true } : {}),
+            ...(iconSvg ? { iconSvg } : {}),
+            items,
+          });
+          continue;
+        }
+        if (tag === 'BUTTON' || child.getAttribute('role') === 'button') {
+          const btn = child as HTMLElement;
+          const siblingMenu = Array.from(container.children).find(
+            c => c !== child && (c.getAttribute('role') === 'menu' || c.getAttribute('data-slot') === 'dropdown-menu-content'),
+          );
+          if (siblingMenu) {
+            const items = readMenuItems(siblingMenu);
+            if (items.length > 0) {
+              const label = readActionLabel(btn);
+              const disabled = (btn as HTMLButtonElement).disabled === true || btn.getAttribute('aria-disabled') === 'true';
+              const iconSvg = extractIconSvg(btn);
+              collected.push({
+                id: actionIdFor(btn),
+                kind: 'menu',
+                label,
+                ...(disabled ? { disabled: true } : {}),
+                ...(iconSvg ? { iconSvg } : {}),
+                items,
+              });
+              continue;
+            }
+          }
+          const label = readActionLabel(btn);
+          const disabled = (btn as HTMLButtonElement).disabled === true || btn.getAttribute('aria-disabled') === 'true';
+          const iconSvg = extractIconSvg(btn);
+          const progressBar = btn.querySelector('[role="progressbar"]');
+          let busy: boolean | undefined;
+          let progress: number | undefined;
+          if (progressBar) {
+            busy = true;
+            const now = Number(progressBar.getAttribute('aria-valuenow'));
+            const max = Number(progressBar.getAttribute('aria-valuemax') || '100');
+            if (!progressBar.classList.contains('is-indeterminate') && Number.isFinite(now) && Number.isFinite(max) && max > 0) {
+              progress = Math.max(0, Math.min(1, now / max));
+            }
+          }
+          collected.push({
+            id: actionIdFor(btn),
+            kind: 'button',
+            label,
+            ...(disabled ? { disabled: true } : {}),
+            ...(iconSvg ? { iconSvg } : {}),
+            ...(busy ? { busy: true } : {}),
+            ...(progress !== undefined ? { progress } : {}),
+          });
+          continue;
+        }
+        if (child.getAttribute('role') === 'menu' || child.getAttribute('data-slot') === 'dropdown-menu-content') {
+          continue;
+        }
+        visit(child);
+      }
+    };
+    visit(actions);
+    return collected;
+  };
+  const syncPreviewActions = () => {
+    if (!current || !nativePreviewControls) return;
+    const snapshot = collectPreviewActions();
+    const serialized = JSON.stringify(snapshot);
+    if (serialized === lastPreviewActionsJSON) return;
+    lastPreviewActionsJSON = serialized;
+    void input.port.postMessage({ name: 'previewActions', expectedHost: scope, actions: snapshot }).catch(() => {});
+  };
+  const schedulePreviewActionsSync = () => {
+    if (!current || !nativePreviewControls || actionSyncQueued) return;
+    actionSyncQueued = true;
+    queueMicrotask(() => {
+      actionSyncQueued = false;
+      syncPreviewActions();
+    });
+  };
+  const MutationObserverClass = doc.defaultView?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined);
+  if (nativePreviewControls && MutationObserverClass) {
+    actionObserver = new MutationObserverClass(() => schedulePreviewActionsSync());
+    actionObserver.observe(actions, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+      attributeFilter: ['hidden', 'disabled', 'aria-disabled', 'aria-label', 'title', 'aria-valuenow', 'aria-valuemax', 'class', 'style'],
+    });
+  }
   let lastReportedHeight = -1;
   const measureWorkStatusHeight = (entry?: ResizeObserverEntry) => {
     const boxSize = entry?.borderBoxSize;
@@ -146,6 +315,21 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     }
     if (payload.__yuriGuiWorkStatusVisibility === 1 && intent.kind === 'work-status' && typeof payload.visible === 'boolean') {
       workStatusSwr?.setVisible(payload.visible, payload.revalidate === true);
+      return;
+    }
+    if (payload.__yuriGuiActionInvoke === 1 && nativePreviewControls && typeof payload.actionId === 'string') {
+      const target = actionElements.get(payload.actionId);
+      if (target && target.isConnected) {
+        target.click();
+        const details = target.closest('details');
+        if (details) details.open = false;
+        schedulePreviewActionsSync();
+      }
+      return;
+    }
+    if (payload.__yuriGuiDeviceProgress === 1 && record(payload.event)) {
+      const CustomEventCtor = (Reflect.get(input.window, 'CustomEvent') as typeof CustomEvent | undefined) ?? CustomEvent;
+      input.window.dispatchEvent(new CustomEventCtor('yuri.gui.device.progress', { detail: payload.event }));
     }
   };
 
@@ -154,6 +338,9 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     current = false; revision++;
     resizeObserver?.disconnect();
     resizeObserver = undefined;
+    actionObserver?.disconnect();
+    actionObserver = undefined;
+    actionElements.clear();
     input.window.removeEventListener('pagehide', close);
     input.window.removeEventListener('yuri.gui.refresh', revalidated);
     input.window.removeEventListener('message', onHostMessage);
@@ -200,6 +387,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
         }
         const failed = !!s.failure || s.phase === 'error' || s.phase === 'unmatched';
         status.textContent = s.phase !== 'loading' && failed ? labels.failed : ''; retry.hidden = !failed;
+        if (nativePreviewControls && s.phase === 'mounted') schedulePreviewActionsSync();
         void channel.state(s.refreshing && (s.phase === 'error' || s.phase === 'unmatched') ? 'loading' : s.phase).catch(close);
       },
       capture: ({ expectedHost, fetch, signal }) => factory = captureGuiPluginFactory({ expectedHost, origin, runtimeKey, directory: intent.directory, fetch, signal, storage, appearance: { locale, mode }, themeCSS, preferenceKey, networkReady, ...(openPageHandler ? { openPage: openPageHandler } : {}), ...(focusFileHandler ? { focusFile: focusFileHandler } : {}), ...device }),

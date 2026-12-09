@@ -28,9 +28,11 @@ import {
   clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
+  insertPastedPaths,
   planDesktopPaste,
   splicePastedText,
   stagePastedAttachments,
+  type PastedPathEntry,
   type PasteSelectionRange,
 } from './desktop-paste';
 import { collectTurnWorkspaceToolChanges } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
@@ -88,7 +90,7 @@ import {
   desktopConversationQuotes,
   desktopRemoveConversationQuote,
 } from './desktop-selection';
-import { resolveDesktopWindowedStartIndex } from './history-context';
+import { expandDesktopWindowedTailCount, resolveDesktopWindowedStartIndex } from './history-context';
 import {
   DesktopGoalPanelCard,
   NativeGoalChip,
@@ -139,6 +141,15 @@ import {
   getEffectiveDesktopShortcutCombos,
   shortcutComboToNshKeystroke,
 } from './desktop-shortcut-registry';
+import {
+  consumeDesktopComposerGlideOrigin,
+  DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
+  DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS,
+  DESKTOP_NEW_SESSION_TRANSITION_EASING,
+  measurementToTransitionRect,
+  planChatComposerEntryGlide,
+  type DesktopTransitionRect,
+} from './desktop-new-session-transition';
 import {
   consumeDesktopWindowFirstSend,
   desktopLeaderKey,
@@ -271,6 +282,7 @@ import {
   NativeSpeechFollowButton,
 } from './speech';
 import { app, cachedTurnChanges, createChat, epoch, refresh, run, sessionWork, type SendOptions } from './state';
+import { nextStreamingHeightFloor } from './streaming-height-floor';
 import { NativeShimmerText } from './text-motion';
 import {
   createNativeTranscriptHistory,
@@ -304,6 +316,7 @@ import {
 } from './transcript-tools-turn';
 import {
   createNativePendingHeaders,
+  isEmptyInitialAssistantRow,
   nativeRowTurnPresentation,
   nativeSessionReplyStatus,
   nativeTurnHeaderMessage,
@@ -645,7 +658,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const quoteKey = () => desktopConversationQuoteKey(props.target);
   const conversationQuotes = () => (session ? desktopConversationQuotes(quoteKey()) : []);
 
-  let holdReadingPositionRef: (() => Promise<() => void>) | undefined;
+  let beforeOlderHistoryCommitRef: (() => Promise<(() => void) | undefined>) | undefined;
   let animateInboxDeliveryRef: ((item: Row) => void) | undefined;
   const chat = createChat(props.target, {
     deviceChatPreferences,
@@ -673,7 +686,7 @@ export function DesktopChat(props: DesktopChatProps) {
           : undefined,
       );
     },
-    beforeOlderHistoryCommit: () => holdReadingPositionRef?.(),
+    beforeOlderHistoryCommit: () => beforeOlderHistoryCommitRef?.(),
     canMarkRemoteViewed: () => (props.active?.() ?? true) && lifecycle() === 'active' && desktopWindow.windowFocused(),
     ...(session ? { loadLatestUser: true, beforeInboxDelivery: item => animateInboxDeliveryRef?.(item) } : {}),
   });
@@ -740,7 +753,7 @@ export function DesktopChat(props: DesktopChatProps) {
     actionToast: null as DesktopToastMessage | null,
     composerHeight: 0,
     skeletonDelayReady: false,
-    listRevealed: false,
+    listRevealed: Boolean(initialFirstSend),
     historyPrimed: false,
     activityChoices: {} as Record<string, boolean>,
   });
@@ -762,6 +775,108 @@ export function DesktopChat(props: DesktopChatProps) {
     revealed: () => ui.listRevealed(),
     active: viewActive,
     transitionToken: props.transitionToken,
+  });
+
+  const composerEntryMotion = createMotion({ initial: { translateY: 0 } });
+  const composerEntryAnimating = signal(false);
+  let composerCardRef: ViewRef | null = null;
+  let composerEntryFrame: number | undefined;
+  let pendingComposerOrigin: DesktopTransitionRect | null = null;
+  let composerEntrySeq = 0;
+
+  function cancelComposerEntryFrame() {
+    if (composerEntryFrame !== undefined) {
+      cancelAnimationFrame(composerEntryFrame);
+      composerEntryFrame = undefined;
+    }
+  }
+
+  function runComposerEntryGlideIfPending() {
+    const origin = pendingComposerOrigin;
+    if (!origin || !composerCardRef || !mounted() || !untracked(viewActive)) return;
+    pendingComposerOrigin = null;
+    const seq = ++composerEntrySeq;
+    const viewport = untracked(windowSize);
+    cancelComposerEntryFrame();
+    const runMeasure = () => {
+      if (seq !== composerEntrySeq || !mounted() || !untracked(viewActive) || !composerCardRef) return;
+      void composerCardRef.measure().then(
+        measurement => {
+          if (seq !== composerEntrySeq || !mounted() || !untracked(viewActive) || untracked(reduceMotion)) return;
+          const target = measurementToTransitionRect(measurement);
+          const deltaY = planChatComposerEntryGlide({
+            origin,
+            target,
+            viewportHeight: viewport.height,
+          });
+          if (deltaY >= 0) return;
+          composerEntryMotion.translateY.set(deltaY);
+          composerEntryAnimating.set(true);
+          void composerEntryMotion
+            .play(
+              {
+                keyframes: [
+                  { translateY: deltaY },
+                  { translateY: 0 },
+                ],
+              },
+              {
+                duration: DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS,
+                easing: DESKTOP_NEW_SESSION_TRANSITION_EASING,
+              },
+            )
+            .catch(() => {})
+            .finally(() => {
+              if (seq === composerEntrySeq && mounted()) {
+                composerEntryMotion.translateY.set(0);
+                composerEntryAnimating.set(false);
+              }
+            });
+        },
+        () => {},
+      );
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      composerEntryFrame = requestAnimationFrame(() => {
+        composerEntryFrame = undefined;
+        runMeasure();
+      });
+    } else {
+      runMeasure();
+    }
+  }
+
+  effect(() => {
+    const active = viewActive();
+    props.transitionToken?.();
+    if (!active) {
+      untracked(() => {
+        composerEntrySeq += 1;
+        cancelComposerEntryFrame();
+        pendingComposerOrigin = null;
+        composerEntryMotion.stop();
+        composerEntryMotion.translateY.set(0);
+        composerEntryAnimating.set(false);
+      });
+      return;
+    }
+    if (initialFirstSend || assistantSurface() || contextPanel() || props.miniChat) return;
+    untracked(() => {
+      if (reduceMotion()) return;
+      const origin = consumeDesktopComposerGlideOrigin(effectiveWindowId, windowSize());
+      if (!origin) return;
+      pendingComposerOrigin = origin;
+      runComposerEntryGlideIfPending();
+    });
+  });
+
+  cleanup(() => {
+    composerEntrySeq += 1;
+    cancelComposerEntryFrame();
+    pendingComposerOrigin = null;
+    composerEntryMotion.stop();
+    composerEntryAnimating.set(false);
+    composerCardRef = null;
   });
 
   function showActionToast(
@@ -1078,13 +1193,42 @@ export function DesktopChat(props: DesktopChatProps) {
     const start = windowedStartIndex();
     return start > 0 ? all.slice(start) : all;
   });
-  const bodyRows = computed(() =>
-    projectHistoryRows(
+  let priorContactTail: string | undefined,
+    enteringContactRows = new Set<string>(),
+    priorSessionTail: string | undefined,
+    enteringSessionReply: string | undefined,
+    enteringSessionReplyKey: string | undefined;
+  const bodyRows = computed(() => {
+    const rows = projectHistoryRows(
       windowedMessages(),
       workspaceDirectories(),
       nativeAppearance.current()?.showTurnChangedFiles !== false,
-    ),
-  );
+    );
+    const tail = rows.at(-1);
+    if (assistantSurface()) {
+      if (tail?.key !== priorContactTail) {
+        const prev = priorContactTail ? rows.findIndex(r => r.key === priorContactTail) : -1;
+        enteringContactRows = new Set(
+          prev >= 0 && prev < rows.length - 1
+            ? rows.slice(prev + 1).filter(r => r.head.role === 'assistant').map(r => r.key)
+            : [],
+        );
+        priorContactTail = tail?.key;
+      }
+    } else if (tail?.key !== priorSessionTail) {
+      const nextEntering =
+        tail?.head.role === 'assistant' &&
+        !isEmptyInitialAssistantRow(tail) &&
+        rows.length >= 2 &&
+        rows.at(-2)?.key === priorSessionTail
+          ? tail.key
+          : undefined;
+      enteringSessionReply = nextEntering;
+      enteringSessionReplyKey = nextEntering;
+      priorSessionTail = tail?.key;
+    }
+    return rows;
+  });
   const noBodyRows: readonly NativeBodyRow[] = [];
   const coldOpeningRows = computed(() =>
     session && !sendDispatch() && !chat.historyDisplayable() && chat.initialHistoryPending() ? noBodyRows : bodyRows(),
@@ -1201,7 +1345,30 @@ export function DesktopChat(props: DesktopChatProps) {
       desktopSetPromptNavigatorPanelOpen(false);
     }
   });
-  holdReadingPositionRef = () => scroll.holdReadingPosition();
+  beforeOlderHistoryCommitRef = async () => {
+    const release = await scroll.holdReadingPosition();
+    const prevAll = untracked(rawMessages);
+    const prevStart = untracked(windowedStartIndex);
+    const prevHeadId = prevAll[prevStart]?.id;
+    return () => {
+      if (mounted() && prevHeadId && untracked(chat.historyDisplayable)) {
+        const nextAll = untracked(rawMessages);
+        const prevHeadInNext = nextAll.findIndex(m => m.id === prevHeadId);
+        if (prevHeadInNext > 0 && untracked(windowedStartIndex) >= prevHeadInNext) {
+          visibleTailCount.set(
+            expandDesktopWindowedTailCount(
+              nextAll,
+              prevHeadInNext,
+              untracked(visibleTailCount),
+              TAIL_WINDOW_STEP,
+              session,
+            ),
+          );
+        }
+      }
+      release();
+    };
+  };
   let restoredInitialSnapshot = false;
   const persistScrollSnapshot = () => {
     if (!untracked(ui.listRevealed) && !restoredInitialSnapshot) return;
@@ -1221,10 +1388,17 @@ export function DesktopChat(props: DesktopChatProps) {
         const release = await scroll.holdReadingPosition();
         try {
           if (mounted()) {
-            const allLen = untracked(rawMessages).length;
+            const all = untracked(rawMessages);
             const start = untracked(windowedStartIndex);
-            const shown = Math.max(untracked(visibleTailCount), allLen - start);
-            visibleTailCount.set(shown + TAIL_WINDOW_STEP);
+            visibleTailCount.set(
+              expandDesktopWindowedTailCount(
+                all,
+                start,
+                untracked(visibleTailCount),
+                TAIL_WINDOW_STEP,
+                session,
+              ),
+            );
           }
         } finally {
           release();
@@ -1577,12 +1751,12 @@ export function DesktopChat(props: DesktopChatProps) {
   const isStreaming = computed(
     () => chat.busy() || chat.sending() || (chat.streamingMessageIDs?.().size ?? 0) > 0,
   );
-  const desktopStreamingLock = () => platform.desktop === true && isStreaming();
 
   const replyMotion = createSessionReplyMotion(
-    () => scroll.following() && ui.listRevealed() && statusCurrent() && !desktopStreamingLock(),
+    () => scroll.following() && ui.listRevealed() && statusCurrent() && lifecycle() !== 'background',
     historyList.indexOf,
     scroll.viewport,
+    session ? () => !scroll.following() && ui.listRevealed() && statusCurrent() : undefined,
   );
 
   const readTranscriptMetrics = (): TranscriptViewport | null =>
@@ -1648,6 +1822,7 @@ export function DesktopChat(props: DesktopChatProps) {
       reserveRow: true,
       media: list(record(item.payload).files).length > 0,
       requireUpward: true,
+      duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
     });
   }
   animateInboxDeliveryRef = animateInboxDelivery;
@@ -3135,10 +3310,47 @@ export function DesktopChat(props: DesktopChatProps) {
     }
   }
 
+  function applyPastedPaths(
+    entries: readonly PastedPathEntry[],
+    selection?: PasteSelectionRange,
+  ): PasteSelectionRange | undefined {
+    const shellMode = !assistantSurface() && composer.isShellMode();
+    const nextSel = insertPastedPaths({
+      entries,
+      selection,
+      workspaceDirectory: props.target.directory,
+      shellMode,
+      insertReference:
+        !assistantSurface() && !shellMode
+          ? (candidate, start, end) => chat.insertReference(candidate, start, end)
+          : undefined,
+      getDraft: () => displayedDraft(),
+      getReferenceCount: () => chat.references().length,
+      setDraftText: next => {
+        if (assistantSurface()) {
+          setComposerText(next);
+        } else {
+          composer.handleChange(next);
+        }
+      },
+    });
+    if (nextSel) {
+      composerSelection = nextSel;
+      composerSelectionNonEmpty = false;
+      if (assistantSurface()) {
+        composerInputRef?.focus();
+        composerInputRef?.setSelection(nextSel.start);
+      } else {
+        composer.restoreFocusAndCaret(nextSel.start);
+      }
+    }
+    return nextSel;
+  }
+
   async function handlePasteAttachment(event: PasteEvent) {
     const scope = app.runtimeScope();
     const plan = planDesktopPaste(event);
-    if (!plan.hasFiles) {
+    if (!plan.hasFiles && plan.pathsToInsert.length === 0) {
       if (!readOnlyPrompt()) {
         if (plan.textToInsert) {
           dictation.cancelPendingInputHold();
@@ -3179,15 +3391,7 @@ export function DesktopChat(props: DesktopChatProps) {
       return;
     }
     if (readOnlyPrompt()) return;
-    if (!scope) {
-      if (plan.textToInsert) {
-        dictation.cancelPendingInputHold();
-        composerInputRef?.insertText(plan.textToInsert);
-      }
-      return;
-    }
     dictation.cancelPendingInputHold();
-    const operation = chat.captureOperation();
     let targetSelection = composerSelection;
     if (plan.textToInsert) {
       const spliced = splicePastedText(displayedDraft(), plan.textToInsert, composerSelection);
@@ -3199,21 +3403,37 @@ export function DesktopChat(props: DesktopChatProps) {
         composer.handleChange(spliced.text);
       }
     }
+    if (plan.pathsToInsert.length > 0) {
+      targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection) ?? targetSelection;
+    }
+    if (!plan.hasFiles) {
+      if (plan.hasTooLarge) {
+        showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
+      }
+      return;
+    }
+    if (!scope) return;
+    const operation = chat.captureOperation();
     let adopted = false;
     try {
-      const staged = await stagePastedAttachments(event, scope);
-      if (!staged) return;
+      const result = await stagePastedAttachments(event, scope);
       if (!operation.current()) {
-        discardStagedResults(staged, scope);
+        discardStagedResults(result.staged, scope);
         return;
       }
-      const selection = assistantSurface()
-        ? undefined
-        : clampPasteSelection(displayedDraft(), targetSelection);
-      adopted = adoptAttachmentPayload(staged, selection);
-      if (!adopted) {
-        discardStagedResults(staged, scope);
-      } else if (plan.hasTooLarge) {
+      if (result.fallbackPaths.length > 0) {
+        targetSelection = applyPastedPaths(result.fallbackPaths, targetSelection) ?? targetSelection;
+      }
+      if (result.staged.length > 0) {
+        const selection = assistantSurface()
+          ? undefined
+          : clampPasteSelection(displayedDraft(), targetSelection);
+        adopted = adoptAttachmentPayload(result.staged, selection);
+        if (!adopted) {
+          discardStagedResults(result.staged, scope);
+        }
+      }
+      if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
     } catch (failure) {
@@ -3278,6 +3498,7 @@ export function DesktopChat(props: DesktopChatProps) {
             reserveRow: wasFollowing,
             media,
             followToEnd: true,
+            duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
           });
         }
         submittedComposer.set(
@@ -3729,6 +3950,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   testID="desktop-chat-transcript"
                   style={{ flex: 1 }}
                   estimatedItemSize={120}
+                  scrollEventThrottle={platform.os === 'android' ? 32 : undefined}
                   initialScrollAtEnd={!restoreDetachedSnapshot}
                   maintainVisibleContentPosition={scroll.maintainVisibleContentPosition()}
                   onLayout={e => {
@@ -3736,12 +3958,20 @@ export function DesktopChat(props: DesktopChatProps) {
                   }}
                   onScroll={e => {
                     scroll.onScroll(e);
+                    if (e.size.height > 0) {
+                      replyMotion.scrolled({
+                        offset: e.offset.y,
+                        contentHeight: e.contentSize.height,
+                        viewportHeight: e.size.height,
+                      });
+                    }
                     if (!untracked(scroll.following) && untracked(sendFlight.pending)) sendFlight.cancel();
                     speechFollow.onScroll(e);
                     if (untracked(textSelection.open)) textSelection.dismiss();
                   }}
                   onScrollDragStart={() => {
                     scroll.onScrollDragStart();
+                    replyMotion.dragStart();
                     if (untracked(sendFlight.pending)) sendFlight.cancel();
                     speechFollow.onTouchStart();
                     speechFollow.pause();
@@ -3752,7 +3982,10 @@ export function DesktopChat(props: DesktopChatProps) {
                   }}
                   onMomentumStart={scroll.onMomentumStart}
                   onMomentumEnd={scroll.onMomentumEnd}
-                  onScrollEnd={scroll.onScrollEnd}
+                  onScrollEnd={e => {
+                    replyMotion.dragEnd();
+                    scroll.onScrollEnd(e);
+                  }}
                   onLoadMoreAtStart={() => {
                     if (!openingHistory() && ui.listRevealed() && canLoadOlder() && !chat.historyError()) {
                       void loadOlderMessages(true);
@@ -3801,12 +4034,12 @@ export function DesktopChat(props: DesktopChatProps) {
                         <If when={session}>
                           <SessionReplyMotionTail
                             motion={replyMotion}
-                            enabled={ui.listRevealed() && !desktopStreamingLock()}
-                            gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 24 : 0}
+                            enabled={ui.listRevealed() && (!latestIsReply() || enteringSessionReplyKey === latestRowKey())}
+                            gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}
                           >
                             <If when={!!pendingTailHeader() || (statusInListFooter() && statusBelowRows())}>
                               <View
-                                style={{ paddingTop: 24, opacity: sendFlight.pending() ? 0 : undefined }}
+                                style={{ opacity: sendFlight.pending() ? 0 : undefined }}
                                 accessibilityElementsHidden={!!sendFlight.pending()}
                               >
                                 <If when={pendingTailHeader()}>
@@ -3829,12 +4062,16 @@ export function DesktopChat(props: DesktopChatProps) {
                             </If>
                           </SessionReplyMotionTail>
                         </If>
-                        <If when={assistantSurface() && chat.active() && chat.busy() && !chat.sending()}>
-                          <AssistantProcessing
-                            bot={resolvedContactBot()}
-                            active={chat.active()}
-                            pauseAvatar={!!sendFlight.pending()}
-                          />
+                        <If when={assistantSurface()}>
+                          <SessionReplyMotionTail motion={replyMotion} enabled={ui.listRevealed()} gap={0}>
+                            <If when={chat.active() && chat.busy() && !chat.sending()}>
+                              <AssistantProcessing
+                                bot={resolvedContactBot()}
+                                active={chat.active()}
+                                pauseAvatar={!!sendFlight.pending()}
+                              />
+                            </If>
+                          </SessionReplyMotionTail>
                         </If>
                         <View style={{ paddingTop: 8 }}>
                           <BlockingRequests chat={chat} />
@@ -3853,6 +4090,11 @@ export function DesktopChat(props: DesktopChatProps) {
                       <If when={observedRow()}>
                         {row => {
                           const item = () => row().tail;
+                          const floorState = signal({ key: '', height: 0 });
+                          const floor = () => {
+                            const s = floorState();
+                            return s.key === row().key ? s.height : 0;
+                          };
                           const streaming = computed(() => chat.streamingMessageIDs().has(item().id));
                           const working = () => row().isLastTurn && chat.busy();
                           const presentation = computed(() =>
@@ -3892,8 +4134,8 @@ export function DesktopChat(props: DesktopChatProps) {
                             const idx = historyList.indexOf(currentRow.key);
                             if (idx === undefined) return 0;
                             const isTail = idx === keys.length - 1;
-                            if (isTail && suppressTailGap()) return 0;
                             if (currentRow.head.role === 'user' && !isRestart()) return 28;
+                            if (isTail && suppressTailGap()) return 0;
                             if (isTail) return 32;
                             const next = nextObservedRow?.();
                             if (
@@ -3913,10 +4155,19 @@ export function DesktopChat(props: DesktopChatProps) {
                             item().role === 'user' &&
                             (sendFlight.hidden(item().id) || optimisticMessage()?.id === item().id);
                           const concealedActions = () => item().role === 'user' && sendFlight.hidden(item().id);
-                          const trackRow = () => {
-                            if (desktopStreamingLock() || !ui.historyPrimed() || !ui.listRevealed()) return false;
+                          const entering = () => {
                             const id = rowID();
-                            if (!session) return row().head.role === 'assistant' && latestRowKey() === id;
+                            if (!session) return enteringContactRows.has(id);
+                            if (enteringSessionReply === id) {
+                              enteringSessionReply = undefined;
+                              return true;
+                            }
+                            return false;
+                          };
+                          const trackRow = () => {
+                            if (!ui.historyPrimed() || !ui.listRevealed()) return false;
+                            const id = rowID();
+                            if (!session) return entering() || (row().head.role === 'assistant' && latestRowKey() === id);
                             const count = historyList.keys().length;
                             const isTracked =
                               latestRowKey() === id ||
@@ -3968,18 +4219,28 @@ export function DesktopChat(props: DesktopChatProps) {
                                   rowKey={rowID()}
                                   track={trackRow()}
                                   translationPaused={sendFlight.media(rowID())}
-                                  entering={false}
+                                  entering={entering()}
                                   gap={gap()}
                                 >
                                   <View
                                     style={{
                                       flexShrink: 0,
+                                      minHeight: streaming() && floor() > 0 ? floor() : undefined,
                                       alignItems: 'center',
                                       paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
                                     }}
                                     onLayout={
-                                      sendFlight.reserves(row().head.id)
-                                        ? event => measure(event.bounds.size.height + gap())
+                                      streaming() || sendFlight.reserves(row().head.id)
+                                        ? event => {
+                                            const height = event.bounds.size.height;
+                                            measure(height + gap());
+                                            const rk = untracked(() => row().key);
+                                            const existing = untracked(() =>
+                                              floorState().key === rk ? floorState().height : 0,
+                                            );
+                                            const next = nextStreamingHeightFloor(existing, height, untracked(streaming));
+                                            if (next !== existing) floorState.set({ key: rk, height: next });
+                                          }
                                         : undefined
                                     }
                                     onMouseEnter={tracksRowHover() ? () => rowHovered.set(true) : undefined}
@@ -4583,9 +4844,20 @@ export function DesktopChat(props: DesktopChatProps) {
                     }
                   />
                 </DesktopTraySlide>
-                <View style={{ position: 'relative', width: '100%', zIndex: 1 }}>
+                <View
+                  style={{
+                    position: 'relative',
+                    width: '100%',
+                    zIndex: 1,
+                    ...(composerEntryAnimating() ? composerEntryMotion.style : {}),
+                  }}
+                >
                   <DesktopLeaderKeyHint />
                   <View
+                    ref={r => {
+                      composerCardRef = r;
+                      if (r && pendingComposerOrigin) runComposerEntryGlideIfPending();
+                    }}
                     testID="desktop-composer-card"
                   style={{
                     position: 'relative',

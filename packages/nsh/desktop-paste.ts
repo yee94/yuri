@@ -1,22 +1,35 @@
 import type { PasteEvent } from 'nsh';
-import { localAttachmentURI } from './attachments';
+import { filePathFromUri, localAttachmentURI, MAX_INLINE_IMAGE_BYTES } from './attachments';
 import { record, text } from './model';
 import type { RuntimeScope } from './runtime-scope';
 import { native } from './runtime';
 
 /** Matches the host's attachment batch and binary upload limits. */
 const MAX_PASTED_FILES = 10;
+/** Raster images up to 20 MiB auto-attach on paste; larger local files fall back to path references. */
+export const DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES = MAX_INLINE_IMAGE_BYTES;
 export const DESKTOP_PASTE_MAX_BYTES = 25 * 1024 * 1024;
+const MAX_NATIVE_REFERENCES = 64;
 
 export type PasteSelectionRange = { start: number; end: number };
 export type PasteAssistantContext = { assistantID: string; contactGeneration: number };
+export type PastedPathEntry = { path: string; isDirectory: boolean };
 export type DesktopPastePlan = {
   hasFiles: boolean;
   hasTooLarge: boolean;
   textToInsert: string;
+  pathsToInsert: PastedPathEntry[];
+  attachFiles: File[];
+  candidateImageUris: string[];
+};
+export type StagedPasteResult = {
+  staged: unknown[];
+  fallbackPaths: PastedPathEntry[];
 };
 
-const IMAGE_URI_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?|svg)$/i;
+const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?)$/i;
+const TEMP_CLIPBOARD_DIR_RE =
+  /(?:^|\/)(?:tmp|temp|var\/folders|private\/var\/folders|temporaryitems|caches|appdata\/local\/temp)(?:\/|$)/i;
 
 export const hasPastedFiles = (event: PasteEvent) =>
   event.files.length > 0 || event.uris.length > 0;
@@ -28,18 +41,71 @@ function stripSurroundingQuotes(value: string): string {
   return value.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
 }
 
+function normalizeNameKey(value: string): string {
+  return value.trim().normalize('NFC').toLowerCase();
+}
+
 function basenameFromUri(uri: string): string {
-  const cleaned = uri.split(/[?#]/, 1)[0] ?? '';
+  const cleaned = (uri.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '');
   const tail = cleaned.split('/').pop() ?? '';
   try {
-    return decodeURIComponent(tail).trim().toLowerCase();
+    return normalizeNameKey(decodeURIComponent(tail));
   } catch {
-    return tail.trim().toLowerCase();
+    return normalizeNameKey(tail);
   }
 }
 
-function isImageUri(uri: string): boolean {
-  return IMAGE_URI_EXT_RE.test(basenameFromUri(uri));
+export function pastedFilePathFromUri(uri: string): string {
+  const trimmed = uri.trim();
+  if (!/^file:\/\//i.test(trimmed)) return trimmed;
+  try {
+    const url = new URL(trimmed);
+    let pathname = decodeURIComponent(url.pathname || '');
+    if (url.hostname && url.hostname.toLowerCase() !== 'localhost') {
+      pathname = `//${url.hostname}${pathname}`;
+    }
+    if (/^\/[A-Za-z]:\//.test(pathname)) {
+      pathname = pathname.slice(1);
+    }
+    return pathname || filePathFromUri(trimmed);
+  } catch {
+    return filePathFromUri(trimmed);
+  }
+}
+
+function uriToPathEntry(uri: string): PastedPathEntry {
+  const localPath = pastedFilePathFromUri(uri);
+  const isDirectory = localPath.endsWith('/') && localPath !== '/' && !/^[A-Za-z]:\/$/.test(localPath);
+  return { path: localPath, isDirectory };
+}
+
+function isRasterImageName(name: string): boolean {
+  return RASTER_IMAGE_EXT_RE.test(name.trim());
+}
+
+function isRasterImageUri(uri: string): boolean {
+  return isRasterImageName(basenameFromUri(uri));
+}
+
+function isRasterImageFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const mime = file.type.trim().toLowerCase();
+  if (mime.startsWith('image/')) return mime !== 'image/svg+xml';
+  return !mime && isRasterImageName(file.name);
+}
+
+/**
+ * Clipboard managers occasionally write extensionless temp PNG/JPEG blobs into a temp directory.
+ * Only those temp-dir extensionless URIs are probed for image headers; regular extensionless files
+ * (e.g. `Makefile`) and folders go straight to path references.
+ */
+function isTempClipboardBlobUri(uri: string): boolean {
+  const localPath = pastedFilePathFromUri(uri).replace(/\\/g, '/');
+  if (!localPath || localPath.endsWith('/')) return false;
+  const slash = localPath.lastIndexOf('/');
+  const base = slash >= 0 ? localPath.slice(slash + 1) : localPath;
+  if (!base || base.includes('.')) return false;
+  const dir = slash >= 0 ? localPath.slice(0, slash + 1) : '';
+  return TEMP_CLIPBOARD_DIR_RE.test(dir);
 }
 
 function isFilePathLine(line: string): boolean {
@@ -65,7 +131,7 @@ export function shouldReplaceAccompanyingPasteText(
   if (!trimmed) return false;
   const knownNames = new Set<string>();
   for (const file of event.files) {
-    const name = file.name.trim().toLowerCase();
+    const name = normalizeNameKey(file.name);
     if (name) knownNames.add(name);
   }
   for (const uri of event.uris) {
@@ -73,7 +139,7 @@ export function shouldReplaceAccompanyingPasteText(
     if (base) knownNames.add(base);
   }
   for (const oversized of event.tooLarge ?? []) {
-    const name = oversized.name.trim().toLowerCase();
+    const name = normalizeNameKey(oversized.name);
     if (name) knownNames.add(name);
   }
   const lines = trimmed
@@ -81,25 +147,178 @@ export function shouldReplaceAccompanyingPasteText(
     .map(line => stripSurroundingQuotes(line))
     .filter(Boolean);
   if (lines.length === 0) return false;
-  return lines.every(line => isFilePathLine(line) || knownNames.has(line.toLowerCase()));
+  return lines.every(line => isFilePathLine(line) || knownNames.has(normalizeNameKey(line)));
+}
+
+function appendUniquePathEntry(list: PastedPathEntry[], seen: Set<string>, entry: PastedPathEntry) {
+  const trimmed = entry.path.trim();
+  if (!trimmed) return;
+  const key = trimmed.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  if (seen.has(key)) return;
+  seen.add(key);
+  list.push({ path: trimmed, isDirectory: entry.isDirectory });
 }
 
 /**
- * Decides what text (if any) should be inserted when `<Input pasteBehavior="report">`
- * delegates clipboard handling to JS. Preventing default native paste stops macOS AppKit
- * `NSTextView` from inserting POSIX absolute paths for `public.file-url` / image items
- * whose `event.text` is empty.
+ * Decides what text, file/directory paths, and image attachments should result when
+ * `<Input pasteBehavior="report">` delegates clipboard handling to JS. Preventing default
+ * native paste stops macOS AppKit `NSTextView` from inserting POSIX absolute paths for
+ * `public.file-url` / image items whose `event.text` is empty.
+ *
+ * Local files copied from Finder / Explorer default to path references; only raster images
+ * within `DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES` (20 MiB) auto-attach as image attachments,
+ * and oversized local files fall back to path references instead of showing an error toast.
  */
 export function planDesktopPaste(event: PasteEvent): DesktopPastePlan {
-  const hasFiles = hasPastedFiles(event);
-  const hasTooLarge = hasTooLargePastedFiles(event);
   const rawText = event.text ?? '';
-  if (!hasFiles && !hasTooLarge) {
-    return { hasFiles: false, hasTooLarge: false, textToInsert: rawText };
+  const validUris = (event.uris ?? []).filter((uri): uri is string => typeof uri === 'string' && uri.trim().length > 0);
+  const rawFiles = event.files ?? [];
+  const rawTooLarge = Array.isArray(event.tooLarge) ? event.tooLarge : [];
+
+  if (rawFiles.length === 0 && validUris.length === 0 && rawTooLarge.length === 0) {
+    return {
+      hasFiles: false,
+      hasTooLarge: false,
+      textToInsert: rawText,
+      pathsToInsert: [],
+      attachFiles: [],
+      candidateImageUris: [],
+    };
   }
+
+  const uriByBase = new Map<string, string[]>();
+  for (const uri of validUris) {
+    const base = basenameFromUri(uri);
+    if (!base) continue;
+    const bucket = uriByBase.get(base);
+    if (bucket) bucket.push(uri);
+    else uriByBase.set(base, [uri]);
+  }
+
+  const findMatchingUri = (name: string, totalCount: number, isRaster: boolean): string | undefined => {
+    const base = normalizeNameKey(name);
+    const byName = base ? uriByBase.get(base)?.[0] : undefined;
+    if (byName) return byName;
+    if (totalCount === 1 && validUris.length === 1) {
+      if (!isRaster || isRasterImageUri(validUris[0]!) || isTempClipboardBlobUri(validUris[0]!)) {
+        return validUris[0];
+      }
+    }
+    return undefined;
+  };
+
+  // Oversized files that have a local file:// URI fall back to path references instead of erroring.
+  const forcedPathUris = new Set<string>();
+  let hasUnmatchedTooLarge = false;
+  for (const oversized of rawTooLarge) {
+    const matchedUri = findMatchingUri(
+      oversized.name,
+      rawTooLarge.length,
+      oversized.type.trim().toLowerCase().startsWith('image/'),
+    );
+    if (matchedUri) {
+      forcedPathUris.add(matchedUri);
+    } else {
+      hasUnmatchedTooLarge = true;
+    }
+  }
+
+  const attachFiles: File[] = [];
+  const attachedFileNames = new Set<string>();
+  let hasAttachedRasterImageBytes = false;
+
+  for (const file of rawFiles) {
+    const isRaster = isRasterImageFile(file);
+    const matchedUri = findMatchingUri(file.name, rawFiles.length, isRaster);
+    const size = typeof file.size === 'number' && Number.isFinite(file.size) ? file.size : 0;
+
+    if (isRaster) {
+      if (size > 0 && size <= DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES) {
+        if (attachFiles.length < MAX_PASTED_FILES) {
+          attachFiles.push(file);
+          hasAttachedRasterImageBytes = true;
+          const base = normalizeNameKey(file.name);
+          if (base) attachedFileNames.add(base);
+        } else if (matchedUri) {
+          forcedPathUris.add(matchedUri);
+        }
+      } else if (matchedUri) {
+        // Local raster image exceeds the inline attachment threshold -> fall back to path.
+        forcedPathUris.add(matchedUri);
+      } else if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
+        // Pure in-memory image (20-25 MiB) with no local path on disk; state.ts handles >20 MiB on send.
+        if (attachFiles.length < MAX_PASTED_FILES) {
+          attachFiles.push(file);
+          hasAttachedRasterImageBytes = true;
+          const base = normalizeNameKey(file.name);
+          if (base) attachedFileNames.add(base);
+        }
+      } else {
+        hasUnmatchedTooLarge = true;
+      }
+      continue;
+    }
+
+    // Non-raster file bytes: prefer the local file path whenever a URI is available.
+    if (matchedUri) {
+      forcedPathUris.add(matchedUri);
+      continue;
+    }
+    if (validUris.length === 0) {
+      if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
+        if (attachFiles.length < MAX_PASTED_FILES) {
+          attachFiles.push(file);
+          const base = normalizeNameKey(file.name);
+          if (base) attachedFileNames.add(base);
+        }
+      } else {
+        hasUnmatchedTooLarge = true;
+      }
+    }
+  }
+
+  const pathsToInsert: PastedPathEntry[] = [];
+  const seenPaths = new Set<string>();
+  const candidateImageUris: string[] = [];
+
+  for (const uri of validUris) {
+    const base = basenameFromUri(uri);
+    // Matches Electron ChatInput precedence: when clipboard already provides raster image bytes,
+    // drop redundant accompanying image file URIs (e.g. Raycast/Windows CF_DIB + CF_HDROP)
+    // while keeping distinct non-image file URIs as path references.
+    if (
+      hasAttachedRasterImageBytes &&
+      !forcedPathUris.has(uri) &&
+      (isRasterImageUri(uri) || (base && attachedFileNames.has(base)))
+    ) {
+      continue;
+    }
+
+    const entry = uriToPathEntry(uri);
+    const eligibleForImageAttachment =
+      !forcedPathUris.has(uri) &&
+      !entry.isDirectory &&
+      (isRasterImageUri(uri) || isTempClipboardBlobUri(uri));
+
+    if (eligibleForImageAttachment && attachFiles.length + candidateImageUris.length < MAX_PASTED_FILES) {
+      candidateImageUris.push(uri);
+    } else {
+      appendUniquePathEntry(pathsToInsert, seenPaths, entry);
+    }
+  }
+
+  const hasFiles = attachFiles.length > 0 || candidateImageUris.length > 0;
   const textToInsert =
     rawText && !shouldReplaceAccompanyingPasteText(rawText, event) ? rawText : '';
-  return { hasFiles, hasTooLarge, textToInsert };
+
+  return {
+    hasFiles,
+    hasTooLarge: hasUnmatchedTooLarge,
+    textToInsert,
+    pathsToInsert,
+    attachFiles,
+    candidateImageUris,
+  };
 }
 
 export function clampPasteSelection(
@@ -124,6 +343,139 @@ export function splicePastedText(
   const nextText = `${currentDraft.slice(0, range.start)}${textToInsert}${currentDraft.slice(range.end)}`;
   const caret = range.start + textToInsert.length;
   return { text: nextText, selection: { start: caret, end: caret } };
+}
+
+export function formatPastedPathForComposer(
+  entry: PastedPathEntry,
+  workspaceDirectory?: string,
+): { kind: 'file' | 'directory'; value: string; label: string } {
+  const raw = entry.path.replace(/\\/g, '/').trim();
+  const isRoot = raw === '/' || /^[A-Za-z]:\/?$/.test(raw);
+  const clean = isRoot ? raw : raw.replace(/\/+$/, '');
+  const root = workspaceDirectory?.replace(/\\/g, '/').trim().replace(/\/+$/, '') ?? '';
+  let displayPath = clean;
+  if (root && clean.startsWith(`${root}/`)) {
+    displayPath = clean.slice(root.length + 1);
+  }
+  const value =
+    entry.isDirectory && !isRoot && !displayPath.endsWith('/') ? `${displayPath}/` : displayPath;
+  return {
+    kind: entry.isDirectory ? 'directory' : 'file',
+    value,
+    label: value,
+  };
+}
+
+export function formatPastedPathsAsPlainText(
+  entries: readonly PastedPathEntry[],
+  options?: { shell?: boolean; workspaceDirectory?: string },
+): string {
+  return entries
+    .map(entry => {
+      const formatted = formatPastedPathForComposer(entry, options?.workspaceDirectory).value;
+      if (!options?.shell) return formatted;
+      if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(formatted)) return formatted;
+      return `'${formatted.replace(/'/g, "'\\''")}'`;
+    })
+    .filter(Boolean)
+    .join(' ');
+}
+
+export type InsertPastedPathsOptions = {
+  entries: readonly PastedPathEntry[];
+  selection?: PasteSelectionRange;
+  workspaceDirectory?: string;
+  shellMode?: boolean;
+  insertReference?: (
+    candidate: { kind: 'file' | 'directory'; value: string; label: string },
+    start?: number,
+    end?: number,
+  ) => boolean;
+  getDraft: () => string;
+  getReferenceCount?: () => number;
+  setDraftText: (next: string) => void;
+};
+
+function splicePlainTokenWithBoundaries(
+  currentDraft: string,
+  token: string,
+  selection?: PasteSelectionRange,
+): { text: string; selection: PasteSelectionRange } {
+  const range = clampPasteSelection(currentDraft, selection) ?? {
+    start: currentDraft.length,
+    end: currentDraft.length,
+  };
+  const lead = range.start > 0 && !/\s/.test(currentDraft[range.start - 1] ?? '') ? ' ' : '';
+  const trail =
+    range.end === currentDraft.length || !/\s/.test(currentDraft[range.end] ?? '') ? ' ' : '';
+  return splicePastedText(currentDraft, `${lead}${token}${trail}`, range);
+}
+
+/**
+ * Inserts pasted local file/directory paths into a desktop composer:
+ * - Session / New Session normal mode: confirmed `@path` file/directory references.
+ * - Shell mode (`!`): shell-safe path text.
+ * - Assistant chat or fallback when reference limit/scope rejects: plain path text.
+ */
+export function insertPastedPaths(options: InsertPastedPathsOptions): PasteSelectionRange | undefined {
+  const unique: PastedPathEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of options.entries) appendUniquePathEntry(unique, seen, entry);
+  if (unique.length === 0) return undefined;
+
+  const initialDraft = options.getDraft();
+  const initialRange = clampPasteSelection(initialDraft, options.selection) ?? {
+    start: initialDraft.length,
+    end: initialDraft.length,
+  };
+
+  if (options.insertReference && !options.shellMode) {
+    let start = initialRange.start;
+    let end = initialRange.end;
+    let caret = start;
+    for (const entry of unique) {
+      const candidate = formatPastedPathForComposer(entry, options.workspaceDirectory);
+      const before = options.getDraft();
+      const clampedStart = Math.max(0, Math.min(start, before.length));
+      const clampedEnd = Math.max(clampedStart, Math.min(end, before.length));
+      const canInsertRef =
+        Boolean(candidate.value) &&
+        !/[\u0000-\u001f]/.test(candidate.value) &&
+        (options.getReferenceCount?.() ?? 0) < MAX_NATIVE_REFERENCES;
+      let inserted = false;
+      if (canInsertRef) {
+        try {
+          inserted = options.insertReference(candidate, clampedStart, clampedEnd);
+        } catch {
+          inserted = false;
+        }
+      }
+      if (inserted) {
+        const after = options.getDraft();
+        const delta = after.length - before.length;
+        caret = Math.max(0, Math.min(clampedEnd + delta, after.length));
+      } else {
+        const spliced = splicePlainTokenWithBoundaries(before, candidate.value, {
+          start: clampedStart,
+          end: clampedEnd,
+        });
+        options.setDraftText(spliced.text);
+        caret = spliced.selection.start;
+      }
+      start = caret;
+      end = caret;
+    }
+    return { start: caret, end: caret };
+  }
+
+  const formatted = formatPastedPathsAsPlainText(unique, {
+    shell: options.shellMode,
+    workspaceDirectory: options.shellMode ? options.workspaceDirectory : undefined,
+  });
+  if (!formatted) return undefined;
+  const spliced = splicePlainTokenWithBoundaries(initialDraft, formatted, initialRange);
+  options.setDraftText(spliced.text);
+  return spliced.selection;
 }
 
 /**
@@ -165,19 +517,11 @@ export function resolvePastedSelection(
   return { start: insertEnd, end: insertEnd };
 }
 
-/** Stages pasted images and copied local files in the desktop host (or uploads contact attachments). */
-export async function stagePastedAttachments(
-  event: PasteEvent,
-  expectedHost: RuntimeScope,
-  assistant?: PasteAssistantContext,
-): Promise<unknown> {
+async function encodePastedFiles(
+  sourceFiles: readonly File[],
+): Promise<Array<{ name: string; mime: string; base64: string }>> {
   const files: Array<{ name: string; mime: string; base64: string }> = [];
-  const fileNames = new Set<string>();
-  let hasImageBytes = false;
-  for (const file of event.files.slice(0, MAX_PASTED_FILES)) {
-    if (file.type.startsWith('image/')) hasImageBytes = true;
-    const lowerName = file.name.trim().toLowerCase();
-    if (lowerName) fileNames.add(lowerName);
+  for (const file of sourceFiles.slice(0, MAX_PASTED_FILES)) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const chunks: string[] = [];
     for (let offset = 0; offset < bytes.length; offset += 12288) {
@@ -185,25 +529,93 @@ export async function stagePastedAttachments(
     }
     files.push({ name: file.name, mime: file.type, base64: chunks.join('') });
   }
-  // Matches Electron ChatInput precedence: when clipboard already provides image bytes,
-  // drop redundant accompanying image file URIs (e.g. Raycast/Windows CF_DIB + CF_HDROP)
-  // while keeping distinct non-image file URIs intact.
-  const filteredUris = hasImageBytes
-    ? event.uris.filter(uri => {
-        const base = basenameFromUri(uri);
-        return !(isImageUri(uri) || (base && fileNames.has(base)));
-      })
-    : event.uris;
-  const uris = filteredUris.slice(0, Math.max(0, MAX_PASTED_FILES - files.length));
-  if (files.length === 0 && uris.length === 0) return null;
-  return native('runtime.stagePastedAttachments', {
+  return files;
+}
+
+function parseStageResult(raw: unknown, candidateImageUris: readonly string[], hasAttachedFiles: boolean): StagedPasteResult {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = record(raw);
+    if (Array.isArray(obj.staged) || Array.isArray(obj.fallbackPaths)) {
+      const staged = Array.isArray(obj.staged) ? obj.staged : [];
+      const fallbackPaths: PastedPathEntry[] = [];
+      if (Array.isArray(obj.fallbackPaths)) {
+        for (const item of obj.fallbackPaths) {
+          const row = record(item);
+          const p = text(row.path);
+          if (p) fallbackPaths.push({ path: p, isDirectory: row.isDirectory === true });
+        }
+      }
+      return { staged, fallbackPaths };
+    }
+    // Single contact attachment descriptor returned by native.
+    return { staged: [raw], fallbackPaths: [] };
+  }
+  if (Array.isArray(raw)) {
+    return { staged: raw, fallbackPaths: [] };
+  }
+  // Legacy desktop hosts return null when candidate URIs were directories or non-files.
+  if (candidateImageUris.length > 0 && !hasAttachedFiles) {
+    return { staged: [], fallbackPaths: candidateImageUris.map(uriToPathEntry) };
+  }
+  return { staged: [], fallbackPaths: [] };
+}
+
+/**
+ * Stages pasted images in the desktop host (or uploads contact attachments).
+ * Oversized or non-image local URIs are returned as `fallbackPaths` instead of failing with `attachment_too_large`.
+ */
+export async function stagePastedAttachments(
+  event: PasteEvent,
+  expectedHost: RuntimeScope,
+  assistant?: PasteAssistantContext,
+  planInput?: DesktopPastePlan,
+): Promise<StagedPasteResult> {
+  const plan = planInput ?? planDesktopPaste(event);
+  const files = await encodePastedFiles(plan.attachFiles);
+  const uris = plan.candidateImageUris.slice(0, Math.max(0, MAX_PASTED_FILES - files.length));
+  if (files.length === 0 && uris.length === 0) {
+    return { staged: [], fallbackPaths: [] };
+  }
+
+  const basePayload = {
     expectedHost,
-    files,
-    uris,
+    imageOnlyUris: true,
+    imageMaxBytes: DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
     ...(assistant
       ? { assistantID: assistant.assistantID, contactGeneration: assistant.contactGeneration }
-      : {}),
-  });
+      : { classifyUris: true }),
+  };
+
+  try {
+    const raw = await native('runtime.stagePastedAttachments', {
+      ...basePayload,
+      files,
+      uris,
+    });
+    return parseStageResult(raw, uris, files.length > 0);
+  } catch (failure) {
+    const msg = failure instanceof Error ? failure.message : String(failure);
+    // Compatibility fallback for older native desktop shells running newer JS via OTA:
+    // if an oversized local URI caused `attachment_too_large`, convert URIs to path fallbacks
+    // and still preserve any accompanying in-memory image bytes.
+    if (uris.length > 0 && msg.includes('attachment_too_large')) {
+      const fallbackPaths = uris.map(uriToPathEntry);
+      if (files.length === 0) {
+        return { staged: [], fallbackPaths };
+      }
+      const retryRaw = await native('runtime.stagePastedAttachments', {
+        ...basePayload,
+        files,
+        uris: [],
+      });
+      const retryParsed = parseStageResult(retryRaw, [], true);
+      return {
+        staged: retryParsed.staged,
+        fallbackPaths: [...retryParsed.fallbackPaths, ...fallbackPaths],
+      };
+    }
+    throw failure;
+  }
 }
 
 /** Releases staged local-attachment handles returned by native when adoption is aborted. */

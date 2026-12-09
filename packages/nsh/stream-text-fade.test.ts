@@ -12,31 +12,45 @@ import {
   formatColorWithFadeAlpha,
   indexDocumentForStreamFade,
   parseFadeColor,
+  resolveStreamFadeFrameMs,
+  sameStreamFadeRuns,
   STREAM_FADE_DURATION_MS,
+  STREAM_FADE_FRAME_MS,
   STREAM_FADE_GRAPHEMES_PER_GROUP,
+  STREAM_FADE_LONG_DOC_BLOCKS,
+  STREAM_FADE_LONG_DOC_CHARS,
+  STREAM_FADE_LONG_DOC_FRAME_MS,
   STREAM_FADE_MAX_DELAY_MS,
   STREAM_FADE_MAX_DOC_BLOCKS,
+  STREAM_FADE_MAX_DOC_CHARS,
   STREAM_FADE_MAX_GROUPS,
   STREAM_FADE_STAGGER_MS,
+  STREAM_FADE_VERY_LONG_DOC_BLOCKS,
+  STREAM_FADE_VERY_LONG_DOC_CHARS,
+  STREAM_FADE_VERY_LONG_DOC_FRAME_MS,
   streamFadeEaseOut,
 } from './stream-text-fade';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 
 describe('stream-text-fade pure model', () => {
-  it('computes a monotonic CSS ease-out curve faster than linear in the first half', () => {
+  it('computes a gentle monotonic cubic-bezier LUT curve with soft whisper start and velvety settle', () => {
     expect(streamFadeEaseOut(-0.5)).toBe(0);
     expect(streamFadeEaseOut(0)).toBe(0);
     expect(streamFadeEaseOut(1)).toBe(1);
     expect(streamFadeEaseOut(1.5)).toBe(1);
+
+    // Zero-slope whisper start prevents harsh frame-1 flash.
+    expect(streamFadeEaseOut(0.05)).toBeGreaterThan(0);
+    expect(streamFadeEaseOut(0.05)).toBeLessThan(0.05);
 
     const mid = streamFadeEaseOut(0.5);
     expect(mid).toBeGreaterThan(0.6);
     expect(mid).toBeLessThan(0.8);
 
     let prev = 0;
-    for (let step = 1; step <= 20; step++) {
-      const next = streamFadeEaseOut(step / 20);
+    for (let step = 1; step <= 40; step++) {
+      const next = streamFadeEaseOut(step / 40);
       expect(next).toBeGreaterThanOrEqual(prev);
       prev = next;
     }
@@ -56,69 +70,110 @@ describe('stream-text-fade pure model', () => {
     expect(formatColorWithFadeAlpha({ r: 0x10, g: 0x20, b: 0x30, a: 0x80 }, 0x80)).toBe('#10203040');
   });
 
-  it('keeps initial text opaque, groups appended graphemes (including ZWJ emoji) by 4, staggers up to 80ms, and compacts after 160ms', () => {
+  it('keeps initial text opaque, groups appended graphemes (including ZWJ emoji) by 2, staggers monotonically, and settles smoothly', () => {
     const tracker = createStreamTextFadeTracker();
 
     // Initial mounted text stays opaque.
     expect(tracker.sync('Existing ', true, 1000, 'part-1')).toBe(false);
     expect(tracker.sample(1000)).toEqual([]);
 
-    // Append 8 graphemes including a ZWJ family emoji.
-    const next = 'Existing 新增文字与表情👨‍👩‍👧‍👦';
+    // Append 4 graphemes including a ZWJ family emoji -> 2 fine groups of 2 graphemes.
+    const next = 'Existing 新增表👨‍👩‍👧‍👦';
     expect(tracker.sync(next, true, 1000, 'part-1')).toBe(true);
 
     // At t=1000, both groups are at alpha=0 (merged into a single run).
     expect(tracker.sample(1000)).toEqual([{ start: 'Existing '.length, end: next.length, alphaByte: 0 }]);
 
-    // At t=1008, group 0 has progressed for 8ms while group 1 (stagger=8ms) just starts at 0.
-    const runsAt1008 = tracker.sample(1008);
-    expect(runsAt1008).toHaveLength(2);
-    expect(next.slice(runsAt1008[0]!.start, runsAt1008[0]!.end)).toBe('新增文字');
-    expect(runsAt1008[0]!.alphaByte).toBeGreaterThan(0);
-    expect(next.slice(runsAt1008[1]!.start, runsAt1008[1]!.end)).toBe('与表情👨‍👩‍👧‍👦');
-    expect(runsAt1008[1]!.alphaByte).toBe(0);
+    // After 1 stagger step, group 0 has started revealing while group 1 is still at alpha 0.
+    const runsAtStagger = tracker.sample(1000 + STREAM_FADE_STAGGER_MS);
+    expect(runsAtStagger).toHaveLength(2);
+    expect(next.slice(runsAtStagger[0]!.start, runsAtStagger[0]!.end)).toBe('新增');
+    expect(runsAtStagger[0]!.alphaByte).toBeGreaterThan(0);
+    expect(next.slice(runsAtStagger[1]!.start, runsAtStagger[1]!.end)).toBe('表👨‍👩‍👧‍👦');
+    expect(runsAtStagger[1]!.alphaByte).toBe(0);
 
-    // At t=1000 + 160, group 0 has settled into plain text while group 1 still fades.
-    const runsAt1160 = tracker.sample(1000 + STREAM_FADE_DURATION_MS);
-    expect(runsAt1160).toHaveLength(1);
-    expect(next.slice(runsAt1160[0]!.start, runsAt1160[0]!.end)).toBe('与表情👨‍👩‍👧‍👦');
-    expect(runsAt1160[0]!.alphaByte).toBeLessThan(255);
+    // Late in the reveal, group 0 is ahead of group 1 while group 1 is still smoothly settling.
+    const runsLate = tracker.sample(1000 + Math.floor(STREAM_FADE_DURATION_MS * 0.75));
+    expect(runsLate.length).toBeGreaterThanOrEqual(1);
+    expect(runsLate[runsLate.length - 1]!.alphaByte).toBeLessThan(254);
 
-    // At t=1000 + 160 + 8, every group has settled.
+    // At t=1000 + duration + stagger, every group has settled.
     expect(tracker.sample(1000 + STREAM_FADE_DURATION_MS + STREAM_FADE_STAGGER_MS)).toEqual([]);
     expect(tracker.hasActive(1000 + STREAM_FADE_DURATION_MS + STREAM_FADE_STAGGER_MS)).toBe(false);
   });
 
-  it('bounds active tail to 24 groups across bursts and settles immediately on completion, replacement, or row reuse', () => {
+  it('chains consecutive streaming chunks in strict reading order off the active wave frontier', () => {
     const tracker = createStreamTextFadeTracker();
-    tracker.sync('', true, 0, 'p1');
+    tracker.sync('', true, 1000, 'wave-1');
+    // Chunk 1: 12 graphemes -> 6 groups starting at 1000, 1014, 1028, 1042, 1056, 1070.
+    const chunk1 = '一二三四五六七八九十甲乙';
+    expect(tracker.sync(chunk1, true, 1000, 'wave-1')).toBe(true);
+    // Chunk 2 arrives 32ms later: must chain at >= 1070 + 14 = 1084 instead of overtaking group 3..5 at 1032.
+    const chunk2 = `${chunk1}丙丁`;
+    expect(tracker.sync(chunk2, true, 1032, 'wave-1')).toBe(true);
 
-    // Burst of 200 graphemes -> only the final 24*4 = 96 graphemes animate, max stagger capped at 80ms.
+    const midRuns = tracker.sample(1060);
+    // Earlier runs must always have >= alpha of later runs (strict reading-order reveal).
+    for (let i = 1; i < midRuns.length; i++) {
+      expect(midRuns[i - 1]!.alphaByte).toBeGreaterThanOrEqual(midRuns[i]!.alphaByte);
+    }
+    // Chunk 2 has not started fading yet at t=1060 (chained at 1084).
+    const tailRun = midRuns[midRuns.length - 1]!;
+    expect(chunk2.slice(tailRun.start, tailRun.end)).toContain('丙丁');
+    expect(tailRun.alphaByte).toBe(0);
+  });
+
+  it('finishes in-flight and final-batch fades smoothly in finishing mode, while false/replacement/reuse settle immediately', () => {
+    const tracker = createStreamTextFadeTracker();
+    tracker.sync('Hello', true, 1000, 'p1');
+    expect(tracker.sync('Hello world', true, 1020, 'p1')).toBe(true);
+
+    // Stream ends on the same batch as a final appended suffix: finishing mode animates it instead of snapping.
+    expect(tracker.sync('Hello world!', 'finishing', 1052, 'p1')).toBe(true);
+    expect(tracker.sample(1052).length).toBeGreaterThan(0);
+
+    // Once the final group finishes, finishing mode reports inactive and stays settled.
+    const doneAt = 1052 + STREAM_FADE_MAX_DELAY_MS + STREAM_FADE_DURATION_MS;
+    expect(tracker.sample(doneAt)).toEqual([]);
+    expect(tracker.sync('Hello world!', 'finishing', doneAt, 'p1')).toBe(false);
+
+    // Burst of 200 graphemes -> bounded to STREAM_FADE_MAX_GROUPS * STREAM_FADE_GRAPHEMES_PER_GROUP.
     const burst = '字'.repeat(200);
-    expect(tracker.sync(burst, true, 100, 'p1')).toBe(true);
-    const runsAtStart = tracker.sample(100);
+    expect(tracker.sync('', true, 2000, 'p-burst')).toBe(false);
+    expect(tracker.sync(burst, true, 2100, 'p-burst')).toBe(true);
+    const runsAtStart = tracker.sample(2100);
     expect(runsAtStart[0]!.start).toBe(200 - STREAM_FADE_MAX_GROUPS * STREAM_FADE_GRAPHEMES_PER_GROUP);
     expect(runsAtStart[runsAtStart.length - 1]!.end).toBe(200);
+    expect(tracker.hasActive(2100 + STREAM_FADE_MAX_DELAY_MS + STREAM_FADE_DURATION_MS - 1)).toBe(true);
+    expect(tracker.hasActive(2100 + STREAM_FADE_MAX_DELAY_MS + STREAM_FADE_DURATION_MS)).toBe(false);
 
-    // At 100 + 80 + 160 all groups finish even for 24 groups (stagger capped at 80ms).
-    expect(tracker.hasActive(100 + STREAM_FADE_MAX_DELAY_MS + STREAM_FADE_DURATION_MS - 1)).toBe(true);
-    expect(tracker.hasActive(100 + STREAM_FADE_MAX_DELAY_MS + STREAM_FADE_DURATION_MS)).toBe(false);
-
-    // Streaming completion settles immediately.
-    expect(tracker.sync(burst + '新增文本', true, 500, 'p1')).toBe(true);
-    expect(tracker.sync(burst + '新增文本', false, 510, 'p1')).toBe(false);
-    expect(tracker.sample(510)).toEqual([]);
+    // Hard disable (false) settles immediately.
+    expect(tracker.sync(burst + '新增文本', true, 3000, 'p-burst')).toBe(true);
+    expect(tracker.sync(burst + '新增文本', false, 3010, 'p-burst')).toBe(false);
+    expect(tracker.sample(3010)).toEqual([]);
 
     // Authoritative replacement settles immediately.
-    expect(tracker.sync('hello', true, 600, 'p2')).toBe(false);
-    expect(tracker.sync('hello world', true, 610, 'p2')).toBe(true);
-    expect(tracker.sync('replaced content', true, 620, 'p2')).toBe(false);
-    expect(tracker.sample(620)).toEqual([]);
+    expect(tracker.sync('hello', true, 3600, 'p2')).toBe(false);
+    expect(tracker.sync('hello world', true, 3610, 'p2')).toBe(true);
+    expect(tracker.sync('replaced content', true, 3620, 'p2')).toBe(false);
+    expect(tracker.sample(3620)).toEqual([]);
 
     // Virtualized row reuse with a new identity settles immediately.
-    expect(tracker.sync('replaced content more', true, 630, 'p2')).toBe(true);
-    expect(tracker.sync('other message text', true, 640, 'p3')).toBe(false);
-    expect(tracker.sample(640)).toEqual([]);
+    expect(tracker.sync('replaced content more', true, 3630, 'p2')).toBe(true);
+    expect(tracker.sync('other message text', 'finishing', 3640, 'p3')).toBe(false);
+    expect(tracker.sample(3640)).toEqual([]);
+  });
+
+  it('adapts frame pacing by document budget and deduplicates identical fade runs', () => {
+    expect(resolveStreamFadeFrameMs(4, 300)).toBe(STREAM_FADE_FRAME_MS);
+    expect(resolveStreamFadeFrameMs(STREAM_FADE_LONG_DOC_BLOCKS + 1, 500)).toBe(STREAM_FADE_LONG_DOC_FRAME_MS);
+    expect(resolveStreamFadeFrameMs(4, STREAM_FADE_LONG_DOC_CHARS + 1)).toBe(STREAM_FADE_LONG_DOC_FRAME_MS);
+    expect(resolveStreamFadeFrameMs(STREAM_FADE_VERY_LONG_DOC_BLOCKS + 1, 500)).toBe(STREAM_FADE_VERY_LONG_DOC_FRAME_MS);
+    expect(resolveStreamFadeFrameMs(4, STREAM_FADE_VERY_LONG_DOC_CHARS + 1)).toBe(STREAM_FADE_VERY_LONG_DOC_FRAME_MS);
+
+    expect(sameStreamFadeRuns([{ start: 0, end: 2, alphaByte: 40 }], [{ start: 0, end: 2, alphaByte: 40 }])).toBe(true);
+    expect(sameStreamFadeRuns([{ start: 0, end: 2, alphaByte: 40 }], [{ start: 0, end: 2, alphaByte: 42 }])).toBe(false);
+    expect(sameStreamFadeRuns([{ start: 0, end: 2, alphaByte: 40 }], [])).toBe(false);
   });
 
   it('recolors only touched trailing blocks while keeping untouched blocks referentially identical and preserving links/code', () => {
@@ -170,6 +225,31 @@ describe('stream-text-fade pure model', () => {
       color: '#11223380',
       content: [{ type: 'text', text: ' now' }],
     });
+  });
+
+  it('preserves untouched list items and table rows by reference via lazy copy-on-write', () => {
+    const firstItem = { children: [{ type: 'paragraph' as const, content: [{ type: 'text' as const, text: 'Item 1' }] }] };
+    const secondItem = { children: [{ type: 'paragraph' as const, content: [{ type: 'text' as const, text: 'Item 2' }] }] };
+    const headCell = { content: [{ type: 'text' as const, text: 'Col' }] };
+    const row1 = [{ content: [{ type: 'text' as const, text: 'R1' }] }];
+    const row2 = [{ content: [{ type: 'text' as const, text: 'R2 tail' }] }];
+    const doc: TextViewDocument = {
+      blocks: [
+        { type: 'list', ordered: false, items: [firstItem, secondItem] },
+        { type: 'table', head: [headCell], rows: [row1, row2] },
+      ],
+    };
+    const indexed = indexDocumentForStreamFade(doc);
+    const palette = { text: { r: 0x11, g: 0x22, b: 0x33, a: 255 }, link: { r: 0x00, g: 0x66, b: 0xff, a: 255 } };
+    const fadeStart = indexed.plainText.length - 'tail'.length;
+    const faded = applyStreamFadeToDocument(indexed, [{ start: fadeStart, end: indexed.plainText.length, alphaByte: 0x80 }], palette);
+
+    // Entire untouched list keeps reference identity; table keeps untouched head & row1 by reference.
+    expect(faded.blocks[0]).toBe(doc.blocks[0]);
+    const fadedTable = faded.blocks[1] as Extract<TextViewDocument['blocks'][number], { type: 'table' }>;
+    expect(fadedTable.head).toBe((doc.blocks[1] as typeof fadedTable).head);
+    expect(fadedTable.rows?.[0]).toBe(row1);
+    expect(fadedTable.rows?.[1]).not.toBe(row2);
   });
 
   it('splits plain text into opaque and faded segments', () => {
@@ -400,6 +480,7 @@ describe('NativeMessageText streaming fade integration', () => {
       }
       if (id === '../ui/src/stores/composerQuotes') return { splitQuotedConversationMessage: () => null };
       if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './agent-avatar') return { NativeAgentAvatar: 'NativeAgentAvatar' };
       if (id === './file-type-icon') return { NativeFileTypeIcon: 'NativeFileTypeIcon' };
       if (id === './appearance') {
         return {
@@ -481,6 +562,7 @@ describe('NativeMessageText streaming fade integration', () => {
         }
         if (id === '../ui/src/stores/composerQuotes') return { splitQuotedConversationMessage: () => null };
         if (id === './Icon') return { Icon: 'Icon' };
+        if (id === './agent-avatar') return { NativeAgentAvatar: 'NativeAgentAvatar' };
         if (id === './file-type-icon') return { NativeFileTypeIcon: 'NativeFileTypeIcon' };
         if (id === './appearance') return { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({ fontSize: 14, lineHeight: 22 }) };
         if (id === './composer-inline-chips') return { referenceChipColors: () => ({ skill: '#000', primary: '#000' }) };
@@ -521,33 +603,57 @@ describe('NativeMessageText streaming fade integration', () => {
     expect(h.rafs.size).toBe(1);
 
     // Advancing rAF frames does NOT reparse markdown, and stops once settled.
-    h.advance(80);
+    h.advance(120);
     expect(TextView.parse.mock.calls.length).toBe(parseCallsBefore + 1);
     expect(h.rafs.size).toBe(1);
 
-    h.advance(160);
+    h.advance(STREAM_FADE_DURATION_MS + STREAM_FADE_MAX_DELAY_MS);
     expect(h.rafs.size).toBe(0);
 
-    // Reduced motion cancels active fade immediately.
+    // Graceful stream end: flipping streamFade false lets the final suffix finish fading without reparsing.
     markdown.set('Initial hello world');
+    const parseCallsAtEnd = TextView.parse.mock.calls.length;
+    expect(h.rafs.size).toBe(1);
+    streamFade.set(false);
+    expect(h.rafs.size).toBe(1);
+    h.advance(100);
+    expect(TextView.parse.mock.calls.length).toBe(parseCallsAtEnd);
+    expect(h.rafs.size).toBe(1);
+    h.advance(STREAM_FADE_DURATION_MS + STREAM_FADE_MAX_DELAY_MS);
+    expect(h.rafs.size).toBe(0);
+    expect(TextView.parse.mock.calls.length).toBe(parseCallsAtEnd);
+
+    // Reduced motion cancels active fade immediately.
+    streamFade.set(true);
+    markdown.set('Initial hello world!');
     expect(h.rafs.size).toBe(1);
     h.reduceMotion.set(true);
     expect(h.rafs.size).toBe(0);
 
     // Backgrounding cancels active fade immediately on desktop; inactive keeps running.
     h.reduceMotion.set(false);
-    markdown.set('Initial hello world again');
+    markdown.set('Initial hello world! again');
     expect(h.rafs.size).toBe(1);
     h.lifecycle.set('inactive');
     expect(h.rafs.size).toBe(1);
     h.lifecycle.set('background');
     expect(h.rafs.size).toBe(0);
 
-    // Very long documents (> STREAM_FADE_MAX_DOC_BLOCKS) skip per-frame document bridging.
+    // Very long documents (> STREAM_FADE_MAX_DOC_BLOCKS) latch oversize and skip subsequent parses completely.
     h.lifecycle.set('active');
     const huge = Array.from({ length: STREAM_FADE_MAX_DOC_BLOCKS + 5 }, (_, i) => `Block ${i}`).join('\n\n');
     markdown.set(huge);
+    const parsesAfterHuge = TextView.parse.mock.calls.length;
     markdown.set(`${huge}\n\nTail`);
+    expect(TextView.parse.mock.calls.length).toBe(parsesAfterHuge);
+    expect(h.rafs.size).toBe(0);
+
+    // Very large single-block payloads (> STREAM_FADE_MAX_DOC_CHARS) skip TextView.parse completely.
+    streamFadeKey.set('part-big-chars');
+    const hugeChars = 'a'.repeat(STREAM_FADE_MAX_DOC_CHARS + 10);
+    const parsesBeforeHugeChars = TextView.parse.mock.calls.length;
+    markdown.set(hugeChars);
+    expect(TextView.parse.mock.calls.length).toBe(parsesBeforeHugeChars);
     expect(h.rafs.size).toBe(0);
 
     h.dispose();
@@ -604,13 +710,15 @@ describe('NativeMessageText streaming fade integration', () => {
     expect(h.rafs.size).toBe(0);
     plainText.set('Hello world');
     expect(h.rafs.size).toBe(1);
-    h.advance(200);
+    h.advance(STREAM_FADE_DURATION_MS + STREAM_FADE_MAX_DELAY_MS);
     expect(h.rafs.size).toBe(0);
 
-    // Outgoing user bubbles never animate streamFade.
+    // Stream end lets the final plainText suffix finish fading gently, then stops cleanly.
     plainText.set('Hello world!');
     expect(h.rafs.size).toBe(1);
     streamFade.set(false);
+    expect(h.rafs.size).toBe(1);
+    h.advance(STREAM_FADE_DURATION_MS + STREAM_FADE_MAX_DELAY_MS);
     expect(h.rafs.size).toBe(0);
     h.dispose();
   });

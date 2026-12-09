@@ -91,7 +91,7 @@ import { NativeTurnChangesCard } from './transcript-changes';
 import { turnChangesMessageID, turnChangesSignature, workspaceTurnChange } from './transcript-changes-model';
 import { TranscriptSearchBar } from './transcript-search-bar';
 import { createNativeReplyStatusPresentation, createNativeTurnModelNames, NativeSessionReplyStatus, NativeTurnInterruption, NativeTurnHeader } from './transcript-tools-turn';
-import { createNativePendingHeaders, nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnHeaderMessage, nativeUserActionsVisible } from './transcript-tools-turn-model';
+import { createNativePendingHeaders, isEmptyInitialAssistantRow, nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnHeaderMessage, nativeUserActionsVisible } from './transcript-tools-turn-model';
 import { ResourceCard } from './workspace-surfaces';
 
 export type ChatPageProps = {
@@ -218,7 +218,7 @@ export function Chat(props: ChatPageProps) {
   });
   const hasComposerContent = computed(dispatch.hasComposerContent);
 
-  let priorContactTail: string | undefined, enteringContactRows = new Set<string>(), priorSessionTail: string | undefined, enteringSessionReply: string | undefined;
+  let priorContactTail: string | undefined, enteringContactRows = new Set<string>(), priorSessionTail: string | undefined, enteringSessionReply: string | undefined, enteringSessionReplyKey: string | undefined;
   const bodyRows = computed(() => {
     const rows = projectHistoryRows(dispatch.displayedMessages(), workspaceDirectories(), nativeAppearance.current()?.showTurnChangedFiles !== false);
     const tail = rows.at(-1);
@@ -229,7 +229,9 @@ export function Chat(props: ChatPageProps) {
         priorContactTail = tail?.key;
       }
     } else if (tail?.key !== priorSessionTail) {
-      enteringSessionReply = tail?.head.role === 'assistant' && rows.length >= 2 && rows.at(-2)?.key === priorSessionTail ? tail.key : undefined;
+      const nextEntering = tail?.head.role === 'assistant' && !isEmptyInitialAssistantRow(tail) && rows.length >= 2 && rows.at(-2)?.key === priorSessionTail ? tail.key : undefined;
+      enteringSessionReply = nextEntering;
+      enteringSessionReplyKey = nextEntering;
       priorSessionTail = tail?.key;
     }
     return rows;
@@ -588,7 +590,7 @@ export function Chat(props: ChatPageProps) {
               header={() => <View style={{ minHeight: scroll.footerState().minHeight, paddingTop: mode.headerPaddingTop() }}><Each of={[scroll.footerState().naturalGeneration]} key={g => String(g)}>{() => { const natural = scroll.footer.captureNatural(); return <View class="gap-2" ref={v => { if (natural.ref(v) && v) void natural.confirm(); }} onLayout={natural.onLayout}><If when={scroll.keepSessionHistorySlot() || chat.more() || chat.olderLoading()}><View ref={v => { scroll.bindHistoryOlderEdge(v); }} class="min-h-7" /></If></View>; }}</Each></View>}
               footer={() => <View>
                 {/* The pending model and status hand their combined footprint to the first reply. */}
-                <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}><If when={pendingTailHeader()}>{row => <View style={{ opacity: dispatch.sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!dispatch.sendFlight.pending()}>{renderTurnHeader(row)}</View>}</If><If when={statusInListFooter()}>{renderReplyStatus()}</If></SessionReplyMotionTail></If>
+                <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled={!latestIsReply() || enteringSessionReplyKey === latestRowKey()} gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}><If when={pendingTailHeader()}>{row => <View style={{ opacity: dispatch.sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!dispatch.sendFlight.pending()}>{renderTurnHeader(row)}</View>}</If><If when={statusInListFooter()}>{renderReplyStatus()}</If></SessionReplyMotionTail></If>
                 <BlockingRequests chat={chat} delegation={session && !remote} onNotice={m => { if (operations.current()) setPageUi('toast', m); }} onAnswerFocusChange={f => setPageUi('focusedAnswers', prev => Math.max(0, prev + (f ? 1 : -1)))} />
                 <If when={!session}><SessionReplyMotionTail motion={replyMotion} enabled gap={0}><If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} /></If></SessionReplyMotionTail></If>
                 <View testID="transcript-composer-inset" style={{ height: dispatch.sendFlight.composerInset() + 16 }} />

@@ -34,11 +34,13 @@ function framesValid(frames: readonly Frame[]): boolean {
 export function createProjectsSessionDrag(options: {
   ids(): string[]; geometry: ProjectsSessionGeometry; current(): boolean; generation(): number;
   scroll: ProjectsOrderScroll; changed(value: ProjectsSessionDragProjection | null): void; commit(active: string, over: string, visibleIDs: readonly string[]): void;
+  batch?: (fn: () => void) => void;
   activation?: 'hold' | 'distance' | 'auto'; distancePx?: number; allowPartialGeometry?: boolean; computeShifts?: boolean | (() => boolean);
 }) {
   type Active = { serial: number; generation: number; id: string; finger: number; x: number; y: number; latestY: number; ids: string[]; mode: 'hold' | 'distance'; claimed: boolean; release?: () => void; frames?: Frame[]; measuredIds: Set<string>; measuringMissing: boolean; own?: Frame; viewport?: { top: number; height: number }; originOffset: number; over?: string; shifts: ReadonlyMap<string, number>; pendingScroll?: number; forward: boolean; backward: boolean };
   const activationMode = options.activation ?? 'hold', distancePx = options.distancePx ?? 8, allowPartial = options.allowPartialGeometry === true;
   const shouldComputeShifts = () => typeof options.computeShifts === 'function' ? options.computeShifts() : (options.computeShifts ?? true);
+  const runBatch = (fn: () => void) => (options.batch ? options.batch(fn) : fn());
   let serial = 0, disposed = false, suppressed: string | undefined, hold: ReturnType<typeof setTimeout> | undefined, tick: ReturnType<typeof setTimeout> | undefined, prevProj: ProjectsSessionDragProjection | null = null, active: Active | undefined;
   const valid = (v: Active) => !disposed && v === active && v.serial === serial && v.generation === options.generation() && options.current();
   const sameIDs = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
@@ -184,7 +186,7 @@ export function createProjectsSessionDrag(options: {
       if (e && (e.identifier !== v.finger || e.touches.length > 0)) return cancel();
       if (valid(v)) { if (typeof e?.pageY === 'number' && Number.isFinite(e.pageY)) v.latestY = e.pageY; project(v); }
       const over = v.over, commit = valid(v) && v.frames && over && over !== v.id && sameIDs(options.ids(), v.ids);
-      cancel(v.claimed); if (commit && over) options.commit(v.id, over, v.ids);
+      runBatch(() => { cancel(v.claimed); if (commit && over) options.commit(v.id, over, v.ids); });
     },
     claimed: (id: string) => !!active && active.id === id && active.claimed && valid(active),
     moved: (id: string) => !!active && active.id === id && active.claimed && (active.forward || active.backward) && valid(active),

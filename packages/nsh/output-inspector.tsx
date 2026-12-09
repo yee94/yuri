@@ -61,7 +61,7 @@ const systemMenu = platform.os === 'android' || (platform.os === 'ios' && Number
 export function InspectorSheet(props: {
   prefix: string; open: boolean; mounted: boolean; icon: IconName; title: string;
   headerGapClass?: string; headerExtra?: JSX.Element; actions: readonly InspectorAction[];
-  optionsCopied: boolean; outputCopied: boolean; hasOutput: boolean; error?: string;
+  optionsCopied?: boolean; outputCopied: boolean; hasOutput: boolean; error?: string;
   current: () => boolean; onCopyOutput: () => void; onOpenChange: (open: boolean) => void; onClose: () => void; children?: JSX.Element;
 }) {
   const desktop = platform.desktop;

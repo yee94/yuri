@@ -538,7 +538,7 @@ describe('application stable display and replaceable operation owners (no engine
       createNativeTranscriptHistory: historyFactory,
       createNativeHistoryRows: () => () => rows, createNativeHistoryFocus: () => ({ cancel: () => {}, focus: () => {} }),
       createNativeHistoryList: () => ({ keys: () => [], indexOf: () => undefined, observe: () => () => undefined }),
-      nativeRowTurnPresentation: () => ({}), nativeSessionRowGap: () => 0, createNativePendingHeaders: () => () => new Set(),
+      nativeRowTurnPresentation: () => ({}), nativeSessionRowGap: () => 0, createNativePendingHeaders: () => () => new Set(), isEmptyInitialAssistantRow: () => false,
       createNativeTurnModelNames: () => () => '',
       attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), report: vi.fn(), reportOwnedError: vi.fn(),
       record: model.record, text: model.text, t: (key: string) => key,

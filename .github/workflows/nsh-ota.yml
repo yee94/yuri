@@ -26,6 +26,11 @@ on:
         description: Publish links to already released native installers
         type: boolean
         default: false
+      targets:
+        description: NSH OTA targets to publish
+        type: choice
+        options: [both, mobile, desktop]
+        default: both
   workflow_call:
     inputs:
       channel:
@@ -47,9 +52,13 @@ on:
         type: boolean
         default: false
       ota_only:
-        description: Build from an NSH beta OTA tag for the currently installed shell
+        description: Build from an NSH OTA tag for the currently installed shells
         type: boolean
         default: false
+      targets:
+        description: NSH OTA targets to publish (both, mobile, desktop)
+        type: string
+        default: both
 
 permissions:
   contents: write
@@ -64,17 +73,21 @@ jobs:
     runs-on: macos-26
     env:
       CHANNEL: ${{ inputs.channel }}
+      NSH_OTA_TARGETS: ${{ inputs.targets || 'both' }}
       YURI_NSH_RELEASE_VERSION: ${{ inputs.version }}
       YURI_NSH_RELEASE_BUILD: ${{ inputs.build }}
       YURI_NSH_OTA_NATIVE_ONLY: ${{ inputs.native_only && '1' || '0' }}
       OTA_ONLY: ${{ inputs.ota_only && '1' || '0' }}
       OTA_EPOCH: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_OTA_BETA_EPOCH) || vars.YURI_NSH_OTA_EPOCH }}
+      DESKTOP_OTA_EPOCH: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) || vars.YURI_NSH_DESKTOP_OTA_EPOCH || '' }}
       OTA_ORIGIN: ${{ vars.YURI_OTA_MIRROR_URL }}
       YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
       YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
       YURI_NSH_OTA_SHELL_FINGERPRINT: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_OTA_BETA_EPOCH && vars.YURI_NSH_OTA_BETA_SHELL_FINGERPRINT) || ((inputs.channel != 'beta' || !vars.YURI_NSH_OTA_BETA_EPOCH) && vars.YURI_NSH_OTA_SHELL_FINGERPRINT) || '' }}
+      YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH && vars.YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT) || ((inputs.channel != 'beta' || !vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) && vars.YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT) || '' }}
       YURI_NSH_IOS_INSTALL_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL }}
       YURI_NSH_ANDROID_INSTALL_URL: ${{ vars.YURI_NSH_ANDROID_INSTALL_URL }}
+      YURI_NSH_DESKTOP_INSTALL_URL: ${{ vars.YURI_NSH_DESKTOP_INSTALL_URL || '' }}
       RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
@@ -100,12 +113,39 @@ jobs:
             echo 'Release blocked: complete docs/RELEASING.md ownership checks first.' >&2
             exit 1
           fi
+          targets="${NSH_OTA_TARGETS:-both}"
+          [[ "$targets" == both || "$targets" == mobile || "$targets" == desktop ]]
+          run_mobile=0
+          run_desktop=0
+          if [[ "$targets" == both || "$targets" == mobile ]]; then run_mobile=1; fi
+          if [[ "$targets" == both || "$targets" == desktop ]]; then
+            if [[ -n "${DESKTOP_OTA_EPOCH:-}" ]]; then
+              run_desktop=1
+            elif [[ "$targets" == desktop ]]; then
+              echo 'Desktop NSH OTA requires YURI_NSH_DESKTOP_OTA_EPOCH (or YURI_NSH_DESKTOP_OTA_BETA_EPOCH) to be configured.' >&2
+              exit 1
+            fi
+          fi
           if [[ "$OTA_ONLY" == 1 ]]; then
-            [[ "$CHANNEL" == beta && "$GITHUB_REF" == refs/tags/nsh-beta/v* && -z "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]
-            export YURI_NSH_RELEASE_VERSION=${GITHUB_REF#refs/tags/nsh-beta/v}
-            [[ "$YURI_NSH_RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)$ ]]
-            if [[ "$(node packages/nsh/scripts/ota-shell-fingerprint.mjs)" != "$YURI_NSH_OTA_SHELL_FINGERPRINT" ]]; then
-              echo 'NSH OTA requires the current beta shell fingerprint. Use a full v* release for native changes.' >&2
+            [[ -z "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]
+            if [[ "$CHANNEL" == beta ]]; then
+              [[ "$GITHUB_REF" == refs/tags/nsh-beta/v* ]]
+              export YURI_NSH_RELEASE_VERSION=${GITHUB_REF#refs/tags/nsh-beta/v}
+              [[ "$YURI_NSH_RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)$ ]]
+            elif [[ "$CHANNEL" == stable ]]; then
+              [[ "$GITHUB_REF" == refs/tags/nsh-stable/v* ]]
+              export YURI_NSH_RELEASE_VERSION=${GITHUB_REF#refs/tags/nsh-stable/v}
+              [[ "$YURI_NSH_RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            else
+              echo "Unsupported NSH OTA channel: $CHANNEL" >&2
+              exit 1
+            fi
+            if [[ "$run_mobile" == 1 && "$(node packages/nsh/scripts/ota-shell-fingerprint.mjs)" != "$YURI_NSH_OTA_SHELL_FINGERPRINT" ]]; then
+              echo "NSH mobile OTA requires the current $CHANNEL shell fingerprint. Use a full v* release for native changes." >&2
+              exit 1
+            fi
+            if [[ "$run_desktop" == 1 && "$(node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop)" != "$YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT" ]]; then
+              echo "NSH desktop OTA requires the current $CHANNEL desktop shell fingerprint. Use a full v* release for desktop shell/gateway changes." >&2
               exit 1
             fi
             node --input-type=module <<'NODE'
@@ -137,15 +177,43 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
+          targets="${NSH_OTA_TARGETS:-both}"
+          run_mobile=0
+          run_desktop=0
+          if [[ "$targets" == both || "$targets" == mobile ]]; then run_mobile=1; fi
+          if [[ ("$targets" == both || "$targets" == desktop) && -n "${DESKTOP_OTA_EPOCH:-}" ]]; then run_desktop=1; fi
           [[ "$YURI_NSH_RELEASE_BUILD" =~ ^[1-9][0-9]*$ ]]
           git fetch origin main
           previous=$(git show FETCH_HEAD:deploy/update-service/nsh-ota/last-build 2>/dev/null || printf '0')
           [[ "$YURI_NSH_RELEASE_BUILD" -ge "$previous" ]]
-          if [[ "$OTA_ONLY" == 1 ]]; then
-            manifest="$RUNNER_TEMP/current-nsh-beta.json"
-            git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/beta/latest.json" > "$manifest"
-            YURI_NSH_OTA_INSTALLER_VERSION=$(node --input-type=module - "$manifest" <<'NODE'
+
+          umask 077
+          keys=$(mktemp -d "$RUNNER_TEMP/nsh-keys.XXXXXX")
+          trap 'rm -rf "$keys"' EXIT
+          export YURI_NSH_OTA_MANIFEST_SECRET_FILE="$keys/manifest.secret"
+          export YURI_NSH_OTA_RELEASE_SECRET_FILE="$keys/release.secret"
+          export YURI_NSH_OTA_RELEASE_CERT_FILE="$keys/release.cert"
+          printf '%s' "$MANIFEST_SECRET" > "$YURI_NSH_OTA_MANIFEST_SECRET_FILE"
+          printf '%s' "$RELEASE_SECRET" > "$YURI_NSH_OTA_RELEASE_SECRET_FILE"
+          printf '%s' "$RELEASE_CERT" > "$YURI_NSH_OTA_RELEASE_CERT_FILE"
+          unset MANIFEST_SECRET RELEASE_SECRET RELEASE_CERT
+          tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
+          tag_exists=0
+          if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]] && gh release view "$tag" >/dev/null 2>&1; then
+            tag_exists=1
+          elif [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+            [[ "$YURI_NSH_RELEASE_BUILD" -gt "$previous" ]]
+          fi
+
+          if [[ "$run_mobile" == 1 ]]; then
+            [[ "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
+            mobile_installer_version=""
+            mobile_android_url="${YURI_NSH_ANDROID_INSTALL_URL:-}"
+            mobile_ios_url="${YURI_NSH_IOS_INSTALL_URL:-}"
+            if [[ "$OTA_ONLY" == 1 ]]; then
+              manifest="$RUNNER_TEMP/current-nsh-mobile.json"
+              git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json" > "$manifest"
+              mobile_installer_version=$(node --input-type=module - "$manifest" <<'NODE'
           import { readFileSync } from 'node:fs';
           import { compareReleaseVersions, parseReleaseVersion } from './deploy/update-service/lib/semver.js';
           const manifest = JSON.parse(readFileSync(process.argv[2], 'utf8'));
@@ -158,44 +226,84 @@ jobs:
           if (!parseReleaseVersion(installerVersion)) throw new Error('Invalid NSH installer version');
           console.log(installerVersion);
           NODE
-            )
-            YURI_NSH_ANDROID_INSTALL_URL=$(jq -r '.platforms.android.url // empty' "$manifest")
-            YURI_NSH_IOS_INSTALL_URL=$(jq -r '.platforms.ios.url // empty' "$manifest")
-            export YURI_NSH_OTA_INSTALLER_VERSION YURI_NSH_ANDROID_INSTALL_URL YURI_NSH_IOS_INSTALL_URL
+              )
+              mobile_android_url=$(jq -r '.platforms.android.url // empty' "$manifest")
+              mobile_ios_url=$(jq -r '.platforms.ios.url // empty' "$manifest")
+            fi
+            if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
+              existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"
+              sibling=stable
+              if [[ "$CHANNEL" == stable ]]; then sibling=beta; fi
+              manifest=$(git show "FETCH_HEAD:$existing" 2>/dev/null || git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/$sibling/latest.json")
+              jq -e --arg version "$YURI_NSH_RELEASE_VERSION" '.version == $version and .package == null' <<< "$manifest" >/dev/null
+            fi
+            if [[ -n "$RELEASE_TAG" ]]; then
+              mobile_android_url="https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+            fi
+            mobile_existing=""
+            if [[ "$tag_exists" == 1 ]] && gh release download "$tag" --pattern "yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$RUNNER_TEMP/existing.nshpkg" 2>/dev/null; then
+              mobile_existing="$RUNNER_TEMP/existing.nshpkg"
+            fi
+            YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH" \
+            YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH/bundles" \
+            YURI_NSH_OTA_INSTALLER_VERSION="$mobile_installer_version" \
+            YURI_NSH_ANDROID_INSTALL_URL="$mobile_android_url" \
+            YURI_NSH_IOS_INSTALL_URL="$mobile_ios_url" \
+            YURI_NSH_OTA_EXISTING_PACKAGE="$mobile_existing" \
+              node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-release"
+            if [[ -n "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+              YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH" \
+              YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH/bundles" \
+              YURI_NSH_ANDROID_INSTALL_URL="$mobile_android_url" \
+              YURI_NSH_IOS_INSTALL_URL="$mobile_ios_url" \
+              YURI_NSH_OTA_NATIVE_ONLY=1 \
+                node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-installers"
+            fi
           fi
-          if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
-            existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"
-            sibling=stable
-            if [[ "$CHANNEL" == stable ]]; then sibling=beta; fi
-            manifest=$(git show "FETCH_HEAD:$existing" 2>/dev/null || git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/$sibling/latest.json")
-            jq -e --arg version "$YURI_NSH_RELEASE_VERSION" '.version == $version and .package == null' <<< "$manifest" >/dev/null
-          fi
-          umask 077
-          keys=$(mktemp -d "$RUNNER_TEMP/nsh-keys.XXXXXX")
-          trap 'rm -rf "$keys"' EXIT
-          export YURI_NSH_OTA_MANIFEST_SECRET_FILE="$keys/manifest.secret"
-          export YURI_NSH_OTA_RELEASE_SECRET_FILE="$keys/release.secret"
-          export YURI_NSH_OTA_RELEASE_CERT_FILE="$keys/release.cert"
-          printf '%s' "$MANIFEST_SECRET" > "$YURI_NSH_OTA_MANIFEST_SECRET_FILE"
-          printf '%s' "$RELEASE_SECRET" > "$YURI_NSH_OTA_RELEASE_SECRET_FILE"
-          printf '%s' "$RELEASE_CERT" > "$YURI_NSH_OTA_RELEASE_CERT_FILE"
-          unset MANIFEST_SECRET RELEASE_SECRET RELEASE_CERT
-          export YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH"
-          export YURI_NSH_OTA_ARTIFACT_BASE="$YURI_NSH_OTA_BASE/bundles"
-          if [[ -n "$RELEASE_TAG" ]]; then
-            export YURI_NSH_ANDROID_INSTALL_URL="https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
-          fi
-          tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
-          if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]] && gh release view "$tag" >/dev/null 2>&1; then
-            export YURI_NSH_OTA_EXISTING_PACKAGE="$RUNNER_TEMP/existing.nshpkg"
-            gh release download "$tag" --pattern "yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$YURI_NSH_OTA_EXISTING_PACKAGE"
-          elif [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
-            [[ "$YURI_NSH_RELEASE_BUILD" -gt "$previous" ]]
-          fi
-          node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-release"
-          if [[ -n "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
-            YURI_NSH_OTA_NATIVE_ONLY=1 \
-              node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-installers"
+
+          if [[ "$run_desktop" == 1 ]]; then
+            [[ "$DESKTOP_OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
+            desktop_installer_version=""
+            desktop_install_url="${YURI_NSH_DESKTOP_INSTALL_URL:-}"
+            if [[ "$OTA_ONLY" == 1 ]]; then
+              dmanifest="$RUNNER_TEMP/current-nsh-desktop.json"
+              git show "FETCH_HEAD:deploy/update-service/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/$CHANNEL/latest.json" > "$dmanifest"
+              desktop_installer_version=$(node --input-type=module - "$dmanifest" <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { compareReleaseVersions, parseReleaseVersion } from './deploy/update-service/lib/semver.js';
+          const manifest = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const versionOrder = compareReleaseVersions(process.env.YURI_NSH_RELEASE_VERSION, manifest.package?.version ?? manifest.version);
+          const sameBuild = manifest.package?.build === Number(process.env.YURI_NSH_RELEASE_BUILD);
+          if (!(versionOrder > 0 || (versionOrder === 0 && sameBuild))) throw new Error('NSH desktop OTA must advance the active version or resume its own build');
+          const installerVersion = manifest.version;
+          if (!parseReleaseVersion(installerVersion)) throw new Error('Invalid NSH desktop installer version');
+          console.log(installerVersion);
+          NODE
+              )
+              desktop_install_url=$(jq -r '.platforms["macos-aarch64"].url // .platforms["windows-x86_64"].url // empty' "$dmanifest")
+            fi
+            if [[ -n "$RELEASE_TAG" ]]; then
+              desktop_install_url="https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+            fi
+            desktop_existing=""
+            if [[ "$tag_exists" == 1 ]] && gh release download "$tag" --pattern "yuri-nsh-desktop-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$RUNNER_TEMP/existing-desktop.nshpkg" 2>/dev/null; then
+              desktop_existing="$RUNNER_TEMP/existing-desktop.nshpkg"
+            fi
+            YURI_NSH_DESKTOP_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH" \
+            YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/bundles" \
+            YURI_NSH_OTA_SHELL_FINGERPRINT="$YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT" \
+            YURI_NSH_OTA_INSTALLER_VERSION="$desktop_installer_version" \
+            YURI_NSH_DESKTOP_INSTALL_URL="$desktop_install_url" \
+            YURI_NSH_OTA_EXISTING_PACKAGE="$desktop_existing" \
+              node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-desktop-release" --target desktop
+            if [[ -n "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+              YURI_NSH_DESKTOP_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH" \
+              YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/bundles" \
+              YURI_NSH_OTA_SHELL_FINGERPRINT="$YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT" \
+              YURI_NSH_DESKTOP_INSTALL_URL="$desktop_install_url" \
+              YURI_NSH_OTA_NATIVE_ONLY=1 \
+                node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-desktop-installers" --target desktop
+            fi
           fi
       - name: Publish immutable NSH asset
         if: ${{ !inputs.native_only }}
@@ -203,44 +311,88 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          artifact="$RUNNER_TEMP/nsh-release/yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg"
-          test "$(wc -c < "$artifact")" -lt 25165824
+          targets="${NSH_OTA_TARGETS:-both}"
+          artifacts=()
+          if [[ "$targets" == both || "$targets" == mobile ]]; then
+            artifacts+=("$RUNNER_TEMP/nsh-release/yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg")
+          fi
+          if [[ ("$targets" == both || "$targets" == desktop) && -n "${DESKTOP_OTA_EPOCH:-}" ]]; then
+            artifacts+=("$RUNNER_TEMP/nsh-desktop-release/yuri-nsh-desktop-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg")
+          fi
+          for artifact in "${artifacts[@]}"; do
+            test "$(wc -c < "$artifact")" -lt 25165824
+          done
           tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" "$artifact" --prerelease --latest=false --target "$GITHUB_SHA" --title "NSH OTA $YURI_NSH_RELEASE_VERSION" --notes "$CHANNEL NSH package built from $(git rev-parse HEAD)"
+            gh release create "$tag" "${artifacts[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "NSH OTA $YURI_NSH_RELEASE_VERSION" --notes "$CHANNEL NSH package built from $(git rev-parse HEAD)"
           else
-            gh release download "$tag" --pattern "$(basename "$artifact")" --output "$RUNNER_TEMP/published.nshpkg"
-            cmp "$artifact" "$RUNNER_TEMP/published.nshpkg"
+            for artifact in "${artifacts[@]}"; do
+              base=$(basename "$artifact")
+              if gh release download "$tag" --pattern "$base" --output "$RUNNER_TEMP/published-$base" 2>/dev/null; then
+                cmp "$artifact" "$RUNNER_TEMP/published-$base"
+              else
+                gh release upload "$tag" "$artifact"
+              fi
+            done
           fi
           if [[ -n "$RELEASE_TAG" ]]; then
-            gh release upload "$RELEASE_TAG" "$artifact" --clobber
+            gh release upload "$RELEASE_TAG" "${artifacts[@]}" --clobber
           fi
       - name: Publish signed channel and verify EdgeOne
         env:
           EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
         run: |
           set -euo pipefail
+          targets="${NSH_OTA_TARGETS:-both}"
+          run_mobile=0
+          run_desktop=0
+          if [[ "$targets" == both || "$targets" == mobile ]]; then run_mobile=1; fi
+          if [[ ("$targets" == both || "$targets" == desktop) && -n "${DESKTOP_OTA_EPOCH:-}" ]]; then run_desktop=1; fi
           git fetch origin main
           git checkout --detach FETCH_HEAD
           feeds="deploy/update-service/nsh-ota"
-          folder="$feeds/$OTA_EPOCH/$CHANNEL"
-          published=("$folder")
-          mkdir -p "$folder"
-          cp "$RUNNER_TEMP/nsh-release/manifest/latest.json" "$RUNNER_TEMP/nsh-release/manifest/latest.json.sig" "$folder/"
-          if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 || -n "$RELEASE_TAG" ]]; then
-            installer_manifest="$folder"
-            if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
-              installer_manifest="$RUNNER_TEMP/nsh-installers/manifest"
+          published=()
+          if [[ "$run_mobile" == 1 ]]; then
+            folder="$feeds/$OTA_EPOCH/$CHANNEL"
+            published+=("$folder")
+            mkdir -p "$folder"
+            cp "$RUNNER_TEMP/nsh-release/manifest/latest.json" "$RUNNER_TEMP/nsh-release/manifest/latest.json.sig" "$folder/"
+            if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 || -n "$RELEASE_TAG" ]]; then
+              installer_manifest="$folder"
+              if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+                installer_manifest="$RUNNER_TEMP/nsh-installers/manifest"
+              fi
+              for manifest in "$feeds"/*/"$CHANNEL/latest.json"; do
+                [[ -f "$manifest" ]] || continue
+                previous=${manifest%/latest.json}
+                epoch=${previous%/*}
+                epoch=${epoch##*/}
+                [[ "$epoch" =~ ^[1-9][0-9]*$ && "$epoch" -lt "$OTA_EPOCH" ]] || continue
+                cp "$installer_manifest/latest.json" "$installer_manifest/latest.json.sig" "$previous/"
+                published+=("$previous")
+              done
             fi
-            for manifest in "$feeds"/*/"$CHANNEL/latest.json"; do
-              [[ -f "$manifest" ]] || continue
-              previous=${manifest%/latest.json}
-              epoch=${previous%/*}
-              epoch=${epoch##*/}
-              [[ "$epoch" =~ ^[1-9][0-9]*$ && "$epoch" -lt "$OTA_EPOCH" ]] || continue
-              cp "$installer_manifest/latest.json" "$installer_manifest/latest.json.sig" "$previous/"
-              published+=("$previous")
-            done
+          fi
+          if [[ "$run_desktop" == 1 ]]; then
+            dfolder="$feeds/desktop/$DESKTOP_OTA_EPOCH/$CHANNEL"
+            published+=("$dfolder")
+            mkdir -p "$dfolder"
+            cp "$RUNNER_TEMP/nsh-desktop-release/manifest/latest.json" "$RUNNER_TEMP/nsh-desktop-release/manifest/latest.json.sig" "$dfolder/"
+            if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 || -n "$RELEASE_TAG" ]]; then
+              dinstaller_manifest="$dfolder"
+              if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+                dinstaller_manifest="$RUNNER_TEMP/nsh-desktop-installers/manifest"
+              fi
+              for manifest in "$feeds/desktop"/*/"$CHANNEL/latest.json"; do
+                [[ -f "$manifest" ]] || continue
+                previous=${manifest%/latest.json}
+                epoch=${previous%/*}
+                epoch=${epoch##*/}
+                [[ "$epoch" =~ ^[1-9][0-9]*$ && "$epoch" -lt "$DESKTOP_OTA_EPOCH" ]] || continue
+                cp "$dinstaller_manifest/latest.json" "$dinstaller_manifest/latest.json.sig" "$previous/"
+                published+=("$previous")
+              done
+            fi
           fi
           printf '%s\n' "$YURI_NSH_RELEASE_BUILD" > "$feeds/last-build"
           git add "${published[@]}" "$feeds/last-build"

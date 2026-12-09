@@ -70,6 +70,22 @@ export type SessionListMotionOptions<T> = {
    */
   rowStep?: number | (() => number);
   /**
+   * Vertical gap in points between non-collapsed rows (for `<Each>` containers with `gap`).
+   * Defaults to 0.
+   */
+  rowGap?: number | (() => number);
+  /**
+   * Optional per-item fallback height estimator in points for rows not yet measured via `onLayout`.
+   * Prevents first-frame FLIP offset errors in heterogeneous lists (e.g. headers, branches, task cards).
+   */
+  estimateHeight?: (item: T) => number;
+  /**
+   * Optional current scroll offset getter (in points) for virtualized `<List>`s.
+   * When scrolled past 0, FLIP offsets mirror native `ListState::reorder` scroll anchoring so
+   * stationary visible rows do not jump when rows above the viewport change.
+   */
+  scrollOffset?: () => number;
+  /**
    * Exit animation strategy:
    * - `'compositor'` (for virtualized `<List>`): single-phase commit — removed row leaves immediately
    *   while surviving rows synchronously receive exact `-deltaY` native `AnimatedValue` offsets in the
@@ -95,6 +111,7 @@ type RowBinding = {
   readonly scale: AnimatedValue;
   bias: number;
   slideSeq: number;
+  dirty: boolean;
   onExitCollapse?: (animate: boolean) => void;
   onExitRestore?: (animate: boolean) => void;
 };
@@ -147,7 +164,9 @@ function clampFlipOffset(deltaY: number): number {
 
 function resetBindingVisuals(binding: RowBinding): void {
   binding.slideSeq += 1;
+  if (!binding.dirty && binding.bias === 0) return;
   binding.bias = 0;
+  binding.dirty = false;
   void binding.translateY.stop().catch(() => {});
   void binding.opacity.stop().catch(() => {});
   void binding.scale.stop().catch(() => {});
@@ -176,8 +195,26 @@ export function createSessionListMotion<T>(
     const raw = typeof options.rowStep === 'function' ? options.rowStep() : (options.rowStep ?? DEFAULT_ROW_STEP_PX);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_ROW_STEP_PX;
   };
+  const readRowGap = (): number => {
+    const raw = typeof options.rowGap === 'function' ? options.rowGap() : (options.rowGap ?? 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  };
+  const readScrollOffset = (): number => {
+    if (!options.scrollOffset) return 0;
+    const raw = options.scrollOffset();
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  };
   const canAnimate = (item: T): boolean => (options.canAnimateItem ? options.canAnimateItem(item) : true);
   const canExit = (item: T): boolean => (options.canExitItem ? options.canExitItem(item) : canAnimate(item));
+  const resolveItemHeight = (key: string, item: T | undefined, fallbackStep: number): number => {
+    const measured = heights.get(key);
+    if (measured !== undefined) return measured;
+    if (item !== undefined && options.estimateHeight) {
+      const est = options.estimateHeight(item);
+      if (Number.isFinite(est) && est > 0) return est;
+    }
+    return fallbackStep;
+  };
 
   const entries = signal<readonly AnimatedListEntry<T>[]>([]);
   const heights = new Map<string, number>();
@@ -206,15 +243,24 @@ export function createSessionListMotion<T>(
 
   function computePrefixY(
     keys: readonly string[],
+    entryByKey: ReadonlyMap<string, AnimatedListEntry<T>>,
     fallbackStep: number,
+    gap: number,
     collapsedKeys: ReadonlySet<string>,
   ): Map<string, number> {
     const positions = new Map<string, number>();
     let y = 0;
+    let hasVisibleBefore = false;
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
+      if (collapsedKeys.has(k)) {
+        positions.set(k, y);
+        continue;
+      }
+      if (hasVisibleBefore && gap > 0) y += gap;
       positions.set(k, y);
-      y += collapsedKeys.has(k) ? 0 : (heights.get(k) ?? fallbackStep);
+      y += resolveItemHeight(k, entryByKey.get(k)?.item, fallbackStep);
+      hasVisibleBefore = true;
     }
     return positions;
   }
@@ -224,15 +270,19 @@ export function createSessionListMotion<T>(
     if (Math.abs(deltaY) < 0.5) return;
     const seq = ++binding.slideSeq;
     // Preserve current position & velocity when consecutive archives/reorders interrupt an active slide.
+    binding.dirty = true;
     binding.bias += deltaY;
     binding.translateY.setOffset(binding.bias);
     void binding.translateY
       .spring(-binding.bias, SESSION_LIST_SLIDE_SPRING)
       .then(result => {
-        if (!disposed && result.finished && binding.slideSeq === seq && binding.bias !== 0) {
-          binding.bias = 0;
-          binding.translateY.setOffset(0);
-          binding.translateY.set(0);
+        if (!disposed && result.finished && binding.slideSeq === seq) {
+          if (binding.bias !== 0) {
+            binding.bias = 0;
+            binding.translateY.setOffset(0);
+            binding.translateY.set(0);
+          }
+          binding.dirty = false;
         }
       })
       .catch(() => {});
@@ -240,6 +290,7 @@ export function createSessionListMotion<T>(
 
   function applyEnterToBinding(binding: RowBinding, offsetY: number): void {
     const seq = ++binding.slideSeq;
+    binding.dirty = true;
     binding.bias = 0;
     void binding.translateY.stop().catch(() => {});
     void binding.opacity.stop().catch(() => {});
@@ -250,6 +301,11 @@ export function createSessionListMotion<T>(
     binding.translateY.set(offsetY);
     void binding.opacity
       .timing(1, { duration: SESSION_LIST_ENTER_OPACITY_MS, easing: SESSION_LIST_MOTION_EASE })
+      .then(result => {
+        if (!disposed && result.finished && binding.slideSeq === seq && Math.abs(offsetY) < 0.5) {
+          binding.dirty = false;
+        }
+      })
       .catch(() => {});
     void binding.scale.spring(1, SESSION_LIST_SLIDE_SPRING).catch(() => {});
     if (Math.abs(offsetY) >= 0.5) {
@@ -258,6 +314,7 @@ export function createSessionListMotion<T>(
         .then(result => {
           if (!disposed && result.finished && binding.slideSeq === seq) {
             binding.translateY.set(0);
+            binding.dirty = false;
           }
         })
         .catch(() => {});
@@ -265,6 +322,8 @@ export function createSessionListMotion<T>(
   }
 
   function applyExitToBinding(binding: RowBinding): void {
+    binding.slideSeq += 1;
+    binding.dirty = true;
     binding.onExitCollapse?.(true);
     void binding.opacity.stop().catch(() => {});
     void binding.scale.stop().catch(() => {});
@@ -337,29 +396,83 @@ export function createSessionListMotion<T>(
     const nextKeys = new Array<string>(nextDisplay.length);
     const nextEntryMap = new Map<string, AnimatedListEntry<T>>();
     const activeKeys = new Set<string>();
+    const nextIndexByKey = new Map<string, number>();
     for (let i = 0; i < nextDisplay.length; i++) {
       const e = nextDisplay[i];
       nextKeys[i] = e.key;
       nextEntryMap.set(e.key, e);
       activeKeys.add(e.key);
+      nextIndexByKey.set(e.key, i);
     }
 
     const maxRows = exitMode === 'layout' ? SESSION_LIST_MAX_LAYOUT_ROWS : SESSION_LIST_MAX_VIRTUAL_ROWS;
     const collapsedKeys = new Set(exiting.keys());
-    const moves: Array<{ key: string; index: number; deltaY: number }> = [];
+    const moves: Array<{ key: string; index: number; deltaY: number; rawDeltaY: number; oldIndex: number }> = [];
+    const step = readRowStep();
+    let oldFirstMounted = Number.POSITIVE_INFINITY;
+    let oldLastMounted = Number.NEGATIVE_INFINITY;
     if (emitFlipSlides && previousDisplayKeys.length > 0 && nextDisplay.length <= maxRows) {
-      const step = readRowStep();
-      const oldOffsets = computePrefixY(previousDisplayKeys, step, previousCollapsedKeys);
-      const newOffsets = computePrefixY(nextKeys, step, collapsedKeys);
+      const gap = readRowGap();
+      const oldOffsets = computePrefixY(previousDisplayKeys, previousEntryByKey, step, gap, previousCollapsedKeys);
+      const newOffsets = computePrefixY(nextKeys, nextEntryMap, step, gap, collapsedKeys);
+
+      const oldIndexByKey = new Map<string, number>();
+      for (let i = 0; i < previousDisplayKeys.length; i++) {
+        const key = previousDisplayKeys[i];
+        oldIndexByKey.set(key, i);
+        if (bindings.has(key)) {
+          if (i < oldFirstMounted) oldFirstMounted = i;
+          oldLastMounted = i;
+        }
+      }
+
+      // Mirror native `ListState::reorder` scroll anchoring when a virtualized `<List>` is scrolled past 0.
+      let scrollDelta = 0;
+      const currentScroll = exitMode !== 'layout' ? readScrollOffset() : 0;
+      if (currentScroll > 0 && oldFirstMounted <= oldLastMounted) {
+        let anchorKey: string | null = null;
+        let fallbackMountedKey: string | null = null;
+        for (let i = oldFirstMounted; i <= oldLastMounted; i++) {
+          const k = previousDisplayKeys[i];
+          if (!bindings.has(k) || previousCollapsedKeys.has(k) || collapsedKeys.has(k)) continue;
+          const newIdx = nextIndexByKey.get(k);
+          if (newIdx === undefined) continue;
+          if (fallbackMountedKey === null) fallbackMountedKey = k;
+          const prevNeighborIdx = i > 0 ? nextIndexByKey.get(previousDisplayKeys[i - 1]) : undefined;
+          const nextNeighborIdx = i + 1 < previousDisplayKeys.length ? nextIndexByKey.get(previousDisplayKeys[i + 1]) : undefined;
+          const stayed = (prevNeighborIdx !== undefined && prevNeighborIdx === newIdx - 1)
+            || (nextNeighborIdx !== undefined && nextNeighborIdx === newIdx + 1)
+            || (prevNeighborIdx === undefined && nextNeighborIdx === undefined);
+          if (stayed) {
+            anchorKey = k;
+            break;
+          }
+        }
+        const chosenAnchor = anchorKey ?? fallbackMountedKey;
+        if (chosenAnchor !== null) {
+          const oldAnchorY = oldOffsets.get(chosenAnchor);
+          const newAnchorY = newOffsets.get(chosenAnchor);
+          if (oldAnchorY !== undefined && newAnchorY !== undefined) {
+            scrollDelta = Math.max(-currentScroll, newAnchorY - oldAnchorY);
+          }
+        }
+      }
+
       for (let i = 0; i < nextDisplay.length; i++) {
         const e = nextDisplay[i];
         if (e.exiting || skipKeys?.has(e.key) || !canAnimate(e.item)) continue;
         const oldY = oldOffsets.get(e.key);
         const newY = newOffsets.get(e.key);
         if (oldY !== undefined && newY !== undefined) {
-          const deltaY = oldY - newY;
-          if (Math.abs(deltaY) >= 0.5) {
-            moves.push({ key: e.key, index: i, deltaY });
+          const rawDeltaY = (oldY - newY) + scrollDelta;
+          if (Math.abs(rawDeltaY) >= 0.5) {
+            moves.push({
+              key: e.key,
+              index: i,
+              deltaY: rawDeltaY,
+              rawDeltaY,
+              oldIndex: oldIndexByKey.get(e.key) ?? i,
+            });
           }
         }
       }
@@ -379,6 +492,9 @@ export function createSessionListMotion<T>(
     previousCollapsedKeys = collapsedKeys;
     previousEntryByKey = nextEntryMap;
 
+    const maxContiguousOffscreenSlide = step * 3;
+    const subtleEnterOffset = Math.min(10, Math.max(6, Math.round(step * 0.2)));
+
     batch(() => {
       const now = Date.now();
       let animated = 0;
@@ -394,7 +510,21 @@ export function createSessionListMotion<T>(
           move.index >= firstMounted - SESSION_LIST_PENDING_ROWS_BEFORE
           && move.index <= lastMounted + SESSION_LIST_PENDING_ROWS_AFTER
         ) {
-          pendingMoves.set(move.key, { deltaY: move.deltaY, at: now });
+          // Rows jumping from far offscreen into the viewport (e.g. background session bumped to top)
+          // bind on the next turn; sliding them ±420px causes a 1-frame pop-in over unrelated cells.
+          // Fade them in subtly instead, while preserving contiguous edge slides (e.g. uncovered neighbors).
+          const jumpedFromFarOffscreen = exitMode !== 'layout'
+            && Math.abs(move.rawDeltaY) > maxContiguousOffscreenSlide
+            && (move.oldIndex < oldFirstMounted || move.oldIndex > oldLastMounted);
+          if (jumpedFromFarOffscreen) {
+            pendingMoves.delete(move.key);
+            pendingEnters.set(move.key, {
+              offsetY: move.rawDeltaY > 0 ? subtleEnterOffset : -subtleEnterOffset,
+              at: now,
+            });
+          } else {
+            pendingMoves.set(move.key, { deltaY: move.deltaY, at: now });
+          }
         }
       }
       entries.set(nextDisplay);
@@ -440,25 +570,21 @@ export function createSessionListMotion<T>(
       const resetChanged = nextResetKey !== lastResetKey;
       lastResetKey = nextResetKey;
 
-      if (!initialized || resetChanged || suppressNextCommit || isDisabled) {
+      if (!initialized || resetChanged || isDisabled) {
         initialized = true;
-        suppressNextCommit = false;
+        if (resetChanged) suppressNextCommit = false;
         resetImmediate(nextItems);
         return;
       }
 
-      const nextKeys = nextItems.map(options.keyOf);
-      const nextKeySet = new Set(nextKeys);
-      const prevKeySet = new Set(previousSourceKeys);
-
-      // Fast path: identical keys in identical order — update payloads without disturbing any in-flight springs.
-      let sameOrder = nextKeys.length === previousSourceKeys.length;
-      if (sameOrder) {
-        for (let i = 0; i < nextKeys.length; i++) {
-          if (nextKeys[i] !== previousSourceKeys[i]) {
-            sameOrder = false;
-            break;
-          }
+      // Fast path: check identical keys in identical order BEFORE allocating any Set/Map.
+      let sameOrder = nextItems.length === previousSourceKeys.length;
+      const nextKeys = new Array<string>(nextItems.length);
+      for (let i = 0; i < nextItems.length; i++) {
+        const key = options.keyOf(nextItems[i]);
+        nextKeys[i] = key;
+        if (sameOrder && key !== previousSourceKeys[i]) {
+          sameOrder = false;
         }
       }
       if (sameOrder) {
@@ -473,6 +599,19 @@ export function createSessionListMotion<T>(
         return;
       }
 
+      if (suppressNextCommit) {
+        suppressNextCommit = false;
+        resetImmediate(nextItems);
+        return;
+      }
+
+      const nextKeySet = new Set(nextKeys);
+      const prevKeySet = new Set(previousSourceKeys);
+      const nextIndexByKey = new Map<string, number>();
+      for (let i = 0; i < nextKeys.length; i++) {
+        nextIndexByKey.set(nextKeys[i], i);
+      }
+
       // Compute added & removed keys against previous authoritative source.
       const addedKeys: string[] = [];
       for (let i = 0; i < nextKeys.length; i++) {
@@ -483,10 +622,18 @@ export function createSessionListMotion<T>(
       }
 
       const removedIndices: number[] = [];
+      let survivingOrderUnchanged = true;
+      let lastSurvivingNextIdx = -1;
       for (let i = 0; i < previousSourceKeys.length; i++) {
         const key = previousSourceKeys[i];
-        if (!nextKeySet.has(key) && canExit(previousSourceItems[i])) {
-          removedIndices.push(i);
+        const nextIdx = nextIndexByKey.get(key);
+        if (nextIdx === undefined) {
+          if (canExit(previousSourceItems[i])) {
+            removedIndices.push(i);
+          }
+        } else {
+          if (nextIdx < lastSurvivingNextIdx) survivingOrderUnchanged = false;
+          lastSurvivingNextIdx = nextIdx;
         }
       }
 
@@ -523,6 +670,8 @@ export function createSessionListMotion<T>(
       const newlyExitingKeys = new Set<string>();
       const retainExits = exitMode === 'layout' || (
         exitMode === 'collapse'
+        && totalAdded === 0
+        && survivingOrderUnchanged
         && totalRemoved > 0
         && totalRemoved <= SESSION_LIST_MAX_EXITS
         && exiting.size + totalRemoved <= SESSION_LIST_MAX_EXITS * 2
@@ -619,7 +768,7 @@ export function createSessionListMotion<T>(
     entries,
     exitMode,
     recordHeight(key: string, height: number): void {
-      if (height > 0 && Number.isFinite(height)) {
+      if (height > 0 && Number.isFinite(height) && heights.get(key) !== height) {
         heights.set(key, height);
       }
     },
@@ -631,6 +780,7 @@ export function createSessionListMotion<T>(
         scale: channels.scale,
         bias: 0,
         slideSeq: 0,
+        dirty: false,
         onExitCollapse: channels.onExitCollapse,
         onExitRestore: channels.onExitRestore,
       };
@@ -675,6 +825,8 @@ export type SessionListAnimatedRowProps<T> = {
   exiting: () => boolean;
   /** Optional ref forwarded to the outer slot view (useful for drag geometry measurement). */
   slotRef?: (node: ViewRef | null) => void;
+  /** Optional key-scoped slot binding callback (avoids a duplicate per-cell effect when recycling `<List>` rows). */
+  onSlotBind?: (key: string, node: ViewRef | null) => void;
   /** Optional extra style applied to the outer container (e.g. drag translateY/opacity). */
   style?: () => ViewStyle | undefined;
   children: JSX.Element;
@@ -722,6 +874,8 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
 
   function attachKey(nextKey: string): void {
     if (boundKey === nextKey) return;
+    const prevKey = boundKey;
+    if (prevKey !== null && slot) props.onSlotBind?.(prevKey, null);
     unbindRow?.();
     unbindRow = null;
     if (untracked(collapsed)) collapsed.set(false);
@@ -733,6 +887,7 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
       onExitCollapse,
       onExitRestore,
     });
+    if (slot) props.onSlotBind?.(nextKey, slot);
   }
 
   // Synchronously bind initial key BEFORE returning JSX so frame 0 already carries any enter/slide offset.
@@ -760,6 +915,7 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
   });
 
   cleanup(() => {
+    if (boundKey !== null && slot) props.onSlotBind?.(boundKey, null);
     unbindRow?.();
     unbindRow = null;
     boundKey = null;
@@ -768,18 +924,27 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
 
   const handleLayout = (event: { bounds: { size: { height: number } } }) => {
     const h = event.bounds.size.height;
-    if (h > 0 && !untracked(props.exiting) && !untracked(collapsed)) {
-      props.controller.recordHeight(untracked(props.itemKey), h);
+    const currentKey = untracked(props.itemKey);
+    if (h > 0 && currentKey === boundKey && !untracked(props.exiting) && !untracked(collapsed)) {
+      props.controller.recordHeight(currentKey, h);
     }
+  };
+
+  const handleSlotRef = (node: ViewRef | null) => {
+    if (slot && slot !== node && boundKey !== null) {
+      props.onSlotBind?.(boundKey, null);
+    }
+    slot = node;
+    if (node && boundKey !== null) {
+      props.onSlotBind?.(boundKey, node);
+    }
+    props.slotRef?.(node);
   };
 
   if (!collapsible) {
     return (
       <View
-        ref={node => {
-          slot = node;
-          props.slotRef?.(node);
-        }}
+        ref={handleSlotRef}
         onLayout={handleLayout}
         style={{
           width: '100%',
@@ -794,10 +959,7 @@ export function SessionListAnimatedRow<T>(props: SessionListAnimatedRowProps<T>)
 
   return (
     <View
-      ref={node => {
-        slot = node;
-        props.slotRef?.(node);
-      }}
+      ref={handleSlotRef}
       onLayout={handleLayout}
       style={{
         width: '100%',

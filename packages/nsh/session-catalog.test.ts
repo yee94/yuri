@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySessionLiveEvent, applySessionMove, sessionCatalogFrom } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, sameJsonValue, sessionCatalogFrom, stabilizeSessions } from './session-catalog';
 import type { RuntimeEvent, Session } from './model';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
 import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
@@ -215,5 +215,39 @@ describe('applySessionLiveEvent', () => {
     expect(updated[0]!.metadata).toEqual({
       yuri: { titleRefresh: { isGenerating: true, generationExpiresAt: 88_888 } },
     });
+  });
+});
+
+describe('stabilizeSessions & sameJsonValue', () => {
+  it('reuses unchanged Session references at 500-row scale and returns the same array when nothing changed', () => {
+    const prev: Session[] = Array.from({ length: 500 }, (_, i) => ({
+      id: `ses-${i}`,
+      title: `Session ${i}`,
+      directory: '/repo',
+      updated: 1000 + i,
+      metadata: { yuri: { workspaceId: 'proj-1', titleRefresh: { activityUpdatedAt: 1000 + i } } },
+    }));
+
+    const identicalIncoming = prev.map(s => ({
+      ...s,
+      metadata: { yuri: { workspaceId: 'proj-1', titleRefresh: { activityUpdatedAt: s.updated } } },
+    }));
+    expect(stabilizeSessions(prev, identicalIncoming)).toBe(prev);
+
+    const oneMutated = identicalIncoming.map((s, idx) => (idx === 42 ? { ...s, title: 'Renamed 42' } : s));
+    const stabilized = stabilizeSessions(prev, oneMutated);
+    expect(stabilized).not.toBe(prev);
+    let reused = 0;
+    for (let i = 0; i < prev.length; i += 1) {
+      if (stabilized[i] === prev[i]) reused += 1;
+    }
+    expect(reused).toBe(499);
+    expect(stabilized[42]!.title).toBe('Renamed 42');
+  });
+
+  it('matches JSON structural equality without stringification mismatches on key order or undefined fields', () => {
+    expect(sameJsonValue({ a: 1, b: { c: [1, 2] }, d: undefined }, { b: { c: [1, 2] }, a: 1 })).toBe(true);
+    expect(sameJsonValue({ a: 1, b: 2 }, { a: 1, b: 3 })).toBe(false);
+    expect(sameJsonValue([1, 2], { 0: 1, 1: 2 })).toBe(false);
   });
 });

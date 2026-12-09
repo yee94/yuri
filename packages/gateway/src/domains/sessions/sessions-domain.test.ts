@@ -225,6 +225,39 @@ describe('session index', () => {
       }));
     })).pipe(Effect.provide(SessionsDomainLive.pipe(Layer.provideMerge(base)))));
   });
+  it('catches up offline sessions across new directories on startup even after initial backfill completed', async () => {
+    const dirA = tempDir();
+    const dirWorktree = tempDir();
+    let clock = 1_750_000_000_000;
+    const db = await memoryDb();
+    const sessions: Json[] = [
+      { id: 'ses_init', title: 'Initial', location: { directory: dirA }, time: { created: clock, updated: clock } },
+    ];
+    const upstream = upstreamOf((url) => {
+      if (url.pathname === '/api/session') {
+        const dir = url.searchParams.get('directory');
+        const rows = dir ? sessions.filter((s) => s.location.directory === dir) : [...sessions].sort((a, b) => b.time.updated - a.time.updated);
+        return Response.json({ data: rows, cursor: {} });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const first = createSessionIndex({ db, upstream, now: () => clock });
+    first.enqueue([], { startup: true });
+    await first.whenIdle();
+    expect(first.findBySessionId('ses_init')?.id).toBe('ses_init');
+    await first.stop();
+
+    // New session appears in an unregistered worktree while Gateway is offline.
+    clock += 120_000;
+    sessions.push({ id: 'ses_wt_offline', title: 'Worktree Offline', location: { directory: dirWorktree }, time: { created: clock, updated: clock } });
+
+    const restarted = createSessionIndex({ db, upstream, now: () => clock });
+    restarted.enqueue([], { startup: true });
+    await restarted.whenIdle();
+    expect(restarted.findBySessionId('ses_wt_offline')?.title).toBe('Worktree Offline');
+    await restarted.stop();
+  });
 });
 
 describe('session index recovery', () => {
@@ -302,6 +335,81 @@ describe('content search', () => {
     expect(search.search('网关')).toHaveLength(1);
     expect(search.search('Gateway pipeline')).toMatchObject([{ sessionID: 'ses_a', messageID: 'msg_1' }]);
     expect(search.search('absent')).toHaveLength(0);
+  });
+
+  it('flushes buffered dirty IDs on stop, catches up offline sessions on restart, updates renamed titles, and auto-initializes on non-empty search', async () => {
+    const db = await memoryDb();
+    let clock = 1_750_000_000_000;
+    const now = () => clock;
+    const messageFetches: string[] = [];
+    const sessions: Json[] = [
+      { id: 'ses_old', title: 'Initial Title', location: { directory: '/repo' }, time: { created: clock - 120_000, updated: clock - 120_000 } },
+    ];
+    const messagesBySession: Record<string, Json[]> = {
+      ses_old: [{ id: 'msg_old', type: 'user', text: 'baseline historical token', time: { created: clock - 120_000 } }],
+    };
+    const upstream = upstreamOf((url) => {
+      if (url.pathname === '/api/session') {
+        return Response.json({ data: [...sessions].sort((a, b) => b.time.updated - a.time.updated), cursor: {} });
+      }
+      const match = /^\/api\/session\/([^/]+)\/message$/.exec(url.pathname);
+      if (match) {
+        messageFetches.push(match[1]!);
+        return Response.json({ data: messagesBySession[match[1]!] ?? [], cursor: {} });
+      }
+      const getMatch = /^\/api\/session\/([^/]+)$/.exec(url.pathname);
+      if (getMatch) {
+        const found = sessions.find((s) => s.id === getMatch[1]);
+        return found ? Response.json(found) : new Response('not found', { status: 404 });
+      }
+      return Response.json({ data: [], cursor: {} });
+    });
+
+    // 1. Auto-initializes only on non-empty GET /api/yuri/content-search?q=...
+    const router = new GatewayRouter();
+    const { registerTranscriptRoutes, createTurnPages } = await import('./turn-pages-and-cache.ts');
+    const firstInstance = createContentSearch({ db, upstream, now });
+    cleanups.push(() => void firstInstance.stop());
+    registerTranscriptRoutes(router, { turnPages: createTurnPages({ upstream }), transcriptCache: null, contentSearch: firstInstance });
+
+    const emptyPoll = await Effect.runPromise(router.handle(new Request('http://127.0.0.1/api/yuri/content-search?q=&limit=10')));
+    expect(emptyPoll.status).toBe(200);
+    expect(messageFetches).toHaveLength(0);
+
+    const searchTrigger = await Effect.runPromise(router.handle(new Request('http://127.0.0.1/api/yuri/content-search?q=baseline&limit=10')));
+    expect(searchTrigger.status).toBe(200);
+    await vi.waitFor(() => {
+      expect(firstInstance.status().initializationRequired).toBe(false);
+    });
+    expect(firstInstance.search('baseline')).toMatchObject([{ sessionID: 'ses_old', messageID: 'msg_old' }]);
+
+    // 2. renameSession updates title in-place without refetching messages
+    const fetchesBeforeRename = messageFetches.length;
+    firstInstance.renameSession('ses_old', 'Renamed Historical Title');
+    expect(firstInstance.search('Renamed baseline')).toMatchObject([{ sessionID: 'ses_old', title: 'Renamed Historical Title' }]);
+    expect(messageFetches.length).toBe(fetchesBeforeRename);
+
+    // 3. stop() durably flushes pendingDirtyIds buffered within the 2s window
+    clock += 300_000;
+    sessions.push({ id: 'ses_shutdown', title: 'Shutdown Session', location: { directory: '/repo' }, time: { created: clock, updated: clock } });
+    messagesBySession.ses_shutdown = [{ id: 'msg_shut', type: 'user', text: 'saved right before exit', time: { created: clock } }];
+    firstInstance.markDirty('ses_shutdown');
+    await firstInstance.stop();
+    const dirtyRows = db.prepare('SELECT id FROM search_dirty').all<{ id: string }>();
+    expect(dirtyRows.map((row) => row.id)).toEqual(['ses_shutdown']);
+
+    // 4. Restart catches up an offline session not in search_dirty without rescanning unchanged ses_old
+    clock += 300_000;
+    sessions.push({ id: 'ses_offline', title: 'Offline Session', location: { directory: '/repo' }, time: { created: clock, updated: clock } });
+    messagesBySession.ses_offline = [{ id: 'msg_off', type: 'user', text: 'created while gateway stopped', time: { created: clock } }];
+    const restarted = createContentSearch({ db, upstream, now });
+    cleanups.push(() => void restarted.stop());
+    const fetchesBeforeCatchUp = messageFetches.length;
+    await restarted.sync({ incremental: true, catchUp: true });
+    expect(restarted.search('saved right before exit')).toMatchObject([{ sessionID: 'ses_shutdown', messageID: 'msg_shut' }]);
+    expect(restarted.search('created while gateway stopped')).toMatchObject([{ sessionID: 'ses_offline', messageID: 'msg_off' }]);
+    // ses_old was unchanged since verifiedAt and must not have been refetched.
+    expect(messageFetches.slice(fetchesBeforeCatchUp).sort()).toEqual(['ses_offline', 'ses_shutdown']);
   });
 });
 

@@ -826,6 +826,19 @@ pub fn save_text_file(default_name: &str, content: &str) -> Result<Option<PathBu
 }
 
 pub fn save_bytes_file(default_name: &str, content: &[u8]) -> Result<Option<PathBuf>, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    save_bytes_file_cancellable(default_name, content, &never)
+}
+
+pub fn save_bytes_file_cancellable(
+    default_name: &str,
+    content: &[u8],
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Option<PathBuf>, String> {
+    use std::sync::atomic::Ordering;
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let safe_name = default_name
         .trim()
         .trim_matches(|c| c == '/' || c == '\\')
@@ -846,7 +859,7 @@ pub fn save_bytes_file(default_name: &str, content: &[u8]) -> Result<Option<Path
             .arg(&file_name)
             .output()
             .map_err(|e| format!("save_dialog_failed: {e}"))?;
-        if !output.status.success() {
+        if cancelled.load(Ordering::SeqCst) || !output.status.success() {
             return Ok(None);
         }
         let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -871,7 +884,7 @@ pub fn save_bytes_file(default_name: &str, content: &[u8]) -> Result<Option<Path
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("save_dialog_failed: {e}"))?;
-        if !output.status.success() {
+        if cancelled.load(Ordering::SeqCst) || !output.status.success() {
             return Ok(None);
         }
         let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();

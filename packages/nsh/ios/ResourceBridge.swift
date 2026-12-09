@@ -633,9 +633,7 @@ import NativeShell
         }
         let limit = ["text", "svg"].contains(initialKind) ? ResourceMediaPolicy.textLimit : ResourceMediaPolicy.binaryLimit
         if let size = metadata["size"] as? Int, size > limit { throw failure("文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件") }
-        let route = request.contact?.route ?? (remoteRead != nil
-            ? "/api/fs/raw?path=" + path.addingPercentEncoding(withAllowedCharacters: allowed)!
-            : "/api/fs/serve" + path.split(separator: "/", omittingEmptySubsequences: false).map { String($0).addingPercentEncoding(withAllowedCharacters: allowed)! }.joined(separator: "/"))
+        let route = request.contact?.route ?? ("/api/fs/raw?path=" + path.addingPercentEncoding(withAllowedCharacters: allowed)!)
         let response: (status: Int, mime: String, data: Data)
         if let contact = request.contact { response = try await contact.readVerified(limit: limit, current: transport.isCurrent, read: transport.read) }
         else if let media = request.linkedMedia, let encoded = media.data {

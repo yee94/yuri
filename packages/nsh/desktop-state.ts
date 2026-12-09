@@ -4,7 +4,7 @@ import { createKeySet, createStore, type StoreUpdater } from './kit/store';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { nativeGuiRuntimeKey } from './gui-plugin-native-context';
-import { readGuiAppCatalog, type GuiApp, type GuiWorkStatusWireInput } from './gui-plugin-preview';
+import { readGuiAppCatalog, readGuiPreviewActions, type GuiApp, type GuiPreviewActionWire, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import {
   validateGuiPluginWireRequest,
   type GuiPluginWireRequest,
@@ -2041,6 +2041,8 @@ export function createDesktopGuiPluginBridgeHandler(options: {
   onState?(phase: DesktopGuiPluginPhase): void;
   onCatalog?(catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; hasWorkStatus: boolean; workStatusPluginIds: readonly string[] }): void;
   onResize?(height: number): void;
+  nativePreviewControls?: boolean;
+  onPreviewActions?(actions: GuiPreviewActionWire[]): void;
   onSwrRead?(key: string): { state: 'fresh' | 'stale'; status: number; contentType: string; body: string } | null;
   onSwrWrite?(key: string, entry: { status: number; contentType: string; body: string }): boolean;
   onDevice?(method: string, input: Record<string, unknown>): Promise<unknown>;
@@ -2109,6 +2111,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         mode: theme.mode,
         themeCSS: theme.themeCSS,
         ...(initialWorkStatus ? { workStatus: initialWorkStatus } : {}),
+        ...(options.nativePreviewControls ? { nativePreviewControls: true } : {}),
         // Desktop WebView allows both local loopback proxies and arbitrary http/https external iframes.
         network: { ready: true },
       };
@@ -2199,6 +2202,14 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         throw new Error('GUI_PLUGIN_INVALID_INPUT');
       }
       options.onResize?.(height);
+      return true;
+    }
+
+    if (name === 'previewActions') {
+      if (options.intent.kind !== 'file' || !options.nativePreviewControls) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      }
+      options.onPreviewActions?.(readGuiPreviewActions(payload.actions));
       return true;
     }
 

@@ -394,4 +394,33 @@ describe('createDesktopSidebarDrag', () => {
     expect(f.commits).toHaveLength(0);
     f.drag.dispose();
   });
+
+  it('clears drag shifts and commits the reordered list inside one atomic batch to prevent 1-frame drop flashes', async () => {
+    const f = setupDrag();
+    f.bindFrame('ses:a', 100, 32);
+    f.bindFrame('ses:b', 135, 32);
+    f.bindFrame('ses:c', 170, 32);
+
+    const observations: Array<{ dragging: boolean; draggedKey: string | null; commits: number }> = [];
+    signalRuntime.current!.effect(() => {
+      observations.push({
+        dragging: f.drag.dragging(),
+        draggedKey: f.drag.draggedKey(),
+        commits: f.commits.length,
+      });
+    });
+
+    const h = f.drag.rowHandlers(() => 'project:proj1', () => 'ses:a');
+    h.onTouchStartCapture(makeMouseEvent(116));
+    h.onTouchMoveCapture(makeMouseEvent(126));
+    await settle();
+    h.onResponderMove(makeMouseEvent(186));
+    observations.length = 0;
+
+    h.onResponderRelease(makeMouseEvent(186, 24, 0));
+    expect(f.commits).toHaveLength(1);
+    // Observers must never see dragging=false / draggedKey=null before commit has executed.
+    expect(observations).toEqual([{ dragging: false, draggedKey: null, commits: 1 }]);
+    f.drag.dispose();
+  });
 });

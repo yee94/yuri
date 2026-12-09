@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, Overlay, reduceMotion, Scroll, signal, Text, untracked, View, type GestureResponderEvent, type Point, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, Overlay, reduceMotion, Scroll, signal, Text, untracked, View, type GestureResponderEvent, type Point, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
@@ -1272,12 +1272,15 @@ export function DesktopSidebarRemoteSection(props: DesktopSidebarRemoteSectionPr
       scroll: remoteScroll,
       generation: epoch,
       current: dragCurrent,
+      batch,
       activation: 'auto',
       distancePx: 8,
       changed(v) {
-        dragOverlay.set(v);
-        if (draggedKey() !== (v?.id ?? null)) draggedKey.set(v?.id ?? null);
-        if (dragShifts() !== v?.shifts) dragShifts.set(v?.shifts ?? new Map());
+        batch(() => {
+          dragOverlay.set(v);
+          if (draggedKey() !== (v?.id ?? null)) draggedKey.set(v?.id ?? null);
+          if (dragShifts() !== v?.shifts) dragShifts.set(v?.shifts ?? new Map());
+        });
       },
       commit(activeKey, overKey, visibleKeys) {
         rowsMotion.suppressNext();

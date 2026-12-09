@@ -33,3 +33,29 @@ test('publishes a signed NSH channel with its exact package and refuses corrupt 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('publishes desktop NSH channel alongside mobile with exact desktop package integrity check', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'nsh-desktop-distribution-'));
+  const source = path.join(root, 'input');
+  const desktopChannel = path.join(source, 'desktop/1/beta');
+  const output = path.join(root, 'output');
+  const packageName = 'yuri-nsh-desktop-beta-1150.nshpkg';
+  const bytes = Buffer.from('synthetic desktop signed package');
+  const manifest = JSON.stringify({ id: 'com.yee94.yuri.nsh', package: {
+    build: 1150, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    url: `https://updates.example.com/nsh-ota/desktop/1/bundles/${packageName}`,
+  } });
+  try {
+    await mkdir(desktopChannel, { recursive: true });
+    await writeFile(path.join(desktopChannel, 'latest.json'), manifest);
+    await writeFile(path.join(desktopChannel, 'latest.json.sig'), 'desktop-signature');
+    const request = vi.fn(async () => new Response(bytes));
+    await mirrorNshOta({ source, output, request });
+    expect(request.mock.calls[0][0]).toBe(`https://github.com/yee94/yuri/releases/download/nsh-ota-1150/${packageName}`);
+    expect(await readFile(path.join(output, 'desktop/1/bundles', packageName))).toEqual(bytes);
+    expect(await readFile(path.join(output, 'desktop/1/beta/latest.json'), 'utf8')).toBe(manifest);
+    expect(await readFile(path.join(output, 'desktop/1/beta/latest.json.sig'), 'utf8')).toBe('desktop-signature');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

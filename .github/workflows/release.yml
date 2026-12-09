@@ -5,6 +5,7 @@ on:
     tags:
       - 'v*'
       - 'nsh-beta/v*-beta.*'
+      - 'nsh-stable/v*'
   workflow_dispatch:
     inputs:
       version:
@@ -30,11 +31,6 @@ on:
         description: 'Resume a completed Release run, reusing verified installers and retrying failed NSH Android packaging'
         required: false
         type: string
-      relay_only:
-        description: 'Publish only the Relay Docker image'
-        required: false
-        default: false
-        type: boolean
       macos_runner:
         description: 'macOS build runner'
         required: false
@@ -61,7 +57,7 @@ permissions:
 
 jobs:
   create-release:
-    if: ${{ !inputs.relay_only && !startsWith(github.ref, 'refs/tags/nsh-beta/') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/nsh-beta/') && !startsWith(github.ref, 'refs/tags/nsh-stable/') }}
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.recovery.outputs.release_id || steps.create_release.outputs.id }}
@@ -157,8 +153,6 @@ jobs:
             'package.json',
             'packages/web/package.json',
             'packages/electron/package.json',
-            'packages/relay-server/package.json',
-            'packages/relay-native/package.json',
             'packages/vscode/package.json',
           ];
           const mismatches = manifests.flatMap((file) => {
@@ -233,6 +227,46 @@ jobs:
             exit 1
           fi
           echo "NSH OTA shell fingerprint verified for channel '$CHANNEL' (epoch $OTA_EPOCH): $actual"
+
+      - name: Validate NSH Desktop OTA shell fingerprint
+        if: ${{ !inputs.dry_run && !inputs.skip_ota }}
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.get_version.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+          DESKTOP_OTA_EPOCH: ${{ (steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) || vars.YURI_NSH_DESKTOP_OTA_EPOCH || '' }}
+          EXPECTED_FINGERPRINT: ${{ (steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH && vars.YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT) || ((steps.get_version.outputs.is_prerelease != 'true' || !vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) && vars.YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT) || '' }}
+          USE_BETA_VARS: ${{ steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH != '' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DESKTOP_OTA_EPOCH" ]]; then
+            echo "Desktop NSH OTA epoch not configured; skipping desktop shell fingerprint gate."
+            exit 0
+          fi
+          actual=$(node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop)
+          if [[ ! "$DESKTOP_OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid NSH Desktop OTA epoch for channel '$CHANNEL': '$DESKTOP_OTA_EPOCH'" >&2
+            exit 1
+          fi
+          if [[ -z "$EXPECTED_FINGERPRINT" || "$actual" != "$EXPECTED_FINGERPRINT" ]]; then
+            next_epoch=$((DESKTOP_OTA_EPOCH + 1))
+            if [[ "$USE_BETA_VARS" == "true" ]]; then
+              epoch_var="YURI_NSH_DESKTOP_OTA_BETA_EPOCH"
+              fp_var="YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT"
+            else
+              epoch_var="YURI_NSH_DESKTOP_OTA_EPOCH"
+              fp_var="YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT"
+            fi
+            {
+              echo "NSH Desktop shell fingerprint mismatch for channel '$CHANNEL' (epoch $DESKTOP_OTA_EPOCH)."
+              echo "  Expected ($fp_var): ${EXPECTED_FINGERPRINT:-<unset>}"
+              echo "  Actual:   $actual"
+              echo "Update GitHub Actions variables before tagging a native desktop shell release:"
+              echo "  gh variable set $epoch_var --body $next_epoch"
+              echo "  gh variable set $fp_var --body $actual"
+            } >&2
+            exit 1
+          fi
+          echo "NSH Desktop OTA shell fingerprint verified for channel '$CHANNEL' (epoch $DESKTOP_OTA_EPOCH): $actual"
 
       - name: Create GitHub Release
         if: inputs.resume_run_id == '' && !inputs.dry_run
@@ -329,7 +363,16 @@ jobs:
           YURI_DESKTOP_DISPLAY_NAME: Yuri
           YURI_NSH_RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
           YURI_NSH_RELEASE_BUILD: ${{ needs.create-release.outputs.build_number }}
-        run: bun run --cwd packages/nsh desktop:build
+          YURI_NSH_DESKTOP_OTA_EPOCH: ${{ (needs.create-release.outputs.is_prerelease == 'true' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) || vars.YURI_NSH_DESKTOP_OTA_EPOCH || '' }}
+          YURI_OTA_MIRROR_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
+          YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
+          YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${YURI_NSH_DESKTOP_OTA_EPOCH:-}" ]]; then
+            export YURI_NSH_DESKTOP_OTA_BASE="${YURI_OTA_MIRROR_URL%/}/nsh-ota/desktop/${YURI_NSH_DESKTOP_OTA_EPOCH}"
+          fi
+          bun run --cwd packages/nsh desktop:build
 
       - name: Install macOS notarization API key
         shell: bash
@@ -488,6 +531,14 @@ jobs:
           NSH_BIN="$NSH_EXE" node --input-type=module -e 'import { assertNshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; assertNshRevision(process.env.NSH_BIN)'
           printf 'NSH_BIN=%s\n' "$NSH_EXE" >> "$GITHUB_ENV"
 
+      - name: Cache Bun packages
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-win-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-win-
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -511,7 +562,16 @@ jobs:
           YURI_DESKTOP_DISPLAY_NAME: Yuri
           YURI_NSH_RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
           YURI_NSH_RELEASE_BUILD: ${{ needs.create-release.outputs.build_number }}
-        run: bun run --cwd packages/nsh desktop:build
+          YURI_NSH_DESKTOP_OTA_EPOCH: ${{ (needs.create-release.outputs.is_prerelease == 'true' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) || vars.YURI_NSH_DESKTOP_OTA_EPOCH || '' }}
+          YURI_OTA_MIRROR_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
+          YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
+          YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${YURI_NSH_DESKTOP_OTA_EPOCH:-}" ]]; then
+            export YURI_NSH_DESKTOP_OTA_BASE="${YURI_OTA_MIRROR_URL%/}/nsh-ota/desktop/${YURI_NSH_DESKTOP_OTA_EPOCH}"
+          fi
+          bun run --cwd packages/nsh desktop:build
 
       - name: Install NSIS
         shell: pwsh
@@ -695,6 +755,18 @@ jobs:
     uses: ./.github/workflows/nsh-ota.yml
     with:
       channel: beta
+      version: ''
+      build: ${{ fromJSON(github.run_number) }}
+      source_ref: ${{ github.sha }}
+      release_tag: ''
+      ota_only: true
+    secrets: inherit
+
+  nsh-stable-ota-only:
+    if: ${{ startsWith(github.ref, 'refs/tags/nsh-stable/') }}
+    uses: ./.github/workflows/nsh-ota.yml
+    with:
+      channel: stable
       version: ''
       build: ${{ fromJSON(github.run_number) }}
       source_ref: ${{ github.sha }}
@@ -1137,37 +1209,6 @@ jobs:
           CHANNEL: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
         run: node scripts/mobile-ota/verify-detectability.mjs --base "$VERCEL_MIRROR_URL" --channel "$CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
 
-  publish-relay-docker-manual:
-    name: Publish only the Relay Docker image
-    if: ${{ inputs.relay_only }}
-    uses: ./.github/workflows/relay-docker.yml
-    with:
-      version: ${{ inputs.version }}
-      push: true
-    secrets: inherit
-
-  publish-relay-docker:
-    name: Publish Relay image to Docker Hub
-    needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release]
-    if: ${{ always() && !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && (needs.mobile-release.result == 'success' || (inputs.dry_run && needs.mobile-release.result == 'skipped')))) }}
-    uses: ./.github/workflows/relay-docker.yml
-    with:
-      version: ${{ needs.create-release.outputs.version }}
-      source_ref: ${{ needs.create-release.outputs.source_sha }}
-      push: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
-    secrets: inherit
-
-  publish-relay-native-docker:
-    name: Publish Relay Native image to Docker Hub
-    needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release]
-    if: ${{ always() && !cancelled() && needs.create-release.result == 'success' && (needs.create-release.outputs.recovered == 'true' || (needs.build-desktop-native-macos.result == 'success' && needs.build-desktop-native-windows.result == 'success' && needs.publish-portable-linux.result == 'success' && (needs.mobile-release.result == 'success' || (inputs.dry_run && needs.mobile-release.result == 'skipped')))) }}
-    uses: ./.github/workflows/relay-native-docker.yml
-    with:
-      version: ${{ needs.create-release.outputs.version }}
-      source_ref: ${{ needs.create-release.outputs.source_sha }}
-      push: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
-    secrets: inherit
-
   build-gateway-native-npm:
     name: Build @yuriai/gateway-native (${{ matrix.target }})
     needs: create-release
@@ -1220,6 +1261,12 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add "${{ matrix.rust_target }}"
+      - name: Cache Rust gateway-native build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/gateway-native -> target
+          prefix-key: v1-gateway-native-npm-${{ matrix.target }}
+          cache-on-failure: true
       - name: Build gateway-native release artifacts
         shell: bash
         env:
@@ -1243,118 +1290,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build-relay-native-npm-musl:
-    name: Build @yuriai/relay-native (${{ matrix.target }})
-    needs: create-release
-    if: ${{ inputs.resume_run_id == '' }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-latest
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - name: Require verified Yuri publishing identities
-        shell: bash
-        env:
-          YURI_RELEASE_IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
-        run: |
-          if [ "$YURI_RELEASE_IDENTITIES_VERIFIED" != "true" ]; then
-            echo "Release blocked: complete docs/RELEASING.md ownership checks first." >&2
-            exit 1
-          fi
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      - name: Build static musl relay-native binaries
-        shell: bash
-        env:
-          TARGET_KEY: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          # Run the Alpine musl build inside Docker while GitHub Actions runs on Ubuntu (x64 & arm64).
-          docker build --target builder --tag yuri-relay-musl-builder packages/relay-native
-          container_id="$(docker create yuri-relay-musl-builder /bin/sh)"
-          trap 'docker rm "$container_id" >/dev/null' EXIT
-          out_dir="${RUNNER_TEMP}/relay-native-${TARGET_KEY}"
-          mkdir -p "$out_dir"
-          docker cp "${container_id}:/out/bin/." "$out_dir"
-          chmod +x "${out_dir}/yuri-relay" "${out_dir}/yuri-push-relay"
-          "${out_dir}/yuri-relay" --version
-          "${out_dir}/yuri-push-relay" --version
-      - name: Upload relay-native npm artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: relay-native-npm-${{ matrix.target }}
-          path: ${{ runner.temp }}/relay-native-${{ matrix.target }}
-          if-no-files-found: error
-          retention-days: 1
-
-  build-relay-native-npm-desktop:
-    name: Build @yuriai/relay-native (${{ matrix.target }})
-    needs: create-release
-    if: ${{ inputs.resume_run_id == '' }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - target: darwin-arm64
-            runner: macos-15
-            rust_target: aarch64-apple-darwin
-            ext: ''
-          - target: darwin-x64
-            runner: macos-15
-            rust_target: x86_64-apple-darwin
-            ext: ''
-          - target: win32-x64
-            runner: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            ext: '.exe'
-    steps:
-      - name: Require verified Yuri publishing identities
-        shell: bash
-        env:
-          YURI_RELEASE_IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
-        run: |
-          if [ "$YURI_RELEASE_IDENTITIES_VERIFIED" != "true" ]; then
-            echo "Release blocked: complete docs/RELEASING.md ownership checks first." >&2
-            exit 1
-          fi
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      - name: Setup Rust target
-        shell: bash
-        run: |
-          set -euo pipefail
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add "${{ matrix.rust_target }}"
-      - name: Build relay-native binaries
-        shell: bash
-        env:
-          RUST_TARGET: ${{ matrix.rust_target }}
-          TARGET_KEY: ${{ matrix.target }}
-          EXT: ${{ matrix.ext }}
-        run: |
-          set -euo pipefail
-          cargo build --release --manifest-path packages/relay-native/Cargo.toml -p yuri-relay-server --target "$RUST_TARGET" --bins
-          out_dir="${RUNNER_TEMP}/relay-native-${TARGET_KEY}"
-          mkdir -p "$out_dir"
-          src_dir="packages/relay-native/target/${RUST_TARGET}/release"
-          cp "${src_dir}/yuri-relay${EXT}" "${out_dir}/yuri-relay${EXT}"
-          cp "${src_dir}/yuri-push-relay${EXT}" "${out_dir}/yuri-push-relay${EXT}"
-      - name: Upload relay-native npm artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: relay-native-npm-${{ matrix.target }}
-          path: ${{ runner.temp }}/relay-native-${{ matrix.target }}
-          if-no-files-found: error
-          retention-days: 1
-
   publish-npm:
     name: Publish npm packages
-    needs: [create-release, build-gateway-native-npm, build-relay-native-npm-musl, build-relay-native-npm-desktop]
+    needs: [create-release, build-gateway-native-npm]
     if: ${{ inputs.resume_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
@@ -1369,14 +1307,6 @@ jobs:
           fi
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
-      - name: Setup Rust wasm32 target
-        shell: bash
-        run: |
-          set -euo pipefail
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add wasm32-unknown-unknown
-
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
@@ -1389,11 +1319,10 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build web package and relay-native WASM
+      - name: Build web package
         run: |
           set -euo pipefail
           bun run build:web
-          bun run --cwd packages/relay-native build:wasm
 
       - name: Download gateway-native platform artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1401,13 +1330,7 @@ jobs:
           path: ${{ runner.temp }}/gateway-native-npm
           pattern: gateway-native-npm-*
 
-      - name: Download relay-native platform artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          path: ${{ runner.temp }}/relay-native-npm
-          pattern: relay-native-npm-*
-
-      - name: Publish @yuriai/gateway-native-*, @yuriai/web, @yuriai/relay-native-*, @yuriai/relay-native, and @yuriai/relay-server
+      - name: Publish @yuriai/gateway-native-* and @yuriai/web
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           IS_PRERELEASE: ${{ needs.create-release.outputs.is_prerelease }}
@@ -1455,25 +1378,14 @@ jobs:
           done
           publish_pkg packages/web "${tag_args[@]}"
 
-          for plat in linux-x64 linux-arm64 darwin-arm64 darwin-x64 win32-x64; do
-            node packages/relay-native/scripts/stage-npm-packages.mjs \
-              --target "$plat" \
-              --artifact-dir "${RUNNER_TEMP}/relay-native-npm/relay-native-npm-${plat}"
-            publish_pkg "packages/relay-native/npm/${plat}" "${tag_args[@]}"
-          done
-          publish_pkg packages/relay-native "${tag_args[@]}"
-          publish_pkg packages/relay-server "${tag_args[@]}"
-
   finalize-release:
-    needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release, nsh-native-beta, publish-relay-docker, publish-relay-native-docker, publish-npm]
+    needs: [create-release, build-desktop-native-macos, build-desktop-native-windows, publish-portable-linux, mobile-release, nsh-native-beta, publish-npm]
     if: >-
       ${{
         always() &&
         !cancelled() &&
         (github.event_name != 'workflow_dispatch' || !inputs.dry_run) &&
         needs.create-release.result == 'success' &&
-        needs.publish-relay-docker.result == 'success' &&
-        needs.publish-relay-native-docker.result == 'success' &&
         (needs.create-release.outputs.recovered == 'true' && (
           needs.create-release.outputs.nsh_android_pending != 'true' || needs.nsh-native-beta.result == 'success'
         ) || (

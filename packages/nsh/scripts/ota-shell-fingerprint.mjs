@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desktopOtaShellFingerprint } from './desktop-ota-config.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const sdkBuilder = 'packages/nsh/scripts/build-ota-sdk.mjs';
@@ -39,4 +40,9 @@ export async function otaShellFingerprint() {
   return hash.digest('hex');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) console.log(await otaShellFingerprint());
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const target = process.argv[2] || 'mobile';
+  if (target === 'desktop') console.log(await desktopOtaShellFingerprint());
+  else if (target === 'mobile') console.log(await otaShellFingerprint());
+  else throw new Error(`Unknown NSH OTA shell target: ${target}`);
+}

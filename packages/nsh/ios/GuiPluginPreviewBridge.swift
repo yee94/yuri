@@ -439,6 +439,15 @@ struct GuiPluginPreviewResponse {
         return now.timeIntervalSince(last) > revalidateAfter
     }
 
+    /// Ephemeral catalog WebViews and empty-inventory file checks tear down before background
+    /// revalidation finishes; refresh those synchronously when the revalidation window is open.
+    func shouldRevalidateSynchronously(_ key: Key, hit: GuiPluginPreviewResponse, isCatalog: Bool, now: Date = Date()) -> Bool {
+        guard shouldRevalidate(key, now: now) else { return false }
+        if isCatalog { return true }
+        if case .inventory = key { return Self.activeGuiCount(hit.data) == 0 }
+        return false
+    }
+
     /// Stores the authoritative response and reports whether a served value changed.
     @discardableResult func store(_ key: Key, _ response: GuiPluginPreviewResponse, now: Date = Date()) -> Bool {
         let previous = responses[key]
@@ -1627,7 +1636,8 @@ import Network
                 }
                 if let responseCache = captured.responseCache, let cacheKey = GuiPluginResponseCache.key(for: request) {
                     let response: GuiPluginPreviewResponse
-                    if let hit = responseCache.cached(cacheKey) {
+                    if let hit = responseCache.cached(cacheKey),
+                       !responseCache.shouldRevalidateSynchronously(cacheKey, hit: hit, isCatalog: intent.isCatalog) {
                         response = hit
                         if responseCache.shouldRevalidate(cacheKey) { revalidate(request, key: cacheKey, generation: generation) }
                     } else {

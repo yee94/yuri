@@ -23,7 +23,7 @@ import {
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues } from './session-catalog';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -68,47 +68,6 @@ const unknownDomains = (): Record<Domain, DomainStatus> => ({
 
 const errText = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
-function sameSessionSummary(a: Session, b: Session): boolean {
-  if (a === b) return true;
-  if (
-    a.id !== b.id ||
-    a.title !== b.title ||
-    a.directory !== b.directory ||
-    a.updated !== b.updated ||
-    a.created !== b.created ||
-    a.archivedAt !== b.archivedAt ||
-    a.settledAt !== b.settledAt ||
-    a.parentID !== b.parentID ||
-    a.projectID !== b.projectID ||
-    a.model?.providerID !== b.model?.providerID ||
-    a.model?.id !== b.model?.id ||
-    a.model?.variant !== b.model?.variant
-  ) {
-    return false;
-  }
-  if (a.metadata === b.metadata) return true;
-  if (!a.metadata || !b.metadata) return false;
-  return JSON.stringify(a.metadata) === JSON.stringify(b.metadata);
-}
-
-function stabilizeSessions(previous: readonly Session[], incoming: readonly Session[]): readonly Session[] {
-  if (!previous.length) return incoming;
-  const byId = new Map<string, Session>();
-  for (let i = 0; i < previous.length; i += 1) {
-    const item = previous[i]!;
-    byId.set(item.id, item);
-  }
-  let allSameRef = previous.length === incoming.length;
-  const next = new Array<Session>(incoming.length);
-  for (let i = 0; i < incoming.length; i += 1) {
-    const candidate = incoming[i]!;
-    const existing = byId.get(candidate.id);
-    const chosen = existing && sameSessionSummary(existing, candidate) ? existing : candidate;
-    next[i] = chosen;
-    if (allSameRef && previous[i] !== chosen) allSameRef = false;
-  }
-  return allSameRef ? previous : next;
-}
 const assertCompleteList = (raw: Row, field: string, itemValid: (item: Row) => boolean, message: string) => {
   const items = raw[field];
   if (!Array.isArray(items) || raw.partial === true || raw.complete === false || items.some(v => !itemValid(record(v)))) {

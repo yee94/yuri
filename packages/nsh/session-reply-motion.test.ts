@@ -36,7 +36,7 @@ const exports: typeof import('./session-reply-motion') = new Function('require',
     throw new Error(`Unexpected import ${id}`);
   }, {},
 );
-const { createSessionReplyMotion } = exports;
+const { createSessionReplyMotion, REPLY_MOTION_SPRING } = exports;
 
 const tail = '\u0000session-reply-tail';
 const positions = new Map([['old', 0], ['reply', 1], ['later', 2]]);
@@ -339,5 +339,35 @@ describe('reply footprint for a reader away from the latest end', () => {
     box.layout(500);
     box.following.set(false);
     expect(box.height()).toBeUndefined();
+  });
+
+  it('uses an overdamped gentle compositor spring with zero overshoot', () => {
+    const critical = 2 * Math.sqrt(REPLY_MOTION_SPRING.stiffness * REPLY_MOTION_SPRING.mass);
+    expect(REPLY_MOTION_SPRING.damping).toBeGreaterThanOrEqual(critical);
+
+    const { motion, rows } = setup(900);
+    motion.schedule('reply', 24, () => {});
+    tick();
+    tick();
+    expect(rows[0].translateY.spring).toHaveBeenCalledWith(-24, REPLY_MOTION_SPRING);
+  });
+
+  it('ignores subpixel layout fluctuations under 0.5px without scheduling spring motion', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(96);
+    expect(box.height()).toBe(96);
+    box.layout(96.3);
+    tick();
+    expect(box.height()).toBe(96);
+    expect(box.values[0].setOffset).not.toHaveBeenCalled();
+  });
+
+  it('enables compositor reply motion and streaming height floor on desktop during streaming', () => {
+    const desktopChat = readFileSync(new URL('./desktop-chat.tsx', import.meta.url), 'utf8');
+    expect(desktopChat).not.toContain('desktopStreamingLock');
+    expect(desktopChat).toContain('nextStreamingHeightFloor');
+    expect(desktopChat).toContain('replyMotion.scrolled(');
+    expect(desktopChat).toContain('replyMotion.dragStart()');
+    expect(desktopChat).toContain('replyMotion.dragEnd()');
   });
 });

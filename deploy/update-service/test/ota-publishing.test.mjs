@@ -209,8 +209,80 @@ test('stable release service deployment preserves live OTA before replacing stat
   assert.match(deploy, /cp -R "\$SNAPSHOT_DIR\/ota\/channels\/\." "\$STATIC_DIR\/ota\/channels\/"/);
   assert.ok(deploy.indexOf('--action snapshot') < deploy.indexOf('publish-bundle-release.sh'));
   assert.ok(deploy.indexOf('publish-bundle-release.sh') < deploy.indexOf('deploy --prebuilt --prod'));
-  const ota = workflow.slice(workflow.indexOf('  mobile-native-targets:'), workflow.indexOf('  publish-relay-docker-manual:'));
+  const ota = workflow.slice(workflow.indexOf('  mobile-native-targets:'), workflow.indexOf('  build-gateway-native-npm:'));
   assert.match(ota, /git show FETCH_HEAD:deploy\/update-service\/release-manifest\.json > deploy\/update-service\/release-manifest\.json/);
+});
+
+test('Release workflow decouples Relay and routes both beta and stable NSH OTA-only tags without native builds', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8'));
+  assert.ok(workflow.on.push.tags.includes('nsh-beta/v*-beta.*'));
+  assert.ok(workflow.on.push.tags.includes('nsh-stable/v*'));
+  assert.equal(workflow.on.workflow_dispatch.inputs.relay_only, undefined);
+  for (const removed of [
+    'publish-relay-docker-manual',
+    'publish-relay-docker',
+    'publish-relay-native-docker',
+    'build-relay-native-npm-musl',
+    'build-relay-native-npm-desktop',
+  ]) {
+    assert.equal(workflow.jobs[removed], undefined, `release.yml must not contain Relay job ${removed}`);
+  }
+  assert.match(workflow.jobs['create-release'].if, /!startsWith\(github\.ref, 'refs\/tags\/nsh-beta\/'\)/);
+  assert.match(workflow.jobs['create-release'].if, /!startsWith\(github\.ref, 'refs\/tags\/nsh-stable\/'\)/);
+  assert.equal(workflow.jobs['nsh-beta-ota-only'].uses, './.github/workflows/nsh-ota.yml');
+  assert.equal(workflow.jobs['nsh-stable-ota-only'].uses, './.github/workflows/nsh-ota.yml');
+  assert.equal(workflow.jobs['nsh-stable-ota-only'].with.channel, 'stable');
+  assert.equal(workflow.jobs['nsh-stable-ota-only'].with.ota_only, true);
+  assert.deepEqual(workflow.jobs['publish-npm'].needs, ['create-release', 'build-gateway-native-npm']);
+  assert.ok(!workflow.jobs['finalize-release'].needs.includes('publish-relay-docker'));
+  assert.ok(!workflow.jobs['finalize-release'].needs.includes('publish-relay-native-docker'));
+});
+
+test('NSH OTA publishes both mobile and desktop feeds when desktop epoch is configured', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const publish = workflow.jobs.release.steps.find(step => step.name === 'Publish signed channel and verify EdgeOne').run;
+  const old = { version: '0.4.0-beta.35' };
+  const currentMobile = { version: '0.4.0-beta.35', package: { build: 1150 } };
+  const currentDesktop = { version: '0.4.0-beta.35', package: { build: 1150 } };
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-publish-both-'));
+  const feeds = path.join(directory, 'deploy/update-service/nsh-ota');
+  const runner = path.join(directory, 'runner');
+  const verified = path.join(directory, 'verified');
+  const writeManifest = async (folder, manifest, signature) => {
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'latest.json'), JSON.stringify(manifest));
+    await writeFile(path.join(folder, 'latest.json.sig'), signature);
+  };
+  try {
+    await writeManifest(path.join(feeds, '16/beta'), old, 'old');
+    await writeManifest(path.join(feeds, 'desktop/1/beta'), old, 'old-desktop');
+    await writeManifest(path.join(runner, 'nsh-release/manifest'), currentMobile, 'mobile-sig');
+    await writeManifest(path.join(runner, 'nsh-desktop-release/manifest'), currentDesktop, 'desktop-sig');
+    await exec('bash', ['-c', `
+      git() { return 0; }
+      node() {
+        if [[ "$1" == */verify-ota-distribution.mjs ]]; then
+          printf '%s\n' "$2" >> "$VERIFIED"
+        fi
+      }
+      ${publish}
+    `], { cwd: directory, env: {
+      ...process.env, RUNNER_TEMP: runner, VERIFIED: verified, CHANNEL: 'beta',
+      OTA_EPOCH: '17', DESKTOP_OTA_EPOCH: '2', NSH_OTA_TARGETS: 'both',
+      OTA_ORIGIN: 'https://example.com', YURI_NSH_RELEASE_BUILD: '1150', YURI_NSH_OTA_NATIVE_ONLY: '0',
+      YURI_NSH_RELEASE_VERSION: '0.4.0-beta.36', OTA_ONLY: '1', RELEASE_TAG: '',
+    } });
+    assert.deepEqual(JSON.parse(await readFile(path.join(feeds, '17/beta/latest.json'), 'utf8')), currentMobile);
+    assert.deepEqual(JSON.parse(await readFile(path.join(feeds, 'desktop/2/beta/latest.json'), 'utf8')), currentDesktop);
+    assert.deepEqual(JSON.parse(await readFile(path.join(feeds, 'desktop/1/beta/latest.json'), 'utf8')), old);
+    const checked = (await readFile(verified, 'utf8')).trim().split('\n').sort();
+    assert.deepEqual(checked, [
+      'https://example.com/nsh-ota/17/beta',
+      'https://example.com/nsh-ota/desktop/2/beta',
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('stable release installs pinned Bun before Vercel bundles Node functions', async () => {

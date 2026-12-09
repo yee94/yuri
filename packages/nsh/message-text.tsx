@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, Text, token, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, signal, Text, token, untracked, View, type ViewRef } from 'nsh';
 import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
@@ -22,12 +22,15 @@ import {
   indexDocumentForStreamFade,
   isStreamFadeEnvironmentLive,
   parseFadeColor,
-  STREAM_FADE_FRAME_MS,
-  STREAM_FADE_LONG_DOC_BLOCKS,
-  STREAM_FADE_LONG_DOC_FRAME_MS,
+  resolveStreamFadeFrameMs,
+  sameStreamFadeRuns,
   STREAM_FADE_MAX_DOC_BLOCKS,
+  STREAM_FADE_MAX_DOC_CHARS,
   streamFadeNow,
+  type IndexedFadeDocument,
   type StreamFadePalette,
+  type StreamFadeRun,
+  type StreamFadeSyncMode,
 } from './stream-text-fade';
 
 const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'mermaid' };
@@ -224,30 +227,63 @@ export function NativeMessageText(props: TextViewProps & {
   const marked = computed(() => { const value = passage(); return value ? indexed()?.(value) : undefined; });
 
   const fadeTracker = createStreamTextFadeTracker();
+  const fadeSettling = signal(false);
   let streamBlockCount = 0;
+  let streamCharCount = 0;
+  let oversizedKey: string | undefined;
+  let lastParsed: { source: string; options: unknown; extensions: unknown; result: IndexedFadeDocument } | undefined;
+  let lastFaded: { doc: IndexedFadeDocument; palette: StreamFadePalette; runs: StreamFadeRun[]; result: ReturnType<typeof applyStreamFadeToDocument> } | undefined;
   const fadeDriver = createStreamFadeFrameDriver(() =>
-    streamBlockCount > STREAM_FADE_LONG_DOC_BLOCKS ? STREAM_FADE_LONG_DOC_FRAME_MS : STREAM_FADE_FRAME_MS,
+    resolveStreamFadeFrameMs(streamBlockCount, streamCharCount),
   );
-  cleanup(() => { fadeTracker.reset(); });
+  cleanup(() => { fadeTracker.reset(); lastParsed = undefined; lastFaded = undefined; });
 
-  const streamFadeEnabled = computed(() =>
-    props.streamFade === true
-      && !props.document
+  const streamFadeEnvReady = computed(() =>
+    !props.document
       && !referenceDocument()
       && !marked()
       && isStreamFadeEnvironmentLive(props.current),
   );
+  const streamFadeMode = computed<StreamFadeSyncMode>(() => {
+    if (!streamFadeEnvReady()) return false;
+    if (props.streamFade === true) return true;
+    return fadeSettling() ? 'finishing' : false;
+  });
+  const streamFadeActive = computed(() => streamFadeMode() !== false);
   const streamIndexed = computed(() => {
-    if (!streamFadeEnabled()) return undefined;
+    if (!streamFadeActive()) {
+      lastParsed = undefined;
+      return undefined;
+    }
+    const key = props.streamFadeKey;
+    if (oversizedKey !== undefined && oversizedKey === key) return undefined;
     const source = props.markdown ?? '';
     if (!source) return undefined;
-    const parsed = TextView.parse(source, options(), extensions());
+    streamCharCount = source.length;
+    if (source.length > STREAM_FADE_MAX_DOC_CHARS) {
+      oversizedKey = key;
+      lastParsed = undefined;
+      return undefined;
+    }
+    const opts = options();
+    const exts = extensions();
+    if (lastParsed && lastParsed.source === source && lastParsed.options === opts && lastParsed.extensions === exts) {
+      return lastParsed.result;
+    }
+    const parsed = TextView.parse(source, opts, exts);
     streamBlockCount = parsed.blocks.length;
-    if (parsed.blocks.length > STREAM_FADE_MAX_DOC_BLOCKS) return undefined;
-    return indexDocumentForStreamFade(parsed);
+    if (parsed.blocks.length > STREAM_FADE_MAX_DOC_BLOCKS) {
+      oversizedKey = key;
+      lastParsed = undefined;
+      return undefined;
+    }
+    oversizedKey = undefined;
+    const result = indexDocumentForStreamFade(parsed);
+    lastParsed = { source, options: opts, extensions: exts, result };
+    return result;
   });
   const fadePalette = computed<StreamFadePalette | null>(() => {
-    if (!streamFadeEnabled()) return null;
+    if (!streamFadeActive()) return null;
     const colors = themeColors();
     const muted = props.streamFadeTone === 'muted' || (typeof props.class === 'string' && props.class.includes('text-muted-foreground'));
     const explicit = extractStyleColor(props.styles?.root) ?? extractStyleColor(props.style);
@@ -263,34 +299,52 @@ export function NativeMessageText(props: TextViewProps & {
     return { text: textColor, link: linkColor };
   });
   const streamSync = computed(() => {
-    const enabled = streamFadeEnabled();
+    const mode = streamFadeMode();
     const key = props.streamFadeKey;
     const doc = streamIndexed();
     const now = streamFadeNow();
-    if (!enabled) {
+    if (mode === false || !doc) {
+      lastFaded = undefined;
       fadeTracker.sync(doc?.plainText ?? '', false, now, key);
       return null;
     }
-    const active = fadeTracker.sync(doc?.plainText ?? '', true, now, key);
-    return doc && active ? { doc, now, tick: untracked(fadeDriver.frame) } : null;
+    const active = fadeTracker.sync(doc.plainText, mode, now, key);
+    return active ? { doc, now, tick: untracked(fadeDriver.frame) } : null;
   });
   const fadedDocument = computed(() => {
     const synced = streamSync();
-    if (!synced) return undefined;
+    if (!synced) { lastFaded = undefined; return undefined; }
     const palette = fadePalette();
-    if (!palette) return undefined;
+    if (!palette) { lastFaded = undefined; return undefined; }
     const tick = fadeDriver.frame();
     const now = tick === synced.tick ? synced.now : streamFadeNow();
     const runs = fadeTracker.sample(now);
-    if (!runs.length) return undefined;
-    return applyStreamFadeToDocument(synced.doc, runs, palette);
+    if (!runs.length) { lastFaded = undefined; return undefined; }
+    if (
+      lastFaded
+      && lastFaded.doc === synced.doc
+      && lastFaded.palette === palette
+      && sameStreamFadeRuns(lastFaded.runs, runs)
+    ) {
+      return lastFaded.result;
+    }
+    const result = applyStreamFadeToDocument(synced.doc, runs, palette);
+    lastFaded = { doc: synced.doc, palette, runs, result };
+    return result;
   });
   effect(() => {
+    const mode = streamFadeMode();
     const synced = streamSync();
     const doc = fadedDocument();
     untracked(() => {
-      if (synced && doc && fadeTracker.hasActive(streamFadeNow())) {
-        fadeDriver.ensureRunning(() => streamFadeEnabled() && fadeTracker.hasActive(streamFadeNow()));
+      const hasMore = Boolean(synced && doc && fadeTracker.hasActive(streamFadeNow()));
+      if (mode === true) {
+        if (!fadeSettling()) fadeSettling.set(true);
+      } else if (!hasMore && fadeSettling()) {
+        fadeSettling.set(false);
+      }
+      if (hasMore) {
+        fadeDriver.ensureRunning(() => streamFadeMode() !== false && fadeTracker.hasActive(streamFadeNow()));
       } else {
         fadeDriver.stop();
       }

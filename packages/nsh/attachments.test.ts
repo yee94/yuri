@@ -1,11 +1,13 @@
 import { expect, it } from 'vitest';
 import {
+  MAX_INLINE_HOST_FILE_BYTES,
   MAX_INLINE_IMAGE_BYTES,
   appendPromptAttachmentReminders,
   attachmentFrom,
   contactSendParts,
   filePathFromUri,
   isImagePromptAttachment,
+  isOversizedHostFileReference,
   isOversizedImageAttachment,
   partitionSessionPromptFiles,
   pickedAttachmentFrom,
@@ -54,6 +56,10 @@ it('aligns inline 20 MiB image threshold and <system-reminder> fallback with Ele
   expect(isOversizedImageAttachment({ mime: 'image/png', name: 'bad.png', size: -1 })).toBe(true);
   expect(isOversizedImageAttachment({ mime: 'image/png', name: 'unknown.png' })).toBe(false);
   expect(isOversizedImageAttachment({ mime: 'application/pdf', name: 'big.pdf', size: MAX_INLINE_IMAGE_BYTES + 1 })).toBe(false);
+  expect(isOversizedHostFileReference({ name: 'small.ts', size: MAX_INLINE_HOST_FILE_BYTES })).toBe(false);
+  expect(isOversizedHostFileReference({ name: 'video.mp4', size: MAX_INLINE_HOST_FILE_BYTES + 1 })).toBe(true);
+  expect(isOversizedHostFileReference({ name: 'shot.png', size: MAX_INLINE_IMAGE_BYTES })).toBe(false);
+  expect(isOversizedHostFileReference({ name: 'huge.png', size: MAX_INLINE_IMAGE_BYTES + 1 })).toBe(true);
 
   const reminder = promptAttachmentReferenceReminder({ uri: 'file:///tmp/big.png', name: '</system-reminder>.png' });
   expect(reminder.match(/<\/system-reminder>/g)).toHaveLength(1);

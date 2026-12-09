@@ -163,6 +163,13 @@ jobs:
           rustup default stable
           rustup target add wasm32-unknown-unknown
 
+      - name: Cache Rust relay-native test builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/relay-native -> target
+          prefix-key: v1-relay-native-test
+          cache-on-failure: true
+
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -218,16 +225,27 @@ jobs:
 
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
       - name: Build static musl binaries and package archive
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           TARGET_LABEL: ${{ matrix.target }}
           NPM_PLATFORM: ${{ matrix.npm_platform }}
+          CACHE_SCOPE: yuri-relay-native-${{ matrix.npm_platform == 'linux-x64' && 'linux-amd64' || 'linux-arm64' }}
         shell: sh
         run: |
           set -eu
-          # Run the Alpine build in Docker while GitHub Actions run on Ubuntu.
-          docker build --target builder --tag yuri-relay-musl-builder packages/relay-native
+          # Run the Alpine build in Docker while GitHub Actions run on Ubuntu,
+          # sharing BuildKit GHA cache with relay-native-docker.yml.
+          docker buildx build \
+            --target builder \
+            --load \
+            --cache-from "type=gha,scope=${CACHE_SCOPE}" \
+            --cache-to "type=gha,mode=max,scope=${CACHE_SCOPE}" \
+            --tag yuri-relay-musl-builder \
+            packages/relay-native
           container_id="$(docker create yuri-relay-musl-builder /bin/sh)"
           trap 'docker rm "$container_id" >/dev/null' EXIT
           bin_dir="${RUNNER_TEMP}/relay-musl-bin"
@@ -311,6 +329,13 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add "${{ matrix.rust_target }}"
+
+      - name: Cache Rust relay-native desktop builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/relay-native -> target
+          prefix-key: v1-relay-native-${{ matrix.npm_platform }}
+          cache-on-failure: true
 
       - name: Build and package macOS binaries
         if: runner.os == 'macOS'
@@ -428,6 +453,13 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add wasm32-unknown-unknown
+
+      - name: Cache Rust relay-native WASM builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/relay-native -> target
+          prefix-key: v1-relay-native-wasm
+          cache-on-failure: true
 
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

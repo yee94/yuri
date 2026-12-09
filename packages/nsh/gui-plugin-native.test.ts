@@ -216,6 +216,27 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
   hints.record(scope:scope, enabledGuiPluginCount:0, now:now)
   hints.invalidate()
   precondition(!hints.hasConfirmedZeroEnabledPlugins(for:scope, now:now))
+  let respCacheDir = root.appendingPathComponent("response-cache")
+  let invReq = try GuiPluginPreviewRequest(["method":"GET", "route":"/api/plugin"])
+  let invKey = GuiPluginResponseCache.key(for:invReq)!
+  let writerCache = try GuiPluginResponseCache(directory:respCacheDir)
+  writerCache.store(invKey, GuiPluginPreviewResponse(status:200, mime:"application/json", data:Data("[]".utf8)), now:now)
+  let coldEmptyCache = try GuiPluginResponseCache(directory:respCacheDir)
+  let emptyHit = coldEmptyCache.cached(invKey)!
+  precondition(GuiPluginResponseCache.activeGuiCount(emptyHit.data) == 0)
+  precondition(coldEmptyCache.shouldRevalidateSynchronously(invKey, hit:emptyHit, isCatalog:true, now:now))
+  precondition(coldEmptyCache.shouldRevalidateSynchronously(invKey, hit:emptyHit, isCatalog:false, now:now))
+  let activePayload = Data("[{\\"id\\":\\"@yuriai/runmark\\",\\"features\\":{\\"gui\\":true},\\"state\\":{\\"status\\":\\"active\\"}}]".utf8)
+  coldEmptyCache.store(invKey, GuiPluginPreviewResponse(status:200, mime:"application/json", data:activePayload), now:now)
+  let freshHit = coldEmptyCache.cached(invKey)!
+  precondition(GuiPluginResponseCache.activeGuiCount(freshHit.data) == 1)
+  precondition(!coldEmptyCache.shouldRevalidateSynchronously(invKey, hit:freshHit, isCatalog:true, now:now.addingTimeInterval(10)))
+  precondition(coldEmptyCache.shouldRevalidateSynchronously(invKey, hit:freshHit, isCatalog:true, now:now.addingTimeInterval(31)))
+  let coldActiveCache = try GuiPluginResponseCache(directory:respCacheDir)
+  let diskActiveHit = coldActiveCache.cached(invKey)!
+  precondition(GuiPluginResponseCache.activeGuiCount(diskActiveHit.data) == 1)
+  precondition(coldActiveCache.shouldRevalidateSynchronously(invKey, hit:diskActiveHit, isCatalog:true, now:now))
+  precondition(!coldActiveCache.shouldRevalidateSynchronously(invKey, hit:diskActiveHit, isCatalog:false, now:now))
   print("GUI Foundation lifecycle passed")
  }
 }`);

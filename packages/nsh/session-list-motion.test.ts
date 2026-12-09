@@ -476,4 +476,184 @@ describe('createSessionListMotion (single-phase zero-flash native FLIP)', () => 
     expect(cell.translateY.offset).toBe(0);
     expect(cell.translateY.spring).toHaveBeenCalledTimes(2);
   });
+
+  it('compensates scrolled <List> anchor shifts so visible rows do not flash-jump when offscreen rows above change', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const initial = [row('a'), row('b'), row('c'), row('d'), row('e')];
+    const items = rt.signal<readonly Row[]>(initial);
+    let scrollY = 80;
+    const ctrl = createSessionListMotion({
+      items,
+      keyOf: r => r.id,
+      rowStep: 40,
+      scrollOffset: () => scrollY,
+      exitMode: 'compositor',
+    });
+
+    // Only rows c, d, e are mounted in the scrolled viewport (`a` and `b` are above viewport).
+    const mC = mountRow(ctrl, 'c', () => false, 40);
+    const mD = mountRow(ctrl, 'd', () => false, 40);
+    const mE = mountRow(ctrl, 'e', () => false, 40);
+
+    // Delete `a` above viewport: native ListState shifts scrollY by -40 so c, d, e stay stationary on screen.
+    items.set([initial[1], initial[2], initial[3], initial[4]]);
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
+    expect(mD.translateY.spring).not.toHaveBeenCalled();
+    expect(mE.translateY.spring).not.toHaveBeenCalled();
+
+    // Swapping `d` and `e` inside the scrolled viewport still animates exact ±40px while anchor `c` stays put.
+    scrollY = 40;
+    items.set([initial[1], initial[2], initial[4], initial[3]]);
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
+    expect(mD.translateY.offset).toBe(-40);
+    expect(mE.translateY.offset).toBe(40);
+    expect(mD.translateY.spring).toHaveBeenCalledTimes(1);
+    expect(mE.translateY.spring).toHaveBeenCalledTimes(1);
+
+    // When scrollY clamps at 0 (scrollY = 15 < removed height 40), visible rows slide by the remaining +25px only.
+    mC.translateY.spring.mockClear();
+    mD.translateY.spring.mockClear();
+    mE.translateY.spring.mockClear();
+    scrollY = 15;
+    items.set([initial[2], initial[4], initial[3]]);
+    expect(mC.translateY.offset).toBe(25);
+    expect(mC.translateY.spring).toHaveBeenCalledTimes(1);
+  });
+
+  it('fades in far-offscreen rows promoted to the top instead of teleporting them +420px across mounted rows', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const rows = Array.from({ length: 40 }, (_, i) => row(`r${i}`));
+    const items = rt.signal<readonly Row[]>(rows);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 40, exitMode: 'compositor' });
+
+    const m0 = mountRow(ctrl, 'r0', () => false, 40);
+    const m1 = mountRow(ctrl, 'r1', () => false, 40);
+
+    // Offscreen row r35 jumps to index 0.
+    items.set([rows[35], ...rows.slice(0, 35), ...rows.slice(36)]);
+    // Mounted rows slide down smoothly by -40px.
+    expect(m0.translateY.offset).toBe(-40);
+    expect(m1.translateY.offset).toBe(-40);
+
+    // Next turn: r35 mounts in a newly bound cell -> subtle enter fade/slide, NOT a +420px offset flash.
+    const promoted = mountRow(ctrl, 'r35', () => false, 40);
+    expect(promoted.translateY.offset).toBe(0);
+    expect(promoted.opacity.timing).toHaveBeenCalledWith(1, expect.any(Object));
+    expect(Math.abs(promoted.translateY.value)).toBeLessThanOrEqual(12);
+  });
+
+  it('falls back to single-phase compositor FLIP in collapse mode when a commit both removes and reorders rows', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const initial = [row('a'), row('b'), row('c'), row('d')];
+    const items = rt.signal<readonly Row[]>(initial);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 40, exitMode: 'collapse' });
+
+    const mA = mountRow(ctrl, 'a', () => false, 40);
+    const mB = mountRow(ctrl, 'b', () => false, 40);
+    const mC = mountRow(ctrl, 'c', () => false, 40);
+    const mD = mountRow(ctrl, 'd', () => false, 40);
+
+    // Simultaneously remove `b` and reorder `d` before `c`.
+    items.set([initial[0], initial[3], initial[2]]);
+    expect(ctrl.entries().map(e => e.key)).toEqual(['a', 'd', 'c']);
+    expect(mB.animateLayout).not.toHaveBeenCalled();
+    expect(mA.translateY.spring).not.toHaveBeenCalled();
+    expect(mD.translateY.offset).toBe(80);
+    expect(mD.translateY.spring).toHaveBeenCalledTimes(1);
+    expect(mC.translateY.spring).not.toHaveBeenCalled();
+  });
+
+  it('keeps suppressNext armed across a disabled true->false toggle before the drag-drop order commits', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const initial = [row('a'), row('b'), row('c')];
+    const items = rt.signal<readonly Row[]>(initial);
+    const dragging = rt.signal(false);
+    const ctrl = createSessionListMotion({
+      items,
+      keyOf: r => r.id,
+      disabled: dragging,
+      rowStep: 40,
+      exitMode: 'compositor',
+    });
+
+    const mA = mountRow(ctrl, 'a', () => false, 40);
+    const mB = mountRow(ctrl, 'b', () => false, 40);
+
+    dragging.set(true);
+    ctrl.suppressNext();
+    // Drag releases (disabled flips true -> false) while order has not yet changed.
+    dragging.set(false);
+    // Order commits next: suppressNext must still suppress the reorder without flashing.
+    items.set([initial[1], initial[0], initial[2]]);
+    expect(mA.translateY.spring).not.toHaveBeenCalled();
+    expect(mB.translateY.spring).not.toHaveBeenCalled();
+
+    // Subsequent normal reorder animates again.
+    items.set([initial[0], initial[1], initial[2]]);
+    expect(mA.translateY.spring).toHaveBeenCalledTimes(1);
+    expect(mB.translateY.spring).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes rowGap and estimateHeight for pixel-accurate FLIP before onLayout fires', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    type Sized = Row & { h: number };
+    const a: Sized = { id: 'a', h: 32 };
+    const b: Sized = { id: 'b', h: 49 };
+    const c: Sized = { id: 'c', h: 35 };
+    const items = rt.signal<readonly Sized[]>([a, b, c]);
+    const ctrl = createSessionListMotion({
+      items,
+      keyOf: r => r.id,
+      rowGap: 4,
+      estimateHeight: r => r.h,
+      exitMode: 'compositor',
+    });
+
+    // Mount without firing onLayout (`height` omitted).
+    const mA = mountRow(ctrl, 'a');
+    const mB = mountRow(ctrl, 'b');
+    const mC = mountRow(ctrl, 'c');
+
+    // Move `c` (oldY = 32 + 4 + 49 + 4 = 89) to index 0 (newY = 0) -> deltaY = +89.
+    // `a` shifts from 0 to 35 + 4 = 39 -> deltaY = -39.
+    items.set([c, a, b]);
+    expect(mC.translateY.offset).toBe(89);
+    expect(mA.translateY.offset).toBe(-39);
+    expect(mB.translateY.offset).toBe(-39);
+  });
+
+  it('performs zero native AnimatedValue ops when recycling an idle <List> cell across many keys', () => {
+    const { rt, createSessionListMotion, mountRow } = loadSessionListMotion(() => false);
+    const rows = Array.from({ length: 60 }, (_, i) => row(`s${i}`));
+    const items = rt.signal<readonly Row[]>(rows);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 35, exitMode: 'compositor' });
+
+    const boundKey = rt.signal('s0');
+    const cell = mountRow(ctrl, boundKey, () => false, 35);
+
+    for (let i = 1; i < 50; i += 1) {
+      boundKey.set(`s${i}`);
+    }
+    expect(cell.translateY.stop).not.toHaveBeenCalled();
+    expect(cell.translateY.setOffset).not.toHaveBeenCalled();
+    expect(cell.translateY.set).not.toHaveBeenCalled();
+    expect(cell.opacity.stop).not.toHaveBeenCalled();
+    expect(cell.scale.stop).not.toHaveBeenCalled();
+  });
+
+  it('stays reference-stable and fast under 500-row same-order refreshes', () => {
+    const { rt, createSessionListMotion } = loadSessionListMotion(() => false);
+    const rows = Array.from({ length: 500 }, (_, i) => row(`s${i}`));
+    const items = rt.signal<readonly Row[]>(rows);
+    const ctrl = createSessionListMotion({ items, keyOf: r => r.id, rowStep: 35, exitMode: 'collapse' });
+
+    const initialEntries = ctrl.entries();
+    const start = performance.now();
+    for (let i = 0; i < 100; i += 1) {
+      items.set(rows.slice());
+    }
+    const elapsed = performance.now() - start;
+    expect(ctrl.entries()).toBe(initialEntries);
+    expect(elapsed).toBeLessThan(150);
+  });
 });

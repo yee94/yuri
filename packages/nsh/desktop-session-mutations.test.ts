@@ -19,6 +19,7 @@ type Mutations = {
   DESKTOP_SESSION_UNDO_MS: number;
   archiveDesktopSessions(lane: Lane, sessions: Session[], options?: { settle?: boolean }): Promise<void>;
   deleteDesktopSessionsWithUndo(lane: Lane, sessions: Session[]): void;
+  provideDesktopSidebarSessionOrder(read: () => Session[]): void;
   desktopPendingDeletedSessionIds(): ReadonlySet<string>;
 };
 
@@ -33,6 +34,7 @@ function fixture() {
   const window = {};
   const lease = { current: true };
   const failing = new Set<string>();
+  const chat: { id: string | null } = { id: null };
   const lane: Lane = {
     current: () => lease.current,
     request: async (url, method = 'GET', body) => {
@@ -47,11 +49,11 @@ function fixture() {
     nsh: rt,
     './desktop-host-pool': { useHostRuntime: () => null, runWithHostRuntime: (_: unknown, work: () => void) => work() },
     './desktop-state': {
-      desktopOpenNewSession: () => {},
-      desktopOpenSession: () => {},
+      desktopOpenNewSession: () => { chat.id = null; },
+      desktopOpenSession: (row: Session) => { chat.id = row.id; },
       desktopOpenSettings: (route: unknown) => settings.push(route),
       desktopShowToast: (title: string, kind: string, options?: Toast['options']) => toasts.push({ title, kind, options }),
-      desktopState: { activeChat: () => null },
+      desktopState: { activeChat: () => (chat.id ? { kind: 'session', id: chat.id } : null) },
       useDesktopWindowState: () => window,
       runWithDesktopWindowState: (_: unknown, work: () => void) => work(),
     },
@@ -70,7 +72,7 @@ function fixture() {
     { exports, require: (id: string) => imports[id], setTimeout, clearTimeout, Date },
   );
   const visible = () => sessions().filter(row => !row.archivedAt).map(row => row.id).sort();
-  return { ...exports, sessions, toasts, settings, requests, lane, lease, failing, visible };
+  return { ...exports, chat, sessions, toasts, settings, requests, lane, lease, failing, visible };
 }
 
 describe('desktop session archive and delete undo', () => {
@@ -91,6 +93,18 @@ describe('desktop session archive and delete undo', () => {
     expect(f.visible()).toEqual(['a', 'b', 'c']);
     await vi.runAllTimersAsync();
     expect(f.requests).toContain('PUT /api/yuri/sessions/a/archive unarchive');
+  });
+
+  it('advances the active session to the row below, then above, then a new session', async () => {
+    const f = fixture();
+    f.provideDesktopSidebarSessionOrder(() => f.sessions().filter(row => !row.archivedAt));
+    f.chat.id = 'b';
+    await f.archiveDesktopSessions(f.lane, [f.sessions()[1]]);
+    expect(f.chat.id).toBe('c');
+    await f.archiveDesktopSessions(f.lane, [f.sessions()[2]]);
+    expect(f.chat.id).toBe('a');
+    await f.archiveDesktopSessions(f.lane, [f.sessions()[0]]);
+    expect(f.chat.id).toBeNull();
   });
 
   it('restores the row when the archive request fails and reports a failed undo', async () => {

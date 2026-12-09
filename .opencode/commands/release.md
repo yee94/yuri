@@ -17,9 +17,10 @@ Workflow:
 
 1. Inspect the worktree and recent release/tag state. Run `node scripts/mobile-release-plan.mjs --json`. Choose the artifact:
    - **Default new version** → **native**: tag `v$VERSION`. This builds desktop + APK + npm and publishes the same-version OTA via `mobile-native-targets`, so first-time downloaders still get installers. TestFlight follows the plan mode: `mode: native` betas upload iOS to internal TestFlight (the shell changed, testers need it); `mode: ota` betas skip iOS. Stable always uploads iOS and publishes the external TestFlight group.
-   - **NSH native shell fingerprint gate (mandatory before pushing a `v*` tag)**: Run `node packages/nsh/scripts/ota-shell-fingerprint.mjs` and compare with the GitHub Actions repository variable (`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT` for beta when `YURI_NSH_OTA_BETA_EPOCH` is set; otherwise `YURI_NSH_OTA_SHELL_FINGERPRINT`). If the fingerprint changed because NSH native shell / SDK / manifest / bridge files changed, **update the repository variables BEFORE pushing `v$VERSION`** (`YURI_NSH_OTA_BETA_PREVIOUS_EPOCH=<old>`, `YURI_NSH_OTA_BETA_EPOCH=<old+1>`, `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT=<new>`, or the stable equivalents). Otherwise `create-release` will fail fast (and without this update, native builds would bake the stale epoch and `nsh-ota` would reject the release).
-   - **OTA-only** `mobile-beta/v$VERSION` (or `mobile-stable/v$VERSION`) only when the user explicitly wants an installed-app web update and no installers. No iOS / TestFlight.
-   - **NSH Beta OTA-only** `nsh-beta/v$VERSION` when the user targets only installed NSH Beta clients and the current shell fingerprint matches. Use `docs/RELEASING.md` § 仅 NSH Beta OTA.
+   - **NSH native shell fingerprint gate (mandatory before pushing a `v*` tag)**: Run `node packages/nsh/scripts/ota-shell-fingerprint.mjs` (mobile) and `node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop` (desktop, when desktop OTA epoch is configured) and compare with the GitHub Actions repository variables (`YURI_NSH_OTA_*` / `YURI_NSH_DESKTOP_OTA_*`). If a shell fingerprint changed, **update the repository variables BEFORE pushing `v$VERSION`** so `create-release` passes and installers bake the new epoch.
+   - **OTA-only** `mobile-beta/v$VERSION` (or `mobile-stable/v$VERSION`) only when the user explicitly wants an installed-app Capacitor/Electron web update and no installers. No iOS / TestFlight.
+   - **NSH OTA-only (PC + Mobile)** `nsh-beta/v$VERSION` (beta) or `nsh-stable/v$VERSION` (stable) when the user targets only installed NSH PC + Mobile clients and both shell fingerprints match (skips all Rust/Xcode/Windows/APK/npm builds). Use `docs/RELEASING.md` § 仅 NSH OTA.
+   - **Relay releases are independent** (`relay-native/v*` / `relay/v*`, bumped via `bun run version:bump:relay -- "$VERSION"`). `v*` no longer builds or publishes Relay packages/images.
    - To retro-upload iOS for a beta that shipped without it but turns out to need the native shell, dispatch `mobile-release.yml` with `build_ios=true`, `publish_external_testflight=false`, `build_android=false`, and the original `version_name` / `build_number`.
 2. Set `VERSION` from the argument or the rule above. Include all current worktree changes in the release commit.
 3. Classify the channel:
@@ -30,8 +31,8 @@ Workflow:
 6. Stage all current changes and commit:
    - Default / native: `release: v$VERSION`, tag `v$VERSION`.
    - Explicit OTA-only: `release: mobile-beta/v$VERSION` (or `release: mobile-stable/v$VERSION`), tag only that OTA tag.
-   - NSH Beta OTA-only: `release: nsh-beta/v$VERSION`, tag only that NSH OTA tag.
-7. Push `main` and only the tag from step 6. `v*` selects full Release, `mobile-beta/*` and `mobile-stable/*` select Shared Desktop and Mobile OTA Release, and `nsh-beta/*` selects the NSH-only job in Release.
+   - NSH OTA-only (PC + Mobile): `release: nsh-beta/v$VERSION` (or `release: nsh-stable/v$VERSION`), tag only that NSH OTA tag.
+7. Push `main` and only the tag from step 6. `v*` selects full Release (without Relay), `mobile-beta/*` and `mobile-stable/*` select Shared Desktop and Mobile OTA Release, and `nsh-beta/*` / `nsh-stable/*` select the unified PC + Mobile NSH-only OTA job in Release.
 8. When `dry-run` was requested, dispatch the workflow manually instead of creating or pushing a tag:
 
    ```bash

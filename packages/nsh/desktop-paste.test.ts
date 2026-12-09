@@ -15,12 +15,18 @@ import {
   reconcileAttachmentCitations,
   removeAttachmentCitation,
 } from './composer-attachments';
+import { insertNativeReference, type ReferenceDocument } from './composer-references';
 import {
   clampPasteSelection,
+  DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
+  formatPastedPathForComposer,
+  formatPastedPathsAsPlainText,
   hasPastedFiles,
   hasTooLargePastedFiles,
+  insertPastedPaths,
+  pastedFilePathFromUri,
   planDesktopPaste,
   resolvePastedSelection,
   shouldReplaceAccompanyingPasteText,
@@ -40,11 +46,11 @@ function makePasteEvent(partial: Partial<PasteEvent> = {}): PasteEvent {
   };
 }
 
-function makeFakeFile(name: string, type: string, bytes: Uint8Array): File {
+function makeFakeFile(name: string, type: string, bytes: Uint8Array, reportedSize?: number): File {
   return {
     name,
     type,
-    size: bytes.byteLength,
+    size: reportedSize ?? bytes.byteLength,
     arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
   } as unknown as File;
 }
@@ -94,23 +100,129 @@ describe('desktop-paste helpers', () => {
     ).toBe(false);
   });
 
-  it('plans pasteBehavior=report actions matching Electron clipboard image precedence', () => {
-    const png = makeFakeFile('image.png', 'image/png', new Uint8Array([1, 2, 3]));
-    // Plain text paste inserts text verbatim (including plain path text without image bytes).
-    expect(planDesktopPaste(makePasteEvent({ text: '/tmp/notes.txt' }))).toEqual({
+  it('routes non-image files, directories, and oversized local files to path references instead of attachments', () => {
+    // Plain text paste inserts text verbatim.
+    expect(planDesktopPaste(makePasteEvent({ text: '/tmp/notes.txt' }))).toMatchObject({
       hasFiles: false,
       hasTooLarge: false,
       textToInsert: '/tmp/notes.txt',
+      pathsToInsert: [],
     });
-    // macOS file-url image paste with empty text never inserts a path.
+
+    // Non-image files copied in Finder (small code file, PDF, SVG, huge video, archive) become path references, never attachments.
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          text: 'demo.mp4',
+          uris: ['file:///Users/demo/Downloads/demo.mp4'],
+          tooLarge: [{ name: 'demo.mp4', type: 'video/mp4', size: 150 * 1024 * 1024 }],
+        }),
+      ),
+    ).toMatchObject({
+      hasFiles: false,
+      hasTooLarge: false,
+      textToInsert: '',
+      pathsToInsert: [{ path: '/Users/demo/Downloads/demo.mp4', isDirectory: false }],
+      attachFiles: [],
+      candidateImageUris: [],
+    });
+
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          text: 'index.ts\nlogo.svg\nMakefile\nmy-folder',
+          uris: [
+            'file:///Users/demo/repo/src/index.ts',
+            'file:///Users/demo/repo/logo.svg',
+            'file:///Users/demo/repo/Makefile',
+            'file:///Users/demo/repo/my-folder/',
+          ],
+        }),
+      ),
+    ).toMatchObject({
+      hasFiles: false,
+      hasTooLarge: false,
+      textToInsert: '',
+      pathsToInsert: [
+        { path: '/Users/demo/repo/src/index.ts', isDirectory: false },
+        { path: '/Users/demo/repo/logo.svg', isDirectory: false },
+        { path: '/Users/demo/repo/Makefile', isDirectory: false },
+        { path: '/Users/demo/repo/my-folder/', isDirectory: true },
+      ],
+    });
+
+    // Oversized raster image copied in Finder falls back to path reference with zero tooLarge error.
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          text: 'huge.png',
+          uris: ['file:///Users/demo/Desktop/huge.png'],
+          tooLarge: [{ name: 'huge.png', type: 'image/png', size: DESKTOP_PASTE_MAX_BYTES + 1 }],
+        }),
+      ),
+    ).toMatchObject({
+      hasFiles: false,
+      hasTooLarge: false,
+      textToInsert: '',
+      pathsToInsert: [{ path: '/Users/demo/Desktop/huge.png', isDirectory: false }],
+      candidateImageUris: [],
+    });
+
+    // Raster image File bytes exceeding 20 MiB with matching local URI fall back to path reference.
+    const hugePngFile = makeFakeFile(
+      'poster.png',
+      'image/png',
+      new Uint8Array([1]),
+      DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES + 1,
+    );
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          files: [hugePngFile],
+          uris: ['file:///Users/demo/Desktop/poster.png'],
+          text: 'poster.png',
+        }),
+      ),
+    ).toMatchObject({
+      hasFiles: false,
+      hasTooLarge: false,
+      textToInsert: '',
+      pathsToInsert: [{ path: '/Users/demo/Desktop/poster.png', isDirectory: false }],
+      attachFiles: [],
+      candidateImageUris: [],
+    });
+
+    // Small raster image URI stays a candidate for image attachment (size verified natively).
     expect(
       planDesktopPaste(makePasteEvent({ text: '', uris: ['file:///var/folders/x/shot.png'] })),
-    ).toEqual({
+    ).toMatchObject({
       hasFiles: true,
       hasTooLarge: false,
       textToInsert: '',
+      pathsToInsert: [],
+      candidateImageUris: ['file:///var/folders/x/shot.png'],
     });
-    // Raycast / clipboard manager image + quoted or unquoted path omits the path text.
+
+    // Mixed Finder paste: raster image + PDF + folder splits cleanly into candidateImageUris + pathsToInsert.
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          text: 'shot.png\nspec.pdf',
+          uris: ['file:///Users/demo/Desktop/shot.png', 'file:///Users/demo/Desktop/spec.pdf'],
+        }),
+      ),
+    ).toMatchObject({
+      hasFiles: true,
+      hasTooLarge: false,
+      textToInsert: '',
+      pathsToInsert: [{ path: '/Users/demo/Desktop/spec.pdf', isDirectory: false }],
+      candidateImageUris: ['file:///Users/demo/Desktop/shot.png'],
+    });
+  });
+
+  it('preserves clipboard image precedence and only reports tooLarge when no local path fallback exists', () => {
+    const png = makeFakeFile('image.png', 'image/png', new Uint8Array([1, 2, 3]));
+    // Raycast / clipboard manager image + quoted or unquoted path omits the path text and deduplicates image URI.
     expect(
       planDesktopPaste(
         makePasteEvent({
@@ -119,20 +231,27 @@ describe('desktop-paste helpers', () => {
           text: '"/tmp/raycast/image.png"',
         }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       hasFiles: true,
       hasTooLarge: false,
       textToInsert: '',
+      pathsToInsert: [],
+      attachFiles: [png],
+      candidateImageUris: [],
     });
+
     // Image + human prose retains prose.
     expect(
       planDesktopPaste(makePasteEvent({ files: [png], text: 'Please inspect this screenshot' })),
-    ).toEqual({
+    ).toMatchObject({
       hasFiles: true,
       hasTooLarge: false,
       textToInsert: 'Please inspect this screenshot',
+      pathsToInsert: [],
+      attachFiles: [png],
     });
-    // Oversized image with accompanying path omits the path text.
+
+    // Pure in-memory oversized image with NO local URI still reports hasTooLarge.
     expect(
       planDesktopPaste(
         makePasteEvent({
@@ -140,11 +259,80 @@ describe('desktop-paste helpers', () => {
           tooLarge: [{ name: 'huge.png', type: 'image/png', size: DESKTOP_PASTE_MAX_BYTES + 1 }],
         }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       hasFiles: false,
       hasTooLarge: true,
       textToInsert: '',
+      pathsToInsert: [],
     });
+  });
+
+  it('decodes file:// URIs and formats workspace-relative, absolute, directory, and shell paths', () => {
+    expect(pastedFilePathFromUri('file:///Users/demo/My%20Files/spec%201.pdf')).toBe(
+      '/Users/demo/My Files/spec 1.pdf',
+    );
+    expect(pastedFilePathFromUri('file:///C:/Users/demo/notes.txt')).toBe('C:/Users/demo/notes.txt');
+    expect(pastedFilePathFromUri('file://fileserver/share/doc.pdf')).toBe('//fileserver/share/doc.pdf');
+
+    expect(
+      formatPastedPathForComposer({ path: '/Users/demo/repo/src/app.ts', isDirectory: false }, '/Users/demo/repo'),
+    ).toEqual({ kind: 'file', value: 'src/app.ts', label: 'src/app.ts' });
+    expect(
+      formatPastedPathForComposer({ path: '/Users/demo/Downloads/demo.mp4', isDirectory: false }, '/Users/demo/repo'),
+    ).toEqual({ kind: 'file', value: '/Users/demo/Downloads/demo.mp4', label: '/Users/demo/Downloads/demo.mp4' });
+    expect(
+      formatPastedPathForComposer({ path: '/Users/demo/repo/packages/nsh', isDirectory: true }, '/Users/demo/repo'),
+    ).toEqual({ kind: 'directory', value: 'packages/nsh/', label: 'packages/nsh/' });
+
+    expect(
+      formatPastedPathsAsPlainText(
+        [
+          { path: '/Users/demo/My Files/demo.mp4', isDirectory: false },
+          { path: '/Users/demo/repo/src/a.ts', isDirectory: false },
+        ],
+        { shell: true, workspaceDirectory: '/Users/demo/repo' },
+      ),
+    ).toBe("'/Users/demo/My Files/demo.mp4' src/a.ts");
+  });
+
+  it('inserts pasted paths as @path references in normal mode and plain/shell paths otherwise', () => {
+    let doc: ReferenceDocument = { text: 'Inspect', references: [] };
+    const sel = insertPastedPaths({
+      entries: [
+        { path: '/Users/demo/repo/src/index.ts', isDirectory: false },
+        { path: '/Users/demo/Downloads/big video.mp4', isDirectory: false },
+      ],
+      selection: { start: 7, end: 7 },
+      workspaceDirectory: '/Users/demo/repo',
+      insertReference: (candidate, start, end) => {
+        doc = insertNativeReference(doc, candidate, start, end);
+        return true;
+      },
+      getDraft: () => doc.text,
+      getReferenceCount: () => doc.references.length,
+      setDraftText: next => {
+        doc = { text: next, references: doc.references };
+      },
+    });
+    expect(doc.text).toBe('Inspect @src/index.ts @/Users/demo/Downloads/big video.mp4 ');
+    expect(doc.references.map(r => [r.kind, r.value, r.display])).toEqual([
+      ['file', 'src/index.ts', '@src/index.ts'],
+      ['file', '/Users/demo/Downloads/big video.mp4', '@/Users/demo/Downloads/big video.mp4'],
+    ]);
+    expect(sel).toEqual({ start: doc.text.length, end: doc.text.length });
+
+    let shellDraft = 'ls -la';
+    const shellSel = insertPastedPaths({
+      entries: [{ path: '/Users/demo/My Folder/', isDirectory: true }],
+      selection: { start: 6, end: 6 },
+      shellMode: true,
+      getDraft: () => shellDraft,
+      setDraftText: next => {
+        shellDraft = next;
+      },
+    });
+    expect(shellDraft).toBe("ls -la '/Users/demo/My Folder/' ");
+    expect(shellSel).toEqual({ start: shellDraft.length, end: shellDraft.length });
   });
 
   it('splices accompanying prose and clamps selections safely', () => {
@@ -161,7 +349,8 @@ describe('desktop-paste helpers', () => {
   });
 
   it('deduplicates accompanying image URIs when clipboard already provides image bytes', async () => {
-    nativeMock.mockClear();
+    nativeMock.mockReset();
+    nativeMock.mockResolvedValueOnce({ staged: [{ uri: 'local-attachment:1', name: 'image.png', mime: 'image/png' }], fallbackPaths: [] });
     const scope = { hostID: 'host-1', lease: 'lease-1' };
     const png = makeFakeFile('image.png', 'image/png', new Uint8Array([137, 80, 78, 71]));
     const event = makePasteEvent({
@@ -169,11 +358,18 @@ describe('desktop-paste helpers', () => {
       uris: ['file:///tmp/raycast/screenshot.png', 'file:///tmp/raycast/image.png'],
     });
 
-    await stagePastedAttachments(event, scope);
+    const result = await stagePastedAttachments(event, scope);
     expect(nativeMock).toHaveBeenCalledWith('runtime.stagePastedAttachments', {
       expectedHost: scope,
+      imageOnlyUris: true,
+      imageMaxBytes: DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
+      classifyUris: true,
       files: [{ name: 'image.png', mime: 'image/png', base64: 'iVBORw==' }],
       uris: [],
+    });
+    expect(result).toEqual({
+      staged: [{ uri: 'local-attachment:1', name: 'image.png', mime: 'image/png' }],
+      fallbackPaths: [],
     });
   });
 
@@ -206,27 +402,53 @@ describe('desktop-paste helpers', () => {
     });
   });
 
-  it('stages pasted files with base64 and forwards assistant contact metadata when present', async () => {
-    nativeMock.mockClear();
+  it('stages only image candidates, falls back on oversized URI errors from older shells, and forwards assistant metadata', async () => {
+    nativeMock.mockReset();
+    nativeMock.mockResolvedValueOnce({ staged: [{ uri: 'local-attachment:a', name: 'image.png', mime: 'image/png' }], fallbackPaths: [] });
     const scope = { hostID: 'host-1', lease: 'lease-1' };
     const png = makeFakeFile('image.png', 'image/png', new Uint8Array([137, 80, 78, 71]));
+    // Non-image URI (extra.pdf) is NOT sent to stagePastedAttachments; it stays in plan.pathsToInsert.
     const event = makePasteEvent({ files: [png], uris: ['file:///tmp/extra.pdf'] });
 
     await stagePastedAttachments(event, scope);
     expect(nativeMock).toHaveBeenCalledWith('runtime.stagePastedAttachments', {
       expectedHost: scope,
+      imageOnlyUris: true,
+      imageMaxBytes: DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
+      classifyUris: true,
       files: [{ name: 'image.png', mime: 'image/png', base64: 'iVBORw==' }],
-      uris: ['file:///tmp/extra.pdf'],
+      uris: [],
     });
 
-    nativeMock.mockClear();
-    await stagePastedAttachments(event, scope, { assistantID: 'bot-1', contactGeneration: 4 });
+    // Legacy OTA shell compatibility: if runtime.stagePastedAttachments rejects attachment_too_large
+    // for a local image URI, fall back cleanly to fallbackPaths instead of surfacing an error.
+    nativeMock.mockReset();
+    nativeMock.mockRejectedValueOnce(new Error('attachment_too_large'));
+    const hugeImageResult = await stagePastedAttachments(
+      makePasteEvent({ uris: ['file:///Users/demo/Desktop/huge.png'] }),
+      scope,
+    );
+    expect(hugeImageResult).toEqual({
+      staged: [],
+      fallbackPaths: [{ path: '/Users/demo/Desktop/huge.png', isDirectory: false }],
+    });
+
+    // Assistant metadata forwarding.
+    nativeMock.mockReset();
+    nativeMock.mockResolvedValueOnce({ type: 'file', attachmentID: 'att-1' });
+    const assistantRes = await stagePastedAttachments(event, scope, { assistantID: 'bot-1', contactGeneration: 4 });
     expect(nativeMock).toHaveBeenCalledWith('runtime.stagePastedAttachments', {
       expectedHost: scope,
+      imageOnlyUris: true,
+      imageMaxBytes: DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
       files: [{ name: 'image.png', mime: 'image/png', base64: 'iVBORw==' }],
-      uris: ['file:///tmp/extra.pdf'],
+      uris: [],
       assistantID: 'bot-1',
       contactGeneration: 4,
+    });
+    expect(assistantRes).toEqual({
+      staged: [{ type: 'file', attachmentID: 'att-1' }],
+      fallbackPaths: [],
     });
   });
 

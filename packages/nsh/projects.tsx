@@ -718,9 +718,10 @@ function ProjectsSessionGroup(props: { controller: Controller; scope: string; pr
     resetKey: () => `${props.scope}\0${props.projectID ?? ''}\0${epoch()}`,
     disabled: () => draggedID() !== null,
     rowStep: () => (props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight),
+    rowGap: () => (props.home ? 0 : (nativeDensity().forms.rowGap?.gap ?? 4)),
     exitMode: 'layout',
   });
-  const drag = createProjectsSessionDrag({ ids, geometry, scroll: props.scroll.drag, generation: epoch, current, changed(v) { overlay.set(v); if (draggedID() !== (v?.id ?? null)) draggedID.set(v?.id ?? null); if (shifts() !== v?.shifts) shifts.set(v?.shifts ?? new Map()); }, commit: (a, o, vis) => { rowMotion.suppressNext(); if (capProjectID) void props.controller.reorder(capScope, a, o, vis, capProjectID); else void props.controller.reorder(capScope, a, o, vis); } });
+  const drag = createProjectsSessionDrag({ ids, geometry, scroll: props.scroll.drag, generation: epoch, current, batch, changed(v) { batch(() => { overlay.set(v); if (draggedID() !== (v?.id ?? null)) draggedID.set(v?.id ?? null); if (shifts() !== v?.shifts) shifts.set(v?.shifts ?? new Map()); }); }, commit: (a, o, vis) => { rowMotion.suppressNext(); if (capProjectID) void props.controller.reorder(capScope, a, o, vis, capProjectID); else void props.controller.reorder(capScope, a, o, vis); } });
   const unregister = props.scroll.register(drag.cancel);
   effect(() => { const members = ids(), admitted = current(); epoch(); untracked(() => { const keep = new Set(members); for (const id of geometry.keys()) if (!keep.has(id)) geometry.delete(id); if (!admitted) drag.cancel(); else drag.reconcile(members); }); });
   cleanup(() => { unregister(); drag.dispose(); geometry.clear(); });
@@ -1066,10 +1067,13 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
     scroll: props.scroll.drag,
     generation: epoch,
     current: () => taskDragAdmitted() && taskDragScope !== null,
+    batch,
     changed(v) {
-      taskDragOverlay.set(v);
-      if (taskDraggedKey() !== (v?.id ?? null)) taskDraggedKey.set(v?.id ?? null);
-      if (taskDragShifts() !== v?.shifts) taskDragShifts.set(v?.shifts ?? new Map());
+      batch(() => {
+        taskDragOverlay.set(v);
+        if (taskDraggedKey() !== (v?.id ?? null)) taskDraggedKey.set(v?.id ?? null);
+        if (taskDragShifts() !== v?.shifts) taskDragShifts.set(v?.shifts ?? new Map());
+      });
     },
     commit(activeKey, overKey, visibleKeys) {
       const scope = taskDragScope;

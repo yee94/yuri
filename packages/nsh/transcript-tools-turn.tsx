@@ -56,7 +56,8 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
   const identity = computed(() => { const key = props.identityKey ?? props.message.id, prev = retained?.key === key ? retained : undefined; return retained = { key, modelID: props.message.modelID ?? prev?.modelID, providerID: props.message.providerID ?? prev?.providerID, agent: props.message.agent ?? prev?.agent, name: props.modelName || prev?.name }; });
   const variant = () => props.message.variant && props.message.variant.trim().toLowerCase() !== 'default' ? formatEffortLabel(props.message.variant) : '';
   const modelStyle = () => { const s = nativeChatTextStyle('uiHeader'); return { ...s, lineHeight: Number(s.fontSize) * 1.25, letterSpacing: -0.3, ...(palette()?.foreground ? { color: palette()!.foreground } : {}) }; };
-  return <View testID={`turn-header-${props.message.id}`} class="mb-1.5 flex-row items-center gap-2">
+  const headerHeight = () => Math.max(16, Math.ceil(Number(modelStyle().lineHeight)));
+  return <View testID={`turn-header-${props.message.id}`} class="mb-1.5 flex-row items-center gap-2" style={{ height: headerHeight() }}>
     <NativeModelLogo modelID={identity().modelID} providerID={identity().providerID} size={16} />
     <Text class="font-semibold text-foreground" style={{ ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || (identity().modelID ? '' : t('commandPalette.message.assistant'))}</Text>
     <If when={!!variant()}><Text class="text-xs text-muted-foreground" style={{ fontWeight: '300', ...(palette()?.mutedForeground ? { color: palette()!.mutedForeground } : {}) }}>{variant()}</Text></If>
@@ -66,11 +67,11 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
 export function NativeTurnMetrics(props: { messageID?: string; tps?: string; duration?: string; startedAt?: number; timestamp?: string; timestampVisible?: boolean; backgroundCount?: number; current?: () => boolean }) {
   const color = () => nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground'), showStart = signal(false), startDate = computed(() => props.startedAt === undefined ? undefined : new Date(props.startedAt)), startTime = computed(() => formatNativeTimeForLocale(startDate()!, '24h', currentLocale(), { hour: '2-digit' }));
   effect(() => { props.messageID; showStart.set(false); });
-  const textStyle = () => ({ color: color(), fontVariant: ['tabular-nums' as const], numberOfLines: 1 });
-  return <View class="flex-row flex-wrap items-center gap-2">
-    <If when={!!props.tps}><View class="flex-row items-center gap-1"><Icon name="pulse" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.tps}</Text></View></If>
-    <If when={!!props.duration}><If when={!!props.messageID && Number.isFinite(startDate()?.getTime())} else={<View class="flex-row items-center gap-1"><Icon name="hourglass" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.duration}</Text></View>}>
-      <Button testID={`history-time-${props.messageID}`} class="h-6 flex-row items-center gap-1 rounded-lg active:bg-accent" hitSlop={{ top: 8, bottom: 8 }} accessibilityLabel={showStart() ? `${t('sessions.scheduledTasks.history.meta.started')}, ${startTime()}` : t('chat.activity.completed', { duration: props.duration ?? '' })} onPress={() => showStart.set(!showStart())}><Icon name={showStart() ? 'time' : 'hourglass'} size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{showStart() ? startTime() : props.duration}</Text></Button>
+  const textStyle = () => ({ color: color(), fontVariant: ['tabular-nums' as const], numberOfLines: 1, flexShrink: 0 });
+  return <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
+    <If when={!!props.tps}><View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}><Icon name="pulse" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.tps}</Text></View></If>
+    <If when={!!props.duration}><If when={!!props.messageID && Number.isFinite(startDate()?.getTime())} else={<View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}><Icon name="hourglass" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.duration}</Text></View>}>
+      <Button testID={`history-time-${props.messageID}`} class="h-6 flex-row items-center gap-1 rounded-lg active:bg-accent" style={{ flexShrink: 0 }} hitSlop={{ top: 8, bottom: 8 }} accessibilityLabel={showStart() ? `${t('sessions.scheduledTasks.history.meta.started')}, ${startTime()}` : t('chat.activity.completed', { duration: props.duration ?? '' })} onPress={() => showStart.set(!showStart())}><Icon name={showStart() ? 'time' : 'hourglass'} size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{showStart() ? startTime() : props.duration}</Text></Button>
     </If></If>
     <If when={!!props.timestamp && props.timestampVisible !== false}>
       <Text testID={props.messageID ? `history-timestamp-${props.messageID}` : 'history-timestamp'} class="text-xs text-muted-foreground" style={textStyle()}>{props.timestamp}</Text>
@@ -143,24 +144,26 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
   const facts = computed(() => { const s = read(); return s ? JSON.stringify([s.turnID, s.label, !!s.generic, s.turnStartedAt, !!s.waiting, !!s.retry, s.retry?.attempt, s.retry?.next]) : null; });
   effect(() => {
     const factKey = facts(), allowAnimation = animate();
-    untracked(() => {
+    untracked(() => batch(() => {
       const next = factKey ? read() : null, prev = displayed(), switchedTurn = prev?.turnID !== undefined && next?.turnID !== undefined && prev.turnID !== next.turnID;
-      if (!next || switchedTurn) { timer.clear(); if (prev) { displayed.set(null); resetFade(''); } }
-      if (!next) return;
+      if (!next) { timer.clear(); if (prev) { displayed.set(null); resetFade(''); } return; }
       if (!allowAnimation && fading) resetFade(displayed()?.label ?? '');
       if (!next.label) {
-        timer.clear(); if (!prev || switchedTurn) return;
+        timer.clear();
+        if (switchedTurn) { if (prev) { displayed.set(null); resetFade(''); } return; }
+        if (!prev) return;
         if (prev.retry || prev.waiting) { displayed.set(null); resetFade(''); return; }
         if (prev.turnStartedAt !== undefined) displayed.set({ ...prev, turnStartedAt: undefined });
-        timer.schedule(() => { displayed.set(null); resetFade(''); }, STATUS_CLEAR_LINGER_MS); return;
+        timer.schedule(() => { batch(() => { displayed.set(null); resetFade(''); }); }, STATUS_CLEAR_LINGER_MS); return;
       }
-      if (!prev || switchedTurn || next.retry || prev.retry || !next.generic || next.label === prev.label) return show(next);
+      if (switchedTurn) { timer.clear(); show(next, true); return; }
+      if (!prev || next.retry || prev.retry || !next.generic || next.label === prev.label) return show(next);
       timer.clear();
       if (prev.generic) { if (prev.turnStartedAt !== next.turnStartedAt || prev.turnID !== next.turnID) displayed.set({ ...prev, turnID: next.turnID, turnStartedAt: next.turnStartedAt }); return; }
       if (prev.turnStartedAt !== next.turnStartedAt) displayed.set({ ...prev, turnStartedAt: next.turnStartedAt });
       const remaining = STATUS_DISPLAY_TIME_MS - (Date.now() - shownAt);
       if (remaining <= 0) show(next); else timer.schedule(() => show(next), remaining);
-    });
+    }));
   });
   cleanup(() => { generation++; motion.stop(); });
   return { displayed, paintedLabel, opacity: motion.opacity };
@@ -177,13 +180,20 @@ export function NativeSessionReplyStatus(props: {
   const elapsed = () => started() === undefined ? '' : formatDuration(Math.max(0, now() - started()!)).replace(/m(?=\d)/u, 'm\u2009');
   const retryLabel = computed(() => { const r = status()?.retry; return r ? formatAssistantRetryLabel(r, r.next === undefined ? 0 : Math.max(0, Math.ceil((r.next - now()) / 1000)), currentLocale(), t) : ''; });
   const muted = () => palette()?.mutedForeground ?? token('muted-foreground');
+  const lineBoxHeight = () => {
+    const base = nativeChatTextStyle(desktop ? 'uiHeader' : 'meta');
+    return Math.max(rowHeight, Math.ceil(base.fontSize));
+  };
   const labelStyle = () => {
     const base = nativeChatTextStyle(desktop ? 'uiHeader' : 'meta');
-    return { ...base, ...(desktop ? { lineHeight: Math.max(rowHeight, base.fontSize) } : {}), color: muted(), numberOfLines: retryLabel() ? undefined : 1 };
+    const h = lineBoxHeight();
+    const multiline = !!retryLabel();
+    return { ...base, lineHeight: h, ...(multiline ? {} : { height: h }), color: muted(), numberOfLines: multiline ? undefined : 1 };
   };
   const elapsedStyle = () => {
     const base = nativeChatTextStyle('meta');
-    return { ...base, ...(desktop ? { lineHeight: Math.max(rowHeight, base.fontSize) } : {}), color: muted(), opacity: .7, fontWeight: '300' as const, fontVariant: ['tabular-nums' as const], flexShrink: 0 };
+    const h = lineBoxHeight();
+    return { ...base, lineHeight: h, height: h, color: muted(), opacity: .7, fontWeight: '300' as const, fontVariant: ['tabular-nums' as const], flexShrink: 0 };
   };
   // With the preceding block's 4pt, the 20pt mobile status and 24pt footer both occupy 38pt; desktop matches Web's 24px (h-6) row with 14px (w-3.5) orb slot.
   return (
@@ -193,14 +203,15 @@ export function NativeSessionReplyStatus(props: {
           <View
             testID="session-reply-abort-prompt"
             class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'}
+            style={{ height: lineBoxHeight() }}
             accessibilityLiveRegion="polite"
             accessibilityLabel={t('chat.statusRow.abortPrompt')}
             accessible
           >
-            <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: rowHeight }} accessibilityElementsHidden>
+            <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: lineBoxHeight() }} accessibilityElementsHidden>
               <Icon name="error-warning" size={14} color={muted()} />
             </View>
-            <View class="min-w-0 shrink flex-row items-center">
+            <View class="min-w-0 shrink flex-row items-center" style={{ height: lineBoxHeight(), overflow: 'hidden' }}>
               <NativeShimmerText
                 class="shrink min-w-0 text-muted-foreground"
                 testID="session-reply-abort-prompt-label"
@@ -208,7 +219,7 @@ export function NativeSessionReplyStatus(props: {
                 text={t('chat.statusRow.abortPrompt')}
                 shimmerBaseColor={palette()?.mutedForeground}
                 highlightColor={palette()?.foreground}
-                style={{ ...nativeChatTextStyle(desktop ? 'uiHeader' : 'meta'), ...(desktop ? { lineHeight: Math.max(rowHeight, nativeChatTextStyle(desktop ? 'uiHeader' : 'meta').fontSize) } : {}), color: muted(), numberOfLines: 1 }}
+                style={{ ...nativeChatTextStyle(desktop ? 'uiHeader' : 'meta'), lineHeight: lineBoxHeight(), height: lineBoxHeight(), color: muted(), numberOfLines: 1 }}
                 current={props.current}
               />
             </View>
@@ -216,9 +227,9 @@ export function NativeSessionReplyStatus(props: {
         </View>
       </If>
       <If when={!abortPromptActive()}>
-        <View class={desktop ? 'pt-1 pb-3' : 'pt-0.5 pb-3'}><View testID="session-reply-status" class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'} accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'} accessibilityLabel={retryLabel() || status()?.label} accessible>
-          <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: rowHeight }} accessibilityElementsHidden><NativeReplyOrb current={props.current} color={palette()?.mutedForeground} /></View>
-          <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ opacity: props.presentation.opacity }}>
+        <View class={desktop ? 'pt-1 pb-3' : 'pt-0.5 pb-3'}><View testID="session-reply-status" class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'} style={retryLabel() ? { minHeight: lineBoxHeight() } : { height: lineBoxHeight() }} accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'} accessibilityLabel={retryLabel() || status()?.label} accessible>
+          <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: lineBoxHeight() }} accessibilityElementsHidden><NativeReplyOrb current={props.current} color={palette()?.mutedForeground} /></View>
+          <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ ...(retryLabel() ? { minHeight: lineBoxHeight() } : { height: lineBoxHeight(), overflow: 'hidden' as const }), opacity: props.presentation.opacity }}>
             <NativeShimmerText class="shrink min-w-0 text-muted-foreground" testID="session-reply-status-label" active={!retryLabel()} text={retryLabel() || props.presentation.paintedLabel()} shimmerBaseColor={palette()?.mutedForeground} highlightColor={palette()?.foreground} style={labelStyle()} current={props.current} />
             <If when={!!elapsed()}><Text testID="session-reply-status-elapsed" class="text-muted-foreground" style={elapsedStyle()}>{elapsed()}</Text></If>
           </View>

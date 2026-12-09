@@ -13,6 +13,30 @@ export type GuiWorkStatusWireInput = {
   git: { state: 'unknown' | 'not-repository' | 'ready'; loading: boolean; branch: string | null; changedFiles: number | null; additions: number | null; deletions: number | null };
   placement: 'inline' | 'popover';
 };
+export type GuiPreviewActionItemWire = {
+  id: string;
+  label: string;
+  disabled?: boolean;
+  iconSvg?: string;
+};
+export type GuiPreviewActionWire =
+  | {
+      id: string;
+      kind: 'menu';
+      label: string;
+      disabled?: boolean;
+      iconSvg?: string;
+      items: GuiPreviewActionItemWire[];
+    }
+  | {
+      id: string;
+      kind: 'button';
+      label: string;
+      disabled?: boolean;
+      iconSvg?: string;
+      busy?: boolean;
+      progress?: number;
+    };
 type GuiAppCatalog = { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] };
 export type GuiAppsOwner = { list(signal: AbortSignal): Promise<GuiAppCatalog>; open(key: string): Promise<void>; close(): Promise<void> };
 export type GuiPluginPresentationResult = { closed: true; matched?: boolean };
@@ -75,6 +99,62 @@ export function readGuiAppCatalog(value: unknown): GuiAppCatalog {
     ensure(!list.length || count > 0, 'GUI_PLUGIN_INVALID_OUTPUT'); fileExtensions = Object.freeze(list);
   }
   return Object.freeze({ apps: Object.freeze(apps), enabledPluginCount: count, ...(fileExtensions ? { fileExtensions } : {}) });
+}
+
+const ACTION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const readActionSvg = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.length > 0 && v.length <= 16384 && v.trimStart().startsWith('<svg') && !/<(?:script|foreignObject)\b/i.test(v)
+    ? v
+    : undefined;
+
+/** Validates serialized preview action descriptors reported from a plugin WebView. */
+export function readGuiPreviewActions(value: unknown): GuiPreviewActionWire[] {
+  if (!Array.isArray(value) || value.length > 16) return [];
+  const actions: GuiPreviewActionWire[] = [];
+  for (const raw of value) {
+    if (!record(raw) || typeof raw.id !== 'string' || !ACTION_ID_RE.test(raw.id)) continue;
+    const label = typeof raw.label === 'string' && raw.label.length <= 256 ? raw.label : '';
+    const disabled = raw.disabled === true ? true : undefined;
+    const iconSvg = readActionSvg(raw.iconSvg);
+    if (raw.kind === 'menu') {
+      if (!Array.isArray(raw.items) || raw.items.length > 32) continue;
+      const items: GuiPreviewActionItemWire[] = [];
+      for (const item of raw.items) {
+        if (!record(item) || typeof item.id !== 'string' || !ACTION_ID_RE.test(item.id)) continue;
+        const itemLabel = typeof item.label === 'string' && item.label.length <= 256 ? item.label : '';
+        if (!itemLabel) continue;
+        const itemDisabled = item.disabled === true ? true : undefined;
+        const itemIconSvg = readActionSvg(item.iconSvg);
+        items.push({
+          id: item.id,
+          label: itemLabel,
+          ...(itemDisabled ? { disabled: true } : {}),
+          ...(itemIconSvg ? { iconSvg: itemIconSvg } : {}),
+        });
+      }
+      actions.push({
+        id: raw.id,
+        kind: 'menu',
+        label,
+        ...(disabled ? { disabled: true } : {}),
+        ...(iconSvg ? { iconSvg } : {}),
+        items,
+      });
+    } else if (raw.kind === 'button') {
+      const busy = raw.busy === true ? true : undefined;
+      const progress = typeof raw.progress === 'number' && Number.isFinite(raw.progress) && raw.progress >= 0 && raw.progress <= 1 ? raw.progress : undefined;
+      actions.push({
+        id: raw.id,
+        kind: 'button',
+        label,
+        ...(disabled ? { disabled: true } : {}),
+        ...(iconSvg ? { iconSvg } : {}),
+        ...(busy ? { busy: true } : {}),
+        ...(progress !== undefined ? { progress } : {}),
+      });
+    }
+  }
+  return actions;
 }
 
 /** No suffix table: only the current Host's real LinkHandler/Panel registry decides. */

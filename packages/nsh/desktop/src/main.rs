@@ -10,6 +10,7 @@ mod gui_plugin_server;
 mod local_server;
 mod modifiers;
 mod os;
+mod ota;
 mod relay;
 mod remote_desktop;
 mod resources;
@@ -17,6 +18,7 @@ mod ssh;
 mod store;
 mod stream;
 mod text_field_alignment;
+mod view_export;
 mod voice;
 mod volcengine_voice;
 
@@ -103,6 +105,19 @@ fn main() -> ExitCode {
 
     let is_dev = os::is_dev_mode();
     let app_id = os::active_app_id();
+    let dev_server = parse_arg("--dev-server").or_else(|| {
+        std::env::var("YURI_NSH_DEV_SERVER")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    });
+
+    let bundle_dir = resolve_bundle_dir();
+    let mut client_metadata = if is_dev || dev_server.is_some() {
+        ota::DesktopClientMetadata::default()
+    } else {
+        ota::read_shipped_updater_metadata(&bundle_dir)
+    };
+
     let host = HostChannel::new();
     let mut params = serde_json::Map::new();
     params.insert("desktop".into(), JsonValue::Bool(true));
@@ -112,6 +127,12 @@ fn main() -> ExitCode {
         "platform".into(),
         JsonValue::String(os::platform_name().to_owned()),
     );
+    if !client_metadata.channels.is_empty() {
+        params.insert(
+            "updaterChannels".into(),
+            JsonValue::Object(client_metadata.channels.clone()),
+        );
+    }
     host.set_params(params);
 
     let local_server = local_server::LocalServerManager::new();
@@ -129,12 +150,48 @@ fn main() -> ExitCode {
             rd.issue_session_ticket()
         }));
     }
+
+    let packaged_launch = if dev_server.is_some() {
+        None
+    } else {
+        let bundle_path = bundle_dir.join("bundle.nshc");
+        // Load trusted bytecode WITHOUT pinning the 20+ MB `bundle.js.map` in RAM:
+        // `Bundle::read_trusted` eagerly reads `bundle.js.map` into an Arc<str> that lives forever.
+        let mut bundle = match load_trusted_desktop_bundle(&bundle_path) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!(
+                    "Cannot read NSH desktop bundle at {}: {err}",
+                    bundle_path.display()
+                );
+                ssh_manager.shutdown_all();
+                local_server.shutdown();
+                return ExitCode::FAILURE;
+            }
+        };
+        if is_dev {
+            bundle.app_id = Some(app_id.clone());
+            Some((bundle, bundle_dir.join("assets"), false))
+        } else {
+            let support_dir = nsh_engine::support_dir();
+            let launch = nsh_engine::updates::launch(bundle, &bundle_dir, support_dir.as_deref());
+            let running_ota = if let Some(pkg) = launch.package {
+                client_metadata = client_metadata.with_running_package(pkg.version, pkg.build);
+                true
+            } else {
+                false
+            };
+            Some((launch.bundle, launch.assets, running_ota))
+        }
+    };
+
     bridge::register(
         &host,
         rt.handle().clone(),
         std::sync::Arc::clone(&local_server),
         std::sync::Arc::clone(&ssh_manager),
         std::sync::Arc::clone(&remote_desktop_host),
+        client_metadata,
     );
     {
         let mgr = std::sync::Arc::clone(&local_server);
@@ -144,12 +201,6 @@ fn main() -> ExitCode {
     }
     modifiers::install(&host);
     text_field_alignment::install();
-
-    let dev_server = parse_arg("--dev-server").or_else(|| {
-        std::env::var("YURI_NSH_DEV_SERVER")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    });
 
     let mut options = platform::AppOptions {
         app_id: app_id.clone(),
@@ -184,30 +235,18 @@ fn main() -> ExitCode {
     #[cfg(not(feature = "dev"))]
     let _ = dev_server;
 
-    let bundle_dir = resolve_bundle_dir();
-    let bundle_path = bundle_dir.join("bundle.nshc");
-    // Load trusted bytecode WITHOUT pinning the 20+ MB `bundle.js.map` in RAM:
-    // `Bundle::read_trusted` eagerly reads `bundle.js.map` into an Arc<str> that lives forever.
-    let mut bundle = match load_trusted_desktop_bundle(&bundle_path) {
-        Ok(b) => b,
-        Err(err) => {
-            eprintln!(
-                "Cannot read NSH desktop bundle at {}: {err}",
-                bundle_path.display()
-            );
-            ssh_manager.shutdown_all();
-            local_server.shutdown();
-            return ExitCode::FAILURE;
-        }
+    let Some((bundle, assets_dir, running_ota)) = packaged_launch else {
+        ssh_manager.shutdown_all();
+        local_server.shutdown();
+        return ExitCode::FAILURE;
     };
-    if is_dev {
-        bundle.app_id = Some(app_id);
-    }
-    options.asset_base = Some(platform::AssetBase::Directory(bundle_dir.join("assets")));
+    options.asset_base = Some(platform::AssetBase::Directory(assets_dir));
     #[cfg(target_os = "macos")]
-    {
+    if !running_ota {
         options.chunks = Some(bundle_dir.clone());
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = running_ota;
     #[cfg(target_os = "windows")]
     if !is_dev {
         options.schemes = bundle.links.schemes().to_vec();

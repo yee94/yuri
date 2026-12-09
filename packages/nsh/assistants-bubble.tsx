@@ -11,7 +11,12 @@ import {
   createStreamTextFadeTracker,
   isStreamFadeEnvironmentLive,
   parseFadeColor,
+  sameStreamFadeRuns,
+  STREAM_FADE_MAX_DOC_CHARS,
   streamFadeNow,
+  type PlainTextFadeSegment,
+  type StreamFadeRun,
+  type StreamFadeSyncMode,
 } from './stream-text-fade';
 
 export function assistantContactTextStyle(outgoing: boolean, seed: string) {
@@ -61,37 +66,64 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
   const desktop = platform?.desktop === true;
   const inlinePlain = () => props.plainText !== undefined;
   const fadeTracker = createStreamTextFadeTracker();
+  const fadeSettling = signal(false);
+  let lastPlainFade: { content: string; colorKey: string; runs: StreamFadeRun[]; segments: PlainTextFadeSegment[] | null } | undefined;
   const fadeDriver = createStreamFadeFrameDriver();
-  cleanup(() => { fadeTracker.reset(); });
-  const plainFadeEnabled = computed(() =>
-    props.streamFade === true
-      && !props.outgoing
+  cleanup(() => { fadeTracker.reset(); lastPlainFade = undefined; });
+  const plainFadeEnvReady = computed(() =>
+    !props.outgoing
       && props.plainText !== undefined
+      && props.plainText.length <= STREAM_FADE_MAX_DOC_CHARS
       && isStreamFadeEnvironmentLive(props.current),
   );
+  const plainFadeMode = computed<StreamFadeSyncMode>(() => {
+    if (!plainFadeEnvReady()) return false;
+    if (props.streamFade === true) return true;
+    return fadeSettling() ? 'finishing' : false;
+  });
   const plainSync = computed(() => {
-    const enabled = plainFadeEnabled();
+    const mode = plainFadeMode();
     const content = props.plainText ?? '';
     const now = streamFadeNow();
-    const active = fadeTracker.sync(content, enabled, now, props.streamFadeKey);
-    return enabled && active ? { content, now, tick: untracked(fadeDriver.frame) } : null;
+    const active = fadeTracker.sync(content, mode, now, props.streamFadeKey);
+    if (mode === false || !active) lastPlainFade = undefined;
+    return mode !== false && active ? { content, now, tick: untracked(fadeDriver.frame) } : null;
   });
   const plainFadeSegments = computed(() => {
     const synced = plainSync();
-    if (!synced) return null;
+    if (!synced) { lastPlainFade = undefined; return null; }
+    const colorKey = String(type().color ?? token('foreground'));
     const baseColor = parseFadeColor(type().color) ?? parseFadeColor(token('foreground'));
-    if (!baseColor) return null;
+    if (!baseColor) { lastPlainFade = undefined; return null; }
     const tick = fadeDriver.frame();
     const now = tick === synced.tick ? synced.now : streamFadeNow();
     const runs = fadeTracker.sample(now);
-    return runs.length ? applyStreamFadeToPlainText(synced.content, runs, baseColor) : null;
+    if (!runs.length) { lastPlainFade = undefined; return null; }
+    if (
+      lastPlainFade
+      && lastPlainFade.content === synced.content
+      && lastPlainFade.colorKey === colorKey
+      && sameStreamFadeRuns(lastPlainFade.runs, runs)
+    ) {
+      return lastPlainFade.segments;
+    }
+    const segments = applyStreamFadeToPlainText(synced.content, runs, baseColor);
+    lastPlainFade = { content: synced.content, colorKey, runs, segments };
+    return segments;
   });
   effect(() => {
+    const mode = plainFadeMode();
     const synced = plainSync();
     const segments = plainFadeSegments();
     untracked(() => {
-      if (synced && segments && fadeTracker.hasActive(streamFadeNow())) {
-        fadeDriver.ensureRunning(() => plainFadeEnabled() && fadeTracker.hasActive(streamFadeNow()));
+      const hasMore = Boolean(synced && segments && fadeTracker.hasActive(streamFadeNow()));
+      if (mode === true) {
+        if (!fadeSettling()) fadeSettling.set(true);
+      } else if (!hasMore && fadeSettling()) {
+        fadeSettling.set(false);
+      }
+      if (hasMore) {
+        fadeDriver.ensureRunning(() => plainFadeMode() !== false && fadeTracker.hasActive(streamFadeNow()));
       } else {
         fadeDriver.stop();
       }

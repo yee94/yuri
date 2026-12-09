@@ -120,7 +120,7 @@ export type NativeShellOutputInspectorProps = { open: boolean; mounted: boolean;
 export function NativeShellOutputInspector(props: NativeShellOutputInspectorProps) {
   const desktop = platform?.desktop === true;
   const mode = signal<InspectorViewMode>(resolveDefaultViewMode(props.parsed)), onlyErrors = signal(false);
-  const toggled = createKeySet<string>(), copyState = createInspectorCopy<'command' | 'output'>(() => props.current() && props.open);
+  const toggled = createKeySet<string>(), copyState = createInspectorCopy<'output'>(() => props.current() && props.open);
   const inlineCopy = createInspectorCopy<string>(() => props.current());
   let lastDefault = resolveDefaultViewMode(props.parsed);
   effect(() => { if (!props.current() && props.open) props.onOpenChange(false); });
@@ -136,13 +136,12 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
     if (hasOutput() && props.parsed.isJson) { if (props.parsed.isFlatObject) add('fields'); add('tree'); add('raw'); }
     else if (hasOutput() && props.parsed.hasMixedJson) { add('events'); add('raw'); }
     else if (hasOutput() && props.parsed.errorLineCount > 0) items.push({ id: 'only-errors', label: t('chat.toolPart.shell.onlyErrors', { count: props.parsed.errorLineCount }), checked: onlyErrors(), select: () => onlyErrors.set(!onlyErrors()) });
-    if (hasCommand()) items.push({ id: 'copy-command', label: t(copyState.copied() === 'command' ? 'chat.toolPart.shell.copiedCommand' : 'chat.toolPart.shell.copyCommand'), select: () => { void copyState.copy('command', props.command); } });
     return items;
   });
   const inlineCopied = () => inlineCopy.copied() === props.command && !!props.command;
   return <InspectorSheet prefix="tool-shell-inspector" open={props.open} mounted={props.mounted} icon="terminal" title={props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}
     headerExtra={<><If when={!!props.duration}><Text class="text-muted-foreground" style={{ ...inspectorMicroCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}>{props.duration}</Text></If><If when={props.running === true} else={<NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero />}><View testID="tool-shell-inspector-running-badge" class="flex-row items-center gap-1 rounded-md px-1.5 py-0.5" style={{ flexShrink: 0, backgroundColor: inspectorPalette().warningBg }}><Text class="font-medium" style={{ ...inspectorMicroCodeStyle(), color: inspectorPalette().warning }}>{t('chat.assistantStatus.runningCommand')}</Text></View></If></>}
-    actions={actions()} optionsCopied={copyState.copied() === 'command'} outputCopied={copyState.copied() === 'output'} hasOutput={hasOutput()} error={props.error} current={props.current}
+    actions={actions()} outputCopied={copyState.copied() === 'output'} hasOutput={hasOutput()} error={props.error} current={props.current}
     onCopyOutput={() => { void copyState.copy('output', props.parsed.cleanBody); }} onOpenChange={props.onOpenChange} onClose={props.onClosed}>
     <If when={hasCommand()}>
       <View testID="tool-shell-inspector-command" class="flex-row items-start gap-2 rounded-lg bg-foreground/4 px-3 py-2">

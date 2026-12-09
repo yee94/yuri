@@ -651,6 +651,39 @@ public final class GuiPluginPreviewBridge {
             }
         }
 
+        static int activeGuiCount(byte[] data) {
+            if (data == null) return -1;
+            Object parsed = ResourceJson.parse(new String(data, StandardCharsets.UTF_8));
+            List<Object> items = ResourceJson.array(parsed);
+            if (items == null) {
+                Map<String, Object> envelope = ResourceJson.object(parsed);
+                if (envelope != null) items = ResourceJson.array(envelope.get("data"));
+            }
+            if (items == null) return -1;
+            int count = 0;
+            for (Object entry : items) {
+                Map<String, Object> item = ResourceJson.object(entry);
+                if (item == null) continue;
+                Map<String, Object> features = ResourceJson.object(item.get("features"));
+                Map<String, Object> state = ResourceJson.object(item.get("state"));
+                if (features != null && Boolean.TRUE.equals(features.get("gui"))
+                        && state != null && "active".equals(ResourceJson.text(state.get("status")))) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        /**
+         * Ephemeral catalog WebViews and empty-inventory file checks tear down before background
+         * revalidation finishes; refresh those synchronously when the revalidation window is open.
+         */
+        synchronized boolean shouldRevalidateSynchronously(String key, Response hit, Intent.Kind kind) {
+            if (hit == null || !shouldRevalidate(key)) return false;
+            if (kind == Intent.Kind.CATALOG) return true;
+            return key.startsWith("inventory\0") && activeGuiCount(hit.data) == 0;
+        }
+
         /** Revalidates a served hit at most once per window so repeated opens never fan out to the Relay. */
         synchronized boolean shouldRevalidate(String key) {
             Long last = validatedAt.get(key);
@@ -2030,24 +2063,8 @@ public final class GuiPluginPreviewBridge {
 
         private void recordInventoryCountIfApplicable(Request request, Response result) {
             if (!"GET".equals(request.method) || !"/api/plugin".equals(request.route) || result == null || result.status != 200) return;
-            Object parsed = ResourceJson.parse(new String(result.data, StandardCharsets.UTF_8));
-            List<Object> items = ResourceJson.array(parsed);
-            if (items == null) {
-                Map<String, Object> envelope = ResourceJson.object(parsed);
-                if (envelope != null) items = ResourceJson.array(envelope.get("data"));
-            }
-            if (items == null) return;
-            int count = 0;
-            for (Object entry : items) {
-                Map<String, Object> item = ResourceJson.object(entry);
-                if (item == null) continue;
-                Map<String, Object> features = ResourceJson.object(item.get("features"));
-                Map<String, Object> state = ResourceJson.object(item.get("state"));
-                if (features != null && Boolean.TRUE.equals(features.get("gui"))
-                        && state != null && "active".equals(ResourceJson.text(state.get("status")))) {
-                    count++;
-                }
-            }
+            int count = ResponseCache.activeGuiCount(result.data);
+            if (count < 0) return;
             if (intent.remote == null) hostHints.record(intent.expectedHost, count, System.currentTimeMillis());
         }
 
@@ -2056,7 +2073,7 @@ public final class GuiPluginPreviewBridge {
             String key = cache == null ? null : ResponseCache.key(request);
             if (key == null) return fetchCacheable(request);
             Response hit = cache.cached(key);
-            if (hit != null) {
+            if (hit != null && !cache.shouldRevalidateSynchronously(key, hit, intent.kind)) {
                 recordInventoryCountIfApplicable(request, hit);
                 if (cache.shouldRevalidate(key)) revalidate(request, key);
                 return CompletableFuture.completedFuture(hit);

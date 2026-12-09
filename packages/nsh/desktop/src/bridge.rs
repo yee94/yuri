@@ -617,9 +617,40 @@ fn stage_local_file(state: &mut BridgeState, entry: StagedAttachment) -> Value {
     json!({ "uri": uri, "name": name, "mime": mime })
 }
 
+struct FallbackPastedPath {
+    path: String,
+    is_directory: bool,
+}
+
+struct CollectedPastedAttachments {
+    staged: Vec<StagedAttachment>,
+    fallback_paths: Vec<FallbackPastedPath>,
+}
+
+fn is_raster_image_mime(mime: &str) -> bool {
+    let lower = mime.trim().to_ascii_lowercase();
+    lower.starts_with("image/") && lower != "image/svg+xml"
+}
+
 /// Pasted bytes are written to a private temporary file; copied files are staged in place.
-fn collect_pasted_attachments(args: &Value) -> Result<Vec<StagedAttachment>, &'static str> {
+/// When `imageOnlyUris` is true, non-image files, directories, empty files, and images exceeding
+/// `imageMaxBytes` are returned in `fallback_paths` instead of failing with `attachment_too_large`.
+fn collect_pasted_attachments_classified(
+    args: &Value,
+) -> Result<CollectedPastedAttachments, &'static str> {
+    let image_only_uris = args
+        .get("imageOnlyUris")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let uri_max_bytes = args
+        .get("imageMaxBytes")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+        .map(|v| v.min(RESOURCE_BINARY_LIMIT as u64))
+        .unwrap_or(RESOURCE_BINARY_LIMIT as u64);
+
     let mut staged = Vec::new();
+    let mut fallback_paths = Vec::new();
     let cleanup_all = |items: &[StagedAttachment]| {
         for item in items {
             cleanup_staged_temp(item);
@@ -681,14 +712,61 @@ fn collect_pasted_attachments(args: &Value) -> Result<Vec<StagedAttachment>, &'s
         .into_iter()
         .flatten()
     {
-        if staged.len() >= MAX_ATTACHMENT_BATCH {
-            break;
-        }
         let path = uri
             .as_str()
             .and_then(|u| url::Url::parse(u).ok())
             .and_then(|u| u.to_file_path().ok());
-        if let Some(path) = path.filter(|p| p.is_file()) {
+        let Some(path) = path else {
+            continue;
+        };
+        if image_only_uris {
+            if path.is_dir() {
+                fallback_paths.push(FallbackPastedPath {
+                    path: path.to_string_lossy().into_owned(),
+                    is_directory: true,
+                });
+                continue;
+            }
+            if !path.is_file() {
+                fallback_paths.push(FallbackPastedPath {
+                    path: path.to_string_lossy().into_owned(),
+                    is_directory: false,
+                });
+                continue;
+            }
+            let meta = match std::fs::metadata(&path) {
+                Ok(m) => m,
+                Err(_) => {
+                    fallback_paths.push(FallbackPastedPath {
+                        path: path.to_string_lossy().into_owned(),
+                        is_directory: false,
+                    });
+                    continue;
+                }
+            };
+            let mime = sniff_file_mime(&path);
+            if !is_raster_image_mime(&mime)
+                || meta.len() == 0
+                || meta.len() > uri_max_bytes
+                || staged.len() >= MAX_ATTACHMENT_BATCH
+            {
+                fallback_paths.push(FallbackPastedPath {
+                    path: path.to_string_lossy().into_owned(),
+                    is_directory: false,
+                });
+                continue;
+            }
+            staged.push(StagedAttachment {
+                path,
+                mime,
+                temp_dir: None,
+            });
+            continue;
+        }
+        if staged.len() >= MAX_ATTACHMENT_BATCH {
+            break;
+        }
+        if path.is_file() {
             let meta = match std::fs::metadata(&path) {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -705,7 +783,15 @@ fn collect_pasted_attachments(args: &Value) -> Result<Vec<StagedAttachment>, &'s
             });
         }
     }
-    Ok(staged)
+    Ok(CollectedPastedAttachments {
+        staged,
+        fallback_paths,
+    })
+}
+
+#[cfg(test)]
+fn collect_pasted_attachments(args: &Value) -> Result<Vec<StagedAttachment>, &'static str> {
+    collect_pasted_attachments_classified(args).map(|c| c.staged)
 }
 
 async fn upload_contact_attachment(
@@ -793,6 +879,7 @@ pub fn register(
     local_server: Arc<LocalServerManager>,
     ssh_manager: Arc<SshManager>,
     remote_desktop_host: Arc<RemoteDesktopHost>,
+    client_metadata: crate::ota::DesktopClientMetadata,
 ) {
     let state = Arc::new(Mutex::new(BridgeState::new()));
 
@@ -1981,12 +2068,16 @@ pub fn register(
                         call.reject("contact_attachment_generation_required");
                         return;
                     }
-                    let entries = match tokio::task::spawn_blocking(move || {
-                        collect_pasted_attachments(&args)
+                    let classify_uris = args
+                        .get("classifyUris")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let collected = match tokio::task::spawn_blocking(move || {
+                        collect_pasted_attachments_classified(&args)
                     })
                     .await
                     {
-                        Ok(Ok(entries)) => entries,
+                        Ok(Ok(collected)) => collected,
                         Ok(Err(e)) => {
                             call.reject(e);
                             return;
@@ -1996,7 +2087,9 @@ pub fn register(
                             return;
                         }
                     };
-                    if entries.is_empty() {
+                    let entries = collected.staged;
+                    let fallback_paths = collected.fallback_paths;
+                    if entries.is_empty() && !(classify_uris && assistant_id.is_none()) {
                         call.resolve(Value::Null);
                         return;
                     }
@@ -2042,7 +2135,23 @@ pub fn register(
                         .into_iter()
                         .map(|entry| stage_local_file(&mut guard, entry))
                         .collect();
-                    call.resolve(Value::Array(staged));
+                    if classify_uris {
+                        let fallbacks: Vec<Value> = fallback_paths
+                            .into_iter()
+                            .map(|item| {
+                                json!({
+                                    "path": item.path,
+                                    "isDirectory": item.is_directory,
+                                })
+                            })
+                            .collect();
+                        call.resolve(json!({
+                            "staged": staged,
+                            "fallbackPaths": fallbacks,
+                        }));
+                    } else {
+                        call.resolve(Value::Array(staged));
+                    }
                 }
             },
         );
@@ -3288,16 +3397,12 @@ pub fn register(
             call.resolve(payload);
         });
     }
-    host.handle("native.clientMetadata", |call| {
-        call.resolve(json!({
-            "schemaVersion": 1,
-            "version": env!("CARGO_PKG_VERSION"),
-            "build": "1",
-            "updates": {
-                "status": "unsupported",
-            },
-        }));
-    });
+    {
+        let client_metadata_payload = client_metadata.to_client_metadata_json();
+        host.handle("native.clientMetadata", move |call| {
+            call.resolve(client_metadata_payload.clone());
+        });
+    }
     {
         let st = Arc::clone(&state);
         host.handle("native.diagnostics.status", move |call| {
@@ -3961,6 +4066,49 @@ pub fn register(
         }
     });
 
+    // ---- Native View Export (offscreen isolated WebKit PDF & PNG long image) ----
+    {
+        let view_export = Arc::new(crate::view_export::ViewExportManager::new());
+        host.handle("desktop.viewExport.capabilities", |call| {
+            call.resolve(crate::view_export::capabilities_json());
+        });
+        {
+            let manager = Arc::clone(&view_export);
+            host.handle("desktop.viewExport.cancel", move |call| {
+                let cancelled = call
+                    .data()
+                    .get("taskId")
+                    .and_then(Value::as_str)
+                    .map(|id| manager.cancel(id))
+                    .unwrap_or(false);
+                call.resolve(json!(cancelled));
+            });
+        }
+        for (method, pdf) in [
+            ("desktop.viewExport.exportPDF", true),
+            ("desktop.viewExport.exportLongImage", false),
+        ] {
+            let manager = Arc::clone(&view_export);
+            let host_progress = host.clone();
+            handle_async(host, method, rt.clone(), move |call| {
+                let manager = Arc::clone(&manager);
+                let host_progress = host_progress.clone();
+                async move {
+                    let input = call.data().clone();
+                    match manager
+                        .run(input, pdf, move |payload| {
+                            let _ = host_progress.send("desktop.viewExport.progress", payload);
+                        })
+                        .await
+                    {
+                        Ok(result) => call.resolve(json!({ "ok": true, "value": result })),
+                        Err(err) => call.resolve(err.to_json()),
+                    }
+                }
+            });
+        }
+    }
+
     // ---- SSH remote host management (direct local port-forwarding only; relay forbidden) ----
     handle_async(host, "desktop.ssh.discoverConfig", rt.clone(), |call| async move {
         match tokio::task::spawn_blocking(discover_ssh_config).await {
@@ -4356,8 +4504,8 @@ pub fn register(
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_pasted_attachments, heic_filename_to_jpeg, is_heic_image, sanitize_attachment_filename,
-        sniff_image_mime_from_header,
+        collect_pasted_attachments, collect_pasted_attachments_classified, heic_filename_to_jpeg,
+        is_heic_image, sanitize_attachment_filename, sniff_image_mime_from_header,
     };
     use serde_json::json;
 
@@ -4407,6 +4555,56 @@ mod tests {
             sanitize_attachment_filename("clipboard_blob_01", &staged[0].mime),
             "clipboard_blob_01.png"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifies_pasted_uris_into_small_raster_images_and_fallback_paths() {
+        let dir = std::env::temp_dir().join(format!("yuri-paste-classify-{}", std::process::id()));
+        let sub_dir = dir.join("folder");
+        let _ = std::fs::create_dir_all(&sub_dir);
+
+        let small_png = dir.join("small.png");
+        let huge_png = dir.join("huge.png");
+        let video_file = dir.join("demo.mp4");
+        let empty_png = dir.join("empty.png");
+
+        std::fs::write(&small_png, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").expect("write small png");
+        let mut huge_bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        huge_bytes.resize(64, 0);
+        std::fs::write(&huge_png, &huge_bytes).expect("write huge png");
+        std::fs::write(&video_file, b"ftypmp42").expect("write mp4");
+        std::fs::write(&empty_png, b"").expect("write empty png");
+
+        let to_url = |p: &std::path::Path| url::Url::from_file_path(p).expect("file url").to_string();
+        let collected = collect_pasted_attachments_classified(&json!({
+            "files": [],
+            "uris": [
+                to_url(&small_png),
+                to_url(&huge_png),
+                to_url(&video_file),
+                to_url(&empty_png),
+                to_url(&sub_dir),
+            ],
+            "imageOnlyUris": true,
+            "imageMaxBytes": 32,
+        }))
+        .expect("classify pasted uris");
+
+        assert_eq!(collected.staged.len(), 1);
+        assert_eq!(collected.staged[0].path, small_png);
+        assert_eq!(collected.staged[0].mime, "image/png");
+
+        assert_eq!(collected.fallback_paths.len(), 4);
+        assert_eq!(collected.fallback_paths[0].path, huge_png.to_string_lossy());
+        assert!(!collected.fallback_paths[0].is_directory);
+        assert_eq!(collected.fallback_paths[1].path, video_file.to_string_lossy());
+        assert!(!collected.fallback_paths[1].is_directory);
+        assert_eq!(collected.fallback_paths[2].path, empty_png.to_string_lossy());
+        assert!(!collected.fallback_paths[2].is_directory);
+        assert_eq!(collected.fallback_paths[3].path, sub_dir.to_string_lossy());
+        assert!(collected.fallback_paths[3].is_directory);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

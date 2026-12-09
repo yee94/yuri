@@ -1509,7 +1509,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 parts.percentEncodedQuery?.range(of: #"\Av=[1-9][0-9]{0,15}\z"#, options: .regularExpression) != nil
             guard limit > 0, limit <= 25 * 1024 * 1024,
                   !icon || limit <= 5 * 1024 * 1024,
-                  icon || parts.path == "/api/fs/stat" || parts.path.hasPrefix("/api/fs/serve/") ||
+                  icon || parts.path == "/api/fs/stat" || parts.path == "/api/fs/raw" || parts.path.hasPrefix("/api/fs/serve/") ||
                   parts.query == nil && parts.percentEncodedPath.range(of: "^/api/yuri/assistants/[^/]+/contact/attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", options: .regularExpression) != nil else { throw NativeFailure.message("无效的文件读取请求") }
             var request = try self.makeRequest(path, connection: connection)
             request.setValue(icon ? "image/*" : "*/*", forHTTPHeaderField: "Accept")

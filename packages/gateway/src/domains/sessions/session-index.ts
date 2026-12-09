@@ -590,6 +590,61 @@ export const createSessionIndex = ({
     const progress: { cutoff: number; cursor: string | null; complete: boolean } = stored
       ? JSON.parse(stored.value)
       : { cutoff: now() - 30 * DAY_MS, cursor: null, complete: false };
+    if (progress.complete) {
+      // Bounded incremental catch-up across all directories/worktrees for sessions created or updated while offline.
+      const latestRow = db.prepare('SELECT MAX(updated_at) AS maxUpdated FROM session_summary WHERE runtime_key = ?')
+        .get<{ maxUpdated: number | null }>(key);
+      const maxUpdated = Number(latestRow?.maxUpdated ?? 0);
+      const catchUpCutoff = Math.max(now() - 30 * DAY_MS, maxUpdated > 0 ? maxUpdated - 60_000 : now() - 30 * DAY_MS);
+      const seenCursors = new Set<string>();
+      let cursor: string | null = null;
+      let changedAny = false;
+      for (let pageIndex = 0; pageIndex < 3 && !stopped; pageIndex += 1) {
+        const page: { data: Json[]; next: string | null } = await listPage(
+          { limit: '100', ...(cursor ? { cursor } : { order: 'desc' }) });
+        if (page.data.length === 0) break;
+        const recent = page.data.filter((session) => timestamp(session.time?.updated ?? session.time?.created) >= catchUpCutoff);
+        if (recent.length > 0) {
+          const sessions = await projectMany(recent);
+          if (stopped || key !== runtimeKey()) return;
+          const touchedDirs = new Set<string>();
+          db.transaction(() => {
+            for (const session of sessions) {
+              if (typeof session.id !== 'string') continue;
+              if (!isVisibleSession(session) || session.time?.archived) {
+                if (findRow(session.id) && remove(session.id)) changedAny = true;
+                continue;
+              }
+              const row = toRow(session);
+              if (!row || isBlockedByMove(key, row.session_id, row.directory, row.updated_at)) continue;
+              ensureDirectory(key, row.directory);
+              if (row.parent_id) {
+                db.prepare('INSERT OR REPLACE INTO session_child(runtime_key, directory, session_id, parent_id) VALUES (?, ?, ?, ?)')
+                  .run(key, row.directory, row.session_id, row.parent_id);
+                db.prepare('UPDATE session_summary SET has_children = 1 WHERE runtime_key = ? AND session_id = ?').run(key, row.parent_id);
+                continue;
+              }
+              const previous = findRow(row.session_id);
+              const next = mergeRow(row, previous);
+              if (previous && COLUMNS.every((column) => (previous[column] ?? null) === (next[column] ?? null))) continue;
+              db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, row.session_id);
+              insertRow(key, next);
+              touchedDirs.add(row.directory);
+              changedAny = true;
+            }
+            for (const dir of touchedDirs) trim(key, dir);
+          });
+        }
+        if (recent.length !== page.data.length || !page.next || seenCursors.has(page.next)) break;
+        seenCursors.add(page.next);
+        cursor = page.next;
+      }
+      if (changedAny && !stopped) {
+        publishChange(true);
+        flushTip();
+      }
+      return;
+    }
     while (!progress.complete && !stopped) {
       const page: { data: Json[]; next: string | null } = await listPage(
         { limit: '100', ...(progress.cursor ? { cursor: progress.cursor } : { order: 'desc' }) });

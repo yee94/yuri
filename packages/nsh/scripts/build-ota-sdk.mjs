@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : pl
   throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = '137180574564b19a2b23a7a09a2386b99ed2447d2c1bf91d101ac72ea5055b8e';
+const archiveHash = '7e837639e283a466db3b6d58598c506b9d8255da2ce17c098144eb19eda8de8f';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -762,55 +762,66 @@ impl Detents {
                     }
                 }`);
   // Use drawRect / drawRoundRect for uniform-radius gradients too so HWUI avoids generic path masks.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        Path box = shape(b, 0, path);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        Path box = rounded() ? shape(b, 0, path()) : null;
         for (int i = gradients.length - 1; i >= 0; i--) {
-            paint.setShader(shader(gradients[i], b));
-            paint.setColor(0xff000000);
-            canvas.drawPath(box, paint);
-            paint.setShader(null);
+            p.setShader(shader(gradients[i], b));
+            p.setColor(0xff000000);
+            if (box != null) canvas.drawPath(box, p);
+            else canvas.drawRect(b, p);
+            p.setShader(null);
         }`, `        boolean simple = uniformRadius();
         float r = simple ? fit(b)[0] : 0f;
-        Path box = simple ? null : shape(b, 0, path);
-        if (simple && r > 0f) rect.set(b);
+        Path box = simple ? null : (rounded() ? shape(b, 0, path()) : null);
+        RectF rr = (simple && r > 0f) ? rect() : null;
+        if (rr != null) rr.set(b);
         for (int i = gradients.length - 1; i >= 0; i--) {
-            paint.setShader(shader(gradients[i], b));
-            paint.setColor(0xff000000);
+            p.setShader(shader(gradients[i], b));
+            p.setColor(0xff000000);
             if (simple) {
-                if (r <= 0f) canvas.drawRect(b, paint);
-                else canvas.drawRoundRect(rect, r, r, paint);
+                if (r <= 0f) canvas.drawRect(b, p);
+                else canvas.drawRoundRect(rr, r, r, p);
+            } else if (box != null) {
+                canvas.drawPath(box, p);
             } else {
-                canvas.drawPath(box, paint);
+                canvas.drawRect(b, p);
             }
-            paint.setShader(null);
+            p.setShader(null);
         }`);
   // Use drawRoundRect for plain uniform-radius fills and uniform solid borders so Skia avoids generic path tessellation.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        if (Color.alpha(fill) > 0) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(fill);
-            canvas.drawPath(shape(b, 0, path), paint);
+            Paint p = paint();
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(fill);
+            if (rounded()) canvas.drawPath(shape(b, 0, path()), p);
+            else canvas.drawRect(b, p);
         }`, `        if (Color.alpha(fill) > 0) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(fill);
+            Paint p = paint();
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(fill);
             if (uniformRadius()) {
                 float r = fit(b)[0];
-                if (r <= 0f) canvas.drawRect(b, paint);
+                if (r <= 0f) canvas.drawRect(b, p);
                 else {
-                    rect.set(b);
-                    canvas.drawRoundRect(rect, r, r, paint);
+                    RectF rr = rect();
+                    rr.set(b);
+                    canvas.drawRoundRect(rr, r, r, p);
                 }
+            } else if (rounded()) {
+                canvas.drawPath(shape(b, 0, path()), p);
             } else {
-                canvas.drawPath(shape(b, 0, path), paint);
+                canvas.drawRect(b, p);
             }
         }`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `            canvas.drawPath(shape(b, w / 2, path), paint);`, `            if (borderStyle == 0 && uniformRadius()) {
-                float inset = w / 2f;
-                float r = Math.max(0f, fit(b)[0] - inset);
-                rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
-                if (r <= 0f) canvas.drawRect(rect, paint);
-                else canvas.drawRoundRect(rect, r, r, paint);
-            } else {
-                canvas.drawPath(shape(b, w / 2, path), paint);
-            }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `                canvas.drawPath(shape(b, w / 2, path()), p);`, `                if (borderStyle == 0 && uniformRadius()) {
+                    float inset = w / 2f;
+                    float r = Math.max(0f, fit(b)[0] - inset);
+                    RectF rr = rect();
+                    rr.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
+                    if (r <= 0f) canvas.drawRect(rr, p);
+                    else canvas.drawRoundRect(rr, r, r, p);
+                } else {
+                    canvas.drawPath(shape(b, w / 2, path()), p);
+                }`);
   // Avoid offscreen saveLayer on translucent plain TextBox and undecorated Box wrappers with disjoint non-overlapping children.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/TextBox.java', `    @Override
     public boolean hasOverlappingRendering() {
@@ -888,18 +899,18 @@ impl Detents {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
     '        if (v instanceof Box) {\n            ((Box) v).clip = overflow;\n            ((Box) v).updateClip();\n        }',
     '        if (v instanceof Box) {\n            ((Box) v).clip = overflow;\n            ((Box) v).updateClip();\n            ((Box) v).syncWillNotDraw();\n        }');
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        if (decor != null && (decor.fill != d.background || !java.util.Arrays.equals(decor.borderColors, d.borderColors))) {
-            decor.fill = d.background;
-            System.arraycopy(d.borderColors, 0, decor.borderColors, 0, 4);
-            Decor.owner(v).invalidate();
-            filled(v);
-        }`, `        if (decor != null && (decor.fill != d.background || !java.util.Arrays.equals(decor.borderColors, d.borderColors))) {
-            decor.fill = d.background;
-            System.arraycopy(d.borderColors, 0, decor.borderColors, 0, 4);
-            if (Decor.owner(v) instanceof Box) ((Box) Decor.owner(v)).syncWillNotDraw();
-            Decor.owner(v).invalidate();
-            filled(v);
-        }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `            if (changed) {
+                decor.fill = fill;
+                for (int i = 0; i < 4; i++) decor.borderColors[i] = look.border(d.borderColors[i]);
+                Decor.owner(v).invalidate();
+                filled(v);
+            }`, `            if (changed) {
+                decor.fill = fill;
+                for (int i = 0; i < 4; i++) decor.borderColors[i] = look.border(d.borderColors[i]);
+                if (Decor.owner(v) instanceof Box) ((Box) Decor.owner(v)).syncWillNotDraw();
+                Decor.owner(v).invalidate();
+                filled(v);
+            }`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        if (f.rippleForeground) {
             v.setForeground(ripple);
         } else {

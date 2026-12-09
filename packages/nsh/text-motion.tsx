@@ -85,6 +85,7 @@ export function NativeShimmerText(props: {
         ...(s?.flex !== undefined ? { flex: s.flex } : {}),
         ...(s?.flexGrow !== undefined ? { flexGrow: s.flexGrow } : {}),
         ...(s?.width !== undefined ? { width: s.width } : {}),
+        ...(s?.height !== undefined ? { height: s.height, justifyContent: 'center' as const } : {}),
         ...(s?.minWidth !== undefined ? { minWidth: s.minWidth } : hasMinW0 ? { minWidth: 0 } : {}),
         ...(s?.maxWidth !== undefined ? { maxWidth: s.maxWidth } : {}),
         flexShrink: s?.flexShrink ?? 1,
@@ -94,7 +95,7 @@ export function NativeShimmerText(props: {
     const innerTextStyle = (overrideColor?: TextStyle['color']): TextStyle => {
       const s = props.style;
       const fillsWidth = s?.flex !== undefined || s?.width !== undefined;
-      const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, ...rest } = s ?? {};
+      const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, height: _h, ...rest } = s ?? {};
       return {
         ...rest,
         ...(fillsWidth ? { width: '100%' } : {}),
@@ -183,7 +184,7 @@ export function NativeShimmerText(props: {
     const opaque = opaqueGlyphColor(props.style.color);
     return opaque === props.style.color ? props.style : { ...props.style, color: opaque };
   };
-  return <ShaderEffect source={on() ? SHIMMER_SOURCE : undefined} progress={progress} uniforms={{ base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'), highlight: props.highlightColor ?? token('foreground') }} style={{ minWidth: props.style?.minWidth, maxWidth: props.style?.maxWidth, flexShrink: props.style?.flexShrink ?? 1 }}>
+  return <ShaderEffect source={on() ? SHIMMER_SOURCE : undefined} progress={progress} uniforms={{ base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'), highlight: props.highlightColor ?? token('foreground') }} style={{ minWidth: props.style?.minWidth, maxWidth: props.style?.maxWidth, ...(props.style?.height !== undefined ? { height: props.style.height } : {}), flexShrink: props.style?.flexShrink ?? 1 }}>
     <Text testID={props.testID} class={props.class} style={glyphStyle()}>{props.text}</Text>
   </ShaderEffect>;
 }

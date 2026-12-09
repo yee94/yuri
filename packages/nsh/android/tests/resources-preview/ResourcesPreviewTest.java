@@ -230,6 +230,44 @@ public final class ResourcesPreviewTest {
         hints.record(scope, 0, now);
         hints.invalidate();
         check("host hints clears on invalidate", !hints.hasConfirmedZeroEnabledPlugins(scope, now));
+
+        java.io.File responseCacheDir = java.nio.file.Files.createTempDirectory("gui-response-cache").toFile();
+        try {
+            GuiPluginPreviewBridge.Request invReq = GuiPluginPreviewBridge.Request.parse(Map.of("method", "GET", "route", "/api/plugin"));
+            String invKey = GuiPluginPreviewBridge.ResponseCache.key(invReq);
+            check("response cache key for inventory", "inventory\0".equals(invKey));
+            GuiPluginPreviewBridge.ResponseCache writer = new GuiPluginPreviewBridge.ResponseCache(responseCacheDir);
+            writer.store(invKey, new GuiPluginPreviewBridge.Response(200, "application/json", "[]".getBytes(StandardCharsets.UTF_8), Map.of()));
+
+            GuiPluginPreviewBridge.ResponseCache coldEmpty = new GuiPluginPreviewBridge.ResponseCache(responseCacheDir);
+            GuiPluginPreviewBridge.Response emptyHit = coldEmpty.cached(invKey);
+            check("cold empty inventory hit loaded from disk", emptyHit != null && GuiPluginPreviewBridge.ResponseCache.activeGuiCount(emptyHit.data) == 0);
+            check("catalog revalidates stale empty inventory synchronously",
+                    coldEmpty.shouldRevalidateSynchronously(invKey, emptyHit, GuiPluginPreviewBridge.Intent.Kind.CATALOG));
+            check("file check revalidates stale empty inventory synchronously",
+                    coldEmpty.shouldRevalidateSynchronously(invKey, emptyHit, GuiPluginPreviewBridge.Intent.Kind.FILE));
+
+            byte[] activePayload = "[{\"id\":\"@yuriai/runmark\",\"features\":{\"gui\":true},\"state\":{\"status\":\"active\"}}]".getBytes(StandardCharsets.UTF_8);
+            coldEmpty.store(invKey, new GuiPluginPreviewBridge.Response(200, "application/json", activePayload, Map.of()));
+            GuiPluginPreviewBridge.Response freshHit = coldEmpty.cached(invKey);
+            check("fresh inventory reports active gui count", freshHit != null && GuiPluginPreviewBridge.ResponseCache.activeGuiCount(freshHit.data) == 1);
+            check("catalog reuses freshly validated inventory within TTL",
+                    !coldEmpty.shouldRevalidateSynchronously(invKey, freshHit, GuiPluginPreviewBridge.Intent.Kind.CATALOG));
+
+            GuiPluginPreviewBridge.ResponseCache coldActive = new GuiPluginPreviewBridge.ResponseCache(responseCacheDir);
+            GuiPluginPreviewBridge.Response diskActiveHit = coldActive.cached(invKey);
+            check("cold active inventory hit loaded from disk", diskActiveHit != null && GuiPluginPreviewBridge.ResponseCache.activeGuiCount(diskActiveHit.data) == 1);
+            check("catalog revalidates stale active inventory synchronously",
+                    coldActive.shouldRevalidateSynchronously(invKey, diskActiveHit, GuiPluginPreviewBridge.Intent.Kind.CATALOG));
+            check("file preview uses instant SWR for stale non-empty inventory",
+                    !coldActive.shouldRevalidateSynchronously(invKey, diskActiveHit, GuiPluginPreviewBridge.Intent.Kind.FILE));
+            check("page preview uses instant SWR for stale non-empty inventory",
+                    !coldActive.shouldRevalidateSynchronously(invKey, diskActiveHit, GuiPluginPreviewBridge.Intent.Kind.PAGE));
+        } finally {
+            java.io.File[] files = responseCacheDir.listFiles();
+            if (files != null) for (java.io.File f : files) f.delete();
+            responseCacheDir.delete();
+        }
     }
 
     private static void projectIcons() throws Exception {

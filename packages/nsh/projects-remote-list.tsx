@@ -264,6 +264,7 @@ export function RemoteProjectCard(props: {
   const dragCurrent = () => props.list.current() && state().online && expanded() && !ui.pending() && !ui.selection();
   const drag = props.scroll && createProjectsSessionDrag({
     ids: dragIDs, geometry, scroll: props.scroll.drag, generation: epoch, current: () => dragCurrent() && !!dragTarget && sameTarget(props.entry.target, dragTarget),
+    batch,
     changed: v => { const runs = v && dragRuns(); setUi({ overlay: v, draggedKey: v?.id, shifts: v && runs && runs.get(v.id) === runs.get(v.over) ? v.shifts : undefined }); },
     commit: (a, o) => { treeMotion.suppressNext(); void reorder(a, o); },
   });

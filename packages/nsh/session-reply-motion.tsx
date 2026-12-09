@@ -2,7 +2,8 @@ import { batch, cleanup, createAnimatedValue, effect, reduceMotion, signal, untr
 import { bottomScrollDelta, type TranscriptViewport } from './send-flight-plan';
 
 /** Every compensation springs from where it is shown, keeping its speed when another layout change interrupts it. */
-const replySpring = { stiffness: 320, damping: 34, mass: 1 } as const;
+export const REPLY_MOTION_SPRING = { stiffness: 185, damping: 28, mass: 1 } as const;
+const replySpring = REPLY_MOTION_SPRING;
 /** The reply status is in the footer, after every transcript row. */
 const tailKey = '\u0000session-reply-tail';
 
@@ -142,7 +143,7 @@ function MotionBox(props: MotionBoxProps) {
       // An untracked row still records its size, so tracking resumes from its current height.
       if (!props.track || !props.motion.active()) return;
       if (resized || shown === undefined) { props.motion.remove(props.rowKey); height.set(next); }
-      else if (next !== shown) props.motion.schedule(props.rowKey, next - shown, () => height.set(next)); else props.motion.remove(props.rowKey);
+      else if (Math.abs(next - shown) >= 0.5) props.motion.schedule(props.rowKey, next - shown, () => height.set(next)); else props.motion.remove(props.rowKey);
     } : undefined}>{props.children}</View>
   </View></View>;
 }

@@ -27,10 +27,10 @@ npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web`�
 | 默认新版本，纯 web 变更（`mode: "ota"`） | 桌面 macOS/Win/Linux + Android APK/AAB + npm + 同版本 OTA。**不上 iOS / TestFlight**。 | `vX.Y.Z-beta.N` | `release.yml`（含 `mobile-native-targets`） |
 | 新版本含原生壳变更（`mode: "native"`，即 break change） | 上行全部 + iOS 内测 TestFlight；端内检测抬 `minShellReleaseVersion` 引导重装 | `vX.Y.Z-beta.N` | `release.yml`（`build_ios` 由 plan mode 决定） |
 | 用户明确只要已装手机 App 的 web 热更、不要任何安装包 | 仅 web bundle OTA（无 iOS） | `mobile-beta/vX.Y.Z-beta.N` | `mobile-beta-ota.yml` |
-| 用户只更新已安装的 NSH Beta，且 NSH 壳指纹兼容 | 仅已签名的 NSH `.nshpkg` 和 Beta 清单 | `nsh-beta/vX.Y.Z-beta.N` | `release.yml` → `nsh-beta-ota-only` |
-| 稳定版 | 桌面 + Android APK/AAB + npm + 同版本 OTA + iOS TestFlight（关联外测组 + Beta App Review） | `vX.Y.Z` | `release.yml`（`build_ios: true`） |
-| 仅 Rust 原生 Relay（静态二进制 + Docker + Workers WASM） | 只发 `@yuriai/relay-native`（5 端静态二进制 + 多架构 Distroless Docker + Workers WASM bundle）。**不**触发桌面、Android、iOS/TestFlight、OTA。详情见 `packages/relay-native/DOCUMENTATION.md` § 4。 | `relay-native/vX.Y.Z` 或 `relay-native/vX.Y.Z-beta.N` | `relay-native-release.yml` + `relay-native-docker.yml` |
-| 仅旧版 Node.js Relay（npm + Docker） | 只发 `@yuriai/relay-server`（含 Layer 1 与 Push CLI）与同一 immutable Relay Docker 镜像。**不**触发桌面、Android、iOS/TestFlight、OTA。 | `relay/vX.Y.Z` 或 `relay/vX.Y.Z-beta.N` | `relay-release.yml`（先跑包测试门禁，再复用 `relay-docker.yml`） |
+| 用户只更新已安装的 NSH（PC + 移动端）且双端壳指纹兼容 | 仅已签名的 NSH 移动/桌面 `.nshpkg` 与清单（跳过全部原生/Rust 编译） | `nsh-beta/vX.Y.Z-beta.N` / `nsh-stable/vX.Y.Z` | `release.yml` → `nsh-beta-ota-only` / `nsh-stable-ota-only` |
+| 稳定版 | 桌面 + Android APK/AAB + npm（`@yuriai/web` 与 `@yuriai/gateway-native-*`）+ 同版本 OTA + iOS TestFlight（关联外测组 + Beta App Review） | `vX.Y.Z` | `release.yml`（`build_ios: true`） |
+| 仅 Rust 原生 Relay（独立发版，不随 `v*` 触发） | `@yuriai/relay-native`（5 端静态二进制 + 多架构 Distroless Docker + Workers WASM）。详情见 `packages/relay-native/DOCUMENTATION.md` § 4。 | `relay-native/vX.Y.Z` 或 `relay-native/vX.Y.Z-beta.N` | `relay-native-release.yml` + `relay-native-docker.yml` |
+| 仅旧版 Node.js Relay（独立发版，不随 `v*` 触发） | `@yuriai/relay-server` + 多架构 Relay Docker 镜像 | `relay/vX.Y.Z` 或 `relay/vX.Y.Z-beta.N` | `relay-release.yml` + `relay-docker.yml` |
 | 稳定通道同等判定 | 上表把 `beta` 换成 `stable`，默认新版本用无后缀 `vX.Y.Z`；仅热更用 `mobile-stable/vX.Y.Z` | 同上 | 同上 |
 
 **TestFlight 跟随「是否需要原生壳」，不跟随 tag**：`mode: native` 的 beta 与所有稳定版上传 iOS（beta 仅内测，稳定版关联外测组）；`mode: ota` 的 beta 不碰 iOS。**端内一键更新 vs 跳转重装由 `activeBundle.minShellReleaseVersion`（版本语义）决定，与 OTA 发布是两条独立链路**：只有 `mode: native` 把下限写成**本轮发布版本号**；`github.run_number` / `nativeBuild` 只用于 TestFlight/商店记账，**不再参与端内更新判定**。稳定版也不因发了安装包而抬门。
@@ -107,11 +107,15 @@ VERSION=1.15.8
 
 ## 触发发布
 
-### 仅 NSH Beta OTA
+### 仅 NSH OTA（PC + 移动端统一纯 OTA）
 
-使用 `nsh-beta/vX.Y.Z-beta.N`，先在 `main` 提交匹配的根版本和 CHANGELOG，再推送该标签。此入口和完整发布共用 `Release` 工作流的构建号序列及生产 OTA 锁，只调用 `Yuri NSH OTA` 构建签名包、归档并发布 EdgeOne Beta 清单。清单携带本版更新说明，并沿用当前代际的原生安装入口。现有 `mobile-beta/v*` 仍用于桌面与 Capacitor WebView OTA。
+使用 `nsh-beta/vX.Y.Z-beta.N`（Beta）或 `nsh-stable/vX.Y.Z`（稳定版），先在 `main` 跑 `bun run version:bump -- "$VERSION"` 并补齐 `CHANGELOG.md`，再推送该标签。此入口完全跳过 Rust 宿主、macOS/Windows 安装包、iOS/Android 原生构建和 npm，只调用 `Yuri NSH OTA`（`.github/workflows/nsh-ota.yml`）同时产出并签发**移动端 + PC 桌面端** `.nshpkg` 及 EdgeOne 清单（手动 dispatch 可通过 `targets` 选 `both` / `mobile` / `desktop`）。
 
-标签必须高于当前 NSH Beta，且 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 必须匹配已发布的 Beta 壳指纹。仅 OTA 发布只更新当前壳代际。原生桥、能力或 SDK 变更用完整 `v*`，且**必须在推送 `v*` 标签之前**把 GitHub Actions 仓库变量升级到新代际（Beta 更新 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新 `YURI_NSH_OTA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_EPOCH` 和 `YURI_NSH_OTA_SHELL_FINGERPRINT`），以便原生安装包内嵌新代际且 `create-release` 的 NSH 壳指纹前置校验通过。完整发布为新壳发布签名包，并同步同渠道所有已发布旧壳的安装入口，让旧客户端直接升级到这次的原生版本。已有发布的重试沿用原标签及构建号。
+- **双端壳指纹门禁**：移动端校验 `node packages/nsh/scripts/ota-shell-fingerprint.mjs`，桌面端校验 `node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop`（覆盖 `packages/nsh/desktop`、`packages/gateway/src`、`packages/gateway-native`）。
+- **原生壳/网关变更**：必须走完整 `v*` 发布，并在推送 `v*` 前升级对应 GitHub Actions 仓库变量：
+  - 移动端：Beta 更新 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_BETA_EPOCH`、`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新无 `BETA_` 前缀的同名变量。
+  - 桌面端：Beta 更新 `YURI_NSH_DESKTOP_OTA_BETA_EPOCH`、`YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新 `YURI_NSH_DESKTOP_OTA_EPOCH`、`YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT`。
+- 完整 `v*` 发布同步为当前代际签发 `.nshpkg`，并把同渠道旧代际清单切到最新原生安装页，引导旧壳升级。已有发布的重试沿用原标签及构建号。
 
 ### 明确不发布 OTA
 
@@ -150,7 +154,7 @@ git push origin "v$VERSION"
 
 `release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。`build-shared-ota` 与安装包并行构建同版本的桌面及移动 OTA ZIP。Release 公开且 EdgeOne 探活通过后，`mobile-native-targets` 取回 ZIP，在生产发布锁内读取线上清单、上传 ZIP 并切换更新清单。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
 
-npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。Linux 的 `scripts/install.sh` 和新建 SSH 连接默认使用自包含 CLI 发行包；显式保存的 npm/bun 安装选择保持原行为。完整 `v*` 仍会同时发布 `@yuriai/web` 与 `@yuriai/relay-server` 以及 Relay Docker；只发 Relay 时改用 `relay/v*`（见下文）。
+npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。完整 `v*` 只发布 `@yuriai/gateway-native-*` 与 `@yuriai/web`；**Relay 不再跟随 `v*` 发布**，由独立的 `relay-native-release.yml`（`relay-native/v*`）和 `relay-release.yml`（`relay/v*`）管理，版本号通过 `bun run version:bump:relay -- "$VERSION"` 独立维护。
 
 Linux 双架构 job 还通过 `packages/web/scripts/portable/Dockerfile` 在 Debian 12 上构建
 `yuri-<version>-linux-{x64,arm64}.tar.gz` 及对应 `.sha256`。包内含独立 Node 24、
@@ -247,7 +251,7 @@ gh run list --repo yee94/yuri --workflow relay-release.yml --limit 3
 gh run watch <run-id> --repo yee94/yuri
 ```
 
-仅镜像重发、不发 npm 时，仍可直接跑 `Relay Docker` workflow，或 `release.yml` 的 `relay_only`（那两条会校验根版本与 Relay 包版本都匹配）。
+仅镜像重发、不发 npm 时，直接运行 `Relay Native Docker` 或 `Relay Docker` workflow。
 
 ### iOS 外测自动发布
 

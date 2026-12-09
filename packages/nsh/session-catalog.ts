@@ -6,6 +6,87 @@ export type SessionCatalogIssues = Readonly<{ failedDirectories: readonly string
 const isPlainObject = (value: unknown): value is Row =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+/** Zero-allocation structural equality matching JSON-serialized metadata equivalence. */
+export function sameJsonValue(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || a === undefined || b === undefined) return false;
+  if (typeof a !== typeof b) return false;
+  if (typeof a !== 'object') return false;
+  if (depth > 12) return JSON.stringify(a) === JSON.stringify(b);
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameJsonValue(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  let definedA = 0;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i]!;
+    const va = objA[k];
+    if (va === undefined) continue;
+    definedA += 1;
+    if (!sameJsonValue(va, objB[k], depth + 1)) return false;
+  }
+  const keysB = Object.keys(objB);
+  let definedB = 0;
+  for (let i = 0; i < keysB.length; i += 1) {
+    if (objB[keysB[i]!] !== undefined) definedB += 1;
+  }
+  return definedA === definedB;
+}
+
+function sameSessionSummary(a: Session, b: Session): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.title !== b.title ||
+    a.directory !== b.directory ||
+    a.updated !== b.updated ||
+    a.created !== b.created ||
+    a.archivedAt !== b.archivedAt ||
+    a.settledAt !== b.settledAt ||
+    a.parentID !== b.parentID ||
+    a.projectID !== b.projectID ||
+    a.model?.providerID !== b.model?.providerID ||
+    a.model?.id !== b.model?.id ||
+    a.model?.variant !== b.model?.variant
+  ) {
+    return false;
+  }
+  return sameJsonValue(a.metadata ?? null, b.metadata ?? null);
+}
+
+/**
+ * Reuses prior `Session` object references for unchanged rows across `/api/yuri/session-index`
+ * refreshes and returns `previous` itself when the entire ordered catalog is unchanged.
+ */
+export function stabilizeSessions(
+  previous: readonly Session[],
+  incoming: readonly Session[],
+): readonly Session[] {
+  if (!previous.length) return incoming;
+  const byId = new Map<string, Session>();
+  for (let i = 0; i < previous.length; i += 1) {
+    const item = previous[i]!;
+    byId.set(item.id, item);
+  }
+  let allSameRef = previous.length === incoming.length;
+  const next = new Array<Session>(incoming.length);
+  for (let i = 0; i < incoming.length; i += 1) {
+    const candidate = incoming[i]!;
+    const existing = byId.get(candidate.id);
+    const chosen = existing && sameSessionSummary(existing, candidate) ? existing : candidate;
+    next[i] = chosen;
+    if (allSameRef && previous[i] !== chosen) allSameRef = false;
+  }
+  return allSameRef ? previous : next;
+}
+
 function mergeLiveSessionMetadata(previous: Row | undefined, incoming: Row): Row {
   const prevYuri = record(previous?.yuri);
   const nextYuri = record(incoming.yuri);
@@ -54,27 +135,29 @@ export function applySessionLiveEvent<T extends Session>(
     const sessionID = text(event.body.sessionID) || text(event.body.sessionId);
     const incoming = event.body.metadata;
     if (!sessionID || !isPlainObject(incoming)) return sessions;
-    let changed = false;
-    const next = sessions.map(session => {
-      if (session.id !== sessionID) return session;
+    let next: T[] | null = null;
+    for (let i = 0; i < sessions.length; i += 1) {
+      const session = sessions[i]!;
+      if (session.id !== sessionID) continue;
       const merged = mergeLiveSessionMetadata(session.metadata, incoming);
-      if (JSON.stringify(session.metadata ?? null) === JSON.stringify(merged)) return session;
-      changed = true;
-      return { ...session, metadata: merged };
-    });
-    return changed ? next : sessions;
+      if (sameJsonValue(session.metadata ?? null, merged)) continue;
+      if (!next) next = sessions.slice();
+      next[i] = { ...session, metadata: merged };
+    }
+    return next ?? sessions;
   }
   if (event.type === 'session.renamed') {
     const sessionID = text(event.body.sessionID) || text(event.body.sessionId);
     const title = event.body.title;
     if (!sessionID || typeof title !== 'string') return sessions;
-    let changed = false;
-    const next = sessions.map(session => {
-      if (session.id !== sessionID || session.title === title) return session;
-      changed = true;
-      return { ...session, title };
-    });
-    return changed ? next : sessions;
+    let next: T[] | null = null;
+    for (let i = 0; i < sessions.length; i += 1) {
+      const session = sessions[i]!;
+      if (session.id !== sessionID || session.title === title) continue;
+      if (!next) next = sessions.slice();
+      next[i] = { ...session, title };
+    }
+    return next ?? sessions;
   }
   if (event.type === 'session.updated') {
     const info = record(event.body.info);
@@ -85,9 +168,10 @@ export function applySessionLiveEvent<T extends Session>(
     const rawUpdated = record(info.time).updated;
     const updated =
       typeof rawUpdated === 'number' && Number.isFinite(rawUpdated) && rawUpdated > 0 ? rawUpdated : 0;
-    let changed = false;
-    const next = sessions.map(session => {
-      if (session.id !== sessionID) return session;
+    let next: T[] | null = null;
+    for (let i = 0; i < sessions.length; i += 1) {
+      const session = sessions[i]!;
+      if (session.id !== sessionID) continue;
       const nextTitle = hasTitle ? (info.title as string) : session.title;
       const nextUpdated = updated > session.updated ? updated : session.updated;
       const nextMetadata = incomingMetadata
@@ -95,19 +179,19 @@ export function applySessionLiveEvent<T extends Session>(
         : session.metadata;
       const metadataChanged =
         incomingMetadata !== undefined &&
-        JSON.stringify(session.metadata ?? null) !== JSON.stringify(nextMetadata ?? null);
+        !sameJsonValue(session.metadata ?? null, nextMetadata ?? null);
       if (nextTitle === session.title && nextUpdated === session.updated && !metadataChanged) {
-        return session;
+        continue;
       }
-      changed = true;
-      return {
+      if (!next) next = sessions.slice();
+      next[i] = {
         ...session,
         title: nextTitle,
         updated: nextUpdated,
         ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
       };
-    });
-    return changed ? next : sessions;
+    }
+    return next ?? sessions;
   }
   return sessions;
 }

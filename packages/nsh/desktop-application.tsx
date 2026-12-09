@@ -95,6 +95,7 @@ import {
   observeDesktopNotificationHost,
 } from './desktop-notifications';
 import { hasNativeConfirmation, NativeConfirmDialogHost } from './confirm-dialog';
+import { NativeClientUpdateNotice } from './settings-client-update';
 import { DesktopStarPrompt } from './desktop-star-prompt';
 import type { DesktopChatProps } from './desktop-chat';
 import { DesktopAssistantsView } from './desktop-views';
@@ -1082,15 +1083,8 @@ function YuriDesktopShell(props: {
     if (!active || active.kind !== 'session') return;
     const lane = activeHostLane ? untracked(activeHostLane.lane) : null;
     if (!lane?.current()) return;
-    const slots = desktopVisibleSessionSlots();
-    const currentIdx = slots.findIndex(s => s.id === active.id);
-    const fallbackNext =
-      currentIdx >= 0 ? (slots[currentIdx + 1] ?? slots[currentIdx - 1] ?? null) : null;
     const target = app.sessions().find(item => item.id === active.id)
       ?? { id: active.id, title: active.title ?? '', directory: active.directory, updated: 0 };
-    // Electron moves off the session first, so the row leaves together with the switch.
-    if (fallbackNext) desktopOpenSession(fallbackNext);
-    else desktopOpenNewSession();
     await archiveDesktopSessions(lane, [target], { settle: true });
   };
 
@@ -2212,6 +2206,10 @@ function YuriDesktopShell(props: {
         </View>
       </If>
       <If when={props.isPrimaryWindow && isDesktopAvailable}>
+        <NativeClientUpdateNotice
+          active={() => lifecycle() === 'active'}
+          ready={() => boot.phase() === 'ready'}
+        />
         <DesktopStarPrompt
           focused={() => lifecycle() === 'active' && winState.windowFocused()}
           available={starPromptAvailable}

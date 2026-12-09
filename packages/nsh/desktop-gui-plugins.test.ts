@@ -669,4 +669,85 @@ describe('Desktop GUI plugin port and bridge', () => {
     cache.purgeHost('host-a');
     expect(cache.read(scopeA, keyS1)).toBe(0);
   });
+
+  it('bridges native Liquid Glass preview actions and wires desktop native viewExport/save capabilities', async () => {
+    const scope = { hostID: 'host-export', lease: 'lease-1' };
+    const receivedActions: unknown[] = [];
+    const handler = createDesktopGuiPluginBridgeHandler({
+      scope,
+      owner: 'file-preview-1',
+      intent: { kind: 'file', directory: '/repo', path: '/repo/report.eficy' },
+      nativePreviewControls: true,
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+      onPreviewActions: actions => receivedActions.push(actions),
+    });
+
+    const bootReply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 1,
+      payload: { name: 'bootstrap' },
+    })))!);
+    expect(bootReply.ok).toBe(true);
+    expect(bootReply.value.nativePreviewControls).toBe(true);
+
+    const actionsReply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 2,
+      payload: {
+        name: 'previewActions',
+        expectedHost: scope,
+        actions: [
+          {
+            id: 'act_1',
+            kind: 'menu',
+            label: '导出',
+            iconSvg: '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>',
+            items: [
+              { id: 'act_2', label: '导出 PDF' },
+              { id: 'act_3', label: '导出 PNG 长图' },
+              { id: 'act_4', label: '导出 HTML' },
+            ],
+          },
+          {
+            id: 'act_5',
+            kind: 'button',
+            label: 'Unsafe',
+            iconSvg: '<svg><script>alert(1)</script></svg>',
+          },
+        ],
+      },
+    })))!);
+    expect(actionsReply).toEqual({ __yuriGuiPort: 1, callId: 2, ok: true, value: true });
+    expect(receivedActions).toEqual([[
+      {
+        id: 'act_1',
+        kind: 'menu',
+        label: '导出',
+        iconSvg: '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>',
+        items: [
+          { id: 'act_2', label: '导出 PDF' },
+          { id: 'act_3', label: '导出 PNG 长图' },
+          { id: 'act_4', label: '导出 HTML' },
+        ],
+      },
+      {
+        id: 'act_5',
+        kind: 'button',
+        label: 'Unsafe',
+      },
+    ]]);
+
+    const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'desktop-gui-plugins.tsx'), 'utf8');
+    expect(source).toContain("native<{ saved?: boolean; cancelled?: boolean }>(\n      'desktop.saveFile'");
+    expect(source).toContain("native<Record<string, unknown>>('desktop.viewExport.capabilities')");
+    expect(source).toContain('const payload = surfaceId ? { ...input, surfaceId } : input;');
+    expect(source).toContain('`desktop.viewExport.${method}`');
+    expect(source).toContain('handleDesktopGuiDevice(method, input, surfaceId)');
+    expect(source).toContain("native<boolean>('desktop.viewExport.cancel'");
+    expect(source).toContain("host.on('desktop.viewExport.progress'");
+    expect(source).toContain('desktopGlassToolbarCapsuleStyle(999)');
+    expect(source).toContain('desktopGlassPopoverStyle(14)');
+  });
 });

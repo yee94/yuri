@@ -59,8 +59,28 @@ export const nativeUserActionsVisible = (row: NativeBodyRow) => nativeMessageRol
 /** Matches Web mobile turn cadence: 0pt between rows within the same turn (split by restart notices / auto-compaction checkpoints), 28pt after a user message row, 32pt after a completed turn. */
 export function nativeSessionRowGap(rows: readonly NativeBodyRow[], index: number, options?: { suppressTailGap?: boolean }): number {
   const row = rows[index], next = rows[index + 1];
-  if (!row || options?.suppressTailGap && index === rows.length - 1) return 0;
-  return row.head.role === 'user' && !isRestartNotice(nativeMessageEntry(row.head).info) ? 28 : next && (next.turn && next.turn === row.turn || isRestartNotice(nativeMessageEntry(next.head).info)) ? 0 : 32;
+  if (!row) return 0;
+  if (row.head.role === 'user' && !isRestartNotice(nativeMessageEntry(row.head).info)) return 28;
+  if (options?.suppressTailGap && index === rows.length - 1) return 0;
+  return next && (next.turn && next.turn === row.turn || isRestartNotice(nativeMessageEntry(next.head).info)) ? 0 : 32;
+}
+/** True when a newly mounted assistant row has no rendered body parts or error yet and only takes over header + status. */
+export function isEmptyInitialAssistantRow(row: NativeBodyRow | undefined): boolean {
+  if (!row || row.head.role !== 'assistant') return false;
+  return row.messages.every(m =>
+    !m.text.trim() &&
+    !m.reasoning.trim() &&
+    m.tools.length === 0 &&
+    m.cards.length === 0 &&
+    m.files.length === 0 &&
+    !m.error &&
+    (!m.content || !m.content.some(p =>
+      p.type === 'tool' ||
+      p.type === 'file' ||
+      p.type === 'card' ||
+      p.type === 'compaction' ||
+      ((p.type === 'text' || p.type === 'reasoning') && typeof p.text === 'string' && p.text.trim().length > 0))),
+  );
 }
 export function nativeTurnInterruption(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1], executionError?: string) {
   const last = row.turn?.assistantMessageIds.at(-1), atLast = !last || row.tail.id === last;
@@ -81,8 +101,8 @@ export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: 
   const startedAt = checkpoint?.reason === 'manual' ? row?.tail.time?.created : turn?.startedAt, turnStartedAt = typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0 ? startedAt : undefined;
   const turnID = turn?.turnId ?? row?.key, t = state.translate, specific = (key: Parameters<typeof t>[0]): NativeReplyStatus => ({ turnID, turnStartedAt, label: t(key), generic: false });
   const parsed = () => { const p = createParsedStatus(assistant?.parts ?? [], `${state.sessionID}:${assistant?.info.id ?? ''}`, t); return { turnID, turnStartedAt, label: p.statusText, generic: p.isGenericStatus }; };
-  if (state.sending && !state.pendingID && !state.live) return specific('chat.assistantStatus.sendingMessage');
   if (turn?.hasConfirmedFinalBody || turn?.turnIdleOutcome || checkpoint?.status === 'failed' || checkpoint?.reason === 'manual' && checkpoint.status === 'completed') return null;
+  if (state.sending && !state.pendingID && !state.live) return specific('chat.assistantStatus.sendingMessage');
   if (state.live && state.retry && !state.permission) { const { attempt, at, next } = state.retry, dl = at ?? next; return { ...specific('chat.assistantStatus.retrying'), retry: { attempt: typeof attempt === 'number' && Number.isFinite(attempt) ? attempt : undefined, next: typeof dl === 'number' && Number.isFinite(dl) ? dl : undefined } }; }
   if (turn?.completionDisposition === 'abnormal' || row?.tail.error || state.executionFailed) return null;
   if (state.live && state.permission) return { ...specific('chat.assistantStatus.waitingForPermission'), waiting: true };

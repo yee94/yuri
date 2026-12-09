@@ -102,6 +102,8 @@ import { createSessionTitleGeneratingSignal as createTitleGeneratingSignal } fro
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import {
   archiveDesktopSessions,
+  openDesktopSessionAfterArchive,
+  provideDesktopSidebarSessionOrder,
   collectDesktopSessionDescendants,
   deleteDesktopSessionsWithUndo,
   desktopPendingDeletedSessionIds,
@@ -708,6 +710,61 @@ function DesktopTaskRunElapsed(props: {
       </Text>
     </View>
   );
+}
+
+const EMPTY_SESSIONS: readonly Session[] = [];
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+function sameSidebarListItem(a: SidebarListItem, b: SidebarListItem): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key) return false;
+  switch (a.kind) {
+    case 'section-header':
+      return a.label === (b as typeof a).label;
+    case 'project-header':
+      return a.project === (b as typeof a).project && a.count === (b as typeof a).count;
+    case 'project-session': {
+      const other = b as typeof a;
+      return a.session === other.session && a.depth === other.depth && a.dragScope === other.dragScope;
+    }
+    case 'show-more': {
+      const other = b as typeof a;
+      return a.projectId === other.projectId && a.remaining === other.remaining;
+    }
+    case 'task-card': {
+      const other = b as typeof a;
+      return a.session === other.session && a.dragScope === other.dragScope;
+    }
+    case 'empty-projects':
+    case 'empty-tasks':
+      return true;
+  }
+}
+
+function estimateDesktopSidebarItemHeight(item: SidebarListItem): number {
+  switch (item.kind) {
+    case 'section-header':
+      return 22;
+    case 'project-header':
+      return 32;
+    case 'show-more':
+      return 28;
+    case 'task-card':
+      return 58;
+    case 'project-session':
+      return readSessionBranch(item.session) ? 49 : 35;
+    case 'empty-projects':
+    case 'empty-tasks':
+      return 96;
+  }
 }
 
 type SidebarListItem =
@@ -1407,9 +1464,12 @@ export function DesktopSidebar(props: {
     runStartTimes.syncEntries(startEntries);
   });
 
+  let prevPinnedSet = new Set<string>();
   const allPinnedSessionIds = computed(() => {
     const merged = new Set<string>(desktopState.pinnedSessionIds());
     for (const id of sessionIndexPins()) merged.add(id);
+    if (sameStringSet(merged, prevPinnedSet)) return prevPinnedSet;
+    prevPinnedSet = merged;
     return merged;
   });
 
@@ -1483,21 +1543,36 @@ export function DesktopSidebar(props: {
   let prevPendingRequestSet = new Set<string>();
   const pendingRequestSessionIds = computed(() => {
     const snap = sidebar.blockingByDirectory();
+    let anyBlocking = false;
+    for (const dirKey in snap) {
+      const bucket = snap[dirKey];
+      if (!bucket) continue;
+      for (const sid in bucket.questions.bySession) {
+        if ((bucket.questions.bySession[sid]?.length ?? 0) > 0) {
+          anyBlocking = true;
+          break;
+        }
+      }
+      if (anyBlocking) break;
+      for (const sid in bucket.permissions.bySession) {
+        if ((bucket.permissions.bySession[sid]?.length ?? 0) > 0) {
+          anyBlocking = true;
+          break;
+        }
+      }
+      if (anyBlocking) break;
+    }
+    if (!anyBlocking) {
+      if (prevPendingRequestSet.size === 0) return prevPendingRequestSet;
+      prevPendingRequestSet = new Set();
+      return prevPendingRequestSet;
+    }
     const set = new Set<string>();
     for (const session of sortedSessions()) {
       const blk = readProjectsBlocking(snap, session.directory, session.id);
       if (blk.hasPendingQuestion || blk.hasPendingPermission) set.add(session.id);
     }
-    if (set.size === prevPendingRequestSet.size) {
-      let same = true;
-      for (const id of set) {
-        if (!prevPendingRequestSet.has(id)) {
-          same = false;
-          break;
-        }
-      }
-      if (same) return prevPendingRequestSet;
-    }
+    if (sameStringSet(set, prevPendingRequestSet)) return prevPendingRequestSet;
     prevPendingRequestSet = set;
     return set;
   });
@@ -1554,6 +1629,8 @@ export function DesktopSidebar(props: {
   const projectRegistry = computed(() =>
     app.projects().map(project => ({ id: project.id, normalizedPath: project.path, paths: project.paths })),
   );
+  let prevProjectTrees = new Map<string, Array<{ path: string }>>();
+  let prevProjectTreesSig = '';
   const projectTrees = computed(() => {
     const reg = projectRegistry();
     const byRootId = new Map(reg.map(p => [normalizePath(p.normalizedPath), p.id]));
@@ -1572,9 +1649,15 @@ export function DesktopSidebar(props: {
       }
     }
     const byRoot = new Map<string, Array<{ path: string }>>();
+    let sig = '';
     for (const p of reg) {
-      byRoot.set(p.normalizedPath, [...(byRoot.get(p.normalizedPath) ?? []), ...(known.get(p.id) ?? [])]);
+      const entries = [...(byRoot.get(p.normalizedPath) ?? []), ...(known.get(p.id) ?? [])];
+      byRoot.set(p.normalizedPath, entries);
+      sig += `${p.normalizedPath}\0${entries.map(e => e.path).join('\x01')}\n`;
     }
+    if (sig === prevProjectTreesSig && byRoot.size === prevProjectTrees.size) return prevProjectTrees;
+    prevProjectTreesSig = sig;
+    prevProjectTrees = byRoot;
     return byRoot;
   });
 
@@ -1654,23 +1737,28 @@ export function DesktopSidebar(props: {
     return chat?.kind === 'session' && !chat.remote ? chat.id : null;
   });
 
+  let prevAlwaysVisibleSet = new Set<string>();
   const alwaysVisibleProjectSessionIds = computed(() => {
     const set = new Set<string>();
     for (const id of runningSessionIds()) set.add(id);
     for (const id of pendingRequestSessionIds()) set.add(id);
     const activeId = activeLocalSessionId();
     if (activeId) set.add(activeId);
+    if (sameStringSet(set, prevAlwaysVisibleSet)) return prevAlwaysVisibleSet;
+    prevAlwaysVisibleSet = set;
     return set;
   });
 
+  let prevSidebarItems: SidebarListItem[] = [];
+  let prevSidebarItemsByKey = new Map<string, SidebarListItem>();
   const sidebarItems = computed<SidebarListItem[]>(() => {
+    const rawItems: SidebarListItem[] = [];
     if (desktopState.sidebarView() === 'projects') {
-      const items: SidebarListItem[] = [];
       const pinned = pinnedSessions();
       if (pinned.length > 0) {
-        items.push({ kind: 'section-header', key: 'hdr:pinned', label: t('directoryTree.section.pinned') });
+        rawItems.push({ kind: 'section-header', key: 'hdr:pinned', label: t('directoryTree.section.pinned') });
         for (const s of pinned) {
-          items.push({
+          rawItems.push({
             kind: 'project-session',
             key: `pin:${s.id}`,
             session: s,
@@ -1681,47 +1769,68 @@ export function DesktopSidebar(props: {
       }
       const groups = projectGroups();
       if (groups.length === 0) {
-        items.push({ kind: 'empty-projects', key: 'empty-projects' });
-        return items;
-      }
-      const collapsed = desktopState.collapsedProjects();
-      const limits = sidebar.projectVisibleLimits();
-      const q = searchQuery();
-      const alwaysVisible = q ? null : alwaysVisibleProjectSessionIds();
-      for (const { project, sessions } of groups) {
-        items.push({ kind: 'project-header', key: `proj:${project.id}`, project, count: sessions.length });
-        if (!collapsed.has(project.id)) {
-          const visible = q
-            ? sessions
-            : selectVisibleProjectSessions(sessions, limits[project.id] ?? 5, alwaysVisible!);
-          const scopeId = `project:${project.id}`;
-          for (const s of visible) {
-            items.push({ kind: 'project-session', key: `ses:${s.id}`, session: s, depth: 1, dragScope: scopeId });
+        rawItems.push({ kind: 'empty-projects', key: 'empty-projects' });
+      } else {
+        const collapsed = desktopState.collapsedProjects();
+        const limits = sidebar.projectVisibleLimits();
+        const q = searchQuery();
+        const alwaysVisible = q ? null : alwaysVisibleProjectSessionIds();
+        for (const { project, sessions } of groups) {
+          rawItems.push({ kind: 'project-header', key: `proj:${project.id}`, project, count: sessions.length });
+          if (!collapsed.has(project.id)) {
+            const visible = q
+              ? sessions
+              : selectVisibleProjectSessions(sessions, limits[project.id] ?? 5, alwaysVisible!);
+            const scopeId = `project:${project.id}`;
+            for (const s of visible) {
+              rawItems.push({ kind: 'project-session', key: `ses:${s.id}`, session: s, depth: 1, dragScope: scopeId });
+            }
+            const remaining = q ? 0 : sessions.length - visible.length;
+            if (remaining > 0) rawItems.push({ kind: 'show-more', key: `more:${project.id}`, projectId: project.id, remaining });
           }
-          const remaining = q ? 0 : sessions.length - visible.length;
-          if (remaining > 0) items.push({ kind: 'show-more', key: `more:${project.id}`, projectId: project.id, remaining });
         }
       }
-      return items;
+    } else {
+      const pinned = pinnedSessions();
+      const active = activeTaskSessions();
+      if (pinned.length === 0 && active.length === 0) {
+        rawItems.push({ kind: 'empty-tasks', key: 'empty-tasks' });
+      } else {
+        for (const s of pinned) {
+          rawItems.push({
+            kind: 'task-card',
+            key: `pin:${s.id}`,
+            session: s,
+            dragScope: PINNED_SESSION_ORDER_SCOPE,
+          });
+        }
+        for (const s of active) {
+          rawItems.push({
+            kind: 'task-card',
+            key: `task:${s.id}`,
+            session: s,
+            dragScope: TASK_SESSION_ORDER_SCOPE,
+          });
+        }
+      }
     }
 
-    const pinned = pinnedSessions();
-    const active = activeTaskSessions();
-    if (pinned.length === 0 && active.length === 0) return [{ kind: 'empty-tasks', key: 'empty-tasks' }];
-    return [
-      ...pinned.map(s => ({
-        kind: 'task-card' as const,
-        key: `pin:${s.id}`,
-        session: s,
-        dragScope: PINNED_SESSION_ORDER_SCOPE,
-      })),
-      ...active.map(s => ({
-        kind: 'task-card' as const,
-        key: `task:${s.id}`,
-        session: s,
-        dragScope: TASK_SESSION_ORDER_SCOPE,
-      })),
-    ];
+    // Structural sharing: preserve unchanged SidebarListItem references so motion entries
+    // and mounted `<List>` cells only re-evaluate rows whose payload actually changed.
+    let allSame = rawItems.length === prevSidebarItems.length;
+    const nextByKey = new Map<string, SidebarListItem>();
+    for (let i = 0; i < rawItems.length; i++) {
+      const candidate = rawItems[i]!;
+      const prev = prevSidebarItemsByKey.get(candidate.key);
+      const chosen = prev && sameSidebarListItem(prev, candidate) ? prev : candidate;
+      rawItems[i] = chosen;
+      nextByKey.set(chosen.key, chosen);
+      if (allSame && prevSidebarItems[i] !== chosen) allSame = false;
+    }
+    if (allSame) return prevSidebarItems;
+    prevSidebarItems = rawItems;
+    prevSidebarItemsByKey = nextByKey;
+    return rawItems;
   });
 
   function commitSessionOrder(
@@ -2018,23 +2127,31 @@ export function DesktopSidebar(props: {
     settledListNode = null;
   });
 
+  let settledScrollOffset = 0;
+
   const sidebarListMotion = createSessionListMotion<SidebarListItem>({
     items: sidebarItems,
     keyOf: item => item.key,
     resetKey: () => `${desktopState.sidebarView()}\0${hostLane.lane()?.scope?.hostID ?? ''}\0${hostLane.lane()?.scope?.lease ?? ''}\0${searchQuery()}`,
     disabled: () => !desktopState.sidebarOpen() || sidebarDrag.dragging(),
-    rowStep: () => (desktopState.sidebarView() === 'tasks' ? 60 : 34),
+    rowStep: () => (desktopState.sidebarView() === 'tasks' ? 58 : 35),
+    estimateHeight: estimateDesktopSidebarItemHeight,
+    scrollOffset: () => sidebarDrag.scrollOffset(),
     exitMode: 'collapse',
     canAnimateItem: item => item.kind !== 'empty-projects' && item.kind !== 'empty-tasks',
     canExitItem: item => item.kind === 'project-session' || item.kind === 'task-card',
   });
 
   const settledListMotion = createSessionListMotion<Session>({
-    items: settledTaskSessions,
+    items: () =>
+      desktopState.sidebarView() === 'tasks' && desktopState.settledShelfOpen()
+        ? settledTaskSessions()
+        : EMPTY_SESSIONS,
     keyOf: s => `settled:${s.id}`,
     resetKey: () => `${desktopState.sidebarView()}\0${hostLane.lane()?.scope?.hostID ?? ''}\0${hostLane.lane()?.scope?.lease ?? ''}\0${desktopState.settledShelfOpen() ? '1' : '0'}`,
     disabled: () => !desktopState.sidebarOpen() || !desktopState.settledShelfOpen(),
     rowStep: DESKTOP_SETTLED_ROW_STEP,
+    scrollOffset: () => settledScrollOffset,
     exitMode: 'collapse',
   });
 
@@ -2133,11 +2250,11 @@ export function DesktopSidebar(props: {
     const q = searchQuery();
     const dragging = sidebarDrag.dragging();
     const entries = sidebarListMotion.entries();
-    const settledOpen = desktopState.settledShelfOpen();
-    const settledEntries = settledListMotion.entries();
-    const groups = projectGroups();
+    const settledOpen = view === 'tasks' ? desktopState.settledShelfOpen() : false;
+    const settledEntries = settledOpen ? settledListMotion.entries() : [];
+    const groups = view === 'projects' ? projectGroups() : [];
     sidebarListReady();
-    settledListReady();
+    if (settledOpen) settledListReady();
 
     if (lastFocusView !== null && lastFocusView !== view) {
       focusViewCycle++;
@@ -2243,6 +2360,14 @@ export function DesktopSidebar(props: {
     });
   });
 
+  provideDesktopSidebarSessionOrder(() => {
+    const rows = new Map<string, Session>();
+    for (const item of untracked(sidebarItems)) {
+      if (item.kind === 'project-session' || item.kind === 'task-card') rows.set(item.session.id, item.session);
+    }
+    return [...rows.values()];
+  });
+
   // Top-9 logically visible sidebar sessions matching exact visual top-to-bottom order
   const visibleSessionSlots = computed<readonly Session[]>(() => {
     const result: Session[] = [];
@@ -2284,17 +2409,19 @@ export function DesktopSidebar(props: {
     const seen = new Set<string>();
     for (const item of sidebarItems()) {
       if (view === 'tasks') {
-        if (item.kind !== 'task-card' || readSessionBranch(item.session)) continue;
+        if (item.kind !== 'task-card') continue;
       } else {
-        if (item.kind !== 'project-session' || readSessionBranch(item.session)) continue;
-        const owner = resolveProjectForSession(item.session);
-        const rawDirCheck = item.session.directory?.trim();
-        if (!rawDirCheck || (owner && normalizePath(rawDirCheck) === normalizePath(owner.path))) continue;
+        if (item.kind !== 'project-session') continue;
       }
       const rawDir = item.session.directory?.trim();
       if (!rawDir) continue;
       const key = normalizePath(rawDir);
       if (checkouts.has(key) || seen.has(key) || loadedDirBranches.has(key) || inFlightDirBranches.has(key)) continue;
+      if (readSessionBranch(item.session)) continue;
+      if (view !== 'tasks') {
+        const owner = resolveProjectForSession(item.session);
+        if (owner && key === normalizePath(owner.path)) continue;
+      }
       seen.add(key);
       pendingDirs.push(rawDir);
     }
@@ -2493,15 +2620,6 @@ export function DesktopSidebar(props: {
     await archiveDesktopSessions(lane, [session, ...collectDesktopSessionDescendants(app.sessions(), session.id)]);
   }
 
-  function openNextTaskAfterSettle(sessionId: string, preferredId: string | undefined) {
-    const chat = desktopState.activeChat();
-    if (desktopState.activeMainTab() !== 'chat' || chat?.kind !== 'session' || chat.remote || chat.id !== sessionId) return;
-    const remaining = [...pinnedSessions(), ...activeTaskSessions()].filter(item => item.id !== sessionId);
-    const next = remaining.find(item => item.id === preferredId) ?? remaining[0];
-    if (next) desktopOpenSession(next);
-    else desktopOpenNewSession();
-  }
-
   async function setTaskSessionSettled(session: Session, nextSettled: boolean) {
     const lane = hostLane.lane();
     if (!lane?.current()) return;
@@ -2514,11 +2632,9 @@ export function DesktopSidebar(props: {
       else await unarchiveDesktopSession(lane, session);
       return;
     }
-    const ordered = [...pinnedSessions(), ...activeTaskSessions()];
-    const index = ordered.findIndex(item => item.id === session.id);
-    const preferredId = (ordered[index + 1] ?? ordered[index - 1])?.id;
     const applySettledAt = (settledAt: number | undefined) =>
       app.sessions.set(app.sessions().map(item => (item.id === session.id ? { ...item, settledAt } : item)));
+    if (nextSettled) openDesktopSessionAfterArchive(new Set([session.id]));
     applySettledAt(nextSettled ? Date.now() : undefined);
     try {
       await lane.request(
@@ -2526,7 +2642,6 @@ export function DesktopSidebar(props: {
         nextSettled ? 'POST' : 'DELETE',
       );
       if (!lane.current()) return;
-      if (nextSettled && desktopState.sidebarView() === 'tasks') openNextTaskAfterSettle(session.id, preferredId);
       void refresh();
     } catch {
       if (!lane.current()) return;
@@ -3052,70 +3167,69 @@ export function DesktopSidebar(props: {
     onAction?: () => void;
   }) {
     return (
-      <View
-        style={{
-          position: 'absolute',
-          right: 4,
-          top: actionProps.top ?? 0,
-          ...(actionProps.height !== undefined ? { height: actionProps.height } : { bottom: actionProps.bottom ?? 0 }),
-          zIndex: 2,
-          opacity: actionProps.visible() ? 1 : 0,
-          pointerEvents: actionProps.visible() ? 'auto' : 'none',
-          backgroundColor: 'transparent',
-          borderWidth: 0,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 2,
-          transitionDuration: '0ms',
-        }}
-      >
-        <Button
-          accessibilityLabel={
-            actionProps.pinned() ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin')
-          }
-          style={smallActionBtnStyle()}
-          hoverStyle={{ backgroundColor: p().selection }}
-          onPress={() => {
-            actionProps.onAction?.();
-            desktopToggleSessionPinned(actionProps.session().id);
+      <If when={actionProps.visible()}>
+        <View
+          style={{
+            position: 'absolute',
+            right: 4,
+            top: actionProps.top ?? 0,
+            ...(actionProps.height !== undefined ? { height: actionProps.height } : { bottom: actionProps.bottom ?? 0 }),
+            zIndex: 2,
+            backgroundColor: 'transparent',
+            borderWidth: 0,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 2,
           }}
         >
-          <Icon
-            name={actionProps.pinned() ? 'pushpin-2-fill' : 'pushpin'}
-            size={12}
-            color={actionProps.pinned() ? p().foreground : p().mutedForeground}
-          />
-        </Button>
-        <Button
-          accessibilityLabel={
-            actionProps.settled ? t('sessions.sidebar.session.menu.unsettle') : t('sessions.sidebar.bulkActions.archive')
-          }
-          style={smallActionBtnStyle()}
-          hoverStyle={{ backgroundColor: p().selection }}
-          onPress={() => {
-            actionProps.onAction?.();
-            if (actionProps.settled) void setTaskSessionSettled(actionProps.session(), false);
-            else if (actionProps.taskView && sessionIndexSupportsTaskSettle()) void setTaskSessionSettled(actionProps.session(), true);
-            else void archiveSession(actionProps.session());
-          }}
-        >
-          <Icon name={actionProps.settled ? 'undo-2' : 'inbox-archive'} size={12} color={p().mutedForeground} />
-        </Button>
-        <Button
-          accessibilityLabel={t('sessions.sidebar.session.menu.label')}
-          style={smallActionBtnStyle()}
-          hoverStyle={{ backgroundColor: p().selection }}
-          onPress={() => {
-            actionProps.onAction?.();
-            showSessionContextMenu(actionProps.session(), undefined, {
-              settled: actionProps.settled,
-              taskView: actionProps.taskView,
-            });
-          }}
-        >
-          <Icon name="more-2" size={12} color={p().mutedForeground} />
-        </Button>
-      </View>
+          <Button
+            accessibilityLabel={
+              actionProps.pinned() ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin')
+            }
+            style={smallActionBtnStyle()}
+            hoverStyle={{ backgroundColor: p().selection }}
+            onPress={() => {
+              actionProps.onAction?.();
+              desktopToggleSessionPinned(actionProps.session().id);
+            }}
+          >
+            <Icon
+              name={actionProps.pinned() ? 'pushpin-2-fill' : 'pushpin'}
+              size={12}
+              color={actionProps.pinned() ? p().foreground : p().mutedForeground}
+            />
+          </Button>
+          <Button
+            accessibilityLabel={
+              actionProps.settled ? t('sessions.sidebar.session.menu.unsettle') : t('sessions.sidebar.bulkActions.archive')
+            }
+            style={smallActionBtnStyle()}
+            hoverStyle={{ backgroundColor: p().selection }}
+            onPress={() => {
+              actionProps.onAction?.();
+              if (actionProps.settled) void setTaskSessionSettled(actionProps.session(), false);
+              else if (actionProps.taskView && sessionIndexSupportsTaskSettle()) void setTaskSessionSettled(actionProps.session(), true);
+              else void archiveSession(actionProps.session());
+            }}
+          >
+            <Icon name={actionProps.settled ? 'undo-2' : 'inbox-archive'} size={12} color={p().mutedForeground} />
+          </Button>
+          <Button
+            accessibilityLabel={t('sessions.sidebar.session.menu.label')}
+            style={smallActionBtnStyle()}
+            hoverStyle={{ backgroundColor: p().selection }}
+            onPress={() => {
+              actionProps.onAction?.();
+              showSessionContextMenu(actionProps.session(), undefined, {
+                settled: actionProps.settled,
+                taskView: actionProps.taskView,
+              });
+            }}
+          >
+            <Icon name="more-2" size={12} color={p().mutedForeground} />
+          </Button>
+        </View>
+      </If>
     );
   }
 
@@ -3138,8 +3252,11 @@ export function DesktopSidebar(props: {
     const slot = computed(() => (desktopModHintsVisible() ? desktopSessionSlotNumber(sessionId()) : null));
     const project = computed(() => resolveProjectForSession(rowProps.session()));
     const projectLabel = computed(() => resolveProjectLabelForSession(rowProps.session(), project()));
-    const blocking = computed(() =>
-      readProjectsBlocking(sidebar.blockingByDirectory(), rowProps.session().directory, sessionId()),
+    const hasPendingQuestion = computed(() =>
+      readProjectsBlocking(sidebar.blockingByDirectory(), rowProps.session().directory, sessionId()).hasPendingQuestion,
+    );
+    const hasPendingPermission = computed(() =>
+      readProjectsBlocking(sidebar.blockingByDirectory(), rowProps.session().directory, sessionId()).hasPendingPermission,
     );
     const activityAt = computed(() => sessionActivityAt(rowProps.session()));
     const resolvedBranch = computed(() => {
@@ -3221,7 +3338,7 @@ export function DesktopSidebar(props: {
             <View style={{ flexShrink: 0 }}>
               <DesktopProjectBadgeIcon project={project} size={13} />
             </View>
-            <If when={unread() && !busy() && !blocking().hasPendingQuestion && !blocking().hasPendingPermission}>
+            <If when={unread() && !busy() && !hasPendingQuestion() && !hasPendingPermission()}>
               <View
                 testID={`desktop-task-unread-dot-${sessionId()}`}
                 accessibilityLabel={t('sessions.sidebar.session.status.unread')}
@@ -3257,7 +3374,7 @@ export function DesktopSidebar(props: {
               }}
             >
               <If
-                when={blocking().hasPendingQuestion || blocking().hasPendingPermission}
+                when={hasPendingQuestion() || hasPendingPermission()}
                 else={() => (
                   <If
                     when={busy()}
@@ -3286,10 +3403,10 @@ export function DesktopSidebar(props: {
                 )}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 }}>
-                  <Icon name={blocking().hasPendingQuestion ? 'question' : 'shield'} size={10} color={p().warning} />
+                  <Icon name={hasPendingQuestion() ? 'question' : 'shield'} size={10} color={p().warning} />
                   <Text style={{ fontSize: 10, fontWeight: '500', color: p().warning, flexShrink: 0 }}>
                     {t(
-                      blocking().hasPendingQuestion
+                      hasPendingQuestion()
                         ? 'sessions.sidebar.session.status.questionRequired'
                         : 'sessions.sidebar.session.status.permissionRequired',
                     )}
@@ -3882,42 +3999,41 @@ export function DesktopSidebar(props: {
             </Text>
           </Button>
         </View>
-        <View
-          style={{
-            position: 'absolute',
-            right: 4,
-            top: 0,
-            bottom: 0,
-            zIndex: 2,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 2,
-            backgroundColor: 'transparent',
-            opacity: showHoverActions() ? 1 : 0,
-            pointerEvents: showHoverActions() ? 'auto' : 'none',
-            transitionDuration: '0ms',
-          }}
-        >
-          <Button
-            accessibilityLabel={t('sessions.sidebar.header.actions.newSession')}
-            style={smallActionBtnStyle()}
-            hoverStyle={{ backgroundColor: p().selection }}
-            onPress={() => desktopOpenNewSession(rowProps.project(), rowProps.project().path)}
-          >
-            <Icon name="add" size={14} color={p().mutedForeground} />
-          </Button>
-          <Button
-            accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')}
-            style={smallActionBtnStyle()}
-            hoverStyle={{ backgroundColor: p().selection }}
-            onPress={() => {
-              setHovered(false);
-              showProjectContextMenu(rowProps.project());
+        <If when={showHoverActions()}>
+          <View
+            style={{
+              position: 'absolute',
+              right: 4,
+              top: 0,
+              bottom: 0,
+              zIndex: 2,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 2,
+              backgroundColor: 'transparent',
             }}
           >
-            <Icon name="more-2" size={13} color={p().mutedForeground} />
-          </Button>
-        </View>
+            <Button
+              accessibilityLabel={t('sessions.sidebar.header.actions.newSession')}
+              style={smallActionBtnStyle()}
+              hoverStyle={{ backgroundColor: p().selection }}
+              onPress={() => desktopOpenNewSession(rowProps.project(), rowProps.project().path)}
+            >
+              <Icon name="add" size={14} color={p().mutedForeground} />
+            </Button>
+            <Button
+              accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')}
+              style={smallActionBtnStyle()}
+              hoverStyle={{ backgroundColor: p().selection }}
+              onPress={() => {
+                setHovered(false);
+                showProjectContextMenu(rowProps.project());
+              }}
+            >
+              <Icon name="more-2" size={13} color={p().mutedForeground} />
+            </Button>
+          </View>
+        </If>
       </View>
     );
   }
@@ -4249,54 +4365,30 @@ export function DesktopSidebar(props: {
         onTouchStartCapture={sidebarDrag.onListTouchStartCapture}
         style={{ flex: 1, width: '100%' }}
         contentStyle={{ paddingHorizontal: 10, paddingBottom: 8 }}
-        estimatedItemSize={desktopState.sidebarView() === 'tasks' ? 60 : 34}
+        estimatedItemSize={desktopState.sidebarView() === 'tasks' ? 58 : 35}
         each={sidebarListMotion.entries()}
         keyExtractor={entry => entry.key}
       >
         {entry => {
           const item = () => entry().item;
           let boundNode: ViewRef | null = null;
-          let boundKey: string | null = null;
-          effect(() => {
-            const nextKey = entry().key;
-            untracked(() => {
-              if (boundKey && boundKey !== nextKey && boundNode) {
-                sidebarDrag.unbindRowNode(boundKey, boundNode);
-                if (sidebarRowNodes.get(boundKey) === boundNode) sidebarRowNodes.delete(boundKey);
-              }
-              boundKey = nextKey;
-              if (boundNode) {
-                sidebarDrag.bindRowNode(nextKey, boundNode);
-                sidebarRowNodes.set(nextKey, boundNode);
-              }
-            });
-          });
-          cleanup(() => {
-            if (boundKey && boundNode) {
-              sidebarDrag.unbindRowNode(boundKey, boundNode);
-              if (sidebarRowNodes.get(boundKey) === boundNode) sidebarRowNodes.delete(boundKey);
-            }
-            boundNode = null;
-            boundKey = null;
-          });
           return (
             <SessionListAnimatedRow
               controller={sidebarListMotion}
               itemKey={() => entry().key}
               exiting={() => entry().exiting}
-              slotRef={node => {
-                if (boundKey && boundNode && boundNode !== node) {
-                  sidebarDrag.unbindRowNode(boundKey, boundNode);
-                  if (sidebarRowNodes.get(boundKey) === boundNode) sidebarRowNodes.delete(boundKey);
-                }
-                boundNode = node;
-                const key = untracked(() => entry().key);
-                boundKey = key;
+              onSlotBind={(key, node) => {
                 if (node) {
+                  boundNode = node;
                   sidebarDrag.bindRowNode(key, node);
                   sidebarRowNodes.set(key, node);
-                } else if (boundKey && sidebarRowNodes.get(boundKey)) {
-                  sidebarRowNodes.delete(boundKey);
+                } else {
+                  if (boundNode) {
+                    sidebarDrag.unbindRowNode(key, boundNode);
+                    if (sidebarRowNodes.get(key) === boundNode) sidebarRowNodes.delete(key);
+                  } else {
+                    sidebarRowNodes.delete(key);
+                  }
                 }
               }}
               style={() => {
@@ -4545,44 +4637,28 @@ export function DesktopSidebar(props: {
                 marginTop: 2,
               }}
               contentStyle={{ paddingBottom: 4 }}
+              scrollEventThrottle={16}
+              onScroll={e => {
+                settledScrollOffset = Math.max(0, e.offset.y);
+              }}
               estimatedItemSize={DESKTOP_SETTLED_ROW_STEP}
               each={settledListMotion.entries()}
               keyExtractor={entry => entry.key}
             >
               {entry => {
                 let boundNode: ViewRef | null = null;
-                let boundKey: string | null = null;
-                effect(() => {
-                  const nextKey = entry().key;
-                  untracked(() => {
-                    if (boundKey && boundKey !== nextKey && boundNode && settledRowNodes.get(boundKey) === boundNode) {
-                      settledRowNodes.delete(boundKey);
-                    }
-                    boundKey = nextKey;
-                    if (boundNode) settledRowNodes.set(nextKey, boundNode);
-                  });
-                });
-                cleanup(() => {
-                  if (boundKey && boundNode && settledRowNodes.get(boundKey) === boundNode) {
-                    settledRowNodes.delete(boundKey);
-                  }
-                  boundNode = null;
-                  boundKey = null;
-                });
                 return (
                   <SessionListAnimatedRow
                     controller={settledListMotion}
                     itemKey={() => entry().key}
                     exiting={() => entry().exiting}
-                    slotRef={node => {
-                      if (boundKey && boundNode && boundNode !== node && settledRowNodes.get(boundKey) === boundNode) {
-                        settledRowNodes.delete(boundKey);
+                    onSlotBind={(key, node) => {
+                      if (node) {
+                        boundNode = node;
+                        settledRowNodes.set(key, node);
+                      } else if (!boundNode || settledRowNodes.get(key) === boundNode) {
+                        settledRowNodes.delete(key);
                       }
-                      boundNode = node;
-                      const key = untracked(() => entry().key);
-                      boundKey = key;
-                      if (node) settledRowNodes.set(key, node);
-                      else if (boundKey && settledRowNodes.get(boundKey)) settledRowNodes.delete(boundKey);
                     }}
                   >
                     <DesktopSettledTaskRow session={() => entry().item} />

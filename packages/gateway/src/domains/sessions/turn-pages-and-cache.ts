@@ -682,17 +682,26 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     });
   };
 
-  const pass = async (runtime: string, incremental: boolean) => {
+  const pass = async (runtime: string, incremental: boolean, catchUp = false, singleWorker = false) => {
     const since = now() - RETENTION_MS;
-    if (!incremental && coverage(runtime).indexCompletedAt === null) {
+    const durable = coverage(runtime);
+    if (!incremental && durable.indexCompletedAt === null) {
       db.prepare('INSERT INTO search_coverage(runtime,started_at) VALUES(?,?) ON CONFLICT(runtime) DO NOTHING').run(runtime, now());
     }
     const dirty = new Map(pending(runtime).map((row) => [row.id, row.revision]));
     const scanCatalog = !incremental;
-    if (!scanCatalog && dirty.size === 0) {
+    const watermark = Number(durable.verifiedAt ?? durable.indexCompletedAt ?? 0);
+    const catchUpSince = catchUp && durable.indexCompletedAt !== null && watermark > 0
+      ? Math.max(since, watermark - 60_000)
+      : null;
+    if (!scanCatalog && catchUpSince === null && dirty.size === 0) {
       return;
     }
-    const catalog = scanCatalog ? await listCatalog(since) : { sessions: [] as Json[], excluded: [] as string[], exhausted: false };
+    const catalog = scanCatalog
+      ? await listCatalog(since)
+      : catchUpSince !== null
+        ? await listCatalog(catchUpSince)
+        : { sessions: [] as Json[], excluded: [] as string[], exhausted: false };
     for (const id of catalog.excluded) { removeSession(runtime, id); dirty.delete(id); }
     const listed = new Set(catalog.sessions.map((session) => session.id));
     // Dirty IDs outside the bounded catalog are classified directly.
@@ -708,6 +717,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
       }
     }
     state.total = catalog.sessions.length;
+    const paced = incremental || singleWorker;
     let next = 0;
     const worker = async () => {
       while (!stopped && runtime === runtimeKey() && next < catalog.sessions.length) {
@@ -723,7 +733,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
         } catch {
           state.failed += 1;
         }
-        if (incremental && !stopped && next < catalog.sessions.length) {
+        if (paced && !stopped && next < catalog.sessions.length) {
           await new Promise<void>((resolve) => {
             const pace = setTimeout(resolve, 25);
             pace.unref?.();
@@ -731,7 +741,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
         }
       }
     };
-    if (incremental) {
+    if (paced) {
       await worker();
     } else {
       await Promise.all([worker(), worker()]);
@@ -752,29 +762,43 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     if (scanCatalog && !state.failed && !pending(runtime).length) {
       db.prepare('UPDATE search_coverage SET completed_at=COALESCE(completed_at,?), since=?, verified_at=? WHERE runtime=?')
         .run(now(), since, now(), runtime);
+    } else if (catchUpSince !== null && !state.failed && !pending(runtime).length) {
+      db.prepare('UPDATE search_coverage SET verified_at=? WHERE runtime=?').run(now(), runtime);
     }
   };
 
   /** Single flight: concurrent callers (including explicit resume) share the running pass. */
-  const sync = ({ incremental = false, resume = false } = {}): Promise<void> => {
+  const sync = ({ incremental = false, resume = false, catchUp = false, singleWorker = false } = {}): Promise<void> => {
     if (stopped) return Promise.resolve();
     if (flight) {
       if (resume) state.phase = 'indexing';
       return flight;
     }
     state = { ...state, phase: resume || state.phase !== 'ready' ? 'indexing' : 'ready', completed: 0, failed: 0 };
-    flight = pass(runtimeKey(), incremental)
+    flight = pass(runtimeKey(), incremental, catchUp, singleWorker)
       .catch(() => { state.phase = 'error'; })
       .finally(() => { flight = null; });
     return flight;
   };
 
-  const schedule = (delay: number) => {
-    if (stopped || timer) return;
+  let catchUpRetries = 0;
+  let scheduledCatchUp = false;
+  const schedule = (delay: number, { catchUp = false } = {}) => {
+    if (stopped) return;
+    if (catchUp) scheduledCatchUp = true;
+    if (timer) return;
     timer = setTimeout(async () => {
       timer = undefined;
-      await sync({ incremental: true });
-      if (!stopped && pending(runtimeKey()).length) schedule(30_000);
+      const runCatchUp = scheduledCatchUp;
+      scheduledCatchUp = false;
+      await sync({ incremental: true, catchUp: runCatchUp });
+      if (stopped) return;
+      if (runCatchUp && state.phase === 'error' && catchUpRetries < 3) {
+        catchUpRetries += 1;
+        schedule(30_000, { catchUp: true });
+      } else if (pending(runtimeKey()).length) {
+        schedule(30_000);
+      }
     }, delay);
     timer.unref?.();
   };
@@ -849,7 +873,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
 
   const pendingDirtyIds = new Set<string>();
   let dirtyFlushTimer: ReturnType<typeof setTimeout> | undefined;
-  const flushPendingDirty = () => {
+  const flushPendingDirty = (scheduleSync = true) => {
     if (dirtyFlushTimer !== undefined) {
       clearTimeout(dirtyFlushTimer);
       dirtyFlushTimer = undefined;
@@ -866,7 +890,16 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
         stmt.run(runtime, ids[i]!);
       }
     });
-    schedule(5_000);
+    if (scheduleSync) schedule(5_000);
+  };
+
+  const markDirty = (sessionID: string) => {
+    if (stopped) return;
+    pendingDirtyIds.add(sessionID);
+    if (dirtyFlushTimer === undefined) {
+      dirtyFlushTimer = setTimeout(flushPendingDirty, 2_000);
+      dirtyFlushTimer.unref?.();
+    }
   };
 
   return {
@@ -875,21 +908,30 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
     status,
     start: () => {
       const runtime = runtimeKey();
-      if (pending(runtime).length > 0) schedule(5_000);
-    },
-    markDirty: (sessionID: string) => {
-      if (stopped) return;
-      pendingDirtyIds.add(sessionID);
-      if (dirtyFlushTimer === undefined) {
-        dirtyFlushTimer = setTimeout(flushPendingDirty, 2_000);
-        dirtyFlushTimer.unref?.();
+      const durable = coverage(runtime);
+      if (durable.indexCompletedAt !== null) {
+        schedule(5_000, { catchUp: true });
+      } else if (pending(runtime).length > 0) {
+        schedule(5_000);
       }
+    },
+    markDirty,
+    renameSession: (sessionID: string, title: string) => {
+      if (stopped || !title) return;
+      const runtime = runtimeKey();
+      const changes = db.prepare('UPDATE search_session SET title=? WHERE runtime=? AND id=?').run(title, runtime, sessionID).changes;
+      if (changes === 0) markDirty(sessionID);
     },
     removeSession: (sessionID: string) => {
       pendingDirtyIds.delete(sessionID);
       removeSession(runtimeKey(), sessionID);
     },
     stop: async () => {
+      try {
+        flushPendingDirty(false);
+      } catch {
+        // Best-effort durable flush before shutdown.
+      }
       stopped = true;
       clearTimeout(timer);
       clearTimeout(dirtyFlushTimer);
@@ -903,6 +945,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
 
 const CONTENT_SEARCH_SETTLED_EVENTS = new Set([
   'session.deleted',
+  'session.renamed',
   'turn.completed',
   'session.execution.succeeded',
   'session.execution.failed',
@@ -935,12 +978,13 @@ export const TranscriptServiceLive = Layer.effect(
     ]);
     const transcriptCache = cachePath ? createTranscriptCache(yield* sqlite.open(cachePath)) : null;
     const contentSearch = createContentSearch({ db: yield* sqlite.open(config.contentSearchDbPath), upstream });
-    const handleSearchEvent = (event: { readonly targetHostId?: string; readonly sessionId?: string; readonly type: string }) => {
+    const handleSearchEvent = (event: { readonly targetHostId?: string; readonly sessionId?: string; readonly type: string; readonly properties?: Record<string, unknown> }) => {
       // Remote Host fanout never enters the local index.
       if (event.targetHostId || !event.sessionId) return;
       const baseType = event.type.includes('.') ? event.type.replace(/\.\d+$/, '') : event.type;
       if (!CONTENT_SEARCH_SETTLED_EVENTS.has(baseType)) return;
       if (baseType === 'session.deleted') contentSearch.removeSession(event.sessionId);
+      else if (baseType === 'session.renamed') contentSearch.renameSession(event.sessionId, String(event.properties?.title ?? ''));
       else contentSearch.markDirty(event.sessionId);
     };
     if (bus.onEvent) {
@@ -1091,7 +1135,12 @@ export const registerTranscriptRoutes = (router: GatewayRouter, domain: Transcri
     const limit = ctx.query.has('limit') ? Number(ctx.query.get('limit')) : 30;
     if (q.length > 500 || !Number.isInteger(limit) || limit < 1 || limit > 50) return json({ error: 'Invalid content search query' }, 400);
     try {
-      return json({ hits: contentSearch.search(q, { limit, directory }), index: contentSearch.status() });
+      const hits = contentSearch.search(q, { limit, directory });
+      const index = contentSearch.status();
+      if (q.trim().length > 0 && index.initializationRequired) {
+        void contentSearch.sync({ incremental: false, singleWorker: true });
+      }
+      return json({ hits, index: contentSearch.status() });
     } catch {
       return json({ error: 'Global content search failed' }, 500);
     }

@@ -10,11 +10,12 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
   const draftDir = options?.draftDir ?? null;
+  const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
   const macTestDir = options?.platform ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
@@ -233,7 +234,11 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             const now = Date.now();
             createdSessions.unshift({ id, title, time: { created: now, updated: now } });
             createdMessagesBySession[id] = [];
-            body = { data: { id, title, location: { directory: dir }, time: { created: now, updated: now } } };
+            const res = { status: 200, body: { data: { id, title, location: { directory: dir }, time: { created: now, updated: now } } } };
+            if (${createSessionDelayMs} > 0) {
+              return new Promise(resolve => setTimeout(() => resolve(res), ${createSessionDelayMs}));
+            }
+            return res;
           } else if (/^\\/api\\/session\\/ses_desk_new_\\d+\\/prompt/.test(p) && (input.method || 'GET') === 'POST') {
             const sid = p.split('/')[3];
             createdMessagesBySession[sid] = createdMessagesBySession[sid] || [];
@@ -1089,6 +1094,53 @@ describe('Yuri NSH Desktop PC client', () => {
       );
       expect(app.texts().join("\\n")).not.toContain("The operation could not complete");
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('choreographs message send-flight and composer glide from New Session into the opened chat', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("id:desktop-new-session-composer");
+      await app.waitFor("id:desktop-new-session-input");
+
+      const beforeComposer = app.layout("id:desktop-new-session-composer");
+      expect(beforeComposer.y).toBeLessThan(500);
+
+      await app.type("id:desktop-new-session-input", "fly from new session to chat");
+      await app.waitUntil(() => app.value("id:desktop-new-session-input") === "fly from new session to chat");
+      await app.press("id:desktop-new-session-send-button");
+
+      // While session creation is in flight, the preview overlay shows the landed first user bubble in exact DesktopChat coordinates
+      await app.waitFor("id:desktop-new-session-send-preview");
+      await app.waitFor("id:session-user-text-bubble");
+      const previewBubble = app.layout("id:session-user-text-bubble");
+      expect(previewBubble.y).toBeLessThan(120);
+
+      // Hands off cleanly to DesktopChat at the exact same horizontal column and bottom resting position
+      await app.waitFor("id:desktop-composer-card");
+      await app.waitFor("fly from new session to chat");
+
+      const chatBubble = app.layout("id:session-user-text-bubble");
+      expect(Math.abs(chatBubble.y - previewBubble.y)).toBeLessThanOrEqual(2);
+      expect(Math.abs(chatBubble.x - previewBubble.x)).toBeLessThanOrEqual(2);
+
+      const afterComposer = app.layout("id:desktop-composer-card");
+      expect(afterComposer.y).toBeGreaterThan(beforeComposer.y + 100);
+      expect(Math.abs(afterComposer.x - beforeComposer.x)).toBeLessThanOrEqual(2);
+      expect(Math.abs(afterComposer.width - beforeComposer.width)).toBeLessThanOrEqual(2);
+      expect(app.value("id:desktop-composer-input")).toBe("");
+      expect(app.texts().join("\\n")).not.toContain("The operation could not complete");
+
+      // Switching from New Session directly into an existing sidebar session also transitions cleanly
+      await app.keyboard.press("mod+n");
+      await app.waitFor("id:desktop-new-session-composer");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-composer-card");
+      const existingComposer = app.layout("id:desktop-composer-card");
+      expect(existingComposer.y).toBeGreaterThan(beforeComposer.y + 100);
+      expect(Math.abs(existingComposer.x - beforeComposer.x)).toBeLessThanOrEqual(2);
+    `, { createSessionDelayMs: 600 });
   }, 60_000);
 
   test('double-clicking a sidebar session opens a Mini Chat window in Projects, Tasks, and Settled views', () => {

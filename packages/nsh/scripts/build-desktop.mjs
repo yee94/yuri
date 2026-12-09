@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
+import { readDesktopOtaConfig, writeDesktopOtaConfig } from './desktop-ota-config.mjs';
 import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -62,7 +63,7 @@ if (nshSourceDir) {
 const cargoBin = path.join(homedir(), '.cargo', 'bin');
 const env = {
   ...process.env,
-  PATH: [cargoBin, process.env.PATH ?? ''].filter(Boolean).join(path.delimiter),
+  PATH: [process.env.PATH ?? '', cargoBin].filter(Boolean).join(path.delimiter),
 };
 
 async function resolveDesktopNshBin() {
@@ -250,6 +251,10 @@ if (process.platform === 'darwin') {
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, resourcesNsh);
   }
+  if (!withDev) {
+    const otaConfig = await readDesktopOtaConfig(process.env);
+    await writeDesktopOtaConfig(otaConfig, resourcesNsh, { displayName });
+  }
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(contents, 'Resources', 'gui-plugin-preview'), { recursive: true });
   }
@@ -335,6 +340,10 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
   cpSync(builtBin, path.join(winOut, `${bundleName}.exe`));
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, path.join(winOut, 'nsh'));
+  }
+  if (!withDev) {
+    const otaConfig = await readDesktopOtaConfig(process.env);
+    await writeDesktopOtaConfig(otaConfig, path.join(winOut, 'nsh'), { displayName });
   }
   if (existsSync(guiPreviewDir)) {
     cpSync(guiPreviewDir, path.join(winOut, 'gui-plugin-preview'), { recursive: true });

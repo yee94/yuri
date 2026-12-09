@@ -2,6 +2,7 @@ import { record, type Attachment, type ChatTarget, type CompiledFile, type Conta
 import { wrapSystemReminder } from '../ui/src/lib/systemReminder';
 
 export const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_INLINE_HOST_FILE_BYTES = 1_000_000;
 const IMAGE_FILENAME_PATTERN = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i;
 
 export type AttachmentOwner = Readonly<{ hostID: string; target: Pick<ChatTarget, 'kind' | 'id'>; contactGeneration?: number }>;
@@ -96,6 +97,13 @@ export function isOversizedImageAttachment(file: { mime?: string; name?: string;
   if (!isImagePromptAttachment(file)) return false;
   if (file.size === undefined) return false;
   return !Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_INLINE_IMAGE_BYTES;
+}
+
+/** Large host file:// references (> 20 MiB for images, > 1 MB for non-images) fall back to path <system-reminder> references. */
+export function isOversizedHostFileReference(file: { mime?: string; name?: string; uri?: string; size?: number }): boolean {
+  if (file.size === undefined) return false;
+  if (isImagePromptAttachment(file)) return isOversizedImageAttachment(file);
+  return !Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_INLINE_HOST_FILE_BYTES;
 }
 
 /** Exact `<system-reminder>` format used by `packages/ui/src/lib/opencode/client.ts` (`promptFilePart`). */

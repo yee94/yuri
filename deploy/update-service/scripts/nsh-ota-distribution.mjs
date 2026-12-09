@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 const limit = 24 * 1024 * 1024;
 const githubAssets = 'https://github.com/yee94/yuri/releases/download';
 
-export async function mirrorNshOta({ source, output, request = fetch }) {
+async function mirrorTarget({ source, output, urlPrefix, packagePrefix, request }) {
   const epochs = await readdir(source, { withFileTypes: true }).catch(error => {
     if (error.code === 'ENOENT') return [];
     throw error;
@@ -25,10 +25,10 @@ export async function mirrorNshOta({ source, output, request = fetch }) {
       if (manifest.id !== 'com.yee94.yuri.nsh') throw new Error('Unexpected NSH update identity');
       if (manifest.package) {
         const pkg = manifest.package;
-        const name = `yuri-nsh-${channel}-${pkg.build}.nshpkg`;
+        const name = `${packagePrefix}-${channel}-${pkg.build}.nshpkg`;
         if (!Number.isSafeInteger(pkg.build) || pkg.build < 1 || !/^[a-f0-9]{64}$/.test(pkg.sha256)
           || !Number.isSafeInteger(pkg.size) || pkg.size < 1 || pkg.size >= limit
-          || !pkg.url.startsWith('https://') || new URL(pkg.url).pathname !== `/nsh-ota/${epoch.name}/bundles/${name}`) throw new Error('Invalid NSH update artifact');
+          || !pkg.url.startsWith('https://') || new URL(pkg.url).pathname !== `${urlPrefix}/${epoch.name}/bundles/${name}`) throw new Error('Invalid NSH update artifact');
         const files = path.join(output, epoch.name, 'bundles');
         await mkdir(files, { recursive: true });
         const destination = path.join(files, name);
@@ -55,4 +55,21 @@ export async function mirrorNshOta({ source, output, request = fetch }) {
       await cp(path.join(folder, 'latest.json.sig'), path.join(destination, 'latest.json.sig'));
     }
   }
+}
+
+export async function mirrorNshOta({ source, output, request = fetch }) {
+  await mirrorTarget({
+    source,
+    output,
+    urlPrefix: '/nsh-ota',
+    packagePrefix: 'yuri-nsh',
+    request,
+  });
+  await mirrorTarget({
+    source: path.join(source, 'desktop'),
+    output: path.join(output, 'desktop'),
+    urlPrefix: '/nsh-ota/desktop',
+    packagePrefix: 'yuri-nsh-desktop',
+    request,
+  });
 }

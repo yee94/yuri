@@ -62,7 +62,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown; closeLabel?: string; workStatus?: GuiWorkStatusWireInput }) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string } = {}, documentMode?: { intent?: Record<string, unknown>; network?: unknown; closeLabel?: string; workStatus?: GuiWorkStatusWireInput; nativePreviewControls?: boolean }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -73,10 +73,11 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
   const states: unknown[] = delayed?.states ?? [];
   const counts = { setup: 0, persisted: 0, cleanup: 0, render: 0, unmount: 0, pageRender: 0, pageOpen: false, options: false, rpc: 0, search: '', exercise: !!deviceOutcome,
     devicePromises: [] as Promise<unknown>[], deviceMethods: [] as string[], syncMethods: [] as string[], copied: false, saved: false,
-    started: {} as Record<string, boolean>, exported: {} as Record<string, string> };
+    started: {} as Record<string, boolean>, exported: {} as Record<string, string>, actionClicks: [] as string[] };
   Reflect.set(globalThis, '__guiArtifact', counts);
   const catalog: unknown[] = [];
   const heights: unknown[] = [];
+  const previewActions: unknown[] = [];
   const result: unknown = await exports.startGuiPluginPreview({ window,
     port: { async postMessage(input: Record<string, unknown>) {
       if (input.name === 'bootstrap') return { runtimeKey: 'synthetic-device', preferenceKey, locale: 'en', mode: 'dark', themeCSS: ':root { --foreground: rgb(222,222,222); }',
@@ -84,11 +85,13 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
           ...(documentMode?.closeLabel ? { close: documentMode.closeLabel } : {}) },
         ...(documentMode && Object.hasOwn(documentMode, 'network') ? { network: documentMode.network } : {}),
         ...(documentMode?.workStatus ? { workStatus: documentMode.workStatus } : {}),
-        intent: documentMode ? { expectedHost: scope, owner: 'synthetic-owner', ...documentMode.intent } : { expectedHost: scope, sessionId: 's', directory: '/work', path: '/work/a.report.json' } };
+        ...(documentMode?.nativePreviewControls !== undefined ? { nativePreviewControls: documentMode.nativePreviewControls } : {}),
+        intent: documentMode?.intent ? { expectedHost: scope, owner: 'synthetic-owner', ...documentMode.intent } : { expectedHost: scope, sessionId: 's', directory: '/work', path: '/work/a.report.json' } };
       expect(input.expectedHost).toEqual(scope);
       if (input.name === 'state') { states.push(input.phase); return true; }
       if (input.name === 'catalog') { catalog.push(input); return true; }
       if (input.name === 'resize') { heights.push(input.height); return true; }
+      if (input.name === 'previewActions') { previewActions.push(input.actions); return true; }
       if (input.name === 'device') {
         if (typeof input.method !== 'string') throw Error('Invalid device method');
         counts.deviceMethods.push(input.method);
@@ -151,7 +154,7 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
   if (!record(result) || typeof result.close !== 'function') throw Error('Missing production close');
   const stop = result.close; close = () => stop();
   await settle();
-  return { root, storage, calls, counts, states, catalog, heights };
+  return { root, storage, calls, counts, states, catalog, heights, previewActions };
 }
 
 describe('actual offline GUI browser artifact', () => {
@@ -412,10 +415,12 @@ module.exports=G.Plugin.define({setup(ctx){
   it('floats preview actions in liquid glass with menu styling when close is omitted and delegates desktop source toggle', async () => {
     const css = readFileSync(path.join(artifact, 'assets/surface.css'), 'utf8');
     expect(css).toContain('.gui-toolbar.gui-toolbar-floating{position:absolute;top:12px;right:24px;z-index:30;min-height:0;padding:3px;gap:2px;border-radius:999px}');
+    expect(css).toContain('.gui-toolbar.gui-toolbar-native-hosted{position:fixed!important;top:-9999px!important;left:-9999px!important;opacity:0!important;pointer-events:none!important;visibility:hidden!important}');
     expect(css).toContain('.gui-toolbar.gui-toolbar-floating::before{');
     expect(css).toContain('backdrop-filter:var(--gui-glass-blur)');
-    expect(css).toContain('#gui-plugin-root>.gui-toolbar.gui-toolbar-floating>.gui-actions button:not([role="menuitem"])');
-    expect(css).toContain(':is([role="menu"],[data-slot="dropdown-menu-content"])');
+    expect(css).toContain('#gui-plugin-root>.gui-toolbar.gui-toolbar-floating>.gui-actions details>summary');
+    expect(css).toContain('#gui-plugin-root>.gui-toolbar.gui-toolbar-floating>.gui-actions button:not([role="menuitem"]):not(details :not(summary) button)');
+    expect(css).toContain(':is([role="menu"],[data-slot="dropdown-menu-content"],details>:not(summary))');
     expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).toMatch(/\/assets\/surface-[0-9a-f]{10}\.css/);
     Reflect.set(window, 'nsh', { postMessage() {} });
     try {
@@ -424,6 +429,7 @@ module.exports=G.Plugin.define({setup(ctx){
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
       const header = f.root.querySelector('header')!;
       expect(header.classList.contains('gui-toolbar-floating')).toBe(true);
+      expect(header.classList.contains('gui-toolbar-native-hosted')).toBe(false);
       expect(header.hasAttribute('data-gui-preview-controls')).toBe(true);
       expect(header.querySelector('.gui-title')).toBeNull();
       expect(Array.from(header.querySelectorAll('button'), button => button.textContent)).toContain('Plugin action');
@@ -434,6 +440,61 @@ module.exports=G.Plugin.define({setup(ctx){
       expect(f.root.querySelector('section')?.hidden).toBe(false);
       expect(f.root.querySelector('pre')?.hidden).toBe(true);
     } finally {
+      Reflect.deleteProperty(window, 'nsh');
+    }
+  });
+  it('bridges details/summary export menus to native desktop Liquid Glass controls and forwards export progress', async () => {
+    const detailsPluginCode = `const G=require('@opencode/plugin/gui');
+module.exports.default=G.Plugin.define({setup(ctx){
+  const actionsContract=G.Contract.define('yuri.previewActions');
+  ctx.add(G.LinkHandler,{match:l=>l.href.endsWith('.report.json'),open(l){ctx.layout.open(ctx.id+':'+l.href,ctx.sessions.current())}});
+  ctx.add(G.Panel,{id:'report',region:'side',mobile:{title:'Reports',kind:'menu'},list:({open})=>open.map(f=>({id:f,title:f,file:f})),render(){
+    const el=document.createElement('output'); el.textContent='report';
+    const act=ctx.use(actionsContract)();
+    if(act.status==='active'){
+      act.value.register({element:el,capture:async()=>({html:'<p>ok</p>',width:100,height:100}),render(){
+        const wrap=document.createElement('div');
+        const details=document.createElement('details'); details.open=true;
+        const summary=document.createElement('summary'); summary.setAttribute('aria-label','Export');
+        summary.innerHTML='<svg viewBox="0 0 24 24"><path d="M12 3v12"/></svg>';
+        const choices=document.createElement('div');
+        for(const label of ['Export PDF','Export PNG','Export HTML']){
+          const b=document.createElement('button'); b.type='button'; b.textContent=label;
+          b.onclick=()=>globalThis.__guiArtifact.actionClicks.push(label);
+          choices.append(b);
+        }
+        details.append(summary,choices); wrap.append(details); return wrap;
+      }});
+    }
+    return el;
+  }});
+}});`;
+    Reflect.set(window, 'nsh', { postMessage() {} });
+    const progressEvents: unknown[] = [];
+    const onProgress = (event: Event) => progressEvents.push((event as CustomEvent).detail);
+    window.addEventListener('yuri.gui.device.progress', onProgress);
+    try {
+      const f = await launch(false, false, undefined, undefined, { customCode: detailsPluginCode }, { nativePreviewControls: true });
+      const header = f.root.querySelector('header')!;
+      expect(header.classList.contains('gui-toolbar-native-hosted')).toBe(true);
+      await vi.waitFor(() => expect(f.previewActions.length).toBeGreaterThan(0));
+      const latest = f.previewActions.at(-1) as Array<{ id: string; kind: string; label: string; iconSvg?: string; items?: Array<{ id: string; label: string }> }>;
+      expect(latest).toHaveLength(1);
+      expect(latest[0]).toMatchObject({ kind: 'menu', label: 'Export' });
+      expect(latest[0].iconSvg).toContain('xmlns="http://www.w3.org/2000/svg"');
+      expect(latest[0].items?.map(item => item.label)).toEqual(['Export PDF', 'Export PNG', 'Export HTML']);
+
+      const pdfItem = latest[0].items![0];
+      window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiActionInvoke: 1, actionId: pdfItem.id } }));
+      expect(f.counts.actionClicks).toEqual(['Export PDF']);
+      expect(header.querySelector('details')?.open).toBe(false);
+
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { __yuriGuiDeviceProgress: 1, event: { taskId: 'task-1', stage: 'rendering', completed: 1, total: 2 } },
+      }));
+      expect(progressEvents).toEqual([{ taskId: 'task-1', stage: 'rendering', completed: 1, total: 2 }]);
+    } finally {
+      window.removeEventListener('yuri.gui.device.progress', onProgress);
       Reflect.deleteProperty(window, 'nsh');
     }
   });

@@ -69,6 +69,7 @@ export function createDesktopSidebarDrag(options: {
     current: () => options.current() && activeScope !== null,
     generation: options.generation,
     scroll,
+    batch,
     activation: 'auto',
     distancePx: 8,
     allowPartialGeometry: true,
@@ -200,6 +201,7 @@ export function createDesktopSidebarDrag(options: {
       scrollOffset = Math.max(0, e.offset.y);
       scrollMax = Math.max(0, e.contentSize.height - e.size.height);
     },
+    scrollOffset: () => scrollOffset,
     onScrollDragStart: () => {
       if (!untracked(dragging)) cancel();
     },

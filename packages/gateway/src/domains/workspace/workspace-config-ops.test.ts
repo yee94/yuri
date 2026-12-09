@@ -316,6 +316,29 @@ describe('workspace read boundary', () => {
       fs.rmSync(body.path, { force: true });
     }
   });
+
+  it('allows reading temporary OpenCode output files via stat/read/raw while keeping serve restricted', async () => {
+    const opencodeRoot = path.join(os.tmpdir(), 'opencode');
+    fs.mkdirSync(opencodeRoot, { recursive: true });
+    const opencodeDir = fs.mkdtempSync(path.join(opencodeRoot, 'yuri-test-'));
+    const reportPath = path.join(opencodeDir, 'BASELINE_REPORT.md');
+    fs.writeFileSync(reportPath, '# Baseline Report\n');
+    try {
+      const statRes = await call('GET', `/api/fs/stat?${param('path', reportPath)}`);
+      expect(statRes.status).toBe(200);
+      expect(statRes.data.isFile).toBe(true);
+      const readRes = await call('GET', `/api/fs/read?${param('path', reportPath)}`);
+      expect(readRes.status).toBe(200);
+      expect(readRes.text).toBe('# Baseline Report\n');
+      const rawRes = await call('GET', `/api/fs/raw?${param('path', reportPath)}`);
+      expect(rawRes.status).toBe(200);
+      expect(rawRes.text).toBe('# Baseline Report\n');
+      const serveRes = await call('GET', `/api/fs/serve/${reportPath.slice(1)}`);
+      expect([serveRes.status, serveRes.data.code]).toEqual([403, 'outside_workspace']);
+    } finally {
+      fs.rmSync(opencodeDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('workspace git', () => {

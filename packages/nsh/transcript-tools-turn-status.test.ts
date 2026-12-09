@@ -149,6 +149,10 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
 
   return {
     exports: exports as {
+      createNativeReplyStatusPresentation: (
+        read: () => { turnID?: string; label: string; generic: boolean; turnStartedAt?: number; retry?: { attempt?: number; next?: number }; waiting?: true } | null,
+        current: () => boolean,
+      ) => { displayed: () => { turnID?: string; label: string } | null; paintedLabel: () => string; opacity: unknown };
       NativeSessionReplyStatus: (props: Record<string, unknown>) => Node;
       NativeTurnHeader: (props: Record<string, unknown>) => Node;
     },
@@ -269,6 +273,68 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     expect(icon?.props).toMatchObject({ name: 'error-warning', size: 14 });
     expect(nodes.find(n => n.props.testID === 'session-reply-orb')).toBeUndefined();
     expect(nodes.find(n => n.props.testID === 'session-reply-status-elapsed')).toBeUndefined();
+    h.dispose();
+  });
+
+  it('locks fixed single-line height on NativeSessionReplyStatus (desktop & mobile) and NativeTurnHeader across text changes', () => {
+    for (const desktop of [true, false]) {
+      const expectedRowHeight = desktop ? 24 : 20;
+      const expectedHeaderHeight = desktop ? 19 : 18;
+      const h = loadTurnModule({ desktop, scheme: 'dark' });
+      const current = h.signal(true);
+      const presentation = {
+        displayed: () => ({ label: '正在发送消息', generic: false, turnStartedAt: Date.now() - 3_000 }),
+        paintedLabel: () => '正在发送消息',
+        opacity: 1,
+      };
+      const statusNodes = h.collect(h.exports.NativeSessionReplyStatus({ presentation, current }));
+      const row = statusNodes.find(n => n.props.testID === 'session-reply-status');
+      const label = statusNodes.find(n => n.props.testID === 'session-reply-status-label');
+      const elapsed = statusNodes.find(n => n.props.testID === 'session-reply-status-elapsed');
+      expect(row?.props.style).toMatchObject({ height: expectedRowHeight });
+      expect(label?.props.style).toMatchObject({ lineHeight: expectedRowHeight, height: expectedRowHeight });
+      expect(elapsed?.props.style).toMatchObject({ lineHeight: expectedRowHeight, height: expectedRowHeight });
+
+      const abortNodes = h.collect(h.exports.NativeSessionReplyStatus({ presentation, current, abortPrompt: () => true }));
+      const abortRow = abortNodes.find(n => n.props.testID === 'session-reply-abort-prompt');
+      expect(abortRow?.props.style).toMatchObject({ height: expectedRowHeight });
+
+      const emptyHeaderNodes = h.collect(h.exports.NativeTurnHeader({
+        message: { id: 'm-empty', modelID: 'gemini-4-neon' },
+        modelName: '',
+      }));
+      const populatedHeaderNodes = h.collect(h.exports.NativeTurnHeader({
+        message: { id: 'm-full', modelID: 'gemini-4-neon', agent: 'build', variant: 'high' },
+        modelName: 'Gemini 4 Neon',
+      }));
+      expect(emptyHeaderNodes.find(n => n.props.testID === 'turn-header-m-empty')?.props.style).toMatchObject({ height: expectedHeaderHeight });
+      expect(populatedHeaderNodes.find(n => n.props.testID === 'turn-header-m-full')?.props.style).toMatchObject({ height: expectedHeaderHeight });
+      h.dispose();
+    }
+  });
+
+  it('switches status text in place across turnID transitions without unmounting through null', () => {
+    const h = loadTurnModule({ desktop: true, scheme: 'dark' });
+    const current = h.signal(true);
+    const status = h.signal<{ turnID?: string; label: string; generic: boolean } | null>({
+      turnID: 'turn-opt',
+      label: '正在建立对话',
+      generic: false,
+    });
+    const presentation = h.exports.createNativeReplyStatusPresentation(status, current);
+    const observed: Array<string | null> = [];
+    // Observe every transition on displayed() after initial mount.
+    const originalSet = (presentation.displayed as unknown as { set?: (v: unknown) => void }).set;
+    if (originalSet) {
+      (presentation.displayed as unknown as { set: (v: { label?: string } | null) => void }).set = v => {
+        observed.push(v?.label ?? null);
+        originalSet(v);
+      };
+    }
+    status.set({ turnID: 'turn-real', label: '正在思考', generic: false });
+    expect(observed).not.toContain(null);
+    expect(presentation.displayed()?.label).toBe('正在思考');
+    expect(presentation.paintedLabel()).toBe('正在思考');
     h.dispose();
   });
 });

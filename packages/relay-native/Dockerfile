@@ -3,6 +3,8 @@
 # Native-arch static builder (supports linux/amd64 and linux/arm64 runners).
 FROM rust:1-alpine AS builder
 
+ARG TARGETARCH
+
 RUN apk add --no-cache build-base musl-dev pkgconfig perl make
 
 WORKDIR /build
@@ -14,7 +16,12 @@ COPY crates ./crates
 # Build fully static musl binaries for both yuri-relay and yuri-push-relay.
 # Explicit --target ensures target RUSTFLAGS do not affect host proc-macros,
 # while bundling SQLite (rusqlite bundled) statically into the final executable.
-RUN set -eu; \
+# Cache mounts preserve Cargo registry, git checkouts, and compiled dependency
+# artifacts across version bumps.
+RUN --mount=type=cache,id=yuri-relay-native-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,id=yuri-relay-native-cargo-git-${TARGETARCH},target=/usr/local/cargo/git/db \
+    --mount=type=cache,id=yuri-relay-native-target-${TARGETARCH},target=/build/target \
+    set -eu; \
     HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"; \
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"; \
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"; \

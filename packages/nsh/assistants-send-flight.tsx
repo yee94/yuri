@@ -5,7 +5,7 @@ import { createSendFlightPlan, initialSendRowHeight, sendFlightDuration, sendFli
 
 type Measurement = NonNullable<Awaited<ReturnType<ViewRef['measure']>>>;
 export type NativeSendFlightSource = Promise<Measurement | null>;
-type Flight = { id: string; source: NativeSendFlightSource; reserveRow: boolean; followToEnd: boolean; previousRows: ReadonlySet<string>; media: boolean; initialComposerHeight: number; viewport: { width: number; height: number }; plan: ReturnType<typeof createSendFlightPlan> };
+type Flight = { id: string; source: NativeSendFlightSource; reserveRow: boolean; followToEnd: boolean; previousRows: ReadonlySet<string>; media: boolean; duration: number; initialComposerHeight: number; viewport: { width: number; height: number }; plan: ReturnType<typeof createSendFlightPlan> };
 type ReplyFootprint = { netDelta: number; scrollDelta: number };
 type FlightPose = { snapshot: boolean; translation?: ViewStyle['transform'] };
 /** Row motion that owns layout changes after the send commits its footprint. */
@@ -95,14 +95,14 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
       revealFrame = requestAnimationFrame(() => void confirm());
     },
     transcriptRef(value: typeof transcript) { transcript = value; const f = st.pending(); if (value && f && destinationView) owner.destination(f.id, destinationView); },
-    begin(id: string, source: NativeSendFlightSource, options: { sourceInset?: number; reserveRow?: boolean; media?: boolean; requireUpward?: boolean; followToEnd?: boolean } = {}) {
+    begin(id: string, source: NativeSendFlightSource, options: { sourceInset?: number; reserveRow?: boolean; media?: boolean; requireUpward?: boolean; followToEnd?: boolean; duration?: number } = {}) {
       cancel(); if (reduceMotion()) return;
-      const { sourceInset = 0, reserveRow = false, media = false, requireUpward = !media && !reserveRow, followToEnd = false } = options;
+      const { sourceInset = 0, reserveRow = false, media = false, requireUpward = !media && !reserveRow, followToEnd = false, duration = sendFlightDuration } = options;
       const previousRows = new Set(reserveRow ? mountedRows.values() : []); previousRows.delete(id);
       const initialComposerHeight = composerHeight();
       const desktop = platform?.desktop === true;
       const plan = createSendFlightPlan({ composerHeight: initialComposerHeight, reserveRow, sourceInset, media, capture: media && (platform.os === 'ios' || platform.os === 'android'), requireUpward, alignStartX: desktop, tailOutset: contact ? 8 : undefined, textPadding: media ? { x: 0, y: 0 } : contact ? (desktop ? { x: 12, y: 6 } : { x: 10, y: 5 }) : { x: 12, y: 6 }, lineHeight: media ? undefined : flightLineHeight(contact) });
-      const flight: Flight = { id, source, reserveRow, followToEnd, previousRows, media, initialComposerHeight, viewport: windowSize(), plan };
+      const flight: Flight = { id, source, reserveRow, followToEnd, previousRows, media, duration, initialComposerHeight, viewport: windowSize(), plan };
       setSt({ pending: flight, retainedDraft: true });
       timer.schedule(() => revealNaturally(flight), sendFlightLayoutDeadline);
     },
@@ -174,7 +174,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
         const nextPrior = sendFlightPreviousRowOffset(priorOffset, dy);
         setSt({ ...(nextPrior !== priorOffset ? { previousRowOffset: nextPrior ? move(nextPrior) : undefined } : {}), pose: { snapshot, translation: flight.media ? [{ translateY: move(dy) }] : dx || dy ? [{ translateX: move(dx) }, { translateY: move(dy) }] : undefined } });
         if (st.pending() !== flight) return;
-        timer.clear(); setSt('moving', true); runAnim(progress, sendFlightDuration, sendFlightDuration + 150, land, finish);
+        timer.clear(); setSt('moving', true); runAnim(progress, flight.duration, flight.duration + 150, land, finish);
       };
       const sample = () => { void aim().catch(() => revealNaturally(flight)); };
       sample();

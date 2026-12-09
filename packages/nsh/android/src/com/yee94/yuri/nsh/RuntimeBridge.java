@@ -1140,8 +1140,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             // /api/fs/read is the terminal discovery read; the resource routes keep their
             // exact iOS allowlist and the contact-attachment route stays query-free.
             boolean allowed = icon || "/api/fs/stat".equals(route) || "/api/fs/read".equals(route)
+                || "/api/fs/raw".equals(route)
                 || route.startsWith("/api/fs/serve/")
-                || (range != null || target != null) && "/api/fs/raw".equals(route)
                 || (parts.query == null && route.matches("/api/yuri/assistants/[^/]+/contact/attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,127}"));
             if (!allowed) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             Request request = target == null ? makeRequest(path, connection, "GET", null, false) : remoteWire(target, path, "GET", connection, null);

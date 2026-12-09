@@ -4,6 +4,8 @@ import {
   colorScheme,
   computed,
   effect,
+  host,
+  Image,
   openUrl,
   Text,
   untracked,
@@ -11,7 +13,7 @@ import {
   WebView,
   type WebViewRef,
 } from 'nsh';
-import { Button } from 'nsh/base';
+import { Button, Menu, MenuItem } from 'nsh/base';
 import { CSSVariableGenerator } from '../ui/src/lib/theme/cssGenerator';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { nativeAppearance } from './appearance';
@@ -22,6 +24,7 @@ import {
 } from './gui-plugin-native-context';
 import {
   readGuiPluginInventory,
+  type GuiPreviewActionWire,
   type GuiWorkStatusWireInput,
 } from './gui-plugin-preview';
 import { type GuiPluginWireRequest } from './gui-plugin-transport';
@@ -32,7 +35,7 @@ import { native } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { app } from './state';
 import { createActive, createScopeLane, createStore, createTimeout } from './kit';
-import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
+import { DESKTOP_BTN_TRANSITION, DesktopSpinner } from './desktop-motion';
 import { runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
 import { DesktopFilePreviewError, DesktopGuiPreviewLoading } from './desktop-illustrations';
 import {
@@ -57,7 +60,16 @@ import {
   type DesktopGuiPluginPhase,
   type DesktopGuiWireResponse,
 } from './desktop-state';
-import { DESKTOP_GEOMETRY, desktopPalette } from './desktop-theme';
+import {
+  DESKTOP_GLASS_POPOVER_FADE_STYLE,
+  DESKTOP_GLASS_POPOVER_TRANSITION,
+  DESKTOP_GEOMETRY,
+  desktopGlassActiveFill,
+  desktopGlassHoverFill,
+  desktopGlassPopoverStyle,
+  desktopGlassToolbarCapsuleStyle,
+  desktopPalette,
+} from './desktop-theme';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
 
 export {
@@ -272,6 +284,7 @@ function sendGuiWireRequest(
 async function handleDesktopGuiDevice(
   method: string,
   input: Record<string, unknown>,
+  surfaceId?: string,
 ): Promise<unknown> {
   if (method === 'copy') {
     const textVal = typeof input.text === 'string' ? input.text : '';
@@ -287,7 +300,42 @@ async function handleDesktopGuiDevice(
     return true;
   }
   if (method === 'save') {
-    return false;
+    const name = typeof input.name === 'string' ? input.name : '';
+    const content = typeof input.content === 'string' ? input.content : '';
+    if (
+      !name.trim() ||
+      name.length > 240 ||
+      name === '.' ||
+      name === '..' ||
+      /[\\/]/.test(name) ||
+      /[\u0000-\u001f\u007f]/.test(name) ||
+      content.length > 32 * 1024 * 1024
+    ) {
+      throw new Error('GUI_PLUGIN_INVALID_INPUT');
+    }
+    const res = await native<{ saved?: boolean; cancelled?: boolean }>(
+      'desktop.saveFile',
+      { filename: name, content },
+      { timeout: 0 },
+    );
+    return res?.saved === true;
+  }
+  if (method === 'capabilities') {
+    return await native<Record<string, unknown>>('desktop.viewExport.capabilities');
+  }
+  if (method === 'exportPDF' || method === 'exportLongImage') {
+    const payload = surfaceId ? { ...input, surfaceId } : input;
+    const res = await native<{
+      ok?: boolean;
+      value?: unknown;
+      error?: { code?: string; message?: string };
+    }>(`desktop.viewExport.${method}`, payload, { timeout: 0 });
+    if (res && res.ok === true) return res.value;
+    throw new Error(res?.error?.code || 'EXPORT_RENDER_FAILED');
+  }
+  if (method === 'cancel') {
+    const taskId = typeof input.taskId === 'string' ? input.taskId : '';
+    return await native<boolean>('desktop.viewExport.cancel', { taskId });
   }
   if (method === 'openSession') {
     const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
@@ -375,6 +423,36 @@ function normalizeSurfaceIntent(
   };
 }
 
+function guiActionSvgDataUri(svg: string, color: string): string {
+  const withXmlns = /\bxmlns=/.test(svg)
+    ? svg
+    : svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return 'data:image/svg+xml,' + encodeURIComponent(withXmlns.replace(/currentColor/g, color));
+}
+
+function DesktopGuiPreviewActionGlyph(props: { action: () => GuiPreviewActionWire }) {
+  const p = () => desktopPalette();
+  return (
+    <If
+      when={props.action().kind === 'button' && (props.action() as Extract<GuiPreviewActionWire, { kind: 'button' }>).busy === true}
+      else={
+        <If
+          when={!!props.action().iconSvg}
+          else={<Icon name="more-2" size={15} color={p().foreground} />}
+        >
+          <Image
+            src={guiActionSvgDataUri(props.action().iconSvg!, p().foreground)}
+            fadeDuration={0}
+            style={{ width: 15, height: 15 }}
+          />
+        </If>
+      }
+    >
+      <DesktopSpinner size={14} color={p().foreground} />
+    </If>
+  );
+}
+
 /**
  * Shared Desktop Solid GUI plugin surface over NSH `<WebView>`.
  * Reused for both full-page plugin workspaces and Workbench file previews.
@@ -417,6 +495,7 @@ export function DesktopGuiPluginSurface(props: {
     height: number;
     measured: boolean;
     reservedHeight: number;
+    previewActions: GuiPreviewActionWire[];
   }>({
     phase: 'loading',
     serverInfo: untracked(guiServer.serverInfo),
@@ -424,6 +503,7 @@ export function DesktopGuiPluginSurface(props: {
     height: 0,
     measured: false,
     reservedHeight: readReservedWorkStatusHeight(untracked(readScope)),
+    previewActions: [],
   });
   const alive = createActive(undefined, false);
   const surfaceId = `desktop_gui_${++surfaceCounter}`;
@@ -436,6 +516,18 @@ export function DesktopGuiPluginSurface(props: {
     setSt('phase', next);
     props.onPhaseChange?.(next);
   };
+
+  const isFilePreview = props.intent.kind !== 'page' && props.intent.kind !== 'work-status';
+
+  if (!isWorkStatus) {
+    const offProgress = host.on('desktop.viewExport.progress', event => {
+      if (!alive() || !webViewRef || !event) return;
+      webViewRef.postMessage(JSON.stringify({ __yuriGuiDeviceProgress: 1, event }));
+    });
+    cleanup(() => {
+      offProgress();
+    });
+  }
 
   cleanup(() => {
     currentHandler?.dispose();
@@ -476,7 +568,7 @@ export function DesktopGuiPluginSurface(props: {
       currentHandler = undefined;
       if (!scope || !url) return;
       setPhase('loading');
-      setSt({ measured: false, reservedHeight: readReservedWorkStatusHeight(scope) });
+      setSt({ measured: false, reservedHeight: readReservedWorkStatusHeight(scope), previewActions: [] });
       lastWorkStatus = '';
       lastWorkStatusAppearance = undefined;
       currentHandler = createDesktopGuiPluginBridgeHandler({
@@ -498,6 +590,10 @@ export function DesktopGuiPluginSurface(props: {
         sendRequest: sendGuiWireRequest,
         onState: next => {
           if (alive()) setPhase(next);
+        },
+        nativePreviewControls: isFilePreview,
+        onPreviewActions: actions => {
+          if (alive()) setSt('previewActions', actions);
         },
         onResize: height => {
           if (!alive()) return;
@@ -523,7 +619,7 @@ export function DesktopGuiPluginSurface(props: {
             desktopOpenPluginPage(input.pageKey);
             return Promise.resolve(true);
           }
-          return handleDesktopGuiDevice(method, input);
+          return handleDesktopGuiDevice(method, input, surfaceId);
         })),
       });
     });
@@ -615,6 +711,27 @@ export function DesktopGuiPluginSurface(props: {
     });
   });
 
+  const invokePreviewAction = (actionId: string) => {
+    if (!alive() || !webViewRef) return;
+    webViewRef.postMessage(JSON.stringify({ __yuriGuiActionInvoke: 1, actionId }));
+  };
+
+  const floatingActionButtonStyle = () => ({
+    width: 28,
+    height: 28,
+    borderRadius: 999,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    padding: 0,
+    backgroundColor: 'transparent',
+    ...DESKTOP_BTN_TRANSITION,
+  });
+
+  const showNativeFloatingControls = () =>
+    isFilePreview &&
+    st.phase() === 'mounted' &&
+    (st.previewActions().length > 0 || !!props.onViewSource);
+
   return (
     <View
       testID={props.testID ?? 'desktop-gui-plugin-surface'}
@@ -656,6 +773,111 @@ export function DesktopGuiPluginSurface(props: {
             if (alive()) setPhase('error');
           }}
         />
+      </If>
+
+      <If when={showNativeFloatingControls()}>
+        <View
+          testID="desktop-gui-preview-controls"
+          style={{
+            position: 'absolute',
+            top: 12,
+            right: 20,
+            flexDirection: 'row',
+            alignItems: 'center',
+            padding: 3,
+            gap: 2,
+            ...desktopGlassToolbarCapsuleStyle(999),
+          }}
+        >
+          <Each of={st.previewActions()} key={action => action.id}>
+            {action => (
+              <If
+                when={action().kind === 'menu' && (action() as Extract<GuiPreviewActionWire, { kind: 'menu' }>).items.length > 0}
+                else={
+                  <Button
+                    testID={`desktop-gui-preview-action-${action().id}`}
+                    disabled={action().disabled === true}
+                    accessibilityLabel={action().label}
+                    tooltip={action().label || undefined}
+                    style={floatingActionButtonStyle()}
+                    hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                    activeStyle={{ backgroundColor: desktopGlassActiveFill(), transform: [{ scale: 0.94 }] }}
+                    onPress={() => invokePreviewAction(action().id)}
+                  >
+                    <DesktopGuiPreviewActionGlyph action={action} />
+                  </Button>
+                }
+              >
+                <Menu
+                  placement="bottom"
+                  align="end"
+                  offset={8}
+                  popupStyle={{
+                    ...desktopGlassPopoverStyle(14),
+                    minWidth: 168,
+                    padding: 4,
+                    ...DESKTOP_GLASS_POPOVER_TRANSITION,
+                  }}
+                  popupStartingStyle={DESKTOP_GLASS_POPOVER_FADE_STYLE}
+                  popupEndingStyle={DESKTOP_GLASS_POPOVER_FADE_STYLE}
+                  trigger={
+                    <Button
+                      testID={`desktop-gui-preview-action-${action().id}`}
+                      disabled={action().disabled === true}
+                      accessibilityLabel={action().label}
+                      tooltip={action().label || undefined}
+                      style={floatingActionButtonStyle()}
+                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                      activeStyle={{ backgroundColor: desktopGlassActiveFill(), transform: [{ scale: 0.94 }] }}
+                    >
+                      <DesktopGuiPreviewActionGlyph action={action} />
+                    </Button>
+                  }
+                >
+                  <Each
+                    of={action().kind === 'menu' ? (action() as Extract<GuiPreviewActionWire, { kind: 'menu' }>).items : []}
+                    key={item => item.id}
+                  >
+                    {item => (
+                      <MenuItem
+                        testID={`desktop-gui-preview-action-item-${item().id}`}
+                        disabled={item().disabled === true}
+                        class="min-h-8 flex-row items-center gap-2 rounded-lg px-2.5 disabled:opacity-45"
+                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                        activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
+                        onSelect={() => invokePreviewAction(item().id)}
+                      >
+                        <If when={!!item().iconSvg}>
+                          <Image
+                            src={guiActionSvgDataUri(item().iconSvg!, p().foreground)}
+                            fadeDuration={0}
+                            style={{ width: 14, height: 14 }}
+                          />
+                        </If>
+                        <Text style={{ fontSize: 13, color: p().foreground }}>
+                          {item().label}
+                        </Text>
+                      </MenuItem>
+                    )}
+                  </Each>
+                </Menu>
+              </If>
+            )}
+          </Each>
+          <If when={!!props.onViewSource}>
+            <Button
+              testID="desktop-gui-preview-view-source"
+              accessibilityLabel={t('guiPlugins.preview.viewSource')}
+              tooltip={t('guiPlugins.preview.viewSource')}
+              style={floatingActionButtonStyle()}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              activeStyle={{ backgroundColor: desktopGlassActiveFill(), transform: [{ scale: 0.94 }] }}
+              onPress={() => props.onViewSource?.()}
+            >
+              <Icon name="eye" size={15} color={p().foreground} />
+            </Button>
+          </If>
+        </View>
       </If>
 
       <If when={!isWorkStatus && st.phase() === 'loading'}>

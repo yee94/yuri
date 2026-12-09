@@ -1,8 +1,10 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { generateKeyPairSync, verify } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { assertOtaSdk, otaSdkMarker, readOtaConfig, writeShellOtaConfig } from './scripts/ota-config.mjs';
+import { desktopOtaShellFingerprint, readDesktopOtaConfig, signUpdaterManifest, writeDesktopOtaConfig } from './scripts/desktop-ota-config.mjs';
 import { nshVersion } from './scripts/nsh-toolchain.mjs';
 
 const publicKey = Buffer.alloc(32, 1).toString('base64');
@@ -53,6 +55,47 @@ test('production shells reject a stock or stale NSH SDK even without OTA configu
     await expect(assertOtaSdk(root, 'ios')).rejects.toThrow('OTA-enabled NSH SDK for ios');
     await writeFile(path.join(root, 'yuri-ota-sdk-ios'), otaSdkMarker('ios'));
     await assertOtaSdk(root, 'ios');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('desktop OTA config validates desktop feed paths, writes runtime package source, and signs manifests', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'nsh-desktop-ota-config-'));
+  try {
+    const desktopOptions = {
+      YURI_NSH_RELEASE_VERSION: '0.4.0-beta.36',
+      YURI_NSH_RELEASE_BUILD: '1150',
+      YURI_NSH_DESKTOP_OTA_BASE: 'https://updates.example.com/nsh-ota/desktop/1',
+      YURI_NSH_OTA_MANIFEST_KEY: publicKey,
+      YURI_NSH_OTA_PACKAGE_ROOT: publicKey,
+    };
+    const config = await readDesktopOtaConfig(desktopOptions);
+    expect((await readDesktopOtaConfig({})).updater).toBeNull();
+    await expect(readDesktopOtaConfig({ ...desktopOptions, YURI_NSH_DESKTOP_OTA_BASE: 'https://updates.example.com/nsh-ota/1' })).rejects.toThrow('/nsh-ota/desktop/<epoch>');
+    await writeDesktopOtaConfig(config, root, { displayName: 'Yuri' });
+    const written = JSON.parse(await readFile(path.join(root, 'assets/nsh-updater.json'), 'utf8'));
+    expect(written).toEqual({
+      id: 'com.yee94.yuri.nsh',
+      name: 'Yuri',
+      version: '0.4.0-beta.36',
+      build: 1150,
+      url: 'https://updates.example.com/nsh-ota/desktop/1/stable/latest.json',
+      channels: { beta: 'https://updates.example.com/nsh-ota/desktop/1/beta/latest.json' },
+      publicKey,
+      packages: { roots: [publicKey], source: 'runtime' },
+    });
+
+    const fp = await desktopOtaShellFingerprint();
+    expect(fp).toMatch(/^[0-9a-f]{64}$/);
+
+    const { publicKey: pubObj, privateKey: privObj } = generateKeyPairSync('ed25519');
+    const seedB64 = privObj.export({ format: 'der', type: 'pkcs8' }).subarray(-32).toString('base64');
+    const pubB64 = pubObj.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64');
+    const payload = Buffer.from(JSON.stringify({ id: 'com.yee94.yuri.nsh', version: '0.4.0-beta.36', platforms: {} }));
+    const sigB64 = signUpdaterManifest(seedB64, payload, pubB64).trim();
+    const framed = Buffer.concat([Buffer.from('nsh-updater-manifest\0'), payload]);
+    expect(verify(null, framed, pubObj, Buffer.from(sigB64, 'base64'))).toBe(true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

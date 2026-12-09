@@ -1,11 +1,13 @@
-import { cleanup, computed, createMotion, effect, keymap, platform, reduceMotion, Scroll, signal, Text, untracked, View, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, createMotion, effect, keymap, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
 import {
   clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
+  insertPastedPaths,
   planDesktopPaste,
   splicePastedText,
   stagePastedAttachments,
+  type PastedPathEntry,
   type PasteSelectionRange,
 } from './desktop-paste';
 import { Button, Input, Popover } from 'nsh/base';
@@ -22,6 +24,7 @@ import {
 } from '../ui/src/lib/worktrees/branchSearch';
 import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { NativeAttachmentCard } from './attachment-card';
+import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText } from './assistants-send-flight';
 import { localAttachmentURI } from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { applyComposerPaste, stashComposerCopy } from './composer-clipboard';
@@ -163,6 +166,7 @@ import {
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
+  desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassComposerStyle,
   desktopGlassDividerColor,
@@ -172,7 +176,29 @@ import {
   DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassPopoverStyle,
   desktopPalette,
+  desktopStageOpaqueColor,
 } from './desktop-theme';
+import {
+  clearDesktopComposerGlideOrigin,
+  DESKTOP_CHAT_COMPOSER_BOTTOM_INSET,
+  DESKTOP_CHAT_FIRST_TURN_HEADER_GAP,
+  DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING,
+  DESKTOP_NEW_SESSION_CHROME_EXIT_DURATION_MS,
+  DESKTOP_NEW_SESSION_FLIGHT_SYNC_FALLBACK_MS,
+  DESKTOP_NEW_SESSION_GLIDE_DURATION_MS,
+  DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS,
+  DESKTOP_NEW_SESSION_SCRIM_ENTER_DURATION_MS,
+  DESKTOP_NEW_SESSION_STARTERS_EXIT_DURATION_MS,
+  DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS,
+  DESKTOP_NEW_SESSION_STATUS_ENTER_DURATION_MS,
+  DESKTOP_NEW_SESSION_TRANSITION_EASING,
+  DESKTOP_NEW_SESSION_TRANSITION_TIMEOUT_MS,
+  measurementToTransitionRect,
+  planNewSessionComposerGlide,
+  planShellPreviewGlide,
+  stageDesktopComposerGlideOrigin,
+  type DesktopTransitionRect,
+} from './desktop-new-session-transition';
 import {
   createDesktopDictation,
   DESKTOP_COMPOSER_LEFT_GAP,
@@ -896,6 +922,124 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     });
   });
   const previewStatusPresentation = createNativeReplyStatusPresentation(previewReplyStatus, alive);
+
+  const launchTransitionActive = signal(false);
+  const submittedDraftHold = signal<{ id?: string; text: string } | null>(null);
+  const previewFlight = createNativeSendFlight(false, () => 0, undefined, undefined, () => 0);
+  const welcomeTopChromeMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
+  const welcomeBottomChromeMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
+  const composerGlideMotion = createMotion({ initial: { translateY: 0 } });
+  const composerScrimMotion = createMotion({ initial: { opacity: 0 } });
+  const previewStatusMotion = createMotion({ initial: { opacity: 0, translateY: 6 } });
+  const shellPreviewMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
+  const statusRevealTimer = createTimeout();
+  const flightSyncTimer = createTimeout();
+  const transitionDeadlineTimer = createTimeout();
+
+  let welcomeRootRef: ViewRef | null = null;
+  let composerCardRef: ViewRef | null = null;
+  let draftAttachmentsRef: ViewRef | null = null;
+  let shellPreviewRowRef: ViewRef | null = null;
+  let lastMeasuredComposerRect: DesktopTransitionRect | null = null;
+  let composerMeasureSeq = 0;
+  let launchSeq = 0;
+  let handedOffToSession = false;
+  let glideMeasureFrame: number | undefined;
+  let shellMeasureFrame: number | undefined;
+  let onFlightTakeoff: (() => void) | null = null;
+
+  effect(() => {
+    const moving = previewFlight.moving();
+    const pending = previewFlight.pending();
+    if (!onFlightTakeoff) return;
+    if (moving || !pending) {
+      const cb = onFlightTakeoff;
+      onFlightTakeoff = null;
+      flightSyncTimer.clear();
+      untracked(cb);
+    }
+  });
+
+  function cancelTransitionFrames() {
+    if (glideMeasureFrame !== undefined) {
+      cancelAnimationFrame(glideMeasureFrame);
+      glideMeasureFrame = undefined;
+    }
+    if (shellMeasureFrame !== undefined) {
+      cancelAnimationFrame(shellMeasureFrame);
+      shellMeasureFrame = undefined;
+    }
+  }
+
+  function refreshIdleComposerRect() {
+    if (!composerCardRef || untracked(launchTransitionActive)) return;
+    const seq = ++composerMeasureSeq;
+    void composerCardRef.measure().then(
+      measurement => {
+        if (seq !== composerMeasureSeq || !alive() || untracked(launchTransitionActive)) return;
+        const rect = measurementToTransitionRect(measurement);
+        if (rect) lastMeasuredComposerRect = rect;
+      },
+      () => {},
+    );
+  }
+
+  function stopLaunchMotions() {
+    onFlightTakeoff = null;
+    cancelTransitionFrames();
+    flightSyncTimer.clear();
+    statusRevealTimer.clear();
+    transitionDeadlineTimer.clear();
+    previewFlight.cancel();
+    welcomeTopChromeMotion.stop();
+    welcomeBottomChromeMotion.stop();
+    composerGlideMotion.stop();
+    composerScrimMotion.stop();
+    previewStatusMotion.stop();
+    shellPreviewMotion.stop();
+  }
+
+  function resetLaunchTransition() {
+    launchSeq += 1;
+    stopLaunchMotions();
+    welcomeTopChromeMotion.opacity.set(1);
+    welcomeTopChromeMotion.translateY.set(0);
+    welcomeBottomChromeMotion.opacity.set(1);
+    welcomeBottomChromeMotion.translateY.set(0);
+    composerGlideMotion.translateY.set(0);
+    composerScrimMotion.opacity.set(0);
+    previewStatusMotion.opacity.set(0);
+    previewStatusMotion.translateY.set(6);
+    shellPreviewMotion.opacity.set(1);
+    shellPreviewMotion.translateY.set(0);
+    batch(() => {
+      launchTransitionActive.set(false);
+      submittedDraftHold.set(null);
+      optimisticFirstSend.set(null);
+    });
+  }
+
+  cleanup(() => {
+    launchSeq += 1;
+    stopLaunchMotions();
+    if (
+      !handedOffToSession &&
+      !miniChat &&
+      !untracked(reduceMotion) &&
+      lastMeasuredComposerRect &&
+      untracked(desktopState.activeMainTab) === 'chat' &&
+      untracked(desktopState.activeChat) !== null
+    ) {
+      stageDesktopComposerGlideOrigin(ownerWindow.windowId, {
+        rect: lastMeasuredComposerRect,
+        viewport: untracked(windowSize),
+      });
+    }
+    welcomeRootRef = null;
+    composerCardRef = null;
+    draftAttachmentsRef = null;
+    shellPreviewRowRef = null;
+  });
 
   effect(() => {
     if (newSessionDraft.status() !== 'error' || !alive()) return;
@@ -1644,10 +1788,37 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     }
   }
 
+  function applyPastedPaths(
+    entries: readonly PastedPathEntry[],
+    selection?: PasteSelectionRange,
+  ): PasteSelectionRange | undefined {
+    const shellMode = composer.isShellMode();
+    const nextSel = insertPastedPaths({
+      entries,
+      selection,
+      workspaceDirectory: untracked(newSessionDraft.referenceScope).directory,
+      shellMode,
+      insertReference: !shellMode
+        ? (candidate, start, end) => newSessionDraft.insertReference(candidate, start, end)
+        : undefined,
+      getDraft: () => untracked(newSessionDraft.text),
+      getReferenceCount: () => untracked(newSessionDraft.references).length,
+      setDraftText: next => newSessionDraft.setText(next),
+    });
+    if (nextSel) {
+      draftSelection = nextSel;
+      draftSelectionNonEmpty = false;
+      draftSelectedRange.set({ start: nextSel.start });
+      draftInputRef?.focus();
+      draftInputRef?.setSelection(nextSel.start);
+    }
+    return nextSel;
+  }
+
   async function handlePasteAttachment(event: PasteEvent) {
     const currentLane = untracked(lane.lane);
     const plan = planDesktopPaste(event);
-    if (!plan.hasFiles) {
+    if (!plan.hasFiles && plan.pathsToInsert.length === 0) {
       if (!draft.submitting()) {
         if (plan.textToInsert) {
           dictation.cancelPendingInputHold();
@@ -1684,13 +1855,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       return;
     }
     if (draft.submitting()) return;
-    if (!currentLane?.scope) {
-      if (plan.textToInsert) {
-        dictation.cancelPendingInputHold();
-        draftInputRef?.insertText(plan.textToInsert);
-      }
-      return;
-    }
     dictation.cancelPendingInputHold();
     let targetSelection = draftSelection;
     if (plan.textToInsert) {
@@ -1700,15 +1864,29 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       draftSelectedRange.set({ start: spliced.selection.start });
       newSessionDraft.setText(spliced.text);
     }
+    if (plan.pathsToInsert.length > 0) {
+      targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection) ?? targetSelection;
+    }
+    if (!plan.hasFiles) {
+      if (plan.hasTooLarge) {
+        showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
+      }
+      return;
+    }
+    if (!currentLane?.scope) return;
     try {
-      const staged = await stagePastedAttachments(event, currentLane.scope);
-      if (!staged) return;
+      const result = await stagePastedAttachments(event, currentLane.scope);
       if (!alive() || !currentLane.current()) {
-        discardStagedResults(staged, currentLane.scope);
+        discardStagedResults(result.staged, currentLane.scope);
         return;
       }
-      const selection = clampPasteSelection(untracked(newSessionDraft.text), targetSelection);
-      addDraftAttachments(staged, selection);
+      if (result.fallbackPaths.length > 0) {
+        targetSelection = applyPastedPaths(result.fallbackPaths, targetSelection) ?? targetSelection;
+      }
+      if (result.staged.length > 0) {
+        const selection = clampPasteSelection(untracked(newSessionDraft.text), targetSelection);
+        addDraftAttachments(result.staged, selection);
+      }
       if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
@@ -1800,7 +1978,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     }
   }
 
-  async function submitPrompt(overrideText?: string, sendOpts?: { inputMode?: 'normal' | 'shell' }): Promise<boolean> {
+  async function submitPrompt(
+    overrideText?: string,
+    sendOpts?: { inputMode?: 'normal' | 'shell'; starterRef?: ViewRef | null },
+  ): Promise<boolean> {
     const sourceText = overrideText ?? newSessionDraft.text();
     const rawPrompt = sourceText.trim();
     const isShell = overrideText === undefined && (sendOpts?.inputMode === 'shell' || composer.isShellMode());
@@ -1843,6 +2024,32 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const hostID = currentLane.scope?.hostID || app.connection()?.id || '';
     if (!hostID) return false;
 
+    setDraft('submitting', true);
+
+    const animateTransition = !untracked(reduceMotion);
+    const media = !isShell && (pendingFiles.length > 0 || (pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/')));
+    const messageSourceView = isShell
+      ? (draftInputBoxRef ?? composerCardRef)
+      : pendingFiles.length > 0
+        ? (draftAttachmentsRef ?? draftInputBoxRef)
+        : (sendOpts?.starterRef ?? draftInputRef ?? draftInputBoxRef);
+    const rootMeasurePromise = animateTransition ? welcomeRootRef?.measure().catch(() => null) : undefined;
+    const composerMeasurePromise = animateTransition ? composerCardRef?.measure().catch(() => null) : undefined;
+    const messageSourcePromise = animateTransition ? messageSourceView?.measure().catch(() => null) : undefined;
+
+    const [beforeRootMeasurement, beforeComposerMeasurement] = animateTransition
+      ? await Promise.all([rootMeasurePromise ?? null, composerMeasurePromise ?? null])
+      : [null, null];
+
+    if (!isStillCurrent()) {
+      if (alive()) setDraft('submitting', false);
+      return false;
+    }
+
+    const beforeRootRect = measurementToTransitionRect(beforeRootMeasurement);
+    const beforeComposerRect = measurementToTransitionRect(beforeComposerMeasurement);
+    const needsPostClearMeasure = pendingFiles.length > 0 || pendingQuotes.length > 0 || (draftEditorHeight ?? 0) > 46;
+
     const sel = draft.selection();
     const messageID = generateId();
     const createdAt = Date.now();
@@ -1858,6 +2065,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       ...(parsedCommand || isShell ? { isCommand: true } : {}),
     };
 
+    let previewRow: NativeBodyRow | undefined;
     if (isShell) {
       const previewMessage = messageFrom({
         id: messageID,
@@ -1866,10 +2074,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         status: 'running',
         time: { created: createdAt },
       });
-      const previewRow = previewMessage ? nativeBodyRows([previewMessage])[0] : undefined;
-      if (previewRow) {
-        optimisticFirstSend.set({ handoff, row: previewRow });
-      }
+      previewRow = previewMessage ? nativeBodyRows([previewMessage])[0] : undefined;
     } else if (!parsedCommand) {
       const previewBody = messageWithComposerQuotes(
         activeQuotes,
@@ -1891,13 +2096,233 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           ),
         ],
       });
-      const previewRow = previewMessage ? nativeBodyRows([previewMessage])[0] : undefined;
+      previewRow = previewMessage ? nativeBodyRows([previewMessage])[0] : undefined;
+    }
+
+    const currentLaunchSeq = ++launchSeq;
+    const launchStillActive = () => alive() && launchSeq === currentLaunchSeq;
+    const useBubbleFlight = Boolean(animateTransition && !isShell && previewRow && messageSourcePromise);
+
+    batch(() => {
+      launchTransitionActive.set(true);
+      if (useBubbleFlight && messageSourcePromise) {
+        submittedDraftHold.set({
+          id: messageID,
+          text: overrideText === undefined ? sourceText : '',
+        });
+        previewFlight.begin(messageID, messageSourcePromise, {
+          sourceInset: 0,
+          reserveRow: false,
+          media,
+          requireUpward: false,
+          followToEnd: false,
+          duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS,
+        });
+      } else {
+        submittedDraftHold.set(null);
+      }
       if (previewRow) {
         optimisticFirstSend.set({ handoff, row: previewRow });
       }
+    });
+
+    let launchTransitionPromise: Promise<void> = Promise.resolve();
+    if (!animateTransition) {
+      welcomeTopChromeMotion.opacity.set(0);
+      welcomeBottomChromeMotion.opacity.set(0);
+      composerScrimMotion.opacity.set(1);
+      previewStatusMotion.opacity.set(1);
+      previewStatusMotion.translateY.set(0);
+      if (beforeRootRect && beforeComposerRect) {
+        const instantPlan = planNewSessionComposerGlide({
+          root: beforeRootRect,
+          before: beforeComposerRect,
+          bottomInset: DESKTOP_CHAT_COMPOSER_BOTTOM_INSET,
+        });
+        if (instantPlan) composerGlideMotion.translateY.set(instantPlan.endY);
+      }
+    } else {
+      previewStatusMotion.opacity.set(0);
+      previewStatusMotion.translateY.set(6);
+
+      const runComposerGlide = (afterRect?: DesktopTransitionRect | null): Promise<unknown> => {
+        if (!launchStillActive()) return Promise.resolve();
+        const plan = planNewSessionComposerGlide({
+          root: beforeRootRect,
+          before: beforeComposerRect,
+          after: afterRect,
+          bottomInset: DESKTOP_CHAT_COMPOSER_BOTTOM_INSET,
+        });
+        if (!plan) return Promise.resolve();
+        composerGlideMotion.translateY.set(plan.startY);
+        return composerGlideMotion
+          .play(
+            {
+              keyframes: [
+                { translateY: plan.startY },
+                { translateY: plan.endY },
+              ],
+            },
+            { duration: DESKTOP_NEW_SESSION_GLIDE_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+          )
+          .catch(() => {});
+      };
+
+      const startDockMotions = (): Promise<unknown> => {
+        if (!launchStillActive()) return Promise.resolve();
+        // Release the submitted text/media hold right as the bubble lifts off so sent content never rides down with the composer.
+        const estimatedCollapseShift = needsPostClearMeasure ? Math.max(0, ((draftEditorHeight ?? 44) - 44) / 2) : 0;
+        batch(() => {
+          submittedDraftHold.set(null);
+          if (estimatedCollapseShift > 0) composerGlideMotion.translateY.set(estimatedCollapseShift);
+        });
+
+        const chromeTopDone = welcomeTopChromeMotion
+          .play(
+            {
+              keyframes: [
+                { opacity: 1, translateY: 0 },
+                { opacity: 0, translateY: -14 },
+              ],
+            },
+            { duration: DESKTOP_NEW_SESSION_CHROME_EXIT_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+          )
+          .catch(() => {});
+
+        const chromeBottomDone = welcomeBottomChromeMotion
+          .play(
+            {
+              keyframes: [
+                { opacity: 1, translateY: 0 },
+                { opacity: 0, translateY: 10 },
+              ],
+            },
+            { duration: DESKTOP_NEW_SESSION_STARTERS_EXIT_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+          )
+          .catch(() => {});
+
+        const scrimDone = composerScrimMotion
+          .play(
+            { keyframes: [{ opacity: 0 }, { opacity: 1 }] },
+            { duration: DESKTOP_NEW_SESSION_SCRIM_ENTER_DURATION_MS, easing: 'easeOut' },
+          )
+          .catch(() => {});
+
+        const composerGlideDone: Promise<unknown> =
+          beforeRootRect && beforeComposerRect
+            ? needsPostClearMeasure && typeof requestAnimationFrame === 'function'
+              ? new Promise<void>(resolve => {
+                  glideMeasureFrame = requestAnimationFrame(() => {
+                    glideMeasureFrame = undefined;
+                    if (!launchStillActive()) { resolve(); return; }
+                    void (composerCardRef?.measure().catch(() => null) ?? Promise.resolve(null))
+                      .then(afterM => runComposerGlide(measurementToTransitionRect(afterM)))
+                      .then(() => resolve(), () => resolve());
+                  });
+                })
+              : runComposerGlide(beforeComposerRect)
+            : Promise.resolve();
+
+        return Promise.all([chromeTopDone, chromeBottomDone, scrimDone, composerGlideDone]);
+      };
+
+      const dockDone: Promise<unknown> =
+        useBubbleFlight && untracked(previewFlight.pending) && !untracked(previewFlight.moving)
+          ? new Promise<void>(resolve => {
+              let fired = false;
+              const trigger = () => {
+                if (fired) return;
+                fired = true;
+                onFlightTakeoff = null;
+                flightSyncTimer.clear();
+                void startDockMotions().then(() => resolve(), () => resolve());
+              };
+              onFlightTakeoff = trigger;
+              flightSyncTimer.schedule(trigger, DESKTOP_NEW_SESSION_FLIGHT_SYNC_FALLBACK_MS);
+            })
+          : startDockMotions();
+
+      const shellGlideDone: Promise<unknown> =
+        isShell && previewRow && messageSourcePromise && typeof requestAnimationFrame === 'function'
+          ? new Promise<void>(resolve => {
+              shellPreviewMotion.opacity.set(0);
+              shellMeasureFrame = requestAnimationFrame(() => {
+                shellMeasureFrame = undefined;
+                if (!launchStillActive()) { resolve(); return; }
+                void Promise.all([
+                  messageSourcePromise,
+                  shellPreviewRowRef?.measure().catch(() => null) ?? Promise.resolve(null),
+                ])
+                  .then(([srcM, dstM]) => {
+                    if (!launchStillActive()) return;
+                    const dy = planShellPreviewGlide({
+                      source: measurementToTransitionRect(srcM),
+                      target: measurementToTransitionRect(dstM),
+                    });
+                    if (dy <= 0) {
+                      shellPreviewMotion.opacity.set(1);
+                      shellPreviewMotion.translateY.set(0);
+                      return;
+                    }
+                    shellPreviewMotion.translateY.set(dy);
+                    shellPreviewMotion.opacity.set(1);
+                    return shellPreviewMotion
+                      .play(
+                        {
+                          keyframes: [
+                            { opacity: 0.9, translateY: dy },
+                            { opacity: 1, translateY: 0 },
+                          ],
+                        },
+                        { duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+                      )
+                      .catch(() => {});
+                  })
+                  .then(() => resolve(), () => resolve());
+              });
+            })
+          : Promise.resolve();
+
+      const statusRevealDone: Promise<void> = previewRow
+        ? new Promise<void>(resolve => {
+            statusRevealTimer.schedule(() => {
+              if (!launchStillActive()) { resolve(); return; }
+              void previewStatusMotion
+                .play(
+                  {
+                    keyframes: [
+                      { opacity: 0, translateY: 6 },
+                      { opacity: 1, translateY: 0 },
+                    ],
+                  },
+                  { duration: DESKTOP_NEW_SESSION_STATUS_ENTER_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+                )
+                .then(() => resolve(), () => resolve());
+            }, DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS);
+          })
+        : Promise.resolve();
+
+      const flightDone = previewFlight.whenSettled() ?? Promise.resolve();
+      const allSettled = Promise.all([
+        dockDone,
+        shellGlideDone,
+        statusRevealDone,
+        flightDone,
+      ]).then(() => undefined);
+
+      launchTransitionPromise = new Promise<void>(resolve => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          transitionDeadlineTimer.clear();
+          resolve();
+        };
+        transitionDeadlineTimer.schedule(finish, DESKTOP_NEW_SESSION_TRANSITION_TIMEOUT_MS);
+        void allSettled.then(finish, finish);
+      });
     }
 
-    setDraft('submitting', true);
     let handedOff = false;
     try {
       const executeSubmit = async () => {
@@ -2017,7 +2442,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         if (pendingQuotes.length > 0 && !rawPrompt.startsWith('/')) {
           desktopClearAdmittedConversationQuotes('draft', pendingQuotes, quoteWindowId);
         }
+        await launchTransitionPromise;
+        if (!isStillCurrent()) return;
         handedOff = true;
+        handedOffToSession = true;
+        clearDesktopComposerGlideOrigin(props?.windowId ?? ownerWindow.windowId);
         if (props?.onSessionCreated) {
           stageDesktopWindowFirstSend(props.windowId ?? ownerWindow.windowId, created, handoff);
           props.onSessionCreated({ id: created.id, title: created.title, directory: created.directory, updated: createdAt });
@@ -2033,7 +2462,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       if (alive()) {
         setDraft('submitting', false);
         if (handedOff && isShell) composer.exitShellMode();
-        if (!handedOff) optimisticFirstSend.set(null);
+        if (!handedOff) resetLaunchTransition();
       }
     }
     return handedOff;
@@ -2724,6 +3153,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   }
 
   const draftQuotes = () => desktopConversationQuotes('draft', quoteWindowId);
+  const displayedDraftText = () => (launchTransitionActive() ? '' : newSessionDraft.text());
+  const holdingSubmittedMedia = () => launchTransitionActive() && submittedDraftHold() !== null;
+  const displayedDraftAttachments = () => (launchTransitionActive() && !holdingSubmittedMedia() ? [] : newSessionDraft.attachments());
+  const displayedDraftQuotes = () => (launchTransitionActive() && !holdingSubmittedMedia() ? [] : draftQuotes());
+  const submittedComposerText = () =>
+    previewFlight.composerSnapshot(displayedDraftText(), launchTransitionActive(), submittedDraftHold());
   const canSend = () =>
     (newSessionDraft.text().trim().length > 0 || newSessionDraft.attachments().length > 0 || draftQuotes().length > 0) &&
     !draft.submitting();
@@ -2752,43 +3187,89 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const emptySendFill = () =>
     p().dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.10)';
 
+  const composerScrimBackground = () => {
+    const bg = desktopStageOpaqueColor();
+    if (platform.os === 'macos') {
+      if (!p().dark) {
+        return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.22)} 14%, ${desktopColorWithAlpha(bg, 0.62)} 76%, ${desktopColorWithAlpha(bg, 0.96)} 100%)`;
+      }
+      return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.28)} 14%, ${desktopColorWithAlpha(bg, 0.64)} 78%, ${desktopColorWithAlpha(bg, 0.94)} 100%)`;
+    }
+    return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.65)} 14%, ${desktopColorWithAlpha(bg, 0.94)} 36%, ${desktopColorWithAlpha(bg, 0.98)} 100%)`;
+  };
+
   return (
-    <If
-      when={optimisticFirstSend()}
-      else={() => (
     <View
+      ref={r => {
+        welcomeRootRef = r;
+        previewFlight.transcriptRef(r);
+      }}
+      onLayout={refreshIdleComposerRect}
       testID="desktop-new-session-welcome"
       style={{
         flex: 1,
         position: 'relative',
         backgroundColor: 'transparent',
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingHorizontal: miniChat ? 12 : 24,
-        paddingTop: DESKTOP_GEOMETRY.headerHeight + (miniChat ? 8 : 0),
-        paddingBottom: miniChat ? 16 : 56,
       }}
     >
-      <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth, ...entranceMotion.style }}>
-        <Text
-          style={{
-            fontSize: miniChat ? 20 : 30,
-            fontWeight: '400',
-            color: p().foreground,
-            textAlign: 'center',
-            marginBottom: miniChat ? 16 : 24,
-          }}
-        >
-          {headingText()}
-        </Text>
-
-        {/* Top-left context row above composer: Project + Git Branch (1:1 with Electron) */}
+      <If when={launchTransitionActive()}>
         <View
-          ref={r => {
-            draftChipRowRef = r;
-          }}
+          accessible={false}
+          accessibilityElementsHidden
           style={{
-            flexDirection: 'row',
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 140,
+            pointerEvents: 'none',
+            zIndex: 0,
+            backgroundImage: composerScrimBackground(),
+            ...composerScrimMotion.style,
+          }}
+        />
+      </If>
+
+      <View
+        style={{
+          flex: 1,
+          position: 'relative',
+          zIndex: 1,
+          backgroundColor: 'transparent',
+          alignItems: 'center',
+          justifyContent: 'center',
+          paddingHorizontal: miniChat ? 12 : 24,
+          paddingTop: DESKTOP_GEOMETRY.headerHeight + (miniChat ? 8 : 0),
+          paddingBottom: miniChat ? 16 : 56,
+        }}
+      >
+        <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth, ...entranceMotion.style }}>
+          <View
+            accessibilityElementsHidden={launchTransitionActive()}
+            style={{
+              ...(launchTransitionActive() ? welcomeTopChromeMotion.style : {}),
+              pointerEvents: launchTransitionActive() ? 'none' : 'auto',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: miniChat ? 20 : 30,
+                fontWeight: '400',
+                color: p().foreground,
+                textAlign: 'center',
+                marginBottom: miniChat ? 16 : 24,
+              }}
+            >
+              {headingText()}
+            </Text>
+
+            {/* Top-left context row above composer: Project + Git Branch (1:1 with Electron) */}
+            <View
+              ref={r => {
+                draftChipRowRef = r;
+              }}
+              style={{
+                flexDirection: 'row',
             alignItems: 'center',
             gap: 6,
             paddingHorizontal: 2,
@@ -3567,8 +4048,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             </Popover>
           </If>
         </View>
+        </View>
 
-        <View style={{ position: 'relative', width: '100%' }}>
+        <View
+          style={{
+            position: 'relative',
+            width: '100%',
+            ...(launchTransitionActive() ? composerGlideMotion.style : {}),
+          }}
+        >
           <DesktopLeaderKeyHint showProjectAction showBranchAction />
 
           <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
@@ -3576,6 +4064,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           </View>
 
           <View
+            ref={r => {
+              composerCardRef = r;
+              if (r) refreshIdleComposerRect();
+            }}
+            onLayout={refreshIdleComposerRect}
             testID="desktop-new-session-composer"
             style={{
               ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
@@ -3587,13 +4080,16 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               ...desktopDictationRingStyle(dictation.active()),
             }}
           >
-          <If when={newSessionDraft.attachments().length > 0}>
+          <If when={displayedDraftAttachments().length > 0}>
             <View
+              ref={r => {
+                draftAttachmentsRef = r;
+              }}
               testID="desktop-new-session-attachments"
               style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
             >
               <Each
-                of={newSessionDraft.attachments()}
+                of={displayedDraftAttachments()}
                 key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
               >
                 {att => (
@@ -3612,7 +4108,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           </If>
           <If when={!composer.isShellMode()}>
             <NativeConversationQuoteChips
-              quotes={draftQuotes()}
+              quotes={displayedDraftQuotes()}
               disabled={draft.submitting()}
               onRemove={idx => {
                 if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx, quoteWindowId);
@@ -3621,7 +4117,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           </If>
           <If when={platform.os !== 'macos' && !composer.isShellMode()}>
             <DesktopComposerReferenceChips
-              references={newSessionDraft.references()}
+              references={launchTransitionActive() ? [] : newSessionDraft.references()}
               disabled={draft.submitting()}
               onRemove={composer.removeReference}
             />
@@ -3631,10 +4127,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             ref={r => { draftInputBoxRef = r; }}
             style={{
               position: 'relative',
-              minHeight: dictation.active() && draftEditorHeight ? draftEditorHeight : undefined,
+              minHeight: (submittedComposerText() || dictation.active()) && draftEditorHeight ? draftEditorHeight : undefined,
             }}
             onLayout={({ bounds }) => {
-              if (bounds.size.height > 0 && !dictation.active()) {
+              if (bounds.size.height > 0 && !dictation.active() && !launchTransitionActive()) {
                 draftEditorHeight = bounds.size.height;
               }
             }}
@@ -3643,14 +4139,22 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             onPressUp={dictation.onInputPressUp}
             onMouseUp={dictation.onInputPressUp}
           >
+          <NativeSubmittedComposerText
+            text={submittedComposerText()}
+            multiline
+            paddingVertical={0}
+            paddingHorizontal={2}
+            justifyContent="flex-start"
+            textStyle={{ fontSize: 14, lineHeight: 22, color: p().foreground }}
+          />
           <NativeComposerInlineChips
             ownerID="desktop-new-session-editor"
             inputID="desktop-new-session-input"
-            textLength={newSessionDraft.text().length}
-            text={newSessionDraft.text()}
-            attachments={composer.isShellMode() ? undefined : newSessionDraft.attachments()}
-            references={composer.isShellMode() ? [] : newSessionDraft.references()}
-            active={alive() && isDraftActive() && !draft.submitting() && !composer.isShellMode()}
+            textLength={displayedDraftText().length}
+            text={displayedDraftText()}
+            attachments={composer.isShellMode() ? undefined : displayedDraftAttachments()}
+            references={composer.isShellMode() || launchTransitionActive() ? [] : newSessionDraft.references()}
+            active={alive() && isDraftActive() && !draft.submitting() && !launchTransitionActive() && !composer.isShellMode()}
             foreground={p().foreground}
           />
           <Input
@@ -3664,7 +4168,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             submitBehavior="submit"
             caret={!dictation.active()}
             disabled={draft.submitting()}
-            value={newSessionDraft.text()}
+            value={displayedDraftText()}
             selectedRange={draftSelectedRange() ?? composer.selectedRange()}
             onFocus={() => {
               draftInputFocused.set(true);
@@ -3713,9 +4217,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               else void submitPrompt();
             }}
             placeholder={
-              composer.isShellMode()
-                ? composer.placeholder()
-                : desktopVoiceInputPlaceholder(asrSupported(), dictation.active())
+              submittedComposerText()
+                ? ''
+                : composer.isShellMode()
+                  ? composer.placeholder()
+                  : desktopVoiceInputPlaceholder(asrSupported(), dictation.active())
             }
             style={{
               minHeight: 44,
@@ -3966,6 +4472,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
         {/* Borderless Starter Prompts Row below composer + right-aligned '+' picker (1:1 with Electron DraftPresetChips) */}
         <View
+          accessibilityElementsHidden={launchTransitionActive()}
+          style={{
+            ...(launchTransitionActive() ? welcomeBottomChromeMotion.style : {}),
+            pointerEvents: launchTransitionActive() ? 'none' : 'auto',
+          }}
+        >
+        <View
           testID="desktop-new-session-starters-row"
           style={{
             flexDirection: 'row',
@@ -3987,31 +4500,35 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             }}
           >
             <Each of={resolvedStarters()} key={starter => starter.id}>
-              {starter => (
-                <Button
-                  testID={`desktop-starter-${starter().ref.name}`}
-                  disabled={draft.submitting()}
-                  style={{
-                    paddingHorizontal: 8,
-                    paddingVertical: 5,
-                    borderRadius: 7,
-                    borderWidth: 0,
-                    backgroundColor: 'transparent',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 5,
-                    ...desktopSpringTransition(),
-                  }}
-                  hoverStyle={desktopStarterHoverStyle()}
-                  activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                  onPress={() => { void submitPrompt(starter().submitText); }}
-                >
-                  <Icon name={starter().icon} size={13} color={p().mutedForeground} opacity={0.7} />
-                  <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
-                    {starter().label}
-                  </Text>
-                </Button>
-              )}
+              {starter => {
+                let starterButtonRef: ViewRef | null = null;
+                return (
+                  <Button
+                    ref={node => { starterButtonRef = node; }}
+                    testID={`desktop-starter-${starter().ref.name}`}
+                    disabled={draft.submitting()}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      borderRadius: 7,
+                      borderWidth: 0,
+                      backgroundColor: 'transparent',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      ...desktopSpringTransition(),
+                    }}
+                    hoverStyle={desktopStarterHoverStyle()}
+                    activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                    onPress={() => { void submitPrompt(starter().submitText, { starterRef: starterButtonRef }); }}
+                  >
+                    <Icon name={starter().icon} size={13} color={p().mutedForeground} opacity={0.7} />
+                    <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
+                      {starter().label}
+                    </Text>
+                  </Button>
+                );
+              }}
             </Each>
           </View>
 
@@ -4174,7 +4691,78 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             </View>
           </Popover>
         </View>
+        </View>
       </View>
+      </View>
+
+      <If when={optimisticFirstSend()}>
+        {preview => (
+          <View
+            testID="desktop-new-session-send-preview"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 5,
+              pointerEvents: 'none',
+              backgroundColor: 'transparent',
+              alignItems: 'center',
+              paddingHorizontal: 24,
+              paddingTop: DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING,
+              paddingBottom: 24,
+            }}
+          >
+            <View
+              style={{
+                width: '100%',
+                maxWidth: DESKTOP_GEOMETRY.chatMaxWidth,
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              <NativeSendFlightRow
+                flight={previewFlight}
+                id={preview().row.head.id}
+                hasAttachments={preview().row.head.files.length > 0}
+                render={() => (
+                  <View
+                    ref={r => { shellPreviewRowRef = r; }}
+                    class="pt-2"
+                    style={{ ...shellPreviewMotion.style }}
+                  >
+                    <NativeTranscriptBody
+                      row={preview().row}
+                      sendFlight={previewFlight}
+                      stagedAttachmentPreview
+                      userSendState="sending"
+                      target={draftAttachmentTarget()}
+                      current={alive}
+                      renderCard={() => null}
+                    />
+                  </View>
+                )}
+              />
+              <View style={{ marginTop: DESKTOP_CHAT_FIRST_TURN_HEADER_GAP, ...previewStatusMotion.style }}>
+                <NativeTurnHeader
+                  message={preview().row.head}
+                  modelName={resolveModelDisplayName(
+                    preview().handoff.model?.providerID,
+                    preview().handoff.model?.id,
+                    catalog.models(),
+                  )}
+                  identityKey={preview().row.turn?.turnId}
+                />
+                <NativeSessionReplyStatus
+                  presentation={previewStatusPresentation}
+                  current={alive}
+                />
+              </View>
+            </View>
+          </View>
+        )}
+      </If>
 
       <DesktopToastHost
         testID="desktop-new-session-toast"
@@ -4182,62 +4770,5 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         onDismiss={() => setDraft('actionToast', null)}
       />
     </View>
-      )}
-    >
-      {preview => (
-        <View
-          testID="desktop-new-session-send-preview"
-          style={{
-            flex: 1,
-            position: 'relative',
-            backgroundColor: 'transparent',
-            alignItems: 'center',
-            paddingHorizontal: miniChat ? 12 : 24,
-            paddingTop: DESKTOP_GEOMETRY.headerHeight + (miniChat ? 8 : 24),
-            paddingBottom: 24,
-          }}
-        >
-          <View
-            style={{
-              width: '100%',
-              maxWidth: DESKTOP_GEOMETRY.chatMaxWidth,
-              flex: 1,
-              minWidth: 0,
-            }}
-          >
-            <View class="pt-2">
-              <NativeTranscriptBody
-                row={preview().row}
-                stagedAttachmentPreview
-                userSendState="sending"
-                target={draftAttachmentTarget()}
-                current={alive}
-                renderCard={() => null}
-              />
-            </View>
-            <View style={{ marginTop: 28 }}>
-              <NativeTurnHeader
-                message={preview().row.head}
-                modelName={resolveModelDisplayName(
-                  preview().handoff.model?.providerID,
-                  preview().handoff.model?.id,
-                  catalog.models(),
-                )}
-                identityKey={preview().row.turn?.turnId}
-              />
-              <NativeSessionReplyStatus
-                presentation={previewStatusPresentation}
-                current={alive}
-              />
-            </View>
-          </View>
-          <DesktopToastHost
-            testID="desktop-new-session-toast"
-            message={draft.actionToast()}
-            onDismiss={() => setDraft('actionToast', null)}
-          />
-        </View>
-      )}
-    </If>
   );
 }

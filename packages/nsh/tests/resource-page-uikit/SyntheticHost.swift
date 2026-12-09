@@ -52,6 +52,9 @@ import Foundation
         let response: ResourceWebPreviewResponse
         if components.percentEncodedPath == "/api/fs/stat", items.count == 1, items[0].name == "path", let path = items[0].value {
             count("statReads"); response = try json(metadata(path))
+        } else if components.percentEncodedPath == "/api/fs/raw", items.count == 1, items[0].name == "path", let path = items[0].value, let file = files[path] {
+            if path == "/fixture/watch.png" { bump() }
+            count("file:" + path); response = ResourceWebPreviewResponse(status: 200, mime: file.0, data: file.1)
         } else if items.isEmpty, route.hasPrefix("/api/fs/serve/"), let file = files[String(route.dropFirst("/api/fs/serve".count))] {
             let path = String(route.dropFirst("/api/fs/serve".count))
             if path == "/fixture/watch.png" { bump() }

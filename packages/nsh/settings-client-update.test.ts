@@ -63,16 +63,22 @@ function createReactiveHarness() {
 /** Transpile with a getter wrapper for JSX props so signal reads re-evaluate lazily like NSH's JSX compiler. */
 function loadReactiveClientUpdate(options: {
   runtimeReload?: boolean;
+  desktop?: boolean;
+  updaterChannels?: Record<string, string>;
   download?: () => Promise<void>;
   reload?: () => Promise<unknown>;
+  restartToPackage?: () => Promise<void>;
 } = {}) {
   const reactive = createReactiveHarness();
   const storage = new Map<string, string>();
   const toastState = reactive.signal<ToastMessage | null>(null);
-  const checkForPackage = vi.fn(async () => ({ version: '0.4.0-beta.17', build: 17, notes: 'Notes' }));
+  const checkForPackage = vi.fn(async (_opts?: Record<string, unknown>) => ({ version: '0.4.0-beta.17', build: 17, notes: 'Notes' }));
   const downloadPackage = vi.fn(async (onProgress?: (p: { received: number; total?: number }) => void) => {
     onProgress?.({ received: 100, total: 100 });
     if (options.download) await options.download();
+  });
+  const restartToPackage = vi.fn(async () => {
+    if (options.restartToPackage) await options.restartToPackage();
   });
   const nativeCall = vi.fn(async (name: string) => {
     if (name === 'runtime.reload') return options.reload ? options.reload() : true;
@@ -80,7 +86,10 @@ function loadReactiveClientUpdate(options: {
   });
   const host = {
     available: () => true,
-    params: options.runtimeReload === false ? {} : { runtimeReload: true },
+    params: {
+      ...(options.runtimeReload === false ? {} : { runtimeReload: true }),
+      ...(options.updaterChannels ? { updaterChannels: options.updaterChannels } : {}),
+    },
     call: nativeCall,
   };
   let toastPropReader: (() => ToastMessage | null) | null = null;
@@ -93,6 +102,7 @@ function loadReactiveClientUpdate(options: {
       host,
       locale: () => 'zh-CN',
       openUrl: async () => ({ opened: true }),
+      platform: options.desktop ? { desktop: true, os: 'macos' } : { desktop: false, os: 'ios' },
       signal: reactive.signal,
       Storage: {
         getItem: async (key: string) => storage.get(key) ?? null,
@@ -106,6 +116,7 @@ function loadReactiveClientUpdate(options: {
       checkForPackage,
       checkForUpdate: vi.fn(async () => null),
       downloadPackage,
+      restartToPackage,
       runningPackage: () => ({ version: '0.4.0-beta.16', build: 16 }),
       shellInfo: () => ({ version: '0.4.0-beta.16', build: 16, nshVersion: '0.8.0', packages: true }),
     },
@@ -175,7 +186,9 @@ function loadReactiveClientUpdate(options: {
     mod,
     reactive,
     nativeCall,
+    checkForPackage,
     downloadPackage,
+    restartToPackage,
     getToast: () => toastPropReader?.() ?? null,
     getSheet: () => sheetPropReader?.() ?? null,
   };
@@ -367,5 +380,33 @@ describe('settings-client-update restart & notification flow', () => {
     expect(aboutSource).not.toContain('{client.dialog()}');
     expect(clientUpdateSource).toContain('<ClientDialog />');
     expect(aboutSource).toContain('<ClientDialog />');
+  });
+
+  test('desktop client uses updaterChannels beta feed URL and restartToPackage without runtimeReload', async () => {
+    const betaFeed = 'https://updates.example.com/nsh-ota/desktop/1/beta/latest.json';
+    const env = loadReactiveClientUpdate({
+      runtimeReload: false,
+      desktop: true,
+      updaterChannels: { beta: betaFeed },
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, () => {});
+    client.dialog();
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(env.checkForPackage).toHaveBeenCalledWith({ url: betaFeed, locale: 'zh-CN' });
+    expect(client.canRestart()).toBe(true);
+
+    client.updateNow();
+    await ticks();
+    expect(client.phase()).toBe('ready');
+
+    await client.restart();
+    await ticks();
+    expect(env.restartToPackage).toHaveBeenCalledTimes(1);
+    expect(env.nativeCall).not.toHaveBeenCalled();
+    env.reactive.dispose();
   });
 });

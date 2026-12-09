@@ -1,6 +1,6 @@
-import { cleanup, effect, host, locale, openUrl, Storage, untracked } from 'nsh';
+import { cleanup, effect, host, locale, openUrl, platform, Storage, untracked } from 'nsh';
 import { showNativeConfirm } from './confirm-dialog';
-import { checkForPackage, checkForUpdate, downloadPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
+import { checkForPackage, checkForUpdate, downloadPackage, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
 import { native } from './runtime';
 import { readReleaseNotes } from './settings-about-release';
@@ -30,7 +30,8 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   cleanup(() => syncSheet(false));
 
   const busy = () => shared.phase() === 'checking' || shared.phase() === 'downloading' || shared.phase() === 'restarting';
-  const canRestart = () => !fixture && host.available() && host.params?.runtimeReload === true && !shared.reloadFailed();
+  const desktopRestart = () => !fixture && platform?.desktop === true && typeof restartToPackage === 'function';
+  const canRestart = () => !fixture && !shared.reloadFailed() && ((host.available() && host.params?.runtimeReload === true) || desktopRestart());
   const runningVersion = () => runningPackage()?.version ?? shell?.version ?? undefined;
   const readChannel = (): Promise<Channel> => shared.channel() ? Promise.resolve(shared.channel()!) : (reading ??= Storage.getItem(prefKey).then(v => { const s: Channel = v === 'beta' || v == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable'; setShared('channel', s); return s; }).finally(() => { reading = undefined; }));
   effect(() => { if (active()) untracked(() => { void readChannel().catch(() => { if (!busy()) setShared('phase', 'checkFailed'); }); }); });
@@ -55,9 +56,13 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       const next = changeChannel ?? prev;
       if (next !== prev) await saveChannel(next);
       if (!supported) { if (!changeChannel) setLocal('showUnsupported', true); setShared('phase', 'idle'); return; }
-      const opts = { channel: next === 'beta' ? next : undefined, locale: language() === 'system' ? locale() : language() };
-      const pkg = shell?.packages ? await checkForPackage(opts) : null;
-      const appUpdate = pkg ? null : await checkForUpdate(opts);
+      const localeValue = language() === 'system' ? locale() : language();
+      const updaterChannels = host.params?.updaterChannels as Record<string, unknown> | undefined;
+      const betaFeedUrl = typeof updaterChannels?.beta === 'string' && updaterChannels.beta.startsWith('https://') ? updaterChannels.beta : undefined;
+      const updateOpts = { channel: next === 'beta' ? next : undefined, locale: localeValue };
+      const packageOpts = next === 'beta' && betaFeedUrl ? { url: betaFeedUrl, locale: localeValue } : updateOpts;
+      const pkg = shell?.packages ? await checkForPackage(packageOpts) : null;
+      const appUpdate = pkg ? null : await checkForUpdate(updateOpts);
       const found: Offer | null = pkg ? { kind: 'package', update: pkg } : appUpdate ? { kind: 'installer', update: appUpdate } : null;
       const rollback = changeChannel === 'stable' && prev === 'beta' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
       if (rollback) {
@@ -85,8 +90,13 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   async function restart() {
     if (shared.phase() !== 'ready' || !canRestart()) return;
     setShared({ phase: 'restarting', readyNoticeVersion: null });
-    try { if (await native<boolean>('runtime.reload') !== true) throw new Error('reload_unavailable'); }
-    catch { const version = !sheetVisible() ? shared.offer()?.update.version ?? null : null; setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) }); }
+    try {
+      if (desktopRestart()) {
+        await restartToPackage();
+        return;
+      }
+      if (await native<boolean>('runtime.reload') !== true) throw new Error('reload_unavailable');
+    } catch { const version = !sheetVisible() ? shared.offer()?.update.version ?? null : null; setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) }); }
   }
 
   const status = () => shared.phase() === 'ready' ? t(canRestart() ? 'settings.nsh.about.clientUpdateReadyRestart' : 'settings.nsh.about.clientUpdateReady') : PHASE_STATUS[shared.phase()] ? t(PHASE_STATUS[shared.phase()]!) : undefined;

@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { formatAbsoluteMessageTimestamp as sharedFormatAbsoluteMessageTimestamp } from '../ui/src/lib/time-format-core';
 import { formatAbsoluteMessageTimestamp, formatAssistantFooterTimestamp } from './transcript-time-core';
-import { resolveDesktopWindowedStartIndex } from './history-context';
+import { expandDesktopWindowedTailCount, resolveDesktopWindowedStartIndex } from './history-context';
 import { messageFrom } from './model';
 import { nativeBodyRows } from './transcript-body-model';
 import { nativeRowTurnPresentation } from './transcript-tools-turn-model';
@@ -119,10 +119,14 @@ describe('assistant footer timestamp parity with Electron', () => {
       timestamp: '2026-12-08 15:54',
       timestampVisible: true,
     }));
+    const rootMetrics = hoveredTree[0];
+    expect(rootMetrics?.props.class).toContain('flex-row');
+    expect(rootMetrics?.props.class).not.toContain('flex-wrap');
+    expect(rootMetrics?.props.style).toMatchObject({ flexShrink: 0 });
     const tsNode = hoveredTree.find(n => n.props.testID === 'history-timestamp-m-1');
     expect(tsNode).toBeDefined();
     expect(tsNode?.children).toEqual(['2026-12-08 15:54']);
-    expect(tsNode?.props.style).toMatchObject({ color: '#888888', fontVariant: ['tabular-nums'], numberOfLines: 1 });
+    expect(tsNode?.props.style).toMatchObject({ color: '#888888', fontVariant: ['tabular-nums'], numberOfLines: 1, flexShrink: 0 });
 
     // Timestamp still renders on hover even when TPS and duration are absent.
     const timestampOnly = collectNodes(NativeTurnMetrics({
@@ -188,5 +192,53 @@ describe('desktop tail windowing preserves latest turn duration after long strea
 
     const start = resolveDesktopWindowedStartIndex(all, 48, true);
     expect(start).toBe(hugeOlder.length);
+  });
+
+  it('expands past a 400+ step preceding turn in one step instead of stalling at the current boundary', () => {
+    const hugeFirstTurn = [
+      user('u-1', 1_000),
+      ...Array.from({ length: 407 }, (_, index) => step(`a-1-${index}`, 2_000 + index * 1_000, 2_500 + index * 1_000, 2_800 + index * 1_000, index === 406 ? 'stop' : 'tool-calls')),
+    ];
+    const secondTurn = [
+      user('u-2', 500_000),
+      ...Array.from({ length: 81 }, (_, index) => step(`a-2-${index}`, 501_000 + index * 1_000, 501_500 + index * 1_000, 501_800 + index * 1_000, 'tool-calls')),
+    ];
+    const all = [...hugeFirstTurn, ...secondTurn];
+
+    // Initial cold open still stays at Turn 2.
+    const initialStart = resolveDesktopWindowedStartIndex(all, 48, true);
+    expect(initialStart).toBe(hugeFirstTurn.length);
+
+    // Expanding once must reveal Turn 1 immediately rather than snapping back to `hugeFirstTurn.length`.
+    const expandedLimit = expandDesktopWindowedTailCount(all, initialStart, 48, 36, true);
+    expect(resolveDesktopWindowedStartIndex(all, expandedLimit, true)).toBe(0);
+  });
+
+  it('expands one preceding turn at a time across multi-turn transcripts with a long middle turn', () => {
+    const turn1 = [user('u-1', 1_000), step('a-1', 1_500, 1_600, 1_800, 'stop')];
+    const turn2 = [
+      user('u-2', 10_000),
+      ...Array.from({ length: 120 }, (_, index) => step(`a-2-${index}`, 11_000 + index * 1_000, 11_500 + index * 1_000, 11_800 + index * 1_000, index === 119 ? 'stop' : 'tool-calls')),
+    ];
+    const turn3 = [user('u-3', 200_000), step('a-3', 201_000, 201_500, 201_800, 'stop')];
+    const all = [...turn1, ...turn2, ...turn3];
+
+    const start0 = resolveDesktopWindowedStartIndex(all, 48, true);
+    expect(start0).toBe(turn1.length + turn2.length);
+
+    const limit1 = expandDesktopWindowedTailCount(all, start0, 48, 36, true);
+    const start1 = resolveDesktopWindowedStartIndex(all, limit1, true);
+    expect(start1).toBe(turn1.length);
+
+    const limit2 = expandDesktopWindowedTailCount(all, start1, limit1, 36, true);
+    const start2 = resolveDesktopWindowedStartIndex(all, limit2, true);
+    expect(start2).toBe(0);
+  });
+
+  it('wires expandDesktopWindowedTailCount into desktop-chat older history commits and local prefix expansion', () => {
+    const source = readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8');
+    expect(source).toContain('beforeOlderHistoryCommit: () => beforeOlderHistoryCommitRef?.()');
+    const occurrences = source.match(/expandDesktopWindowedTailCount\(/g) ?? [];
+    expect(occurrences.length).toBeGreaterThanOrEqual(2);
   });
 });

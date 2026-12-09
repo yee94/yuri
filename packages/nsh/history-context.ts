@@ -31,6 +31,40 @@ export function resolveDesktopWindowedStartIndex(all: readonly Message[], limit:
   }
   return start;
 }
+
+/**
+ * Expand the desktop transcript's local tail window when the user loads older history.
+ * Guarantees forward progress across long tool-heavy turns: if a fixed step lands inside
+ * a long turn and `resolveDesktopWindowedStartIndex` would snap back to the already
+ * visible boundary, advance to the preceding authored-user turn boundary.
+ */
+export function expandDesktopWindowedTailCount(
+  all: readonly Message[],
+  currentStart: number,
+  currentLimit: number,
+  step: number,
+  session: boolean,
+): number {
+  if (all.length === 0 || currentStart <= 0) return Math.max(currentLimit, all.length);
+  const clampedStart = Math.min(currentStart, all.length);
+  const shown = Math.max(currentLimit, all.length - clampedStart);
+  const candidateLimit = Math.min(all.length, shown + Math.max(1, step));
+  if (candidateLimit >= all.length) return all.length;
+
+  const resolvedStart = resolveDesktopWindowedStartIndex(all, candidateLimit, session);
+  if (resolvedStart < clampedStart) {
+    return Math.max(candidateLimit, all.length - resolvedStart);
+  }
+
+  if (session) {
+    for (let i = clampedStart - 1; i >= 0; i--) {
+      if (isAuthoredUser(all[i]!)) {
+        return all.length - i;
+      }
+    }
+  }
+  return all.length;
+}
 function textHeight(text: string, remainingHeight: number) {
   const columnsPerLine = 40, lineHeight = 22, requiredLines = Math.max(1, Math.ceil(remainingHeight / lineHeight));
   let lines = 0, columns = 0;

@@ -1953,6 +1953,27 @@ describe('native chat authority and lifecycle', () => {
     expect(post.body.files).toBeUndefined();
     expect(post.body.text).toContain('Attachment "huge-host.png": "/workspace/huge-host.png"');
   });
+  it('stats referenced file:// non-images and turns large host files into <system-reminder> references', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const chat = state.createChat(target);
+    await chat.draftReady;
+    chat.insertReference({ kind: 'file', value: '/Users/demo/Downloads/demo.mp4', label: '/Users/demo/Downloads/demo.mp4' });
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path.startsWith('/api/fs/stat?')) return { path: '/Users/demo/Downloads/demo.mp4', size: 150 * 1024 * 1024 };
+      if (path.includes('/prompt?')) {
+        const sent = body as { id: string; text: string };
+        return { id: sent.id, sessionID: 's', type: 'user', payload: { text: sent.text } };
+      }
+      return normal(path, method, body);
+    };
+    expect(await chat.send(), chat.error()).toBe(true);
+    const post = requests().find(input => input.path.includes('/prompt?'));
+    expect(post.body.files).toBeUndefined();
+    expect(post.body.text).toContain('@/Users/demo/Downloads/demo.mp4');
+    expect(post.body.text).toContain('Attachment "demo.mp4": "/Users/demo/Downloads/demo.mp4"');
+  });
   it('sends attachment-only prompts and clears only captured files on success', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();
     const first = { uri: 'attachment://first', name: 'one.png', mime: 'image/png' };

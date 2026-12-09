@@ -180,8 +180,10 @@ export function createFsService({ config, native, settings, now = () => Date.now
     if ((await withinRuntimeDirectory(canonical)) || (await withinWorkspace(canonical, READABLE_DATA_DIRS))) {
       return true;
     }
-    const tempAttachmentsRoot = await canonicalize(path.join(os.tmpdir(), 'yuri-prompt-attachments'));
-    return isWithin(tempAttachmentsRoot, canonical);
+    for (const dir of ['yuri-prompt-attachments', 'opencode']) {
+      if (isWithin(await canonicalize(path.join(os.tmpdir(), dir)), canonical)) return true;
+    }
+    return false;
   };
 
   /** Resolves before checking, and checks before touching the file, so outside paths do not reveal existence. */

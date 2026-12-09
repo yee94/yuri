@@ -24,8 +24,8 @@ const DATA: AdeRow[] = [
   { id: 'yuri-electron', name: 'Yuri (Electron)', idleCpu: 7.8, idleRam: 1452, n5: 14.5, n10: 5.2, n20: 1829, postGc: 1442, tti: 22662 },
   { id: 't3', name: 'T3 Code', idleCpu: 35.9, idleRam: 1828, n5: 67.7, n10: 34.7, n20: 2153, postGc: 1571, tti: 1177 },
   { id: 'codex', name: 'Codex', idleCpu: 63.0, idleRam: 2183, n5: 70.6, n10: 93.5, n20: 1668, postGc: 1574, tti: 8768 },
-  { id: 'dsh', name: 'DeepSeek Harness', idleCpu: 2.9, idleRam: 1041, n5: 174.8, n10: null, n20: 901, postGc: 531, tti: 339 },
-  { id: 'paseo', name: 'Paseo', idleCpu: 5.8, idleRam: 1346, n5: null, n10: null, n20: 1309, postGc: 1169, tti: 936 },
+  { id: 'dsh', name: 'DeepSeek Harness', idleCpu: 3.8, idleRam: 1046, n5: 22.9, n10: 27.6, n20: 5613, postGc: 624, tti: 948 },
+  { id: 'paseo', name: 'Paseo', idleCpu: 7.2, idleRam: 1291, n5: 26.3, n10: 28.9, n20: 1164, postGc: 1034, tti: 1596 },
   { id: 'cursor', name: 'Cursor', idleCpu: 66.4, idleRam: 2741, n5: null, n10: null, n20: 1945, postGc: 1989, tti: 1843 },
 ];
 
@@ -47,8 +47,8 @@ const METRICS: Record<MetricKey, {
     en: '20-Task RAM',
     unit: ' MB',
     decimals: 0,
-    scaleMax: 2200,
-    defaultCompareId: 't3',
+    scaleMax: 5700,
+    defaultCompareId: 'dsh',
     verbZh: '低于',
     verbEn: 'Less RAM than',
     nounZh: '峰值内存',
@@ -73,8 +73,8 @@ const METRICS: Record<MetricKey, {
     en: 'Speed',
     unit: ' s',
     decimals: 1,
-    scaleMax: 180,
-    defaultCompareId: 't3',
+    scaleMax: 75,
+    defaultCompareId: 'codex',
     verbZh: '快于',
     verbEn: 'Faster than',
     nounZh: '完成耗时',
@@ -109,7 +109,7 @@ const COPY = {
       postGc: 'Post-GC 稳态',
       tti: '冷启动 TTI',
     },
-    method: 'Apple M4 Pro（12 核 · 64 GB RAM · macOS）· 60 模块 TypeScript 仓库 · 统一 DeepSeek Flash 模型 · 整棵进程树 RSS 与 CPU 串行独占采样。',
+    method: 'Apple M4 Pro（12 核 · 64 GB RAM · macOS）· 60 模块 TypeScript 仓库 · 统一 DeepSeek Flash 模型 · 整棵进程树 RSS 与 CPU 串行独占采样（6 款 ADE 完成 5/10/20 全量并发，Cursor 正式版禁用 CDP 且无统一模型接口，仅保留实测空载与编辑器内存）。',
   },
   en: {
     eyebrow: 'NSH · Rust',
@@ -136,13 +136,13 @@ const COPY = {
       postGc: 'Post-GC',
       tti: 'Cold TTI',
     },
-    method: 'Apple M4 Pro (12 cores · 64 GB RAM · macOS) · 60-module TypeScript repo · Unified DeepSeek Flash model · Full process-tree RSS & CPU sampled serially.',
+    method: 'Apple M4 Pro (12 cores · 64 GB RAM · macOS) · 60-module TypeScript repo · Unified DeepSeek Flash model · Full process-tree RSS & CPU sampled serially (6 ADEs completed 5/10/20 concurrency; Cursor disables CDP and local model routing, retaining measured idle & editor-load memory).',
   },
 } as const;
 
 const lang = signal<Lang>('zh');
 const activeMetric = signal<MetricKey>('peak');
-const compareId = signal<string>('t3');
+const compareId = signal<string>('dsh');
 const animCycle = signal<number>(1);
 const animProgress = signal<number>(0);
 const kpiProgress = signal<number>(0);
