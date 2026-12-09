@@ -1,0 +1,73 @@
+name: TMP ASC Probe
+
+on:
+  push:
+    paths:
+      - .github/workflows/tmp-asc-probe.yml
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Probe App Store Connect beta group APIs
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_BASE64 }}
+          GROUP_ID: ${{ vars.NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID }}
+          NEW_BUILD: eccc378f-47b3-4321-b564-630c873dcff2
+          OLD_BUILD: ${{ vars.ASC_PROBE_OLD_BUILD }}
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import { createPrivateKey, sign } from 'node:crypto';
+          const key = createPrivateKey(Buffer.from(process.env.APP_STORE_CONNECT_PRIVATE_KEY_BASE64, 'base64').toString('utf8'));
+          const token = () => {
+            const now = Math.floor(Date.now() / 1000);
+            const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: process.env.APP_STORE_CONNECT_KEY_ID, typ: 'JWT' })).toString('base64url');
+            const payload = Buffer.from(JSON.stringify({ iss: process.env.APP_STORE_CONNECT_ISSUER_ID, iat: now, exp: now + 600, aud: 'appstoreconnect-v1' })).toString('base64url');
+            const input = `${header}.${payload}`;
+            const signature = sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+            return `${input}.${signature}`;
+          };
+          async function api(path, init = {}) {
+            const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+              ...init,
+              headers: { Accept: 'application/json', Authorization: `Bearer ${token()}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+            });
+            const text = await response.text();
+            let body = null;
+            try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+            return { status: response.status, body };
+          }
+          const show = async (label, path, init) => {
+            const { status, body } = await api(path, init);
+            const detail = JSON.stringify(body?.errors?.[0]?.detail ?? body).slice(0, 300);
+            console.log(`${label}: HTTP ${status} ${detail}`);
+            return { status, body };
+          };
+          await show('auth/me apps', `/v1/apps?filter[bundleId]=com.yee94.yuri.nsh&fields[apps]=bundleId,name&limit=5`);
+          const app = (await api(`/v1/apps?filter[bundleId]=com.yee94.yuri.nsh&fields[apps]=bundleId&limit=5`)).body?.data?.[0];
+          await show('groups', `/v1/apps/${app.id}/betaGroups?fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds,createdDate&limit=20`);
+          await show('group detail', `/v1/betaGroups/${process.env.GROUP_ID}?fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds,publicLinkEnabled,feedbackEnabled`);
+          await show('group builds (current)', `/v1/betaGroups/${process.env.GROUP_ID}/builds?fields[builds]=version,processingState&limit=10`);
+          await show('build NEW', `/v1/builds/${process.env.NEW_BUILD}?fields[builds]=version,processingState,expired,buildAudienceType,usesNonExemptEncryption,uploadedDate`);
+          if (process.env.OLD_BUILD) await show('build OLD', `/v1/builds/${process.env.OLD_BUILD}?fields[builds]=version,processingState,expired,buildAudienceType,usesNonExemptEncryption,uploadedDate`);
+          await show('PATCH build compliance', `/v1/builds/${process.env.NEW_BUILD}`, { method: 'PATCH', body: JSON.stringify({ data: { type: 'builds', id: process.env.NEW_BUILD, attributes: { usesNonExemptEncryption: false } } }) });
+          await show('POST group->builds (NEW)', `/v1/betaGroups/${process.env.GROUP_ID}/relationships/builds`, { method: 'POST', body: JSON.stringify({ data: [{ type: 'builds', id: process.env.NEW_BUILD }] }) });
+          if (process.env.OLD_BUILD) await show('POST group->builds (OLD)', `/v1/betaGroups/${process.env.GROUP_ID}/relationships/builds`, { method: 'POST', body: JSON.stringify({ data: [{ type: 'builds', id: process.env.OLD_BUILD }] }) });
+          await show('POST build->groups (NEW)', `/v1/builds/${process.env.NEW_BUILD}/relationships/betaGroups`, { method: 'POST', body: JSON.stringify({ data: [{ type: 'betaGroups', id: process.env.GROUP_ID }] }) });
+          await show('PATCH group hasAccessToAllBuilds', `/v1/betaGroups/${process.env.GROUP_ID}`, { method: 'PATCH', body: JSON.stringify({ data: { type: 'betaGroups', id: process.env.GROUP_ID, attributes: { hasAccessToAllBuilds: true } } }) });
+          await show('group builds (after)', `/v1/betaGroups/${process.env.GROUP_ID}/builds?fields[builds]=version&limit=10`);
+          await show('group detail (after)', `/v1/betaGroups/${process.env.GROUP_ID}?fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds`);
+          NODE
