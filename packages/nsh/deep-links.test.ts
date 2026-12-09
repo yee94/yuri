@@ -15,7 +15,12 @@ describe('NSH external deep links', () => {
     expect(parseNativeDeepLink('yuri://view/instances')).toEqual({ type: 'view', target: 'instances' });
     expect(parseNativeDeepLink('yuri://sessions?filter=attention')).toEqual({ type: 'sessions', filter: 'attention' });
     expect(deepLinkSettingsPage('providers')).toBe('providers');
-    expect(deepLinkSettingsPage('skills')).toBe('skills.installed');
+    expect(deepLinkSettingsPage('global-config')).toBe('opencode');
+    expect(deepLinkSettingsPage('appearance')).toBe('general');
+    expect(deepLinkSettingsPage('notifications')).toBe('notifications');
+    expect(deepLinkSettingsPage('voice')).toBe('voice');
+    expect(deepLinkSettingsPage('sessions')).toBe('summary-ai');
+    expect(deepLinkSettingsPage('skills')).toBeUndefined();
     expect(parseNativeDeepLink('yuri-nsh://session/ses_1')).toBeNull();
     expect(parseNativeDeepLink('https://example.invalid/session/ses_1')).toBeNull();
     expect(parseNativeDeepLink(`yuri://new?prompt=${'a'.repeat(16384)}`)).toBeNull();

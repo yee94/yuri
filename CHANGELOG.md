@@ -4,6 +4,13 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.40] - 2026-12-09
+
+- 🐛 **修复移动端 GUI 插件入口缺失与加载失败**：移除 `build-gui-plugin-preview.mjs` 中 `/assets/entry.js?v=...` 的查询串，改为无查询串的内容哈希文件名 `/assets/entry-<hash>.js`，解决 iOS / Android 原生资产路由严格拒绝 query string 导致的首页 GUI 应用入口不显示与文件 GUI 预览失败问题。
+- 🐛 **修复 macOS TCC 限制全局 `.gitconfig` 导致 Git 分支与变更加载失败**：Gateway `git-service` 与 Rust `gateway-native` 在读取全局 `.gitconfig` 遇到 `Operation not permitted` / `Permission denied` 时自动以 `GIT_CONFIG_GLOBAL=/dev/null` 回退重试；同时修复 `/api/git/branches` 不再将真实 Git 错误静默吞成空列表，恢复新建对话分支选择与输入框上方 Changes 加载。
+- 🐛 **修复移动端新建对话顶栏样式与快捷词隐藏**：为新建对话设置透明无底线顶栏并在 iOS 26 隐藏 `new-session-scroll` 的硬边滚动效果；将快捷词按钮高度固定为 `28px` 并补足子像素容差，修复高缩放间距下快捷词全部隐藏仅剩展开箭头的问题。
+- ✨ **精简 Yuri Native 设置信息架构并增强语音输入与官网基准展示**：重构移动端与桌面端设置为「通用 / AI / 引擎」分组，整合通用与 OpenCode 设置页、扩展设置搜索与深链路由；为对话输入区新增点击听写按钮并完善长按语音交互；同步更新官网与对比页性能基准数据；升级 NSH 移动端 Beta 原生壳至 Epoch `20`、桌面端 Beta 原生壳至 Epoch `5`。
+
 ## [0.4.0-beta.39] - 2026-12-09
 
 - ✨ **重构 Yuri Native 权限请求卡片并统一互动卡片体系**：抽取 `blocking-card.tsx` 共享原语，使 `PermissionCard` 与 `QuestionCard` 共用双层托盘、紧凑顶栏、内层分组卡、细分隔线、可展开内联备注行及 `GlassButton` 胶囊底栏；按工具分流展示 `bash` 命令、`edit` 语义 Diff、`write` 代码与 `webfetch` 请求详情，并为 macOS 桌面端 `GlassButton` 接入原生液态玻璃质感。

@@ -332,6 +332,11 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
         <SettingsRow layout="stacked"><SettingsTextInput testID="settings-behavior-prompt" accessibilityLabel={t('settings.behavior.page.section.systemPrompt')} placeholder={t('settings.behavior.page.field.systemPromptPlaceholder')} inputStyle={{ fontFamily: nativeChatTextStyle('code').fontFamily }} multiline autoCapitalize="none" autoCorrect={false} value={s.prompt()} disabled={fieldsDisabled()} onChange={next => { if (!fieldsDisabled()) setS('prompt', next); }} /></SettingsRow>
       </SettingsGroup></SettingsTarget>
       <SettingsGroup label={t('settings.behavior.page.section.responseStyle')} description={t('settings.behavior.page.responseStyle.tooltip')}>{fields(pageFields)}</SettingsGroup>
+      <SettingsGroup label={t('settings.nsh.behavior.advancedPrompts')}>
+        <SettingsRow label={t('settings.page.magicPrompts.title')}>
+          <SettingsActionButton testID="settings-behavior-magic-prompts" compact label={t('settings.page.magicPrompts.title')} onPress={() => props.onOpen({ page: 'magic-prompts' })} />
+        </SettingsRow>
+      </SettingsGroup>
     </If>
     <If when={props.page === 'sessions' && state.ready()}><SettingsGroup label={t('settings.yuri.defaults.title')}>{fields(pageFields)}</SettingsGroup></If>
     <If when={props.page === 'voice' && state.ready()}>

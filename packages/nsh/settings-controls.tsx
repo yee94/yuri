@@ -307,6 +307,7 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
 
 /** iOS 26 gradient squircle tile palette for every Settings destination. */
 export const SETTINGS_ICON_TONES: Readonly<Record<string, readonly [string, string]>> = {
+  general: ['#6366F1', '#4F46E5'], opencode: ['#0EA5E9', '#0284C7'],
   instances: ['#3498FF', '#007AFF'], 'usage-insights': ['#34C759', '#1FA849'], appearance: ['#6366F1', '#4F46E5'], chat: ['#38BDF8', '#0284C7'],
   notifications: ['#FF5E57', '#FF3B30'], sessions: ['#2DD4BF', '#0D9488'], 'archived-sessions': ['#94A3B8', '#64748B'], 'summary-ai': ['#A855F7', '#7E22CE'],
   projects: ['#3B82F6', '#1D4ED8'], git: ['#FB923C', '#EA580C'], providers: ['#06B6D4', '#0284C7'], agents: ['#8B5CF6', '#6D28D9'],

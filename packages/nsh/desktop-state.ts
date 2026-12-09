@@ -14,6 +14,7 @@ import type { ChangesSource } from './chat-changes-model';
 import type { RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { SettingsRoute } from './settings';
+import { normalizeSettingsPage } from './settings-entries';
 import type { UsageInsightsSegment } from './usage-insights-core';
 import { desktopConfigureDisclosureLayout, type DesktopToastAction, type DesktopToastMessage } from './desktop-motion';
 import { pushCodeNavEntry, type DesktopCodeNavEntry } from './desktop-code-navigation';
@@ -286,7 +287,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
 
     // Modals & Popovers
     settingsOpen: false,
-    settingsRoute: { page: 'appearance' } as SettingsRoute,
+    settingsRoute: { page: 'general' } as SettingsRoute,
     commandPaletteOpen: false,
     shortcutsHelpOpen: false,
     servicesMenuOpen: false,
@@ -1894,12 +1895,16 @@ export function desktopOpenSetupTour(open = true) {
   setDesktopState({ setupTourOpen: open });
 }
 
-export function desktopOpenSettings(route: SettingsRoute = { page: 'appearance' }) {
+export function desktopOpenSettings(route: SettingsRoute = { page: 'general' }) {
+  const normalizedPage = normalizeSettingsPage(route.page, {
+    hasEntity: Boolean(route.entity),
+    create: Boolean(route.create),
+  });
   setDesktopState({
     ...CLOSED_MODALS,
     workStatusOverlayOpen: false,
     promptNavigatorPanelOpen: false,
-    settingsRoute: route,
+    settingsRoute: normalizedPage === route.page ? route : { ...route, page: normalizedPage },
     settingsOpen: true,
   });
 }

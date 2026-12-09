@@ -19,6 +19,8 @@ import { SettingsArchive } from './settings-archive';
 import { SettingsMagicPrompts } from './settings-magic-prompts';
 import { SettingsProjectsPage } from './settings-projects';
 import { SettingsPreferences } from './settings-preferences';
+import { SettingsGeneral } from './settings-general';
+import { SettingsOpenCode } from './settings-opencode';
 import { SettingsAbout } from './settings-about';
 import { groupSettingsSearchResults, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -37,12 +39,33 @@ export type SettingsCallbacks = SettingsCollectionCallbacks & {
   onAppearanceChange?: (value: 'system' | 'light' | 'dark') => void;
 };
 
-const settingsGroups = (['personalization', 'workspace', 'opencode', 'content', 'system'] as const).map(group => ({ group, entries: SETTINGS_ENTRIES.filter(e => e.group === group) }));
-const settingsTitles = new Map<SettingsPageID, I18nKey>([...SETTINGS_ENTRIES.map(e => [e.page, e.title] as const), ['instances', 'mobile.settings.switchInstance'], ['assistants', 'settings.page.assistants.title']]);
+const settingsGroups = (['general', 'ai', 'engine'] as const).map(group => ({
+  group,
+  entries: SETTINGS_ENTRIES.filter(e => e.group === group && e.page !== 'instances'),
+}));
+const settingsGroupTitleKey: Record<'general' | 'ai' | 'engine', I18nKey> = {
+  general: 'settings.nsh.group.general',
+  ai: 'settings.nsh.group.ai',
+  engine: 'settings.nsh.group.engine',
+};
+const settingsTitles = new Map<SettingsPageID, I18nKey>([
+  ...SETTINGS_ENTRIES.map(e => [e.page, e.title] as const),
+  ['instances', 'mobile.settings.switchInstance'],
+  ['assistants', 'settings.page.assistants.title'],
+  ['archived-sessions', 'settings.page.archivedSessions.title'],
+  ['usage-insights', 'usageInsights.title'],
+  ['magic-prompts', 'settings.page.magicPrompts.title'],
+  ['mcp', 'settings.page.mcp.title'],
+  ['appearance', 'settings.page.appearance.title'],
+  ['chat', 'settings.page.chat.title'],
+  ['notifications', 'settings.page.notifications.title'],
+  ['voice', 'settings.page.voice.title'],
+  ['sessions', 'settings.page.sessions.title'],
+]);
 const pageTitle = (page: SettingsPageID) => t(settingsTitles.get(page) ?? 'settings.view.home.title');
 
 function entryTrailingValue(page: SettingsPageID): string | undefined {
-  if (page === 'appearance') return t(`settings.yuri.visual.option.themeMode.${nativeAppearance.current()?.mode ?? 'system'}` as I18nKey);
+  if (page === 'general' || page === 'appearance') return t(`settings.yuri.visual.option.themeMode.${nativeAppearance.current()?.mode ?? 'system'}` as I18nKey);
   if (page === 'projects') return app.projects().length > 0 ? String(app.projects().length) : undefined;
   if (page === 'assistants') return app.bots().length > 0 ? String(app.bots().length) : undefined;
   if (page !== 'about') return undefined;
@@ -147,7 +170,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
       </View>
       <If when={hasQuery()} else={() => <>
         <SettingsInstanceHeroCard onOpen={props.onOpen} />
-        <Each of={settingsGroups} key={g => g.group}>{g => <SettingsGroup label={t(`settings.view.navigation.groups.${g().group}`)}>
+        <Each of={settingsGroups} key={g => g.group}>{g => <SettingsGroup label={t(settingsGroupTitleKey[g().group])}>
           <Each of={g().entries} key={e => e.page}>{(e, i) => <SettingsNavigationRow testID={`settings-nav-${e().page}`} page={e().page} title={pageTitle(e().page)} value={entryTrailingValue(e().page)} icon={e().icon} separated={i() > 0} onPress={() => { if (e().page === 'assistants' && props.onAssistants) props.onAssistants(); else props.onOpen({ page: e().page }); }} />}</Each>
         </SettingsGroup>}</Each>
       </>}>
@@ -168,12 +191,13 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
 export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; retention?: RetentionController; operationToken?: SettingsHostOperation | null; selectedEntity?: string }) {
   if (props.page === 'projects') return <SettingsProjectsPage {...props} />;
   const collectionNav = signal<SettingsCollectionNavigation>({ blocked: false, back: () => undefined }), header = createSettingsHeader();
-  const entry = SETTINGS_ENTRIES.find(item => item.page === props.page);
   const onCollectionNav = (next: SettingsCollectionNavigation) => { collectionNav.set(next); props.onCollectionNavigation?.(next); };
   const collectionPages: readonly SettingsPageID[] = ['providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed'];
-  const dedicatedPages: readonly SettingsPageID[] = ['appearance', 'chat', 'git', 'usage-insights', 'usage', 'about', 'archived-sessions', 'magic-prompts', 'projects', ...collectionPages];
-  return <NavPage title={entry ? t(entry.title) : t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1" style={header.canvasStyle?.()} fadeColor={header.fadeColor?.()} headerRight={header.render()}
+  const dedicatedPages: readonly SettingsPageID[] = ['general', 'opencode', 'appearance', 'chat', 'git', 'usage-insights', 'usage', 'about', 'archived-sessions', 'magic-prompts', 'projects', ...collectionPages];
+  return <NavPage title={pageTitle(props.page)} headerBackTitle="" overlayContent class="flex-1" style={header.canvasStyle?.()} fadeColor={header.fadeColor?.()} headerRight={header.render()}
     popOnBack={!collectionNav().blocked} popOnSwipe={!collectionNav().blocked} onBackPress={() => { if (collectionNav().blocked) collectionNav().back(); }}>
+    <If when={props.page === 'general'}><SettingsGeneral {...props} registerHeader={header.register} /></If>
+    <If when={props.page === 'opencode'}><SettingsOpenCode {...props} registerHeader={header.register} /></If>
     <If when={props.page === 'appearance' || props.page === 'chat'}><SettingsPreferences {...props} registerHeader={header.register} onCollectionNavigation={onCollectionNav} /></If>
     <If when={props.page === 'git'}><SettingsGit {...props} active={props.active} /></If>
     <If when={props.page === 'usage'}><SettingsUsage {...props} active={props.active} selectedEntity={props.selectedEntity} /></If>

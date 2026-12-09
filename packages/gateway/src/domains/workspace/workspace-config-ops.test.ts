@@ -9,6 +9,7 @@ import { GatewayConfigLive } from '../../core/config.ts';
 import { NativeEngineLive } from '../../core/native-engine.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb, SqliteManagerLive } from '../../core/sqlite.ts';
+import { isUnreadableGlobalGitConfigError } from './git-service.ts';
 import {
   WorkspaceConfigOps,
   WorkspaceConfigOpsLive,
@@ -416,6 +417,33 @@ describe('workspace git', () => {
     const check = await call('GET', `/api/git/check?${query(missingDir)}`);
     expect(check.status).toBe(200);
     expect(check.data).toEqual({ isGitRepository: false });
+  });
+
+  it('detects unreadable global .gitconfig errors and preserves non-git empty branches', async () => {
+    expect(
+      isUnreadableGlobalGitConfigError(
+        "warning: unable to access '/Users/example/.gitconfig': Operation not permitted\nfatal: unknown error occurred while reading the configuration files\n",
+      ),
+    ).toBe(true);
+    expect(
+      isUnreadableGlobalGitConfigError(
+        "warning: unable to access '/home/example/.gitconfig': Permission denied\nfatal: unable to read config file '/home/example/.gitconfig': Permission denied\n",
+      ),
+    ).toBe(true);
+    expect(isUnreadableGlobalGitConfigError('fatal: not a git repository (or any of the parent directories): .git\n')).toBe(false);
+
+    const repoBranches = await call('GET', `/api/git/branches?${query(project)}`);
+    expect(repoBranches.status).toBe(200);
+    expect(repoBranches.data.current).toBeTruthy();
+    expect(Array.isArray(repoBranches.data.all)).toBe(true);
+    expect(repoBranches.data.all.length).toBeGreaterThan(0);
+
+    const plainDir = path.join(root, 'plain-no-git');
+    fs.mkdirSync(plainDir, { recursive: true });
+    const plainBranches = await call('GET', `/api/git/branches?${query(plainDir)}`);
+    expect(plainBranches.status).toBe(200);
+    expect(plainBranches.data.all).toEqual([]);
+    expect(plainBranches.data.current).toBe('');
   });
 });
 

@@ -115,9 +115,17 @@ for (const entry of await readdir(path.join(output, 'assets'))) {
 await writeFile(path.join(output, 'assets/surface.css'), fullSurfaceCSS);
 await writeFile(path.join(output, 'assets', hashedSurfaceName), fullSurfaceCSS);
 await writeFile(path.join(output, 'assets/file-types.svg'), await readFile(path.resolve(packageRoot, '../ui/src/assets/icons/file-types/sprite.svg')));
-const entryHash = createHash('sha256').update(await readFile(path.join(output, 'assets/entry.js'))).digest('hex').slice(0, 10);
+const entryBytes = await readFile(path.join(output, 'assets/entry.js'));
+const entryHash = createHash('sha256').update(entryBytes).digest('hex').slice(0, 10);
+const hashedEntryName = `entry-${entryHash}.js`;
+for (const entry of await readdir(path.join(output, 'assets'))) {
+  if (/^entry-[0-9a-f]{10}\.js$/.test(entry) && entry !== hashedEntryName) {
+    await rm(path.join(output, 'assets', entry), { force: true });
+  }
+}
+await writeFile(path.join(output, 'assets', hashedEntryName), entryBytes);
 // A real application entry invokes the actual host factory; no report/plugin data.
-const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script>if(location.search.indexOf('mode=work-status')!==-1)document.documentElement.classList.add('gui-mode-work-status')</script><link rel="stylesheet" href="/assets/${hashedSurfaceName}"></head><body><main id="gui-plugin-root"></main><script src="/assets/entry.js?v=${entryHash}"></script><script>(function(){var port=YuriGuiPluginPreview.nativeGuiPluginPort(window);var storagePrompt=YuriGuiPluginPreview.nshWebViewStoragePrompt(window);YuriGuiPluginPreview.startGuiPluginPreview({window:window,port:port,storagePrompt:storagePrompt}).catch(function(){port.postMessage({name:'intent'}).then(function(intent){return intent&&intent.expectedHost?port.postMessage({name:'state',expectedHost:intent.expectedHost,phase:'error'}):undefined}).catch(function(){})})})()</script></body></html>`;
+const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script>if(location.search.indexOf('mode=work-status')!==-1)document.documentElement.classList.add('gui-mode-work-status')</script><link rel="stylesheet" href="/assets/${hashedSurfaceName}"></head><body><main id="gui-plugin-root"></main><script src="/assets/${hashedEntryName}"></script><script>(function(){var port=YuriGuiPluginPreview.nativeGuiPluginPort(window);var storagePrompt=YuriGuiPluginPreview.nshWebViewStoragePrompt(window);YuriGuiPluginPreview.startGuiPluginPreview({window:window,port:port,storagePrompt:storagePrompt}).catch(function(){port.postMessage({name:'intent'}).then(function(intent){return intent&&intent.expectedHost?port.postMessage({name:'state',expectedHost:intent.expectedHost,phase:'error'}):undefined}).catch(function(){})})})()</script></body></html>`;
 await writeFile(path.join(output, 'index.html'), html);
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
 const assets = {};

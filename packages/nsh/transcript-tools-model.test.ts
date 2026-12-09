@@ -403,5 +403,39 @@ describe('production native tool projection', () => {
     expect(todoScroll?.props.contentClass).toContain('ml-2 pl-3 border-l');
     const todoItem0 = todoRow.all.find(n => n.props.testID === 'tool-todo-t7-0');
     expect(typeof todoItem0?.props.current).toBe('function');
+
+    const execTool = {
+      id: 't8',
+      name: 'execute',
+      time: { ran: 1000, completed: 4200 },
+      state: {
+        status: 'completed',
+        title: 'Execute',
+        input: { code: "return search({ namespace: 'wecom', limit: 20 });" },
+        output: '{"items":[{"path":"tools.wecom.send"}]}',
+      },
+    };
+    const execDetails = nativeToolDetails(execTool);
+    expect(execDetails).toMatchObject({
+      name: 'execute',
+      code: "return search({ namespace: 'wecom', limit: 20 });",
+      codeLanguage: 'javascript',
+      exitCode: null,
+    });
+    expect(nativeToolDescription(execDetails, '/fixture')).toBe("return search({ namespace: 'wecom', limit: 20 });");
+    expect(nativeToolDescriptionIsPath(execDetails)).toBe(false);
+    expect(nativeToolDescription(nativeToolDetails({
+      id: 't8-desc',
+      name: 'execute',
+      state: { status: 'completed', input: { description: 'Search WeCom tools', code: 'return 1;' } },
+    }), '/fixture')).toBe('Search WeCom tools');
+
+    const execRow = renderRow(execTool, true);
+    expect((execRow.fadeTexts[0]?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis');
+    expect(execRow.texts.find(t => t.props.testID === 'tool-duration-t8')?.children.join('')).toBe('3.2s');
+    // Execute tool must open the NativeSheet inspector instead of expanding inline.
+    expect(execRow.all.some(n => n.type === 'Scroll')).toBe(false);
+    const execChevron = execRow.all.find(n => n.type === exports.NativeToolChevron);
+    expect(execChevron?.props.expanded).toBe(false);
   });
 });

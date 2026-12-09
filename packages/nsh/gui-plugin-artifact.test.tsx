@@ -406,8 +406,17 @@ module.exports=G.Plugin.define({setup(ctx){
       const bytes = readFileSync(path.join(artifact, file.slice(1)));
       expect(value.bytes).toBe(bytes.length); expect(value.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
     }
-    expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).toContain('startGuiPluginPreview');
-    expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).not.toContain('eficy');
+    const html = readFileSync(path.join(artifact, 'index.html'), 'utf8');
+    expect(html).toContain('startGuiPluginPreview');
+    expect(html).not.toContain('eficy');
+    // iOS/Android GuiPluginPreviewScope.asset strictly rejects query strings on /assets/* URLs.
+    expect(html).toMatch(/src="\/assets\/entry-[0-9a-f]{10}\.js"/);
+    expect(html).toMatch(/href="\/assets\/surface-[0-9a-f]{10}\.css"/);
+    for (const [, assetRef] of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) {
+      expect(assetRef).not.toContain('?');
+      expect(assetRef).not.toContain('#');
+      expect(Object.hasOwn(manifest.assets, assetRef!)).toBe(true);
+    }
     expect(readFileSync(path.join(artifact, 'assets/surface.css'), 'utf8')).toContain('@font-face{font-family:"JetBrains Mono"');
     expect(readFileSync(path.join(artifact, 'assets/fonts/JetBrainsMono-Regular.ttf'))).toEqual(readFileSync(path.join(root, 'assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf')));
     expect(readFileSync(path.join(artifact, 'assets/file-types.svg'))).toEqual(readFileSync(path.join(root, '../ui/src/assets/icons/file-types/sprite.svg')));

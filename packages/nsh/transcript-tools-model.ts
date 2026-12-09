@@ -16,7 +16,7 @@ export type NativeQuestionBody = { kind: 'answers'; items: { question: string; a
 export type NativeMultiFileEntry = { path: string; name: string; added: number | null; removed: number | null };
 
 const set = (s: string) => new Set(s.split(' '));
-export const DIFF_FILE_TOOLS = set('edit multiedit apply_patch write create file_write'), SHELL_TOOLS = set('shell bash cmd terminal');
+export const DIFF_FILE_TOOLS = set('edit multiedit apply_patch write create file_write'), SHELL_TOOLS = set('shell bash cmd terminal'), CODE_EXEC_TOOLS = set('execute');
 export const READ_TOOLS = set('read view file_read cat'), DIRECT_FILE_TOOLS = set('read view file_read cat lsp'), TODO_TOOLS = set('todowrite todoread');
 const FILE_PATH_TOOLS = set('edit multiedit apply_patch write create file_write read view file_read cat lsp skill'), WRITE_TOOLS = set('write create file_write');
 const SEARCH_TOOLS = set('grep glob search find ripgrep'), LIST_TOOLS = set('list ls dir list_files'), WEB_TOOLS = set('webfetch websearch web-search search_web codesearch perplexity fetch curl wget');
@@ -73,18 +73,23 @@ export function nativeToolDetails(tool: Row) {
   const fileDiff = record(metadata.filediff), path = FILE_PATH_TOOLS.has(name) ? (text(fileDiff.file) || text(input.path) || text(input.filePath) || text(input.file_path) || text(metadata.filePath) || text(metadata.file_path) || text(metadata.path)) : '';
   const files: NativeToolFile[] = list(metadata.files).flatMap(f => { const p = text(f.movePath) || text(f.relativePath) || text(f.filePath) || text(f.file); return p ? [toToolFile(p, patchText(f.patch) || patchText(f.diff), f)] : []; });
   if (path && !files.length && DIFF_FILE_TOOLS.has(name)) files.push(toToolFile(path, patchText(fileDiff.patch) || patchText(fileDiff.diff) || patchText(metadata.patch) || patchText(metadata.diff), fileDiff, typeof fileDiff.before === 'string' ? fileDiff.before : name === 'edit' && typeof input.oldString === 'string' ? input.oldString : undefined, typeof fileDiff.after === 'string' ? fileDiff.after : name === 'edit' && typeof input.newString === 'string' ? input.newString : name === 'write' && typeof input.content === 'string' ? input.content : undefined));
-  const line = READ_TOOLS.has(name) ? positiveLine(input.offset) : name === 'lsp' ? positiveLine(input.line) : WRITE_TOOLS.has(name) ? 1 : DIFF_FILE_TOOLS.has(name) ? firstChangedLineFromDiff(files[0]?.patch) : undefined, isShell = SHELL_TOOLS.has(name);
+  const line = READ_TOOLS.has(name) ? positiveLine(input.offset) : name === 'lsp' ? positiveLine(input.line) : WRITE_TOOLS.has(name) ? 1 : DIFF_FILE_TOOLS.has(name) ? firstChangedLineFromDiff(files[0]?.patch) : undefined, isShell = SHELL_TOOLS.has(name), isCodeExec = CODE_EXEC_TOOLS.has(name);
   return {
     name, task, slim: tool.slim === true, status: text(state.status), title: text(state.title), description: text(input.description) || text(metadata.description) || text(state.title),
     input, path, line, active: isToolPartActive({ state: { status: state.status, time: clock } }),
     // Preserve raw incomplete streamed input rather than pretending it is parsed.
     streamingInput: typeof state.input === 'string' && !Object.keys(input).length ? state.input : '', command: isShell ? text(input.command) : '',
+    code: isCodeExec ? text(input.code) : '', codeLanguage: isCodeExec ? (text(input.language).trim() || 'javascript') : '',
     exitCode: isShell ? (readMetadataExitCode(metadata) ?? readMetadataExitCode(record(tool.metadata))) : null, fields: fields(input), files,
     todos: TODO_TOOLS.has(name) ? list(input.todos ?? metadata.todos) : [], sessionID, agent: task ? resolveTaskAgentName(input, metadata, tool.metadata) : undefined,
     summary: task ? normalizeTaskSummaryEntries(metadata.summary ?? metadata.entries ?? metadata.tools ?? metadata.calls) : [], output: task ? prepareTaskOutputForDisplay(output) : output,
     error: text(state.error) || text(record(state.error).message), start: finiteNum(clock.start), end: finiteNum(clock.end),
   };
 }
+const firstNonEmptyLinePreview = (source: string, maxLength = 100): string => {
+  const first = source.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
+  return first.length <= maxLength ? first : `${first.slice(0, Math.max(1, maxLength - 1))}…`;
+};
 /** Display-only shortening never changes the source path passed to navigation. */
 export function nativeToolDescription(d: ReturnType<typeof nativeToolDetails>, directory: string): string {
   // Web ToolPart summary for the question tool; the wording is not localized there either.
@@ -97,6 +102,7 @@ export function nativeToolDescription(d: ReturnType<typeof nativeToolDetails>, d
   const path = d.path || (d.files.length === 1 ? d.files[0].path : '');
   if (path) return shortenPath(path, directory);
   if (d.command) return formatShellCommandFirstLinePreview(d.command, 100);
+  if (d.code) return (d.description && d.description.toLowerCase() !== 'execute' ? d.description : '') || firstNonEmptyLinePreview(d.code, 100);
   if (d.task) return d.description.slice(0, 80);
   if (SEARCH_TOOLS.has(d.name)) return d.description || text(d.input.pattern) || text(d.input.query);
   if (LIST_TOOLS.has(d.name)) { const dir = text(d.input.path); return d.description || (dir ? shortenPath(dir, directory) : ''); }
@@ -107,7 +113,7 @@ export function nativeToolDescriptionIsPath(d: ReturnType<typeof nativeToolDetai
   if (d.name === 'question' && Array.isArray(d.input.questions)) return false;
   if (d.name === 'lsp') return (text(d.input.operation) || 'lsp') !== 'workspaceSymbol' && Boolean(d.path);
   if (d.path || (d.files.length === 1 && d.files[0].path)) return true;
-  if (d.command || d.task || SEARCH_TOOLS.has(d.name)) return false;
+  if (d.command || d.code || d.task || SEARCH_TOOLS.has(d.name)) return false;
   return LIST_TOOLS.has(d.name) && !d.description && Boolean(text(d.input.path));
 }
 const isValidCandidate = (v: string, max: number) => !!v && v.length <= max && !INVALID_PATH_CHARS.test(v) && !/[\\/]$/.test(v);

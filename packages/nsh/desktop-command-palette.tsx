@@ -851,14 +851,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     const settings: PaletteItem[] = [];
     const seenSettingTitles = new Set<string>();
     for (const entry of SETTINGS_ENTRIES) {
-      if (
-        entry.page === 'usage-insights' ||
-        entry.page === 'instances' ||
-        entry.group === 'connection'
-      ) {
-        continue;
-      }
-      const title = t(entry.title);
+      const title = t(entry.page === 'instances' ? 'settings.page.remoteInstances.title' : entry.title);
       seenSettingTitles.add(title.toLowerCase());
       pageMeta.set(entry.page, { title, icon: entry.icon });
       const extraKeywords = pageKeywords.get(entry.page)?.join(' ') ?? '';
@@ -867,11 +860,11 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         category: 'settings',
         title,
         subtitle: t('settings.view.home.title'),
-        keywords: `${entry.page} ${extraKeywords}`.trim(),
+        keywords: `${entry.page} ${entry.page === 'instances' ? 'remote instances hosts ssh server connection 远程 实例 主机 服务器 连接' : ''} ${extraKeywords}`.trim(),
         icon: entry.icon,
         run: () => desktopOpenSettings({ page: entry.page }),
       });
-      if (entry.page === 'summary-ai') {
+      if (entry.page === 'general') {
         const shortcutsTitle = t('settings.page.shortcuts.title');
         seenSettingTitles.add(shortcutsTitle.toLowerCase());
         settings.push({
@@ -883,19 +876,6 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
           shortcut: shortcutLabelFor('open_help'),
           icon: 'keyboard',
           run: () => desktopOpenShortcutsHelp(true),
-        });
-      }
-      if (entry.page === 'git') {
-        const remoteTitle = t('settings.page.remoteInstances.title');
-        seenSettingTitles.add(remoteTitle.toLowerCase());
-        settings.push({
-          id: 'settings:instances',
-          category: 'settings',
-          title: remoteTitle,
-          subtitle: t('settings.view.home.title'),
-          keywords: 'remote instances hosts ssh server connection 远程 实例 主机 服务器 连接',
-          icon: 'server',
-          run: () => desktopOpenSettings({ page: 'instances' }),
         });
       }
     }

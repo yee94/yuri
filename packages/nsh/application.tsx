@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, untracked, View, type JSX, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, token, untracked, View, type JSX, type ViewRef } from 'nsh';
 import { NavStack, TextView } from 'nsh/base';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
 import { appDirectResource, botCreationContext, createProjectsNavigation, displayedRoute, draftChatRoute, nav, openAppResourceFile, openBotEditor, openChat, openTaskEditor, projectChangesSource, projectSearchCommands, resourceConnectionClear, retentionController, routeDirectory, settingsCallbacks, showChat, showNewSession, type Route } from './app-navigation';
@@ -6,6 +6,7 @@ import { nativeAppearance, NativeAppearanceSync, nativeCodeTextViewStyles } from
 import { AssistantDetails, AssistantHome, AssistantSettings, assistantChatTarget } from './assistants';
 import { AssistantWallpaper } from './assistants-workspace';
 import { NativeChangesSheet } from './chat-changes';
+import { NativeChatHeaderEdge } from './chat-chrome-native';
 import { ChatModels } from './chat-models';
 import { Chat } from './chat-page';
 import { AddConnectionPage, canScanQr, homeSurface, pendingPasswordTarget, RECOVERY_DELAY_MS, ReauthorizeConnection, recoveryElapsed, redeemFromWelcome, scanConnecting, scanWelcomeConnection, welcomeController, welcomeError, welcomeSharedProps } from './connection-surface';
@@ -357,7 +358,8 @@ function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-sessi
   const route = props.route, established = draftChatRoute(route), chrome = signal<Parameters<typeof NavPage>[0] | undefined>(undefined);
   // Keep the native page registered while its draft and chat bodies exchange ownership.
   function PageContent(page: Parameters<typeof NavPage>[0]) { queueMicrotask(() => chrome.set(page)); return <View class="flex-1">{page.children}</View>; }
-  return <NavPage testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle="" title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed} headerTransparent headerClass={chrome()?.headerClass} headerVisible={chrome()?.headerVisible} headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header} popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe} onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
+  return <NavPage testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle="" title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed} headerTransparent headerShadowVisible={chrome()?.headerShadowVisible ?? false} headerClass={chrome()?.headerClass ?? 'text-foreground tint-foreground'} headerVisible={chrome()?.headerVisible} headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header} popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe} onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
+    <If when={!established() && platform.os === 'ios'}><NativeChatHeaderEdge color={String(token('background'))} fade accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
     <View class="flex-1"><If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory} initialPrompt={route.initialPrompt} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active} onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })} onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
       {session => { const chat = untracked(session); return <Chat page={PageContent} pageRoute={route} route={chat} target={chat.target} handoff={chat.handoff} footerExperiment={footerExperiment} />; }}
     </If></View>

@@ -100,7 +100,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `chat-changes-owner.ts` | Changes page-operation 对应的 reader 生命周期、首次读取与历史目标选择；只保留展示快照，不沿用退役读写 authority |
 | `chat-goal*.ts*` / `chat-tasks*.ts*` | Goal 原生命令/状态呈现、任务窄投影与 Tasks/Changes 的唯一浮层 owner；实时生命周期仍归 state |
 | `desktop-composer-status*.ts*` | PC 输入框上方的 Changes／Tasks 状态栏与浮层；复用 workspace Changes owner、任务投影和同一浮层 owner |
-| `transcript-actions*.ts*` / `transcript-tools*.ts*` / `transcript-shell-*.ts*` / `shell-output-inspector.tsx` | 消息操作、历史恢复、session 级 slash undo/redo/fork 与 compact admission/receipt、工具详情、用户 `!` Shell 全宽原生终端结果卡片（内联预览/错误高亮/实时耗时/退出码徽章，点击直接联动共享 `NativeShellOutputInspector` `NativeSheet` 检视面板）及历史模型身份/耗时投影；窄回调与装配边界见 `tests/transcript-session-actions-contract.md` |
+| `transcript-actions*.ts*` / `transcript-tools*.ts*` / `transcript-shell-*.ts*` / `shell-output-inspector.tsx` | 消息操作、历史恢复、session 级 slash undo/redo/fork 与 compact admission/receipt、工具详情（含 Shell 与 `execute` 执行代码复用共享 `NativeShellOutputInspector` `NativeSheet` 检视面板：移动端半浮层、PC 液态玻璃弹层，支持源码复制、结构化 JSON/事件/日志视图及历史 slim 按需物化）、用户 `!` Shell 全宽原生终端结果卡片（内联预览/错误高亮/实时耗时/退出码徽章）及历史模型身份/耗时投影；窄回调与装配边界见 `tests/transcript-session-actions-contract.md` |
 | `fork-progress.tsx` | fork 期间的整页三步进度。源会话显示准备、复制、打开三步，失败或离开页面时清除；不显示历史加载步骤 |
 | `project-directory-sheet.tsx` | 新建聊天页项目面板里的“新建项目”：现有 `ProjectDirectoryPage` 装进单个系统 Sheet，关闭完成后才把新项目交给调用方切换草稿 |
 | `transcript-body*.ts*` / `transcript-time.tsx` | 原始 content 顺序、Activity/工具组折叠及共享消息时间格式 |

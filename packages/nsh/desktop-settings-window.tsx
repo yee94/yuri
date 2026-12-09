@@ -76,7 +76,7 @@ import {
   type DesktopShortcutCombo,
 } from './desktop-shortcut-registry';
 
-type DesktopSettingsGroupID = 'personalization' | 'workspace' | 'opencode' | 'content' | 'system';
+type DesktopSettingsGroupID = 'general' | 'ai' | 'engine';
 type DesktopSettingsNavID = SettingsPageID | 'shortcuts';
 type DesktopSettingsNavEntry = {
   page: DesktopSettingsNavID;
@@ -86,39 +86,26 @@ type DesktopSettingsNavEntry = {
 };
 
 const GROUP_ORDER: ReadonlyArray<readonly [DesktopSettingsGroupID, I18nKey]> = [
-  ['personalization', 'settings.view.navigation.groups.personalization'],
-  ['workspace', 'settings.view.navigation.groups.workspace'],
-  ['opencode', 'settings.view.navigation.groups.opencode'],
-  ['content', 'settings.view.navigation.groups.content'],
-  ['system', 'settings.view.navigation.groups.system'],
+  ['general', 'settings.nsh.group.general'],
+  ['ai', 'settings.nsh.group.ai'],
+  ['engine', 'settings.nsh.group.engine'],
 ];
 
 const DESKTOP_SETTINGS_ENTRIES: readonly DesktopSettingsNavEntry[] = (() => {
   const result: DesktopSettingsNavEntry[] = [];
   for (const entry of SETTINGS_ENTRIES) {
-    if (entry.page === 'usage-insights' || entry.page === 'instances' || entry.group === 'connection') {
-      continue;
-    }
     result.push({
       page: entry.page,
-      title: entry.title,
+      title: entry.page === 'instances' ? 'settings.page.remoteInstances.title' : entry.title,
       group: entry.group,
       icon: entry.icon,
     });
-    if (entry.page === 'summary-ai') {
+    if (entry.page === 'general') {
       result.push({
         page: 'shortcuts',
         title: 'settings.page.shortcuts.title',
-        group: 'personalization',
+        group: 'general',
         icon: 'command',
-      });
-    }
-    if (entry.page === 'git') {
-      result.push({
-        page: 'instances',
-        title: 'settings.page.remoteInstances.title',
-        group: 'workspace',
-        icon: 'server',
       });
     }
   }
@@ -131,18 +118,17 @@ const DESKTOP_PAGE_TITLE = (page: SettingsSearchItem['page'] | DesktopSettingsNa
 };
 
 const MASTER_DETAIL_PAGES = new Set<SettingsPageID>([
-  'mcp',
-  'agents',
-  'commands',
-  'skills.installed',
-  'plugins',
-  'providers',
   'projects',
+  'plugins',
   'usage',
+  'providers',
+  'agents',
+  // Retained for secondary triggers / MCP entity editing:
+  'mcp',
   'magic-prompts',
 ]);
 
-const PROJECT_SCOPE_PAGES = new Set<SettingsPageID>(['mcp', 'agents', 'commands', 'skills.installed', 'providers']);
+const PROJECT_SCOPE_PAGES = new Set<SettingsPageID>(['agents', 'providers', 'mcp']);
 
 const MASTER_DETAIL_EMPTY_HINTS: Partial<Record<SettingsPageID, { title: I18nKey; description?: I18nKey }>> = {
   mcp: { title: 'settings.mcp.page.empty.selectServer', description: 'settings.mcp.page.empty.addNewOne' },

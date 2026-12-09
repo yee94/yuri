@@ -521,6 +521,60 @@ const MasterListColumn = component((props: { onSelectMobile?: () => void }) => {
     );
   }
 
+  if (page === 'plugins') {
+    const items = pluginsList.value.filter(
+      (p) => !q || p.name.toLowerCase().includes(q) || p.source.toLowerCase().includes(q),
+    );
+    return (
+      <div className="flex h-full flex-col">
+        <div className="flex items-center justify-between border-b border-border/70 px-3 py-2.5">
+          <span className="text-xs font-semibold">Yuri 插件 ({pluginsList.value.length})</span>
+          <Button size="sm" variant="ghost" className="h-6 px-1.5 text-xs gap-1">
+            <Plus className="h-3.5 w-3.5" /> 安装
+          </Button>
+        </div>
+        <div className="p-2.5 pb-1.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={masterQuery.value}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => { masterQuery.value = e.target.value; }}
+              placeholder="筛选插件…"
+              className="h-7 pl-7 text-xs"
+            />
+          </div>
+        </div>
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {items.map((pl) => {
+            const active = selectedPluginId.value === pl.id;
+            return (
+              <button
+                key={pl.id}
+                type="button"
+                onClick={() => {
+                  selectedPluginId.value = pl.id;
+                  props.onSelectMobile?.();
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition ${
+                  active ? 'bg-accent text-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <Puzzle className="h-4 w-4 shrink-0 mt-0.5 text-sky-400" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium truncate">{pl.name}</div>
+                    <div className="text-[11px] text-muted-foreground truncate">{pl.source} · {pl.enabled ? '运行中' : '已停用'}</div>
+                  </div>
+                </div>
+                <span className={`h-2 w-2 shrink-0 rounded-full ${pl.enabled ? 'bg-emerald-400' : 'bg-muted-foreground/40'}`} />
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   if (page === 'usage') {
     return (
       <div className="flex h-full flex-col">
@@ -714,6 +768,59 @@ const DetailColumn = component(() => {
               <Badge variant="outline" className="font-mono text-[11px] gap-1"><Play className="h-3 w-3" /> Run</Badge>
             </RowItem>
           ))}
+        </SectionCard>
+      </div>
+    );
+  }
+
+  if (page === 'plugins') {
+    const cur = pluginsList.value.find((p) => p.id === selectedPluginId.value) ?? pluginsList.value[0];
+    return (
+      <div className="space-y-4">
+        <SectionCard
+          title={cur.name}
+          subtitle="归属「通用」分组（Yuri 插件）：保留原有完整插件管理与运行态"
+          action={
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="text-[10px]">{cur.source}</Badge>
+              <Toggle
+                checked={cur.enabled}
+                onToggle={() => {
+                  pluginsList.value = pluginsList.value.map((p) =>
+                    p.id === cur.id ? { ...p, enabled: !p.enabled, status: !p.enabled ? '已加载 · 运行中' : '已停用' } : p,
+                  );
+                }}
+                label={cur.name}
+              />
+            </div>
+          }
+        >
+          <RowItem label="运行状态" desc="宿主插件运行时反馈">
+            <span className={`text-xs font-medium ${cur.enabled ? 'text-emerald-400' : 'text-muted-foreground'}`}>{cur.status}</span>
+          </RowItem>
+          <RowItem label="作用域 / 来源">
+            <code className="rounded bg-muted px-2 py-1 text-xs">{cur.scope}</code>
+          </RowItem>
+          <RowItem label="操作">
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" variant="outline" className="h-7 text-xs">重载插件</Button>
+              <Button size="sm" variant="ghost" className="h-7 text-xs text-rose-400 hover:text-rose-300">移除</Button>
+            </div>
+          </RowItem>
+        </SectionCard>
+
+        <SectionCard title="插件选项（JSONC Options）" subtitle="直接修改并持久化到插件配置">
+          <div className="py-3">
+            <textarea
+              value={cur.options}
+              onChange={(e) => {
+                const next = e.target.value;
+                pluginsList.value = pluginsList.value.map((p) => (p.id === cur.id ? { ...p, options: next } : p));
+              }}
+              rows={6}
+              className="w-full rounded-lg border border-border bg-background p-3 font-mono text-xs leading-relaxed focus:outline-none focus:ring-1 focus:ring-sky-500"
+            />
+          </div>
         </SectionCard>
       </div>
     );
@@ -1198,7 +1305,7 @@ const DetailColumn = component(() => {
         <div className="flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/5 px-4 py-3 text-xs">
           <Cpu className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
           <div className="text-muted-foreground leading-relaxed">
-            <strong className="text-foreground">OpenCode 专属特性页</strong>——通用 AI 配置归上方「AI 与模型」分组；此处集中 OpenCode 引擎特有的<span className="text-foreground">全局配置 JSON、插件与 MCP</span>。未来支持其他引擎时，可在左侧「引擎与系统」下平行扩展。
+            <strong className="text-foreground">OpenCode 专属特性页</strong>——通用 AI 配置归「AI 与模型」，Yuri 插件归「通用 → 插件」；此处仅收口 OpenCode 引擎特有的<span className="text-foreground">全局配置 JSON 与 MCP</span>。未来支持其他引擎时，可在左侧「引擎与系统」下平行扩展。
           </div>
         </div>
 
@@ -1249,51 +1356,6 @@ const DetailColumn = component(() => {
             />
             {ocJsonNotice.value && <div className="text-xs text-sky-400">{ocJsonNotice.value}</div>}
           </div>
-        </SectionCard>
-
-        <SectionCard
-          title="插件（Plugins）"
-          subtitle="同页启停与展开编辑 JSON Options"
-          action={<Button size="sm" variant="outline" className="h-7 text-xs gap-1"><Plus className="h-3 w-3" /> 安装插件</Button>}
-        >
-          {pluginsList.value.map((pl) => {
-            const open = expandedPluginId.value === pl.id;
-            return (
-              <div key={pl.id} className="py-3 space-y-2">
-                <div className="flex items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => { expandedPluginId.value = open ? null : pl.id; }}
-                    className="flex items-center gap-2 text-left min-w-0"
-                  >
-                    {open ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}
-                    <span className="text-sm font-medium truncate">{pl.name}</span>
-                    <Badge variant="outline" className="text-[10px]">{pl.source}</Badge>
-                  </button>
-                  <Toggle
-                    checked={pl.enabled}
-                    onToggle={() => {
-                      pluginsList.value = pluginsList.value.map((p) => (p.id === pl.id ? { ...p, enabled: !p.enabled } : p));
-                    }}
-                    label={pl.name}
-                  />
-                </div>
-                {open && (
-                  <div className="pl-5">
-                    <textarea
-                      value={pl.options}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        pluginsList.value = pluginsList.value.map((p) => (p.id === pl.id ? { ...p, options: next } : p));
-                      }}
-                      rows={3}
-                      className="w-full rounded-lg border border-border bg-background p-2 font-mono text-xs"
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
         </SectionCard>
 
         <SectionCard
@@ -1422,7 +1484,7 @@ const PrototypeView = component(() => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold">
               <Command className="h-3.5 w-3.5 text-sky-400" />
-              <span>保留 3 分组单层导航 + 多实体页中间 2 栏（Master-Detail）布局（点项目 / 用量显示 / 提供商 / 智能体体验）：</span>
+              <span>保留 3 分组单层导航 + 5 个集合页中间 2 栏布局（点项目 / 插件 / 用量显示 / 提供商 / 智能体体验）：</span>
             </div>
             <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5">
               <button
@@ -1430,7 +1492,7 @@ const PrototypeView = component(() => {
                 onClick={() => { deviceMode.value = 'desktop'; }}
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${!isMobile ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
               >
-                <Monitor className="h-3.5 w-3.5" /> Desktop (11 页)
+                <Monitor className="h-3.5 w-3.5" /> Desktop (12 页)
               </button>
               <button
                 type="button"
@@ -1443,7 +1505,7 @@ const PrototypeView = component(() => {
                 }}
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${isMobile ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
               >
-                <Smartphone className="h-3.5 w-3.5" /> Mobile (10 页)
+                <Smartphone className="h-3.5 w-3.5" /> Mobile (11 页)
               </button>
             </div>
           </div>
@@ -1539,7 +1601,7 @@ const PrototypeView = component(() => {
               </button>
             )}
             <span className="text-xs font-medium text-muted-foreground">
-              {mobileStep.value === 'root' ? 'Mobile · 10 页' : currentMeta.label}
+              {mobileStep.value === 'root' ? 'Mobile · 11 页' : currentMeta.label}
             </span>
             <span className="w-8" />
           </div>
@@ -1578,7 +1640,7 @@ const AuditView = component(() => {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-3">
-        <Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">设置页数（桌面 / 移动）</div><div className="mt-1 text-2xl font-bold">23 → 11 / 10 页</div><div className="text-xs text-emerald-400 mt-0.5">3 分组单层导航，4 个集合页保留双栏</div></CardContent></Card>
+        <Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">设置页数（桌面 / 移动）</div><div className="mt-1 text-2xl font-bold">23 → 12 / 11 页</div><div className="text-xs text-emerald-400 mt-0.5">3 分组单层导航，5 个集合页保留双栏</div></CardContent></Card>
         <Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">配置项总量</div><div className="mt-1 text-2xl font-bold">{totalOld} → {totalNew}</div><div className="text-xs text-sky-400 mt-0.5">净精简 -{pct}%（幽灵项与重型表单全清）</div></CardContent></Card>
         <Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">OpenCode 定位</div><div className="mt-1 text-2xl font-bold">独立特性页（1 页）</div><div className="text-xs text-emerald-400 mt-0.5">通用 AI 归「AI 与模型」，未来可平行扩展引擎</div></CardContent></Card>
       </div>
@@ -1640,21 +1702,21 @@ const App = component(() => (
       <div className="space-y-1.5 border-b border-border/70 pb-4">
         <div className="flex flex-wrap items-center gap-2">
           <Badge className="bg-sky-500/15 text-sky-400 border-sky-500/30">NSH Settings · 3 分组 + 双栏 Master-Detail</Badge>
-          <Badge variant="outline" className="text-xs">11 页（移动 10 页）· 0 子配置页</Badge>
-          <Badge variant="outline" className="text-xs">配置项 184 → 55 (-70.1%)</Badge>
+          <Badge variant="outline" className="text-xs">12 页（移动 11 页）· 0 子配置页</Badge>
+          <Badge variant="outline" className="text-xs">配置项 184 → 57 (-69.0%)</Badge>
         </div>
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-          NSH Settings 精简方案：保留分组与双栏集合布局、OpenCode 引擎解耦
+          NSH Settings 精简方案：保留分组与双栏集合布局、插件归通用、OpenCode 引擎解耦
         </h1>
         <p className="text-xs text-muted-foreground sm:text-sm">
-          保留熟悉的左导航分组 + 集合页「中间列表栏 + 右侧详情栏」（项目 / 用量显示 / 提供商 / 智能体），去掉所有二级子配置页；「AI 与模型」聚合用户 AI 设置，「OpenCode」独立为单页引擎特性配置。
+          保留熟悉的左导航 3 分组 + 5 个集合页「中间列表栏 + 右侧详情栏」（项目 / 插件 / 用量显示 / 提供商 / 智能体），去掉所有二级子配置页；Yuri 插件归入「通用」，「AI 与模型」聚合用户 AI 设置，「OpenCode」独立为引擎特性页。
         </p>
       </div>
 
       <Tabs value={topTab.value} onValueChange={(v: string) => { topTab.value = v as typeof topTab.value; }}>
         <TabsList className="grid w-full max-w-md grid-cols-2">
-          <TabsTrigger value="prototype" className="text-xs">交互原型（3 分组 · 11 页）</TabsTrigger>
-          <TabsTrigger value="audit" className="text-xs">23 → 11 页裁剪与布局清单</TabsTrigger>
+          <TabsTrigger value="prototype" className="text-xs">交互原型（3 分组 · 12 页）</TabsTrigger>
+          <TabsTrigger value="audit" className="text-xs">23 → 12 页裁剪与布局清单</TabsTrigger>
         </TabsList>
 
         <TabsContent value="prototype" className="mt-4"><PrototypeView /></TabsContent>

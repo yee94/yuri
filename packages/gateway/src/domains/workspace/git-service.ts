@@ -61,12 +61,19 @@ interface GitRun {
   stderr: string;
 }
 
-export function runGit(cwd: string, args: string[], input?: string): Promise<GitRun> {
+const GLOBAL_CONFIG_ACCESS_ERR = /unable to access ['"].+['"]:\s*(?:Operation not permitted|Permission denied)/i;
+const GLOBAL_CONFIG_FATAL_ERR = /(?:unknown error occurred while reading the configuration files|unable to read config file)/i;
+
+export function isUnreadableGlobalGitConfigError(stderr: string): boolean {
+  return GLOBAL_CONFIG_ACCESS_ERR.test(stderr) && GLOBAL_CONFIG_FATAL_ERR.test(stderr);
+}
+
+function execGit(cwd: string, args: string[], env: NodeJS.ProcessEnv, input?: string): Promise<GitRun> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',
       ['-c', 'core.quotepath=false', ...args],
-      { cwd, maxBuffer: MAX_OUTPUT, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', LC_ALL: 'C' } },
+      { cwd, maxBuffer: MAX_OUTPUT, windowsHide: true, env },
       (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') reject(error);
         else resolve({ code: error ? Number(error.code) : 0, stdout, stderr });
@@ -74,6 +81,15 @@ export function runGit(cwd: string, args: string[], input?: string): Promise<Git
     );
     if (input !== undefined) child.stdin?.end(input);
   });
+}
+
+export async function runGit(cwd: string, args: string[], input?: string): Promise<GitRun> {
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', LC_ALL: 'C' };
+  const result = await execGit(cwd, args, baseEnv, input);
+  if (result.code !== 0 && baseEnv.GIT_CONFIG_GLOBAL !== os.devNull && isUnreadableGlobalGitConfigError(result.stderr)) {
+    return execGit(cwd, args, { ...baseEnv, GIT_CONFIG_GLOBAL: os.devNull }, input);
+  }
+  return result;
 }
 
 export async function git(cwd: string, args: string[], input?: string): Promise<string> {
@@ -670,7 +686,12 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
 
     const branches = async (directory: string) => {
       const result = await runGit(directory, ['for-each-ref', '--format=%(refname)%09%(objectname:short)%09%(committerdate:unix)%09%(contents:subject)', 'refs/heads', 'refs/remotes']);
-      if (result.code !== 0) return { all: [] as string[], current: '', branches: {} as Record<string, unknown> };
+      if (result.code !== 0) {
+        if (/not a git repository/i.test(result.stderr)) {
+          return { all: [] as string[], current: '', branches: {} as Record<string, unknown> };
+        }
+        throw fail(500, 'git_failed', result.stderr.trim() || result.stdout.trim() || 'git failed');
+      }
       const current = (await runGit(directory, ['symbolic-ref', '--quiet', '--short', 'HEAD'])).stdout.trim();
       const all: string[] = [];
       const details: Record<string, unknown> = {};

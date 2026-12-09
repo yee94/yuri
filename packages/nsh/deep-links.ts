@@ -1,7 +1,7 @@
 import { parseDeepLink, type DeepLinkIntent } from '../ui/src/apps/deepLinks';
 import { list, record, unwrap, type Row, type Session } from './model';
 import { notificationSessionLookup } from './notification-session-live';
-import { SETTINGS_ENTRIES } from './settings-entries';
+import { normalizeSettingsPage, SETTINGS_ENTRIES, type SettingsPageID } from './settings-entries';
 
 export type NavigationLink = Exclude<DeepLinkIntent, { type: 'connect' }>;
 
@@ -15,9 +15,14 @@ export function nativePairingLink(url: string): string | undefined {
   return url.replace(/^[^:]+:\/\/connect\/?\?/i, 'yuri://connect?');
 }
 
-export function deepLinkSettingsPage(section?: string) {
+export function deepLinkSettingsPage(section?: string): SettingsPageID | undefined {
+  if (!section) return undefined;
+  if (section === 'global-config' || section === 'mcp') return 'opencode';
+  if (section === 'appearance' || section === 'chat') return 'general';
+  if (section === 'sessions') return 'summary-ai';
   const page = section === 'skills' ? 'skills.installed' : section;
-  return SETTINGS_ENTRIES.find(entry => entry.page === page)?.page;
+  const matched = SETTINGS_ENTRIES.find(entry => entry.page === page)?.page;
+  return matched ? normalizeSettingsPage(matched) : undefined;
 }
 
 type LinkScope = {

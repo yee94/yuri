@@ -134,31 +134,31 @@ const ADES: AdeRecord[] = [
     version: '26.1201.41126',
     fullConcurrent: true,
     color: '#22d3ee',
-    tti: 8768,
-    idleCpu: 63.0,
-    idleCpuPeak: 234.4,
-    idleRam: 2183,
-    idlePeak: 2299,
-    n5Peak: 2244,
-    n10Peak: 1962,
-    n20Peak: 1668,
-    n20Mean: 1578,
-    postGc: 1574,
-    n5Wall: 70.6,
-    n10Wall: 93.5,
-    n20Wall: 117.2,
-    n20TurnP95: 105.7,
-    n20CpuMean: 3.1,
-    n20CpuP95: 10.1,
-    n20CpuPeak: 47.8,
-    uiMb: 878,
-    rendererGpuMb: 517,
-    backendMb: 673,
-    procsMax: 14,
-    threads: 280,
-    fds: 1028,
-    summaryZh: '空载资源重（2.18 GB / 63% CPU / 14 进程），并发排队拉长至 117s',
-    summaryEn: 'Heavy idle footprint (2.18 GB / 63% CPU); 20-task round stretched to 117s',
+    tti: 5123,
+    idleCpu: 41.6,
+    idleCpuPeak: 215.3,
+    idleRam: 1584,
+    idlePeak: 1792,
+    n5Peak: 1845,
+    n10Peak: 1763,
+    n20Peak: 2004,
+    n20Mean: 1901,
+    postGc: 1626,
+    n5Wall: 67.5,
+    n10Wall: 46.1,
+    n20Wall: 86.7,
+    n20TurnP95: 73.9,
+    n20CpuMean: 19.9,
+    n20CpuP95: 63.9,
+    n20CpuPeak: 112.4,
+    uiMb: 873,
+    rendererGpuMb: 504,
+    backendMb: 962,
+    procsMax: 25,
+    threads: 441,
+    fds: 1167,
+    summaryZh: '单实例 IPC 全通，空载 1.58 GB / 41.6% CPU，N=20 升至 2.00 GB、整轮 86.7s',
+    summaryEn: 'Single-instance IPC: 1.58 GB / 41.6% idle CPU, rising to 2.00 GB & 86.7s at N=20',
   },
   {
     id: 'yuri-electron',
@@ -197,34 +197,34 @@ const ADES: AdeRecord[] = [
     id: 'cursor',
     name: 'Cursor',
     shortName: 'Cursor',
-    version: '3.32.4',
-    fullConcurrent: false,
+    version: '3.33.38',
+    fullConcurrent: true,
     color: '#94a3b8',
     tti: 1843,
-    idleCpu: 66.4,
-    idleCpuPeak: 190.7,
-    idleRam: 2741,
-    idlePeak: 4376,
-    n5Peak: 2007,
-    n10Peak: 1938,
-    n20Peak: 1945,
-    n20Mean: 1936,
-    postGc: 1989,
-    n5Wall: null,
-    n10Wall: null,
-    n20Wall: null,
-    n20TurnP95: null,
-    n20CpuMean: 8.7,
-    n20CpuP95: 21.4,
-    n20CpuPeak: 21.4,
-    uiMb: 1359,
-    rendererGpuMb: 1049,
-    backendMb: 577,
-    procsMax: 10,
-    threads: 203,
-    fds: 594,
-    summaryZh: '空载最重（2.74 GB / 峰值 4.38 GB / 66.4% CPU）；无统一本地模型路由未测并发',
-    summaryEn: 'Heaviest idle load (2.74 GB / 4.38 GB peak); concurrency excluded (no local routing)',
+    idleCpu: 47.9,
+    idleCpuPeak: 221.3,
+    idleRam: 3392,
+    idlePeak: 3590,
+    n5Peak: 3458,
+    n10Peak: 3815,
+    n20Peak: 4060,
+    n20Mean: 3959,
+    postGc: 3368,
+    n5Wall: 25.2,
+    n10Wall: 21.8,
+    n20Wall: 33.8,
+    n20TurnP95: 11.4,
+    n20CpuMean: 79.5,
+    n20CpuP95: 181.2,
+    n20CpuPeak: 252.2,
+    uiMb: 1958,
+    rendererGpuMb: 1617,
+    backendMb: 2001,
+    procsMax: 14,
+    threads: 268,
+    fds: 999,
+    summaryZh: '全量并发单任务快（N=20 p95 11.4s），但整机最重：峰值 4.06 GB（8.9×）、N=20 CPU 79.5%',
+    summaryEn: 'Fast turns (11.4s p95 at N=20), but heaviest footprint: 4.06 GB peak (8.9×) & 79.5% CPU',
   },
   {
     id: 't3',
@@ -369,13 +369,13 @@ function RssScalingSvg({ isZh, focused }: { isZh: boolean; focused: string | nul
   const padB = 34;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const maxY = 2500;
-  const yTicks = [0, 500, 1000, 1500, 2000, 2500];
+  const maxY = 4300;
+  const yTicks = [0, 1000, 2000, 3000, 4000];
 
   const xAt = (idx: number) => padL + (idx / (RSS_STAGES.length - 1)) * plotW;
   const yAt = (val: number) => padT + plotH - (val / maxY) * plotH;
 
-  // Plot only the 6 full-pass ADEs so every point is real concurrent data on a clean 0–2.5 GB scale
+  // All 7 ADEs now have full single-instance 5/10/20 concurrency data on a unified 0–4.3 GB scale
   const concurrentAdes = ADES.filter((a) => a.fullConcurrent);
   const drawOrder = [...concurrentAdes.filter((a) => !a.winner), YURI];
 
@@ -477,17 +477,22 @@ function RssScalingSvg({ isZh, focused }: { isZh: boolean; focused: string | nul
 
       {/* Key callouts on the chart */}
       <g>
-        <text x={xAt(3)} y={yAt(2153) - 9} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#d8b4fe" fontFamily="ui-monospace, SFMono-Regular, monospace">
+        <text x={xAt(3)} y={yAt(4060) - 9} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#cbd5e1" fontFamily="ui-monospace, SFMono-Regular, monospace">
+          Cursor · 4,060 MB
+        </text>
+      </g>
+      <g>
+        <text x={xAt(3)} y={yAt(2153) - 9} textAnchor="middle" fontSize="10" fontWeight="550" fill="#d8b4fe" fontFamily="ui-monospace, SFMono-Regular, monospace">
           T3 Code · 2,153 MB
         </text>
       </g>
       <g>
-        <text x={xAt(3)} y={yAt(994) - 9} textAnchor="middle" fontSize="10" fontWeight="500" fill="#f9a8d4" fontFamily="ui-monospace, SFMono-Regular, monospace">
+        <text x={xAt(3)} y={yAt(994) + 14} textAnchor="middle" fontSize="10" fontWeight="500" fill="#f9a8d4" fontFamily="ui-monospace, SFMono-Regular, monospace">
           DS Harness · 994 MB
         </text>
       </g>
       <g>
-        <text x={xAt(3)} y={yAt(454) - 10} textAnchor="middle" fontSize="11" fontWeight="700" fill="#6ee7a0" fontFamily="ui-monospace, SFMono-Regular, monospace">
+        <text x={xAt(2)} y={yAt(436) - 10} textAnchor="middle" fontSize="11" fontWeight="700" fill="#6ee7a0" fontFamily="ui-monospace, SFMono-Regular, monospace">
           Yuri NSH · 454 MB (+56)
         </text>
       </g>
@@ -513,7 +518,7 @@ function RssScalingSvg({ isZh, focused }: { isZh: boolean; focused: string | nul
 
       {/* Unit caption */}
       <text x={padL} y={13} fontSize="10" fill="#73726c">
-        {isZh ? '峰值内存 RSS（MB，统计 6 款完成 5/10/20 全量并发的桌面 ADE · 越低越平直越好）' : 'Peak RSS (MB, 6 full-concurrency ADEs · lower & flatter is better)'}
+        {isZh ? '峰值内存 RSS（MB，7 款单实例 5/10/20 全量并发实测 · 越低越平直越好）' : 'Peak RSS (MB, all 7 single-instance ADEs · lower & flatter is better)'}
       </text>
     </svg>
   );
@@ -1485,7 +1490,7 @@ const App = component(() => {
                 </div>
                 <div className="nf-kpi-val">454 MB</div>
                 <div className="nf-kpi-sub">
-                  {isZh ? <>比 T3 Code 低 <strong>4.7×</strong> · 比 Electron 低 <strong>4.0×</strong></> : <><strong>4.7×</strong> less than T3 · <strong>4.0×</strong> vs Electron</>}
+                  {isZh ? <>比 Cursor 低 <strong>8.9×</strong> · 比 T3 Code 低 <strong>4.7×</strong></> : <><strong>8.9×</strong> less than Cursor · <strong>4.7×</strong> vs T3</>}
                 </div>
               </div>
 
@@ -1496,7 +1501,7 @@ const App = component(() => {
                 </div>
                 <div className="nf-kpi-val">1.0%</div>
                 <div className="nf-kpi-sub">
-                  {isZh ? <>低于 Cursor <strong>66×</strong> · 低于 Codex <strong>63×</strong></> : <><strong>66×</strong> lower than Cursor · <strong>63×</strong> vs Codex</>}
+                  {isZh ? <>低于 Cursor <strong>48×</strong> · 低于 Codex <strong>42×</strong></> : <><strong>48×</strong> lower than Cursor · <strong>42×</strong> vs Codex</>}
                 </div>
               </div>
 
@@ -1507,7 +1512,7 @@ const App = component(() => {
                 </div>
                 <div className="nf-kpi-val">210 ms</div>
                 <div className="nf-kpi-sub">
-                  {isZh ? <>快于 Electron <strong>108×</strong> · 快于 Paseo <strong>7.6×</strong></> : <><strong>108×</strong> faster than Electron · <strong>7.6×</strong> vs Paseo</>}
+                  {isZh ? <>快于 Electron <strong>108×</strong> · 快于 Codex <strong>24×</strong></> : <><strong>108×</strong> faster than Electron · <strong>24×</strong> vs Codex</>}
                 </div>
               </div>
 
@@ -1537,8 +1542,8 @@ const App = component(() => {
                 </h2>
                 <p className="nf-sec-desc">
                   {isZh
-                    ? '6 款全量并发桌面 ADE 同刻度对比：Yuri NSH 全程维持 400–454 MB，显著低于 DeepSeek Harness（994 MB）、Paseo（1,164 MB）与 T3 Code（2,153 MB）。'
-                    : 'All 6 full-concurrency ADEs on a unified 0–2.5 GB scale: Yuri NSH stays at 400–454 MB, well below DS Harness (994 MB), Paseo (1,164 MB) and T3 Code (2,153 MB).'}
+                    ? '7 款单实例桌面 ADE 同刻度（0–4.3 GB）对比：Yuri NSH 全程维持 400–454 MB，显著低于 DeepSeek Harness（994 MB）、Codex（2,004 MB）、T3 Code（2,153 MB）与 Cursor（4,060 MB）。'
+                    : 'All 7 single-instance ADEs on a unified 0–4.3 GB scale: Yuri NSH stays at 400–454 MB, well below DS Harness (994 MB), Codex (2,004 MB), T3 Code (2,153 MB) and Cursor (4,060 MB).'}
                 </p>
               </div>
               <span className="nf-sec-badge">{isZh ? '增量 +56 MB' : '+56 MB Delta'}</span>
@@ -1547,7 +1552,7 @@ const App = component(() => {
             <div className="nf-chart-box">
               <RssScalingSvg isZh={isZh} focused={focused} />
               <div className="nf-legend">
-                {ADES.filter((a) => a.fullConcurrent).map((ade) => (
+                {ADES.map((ade) => (
                   <button
                     key={ade.id}
                     type="button"
@@ -1566,8 +1571,8 @@ const App = component(() => {
               </div>
               <p className="nf-panel-foot" style={{ marginTop: 10 }}>
                 {isZh
-                  ? '注：Cursor 3.32.4 未执行 5/10/20 模型并发，故不纳入并发折线（其实测空载均值 2,741 MB、启动峰值 4,376 MB、静置 1,989 MB）。'
-                  : 'Note: Cursor 3.32.4 omitted from the concurrency curve (no unified local model routing); measured idle mean 2,741 MB, launch peak 4,376 MB, Post-GC 1,989 MB.'}
+                  ? '注：全部 7 款均在同一桌面实例内跑通 5/10/20 全量并发（35/35 全通）；其中 Cursor 3.33.38 使用内置 deepseek-v41-flash-1017 模型，其余 6 款走统一本地 Magpie 网关。'
+                  : 'Note: All 7 ADEs passed 5/10/20 single-instance concurrency (35/35); Cursor 3.33.38 ran built-in deepseek-v41-flash-1017 while the other 6 used local Magpie.'}
               </p>
             </div>
 
@@ -1583,14 +1588,14 @@ const App = component(() => {
                 <div className="nf-insight-label">{isZh ? 'Post-GC 静置稳态内存' : 'Post-GC Steady RAM'}</div>
                 <div className="nf-insight-val"><em>451 MB</em></div>
                 <div className="nf-insight-note">
-                  {isZh ? '低于 DS Harness (813) · Paseo (1,034) · Electron (1,442 MB)' : 'Lower than DS Harness (813), Paseo (1,034) & Electron (1,442)'}
+                  {isZh ? '低于 DS Harness (813) · Electron (1,442) · Cursor (3,368 MB)' : 'Lower than DS Harness (813), Electron (1,442) & Cursor (3,368)'}
                 </div>
               </div>
               <div className="nf-insight">
                 <div className="nf-insight-label">{isZh ? 'N=20 系统资源规模' : 'N=20 OS Footprint'}</div>
                 <div className="nf-insight-val"><em>2</em> {isZh ? '进程 · 55 线程' : 'procs · 55 thr'}</div>
                 <div className="nf-insight-note">
-                  {isZh ? '仅 163 FDs，约为 DS Harness (438) 的 1/3、Codex (1,028) 的 1/6' : '163 FDs — ~1/3 of DS Harness (438) and ~1/6 of Codex (1,028)'}
+                  {isZh ? '仅 163 FDs，约为 DS Harness (438) 的 1/3、Cursor (999) / Codex (1,167) 的 1/6–1/7' : '163 FDs — ~1/3 of DS Harness (438) and ~1/6–1/7 of Cursor (999) / Codex (1,167)'}
                 </div>
               </div>
             </div>
@@ -1628,7 +1633,7 @@ const App = component(() => {
                 </div>
                 <ol className="nf-bars">
                   {byN20Peak.map((ade) => {
-                    const pct = Math.max(3, (ade.n20Peak / 2200) * 100);
+                    const pct = Math.max(3, (ade.n20Peak / 4150) * 100);
                     const dim = focused !== null && focused !== ade.id && !ade.winner;
                     return (
                       <li
@@ -1637,7 +1642,7 @@ const App = component(() => {
                         onClick={() => toggleFocus(ade.id)}
                       >
                         <span className="nf-bar-name">
-                          {ade.name}{!ade.fullConcurrent ? ' *' : ''}
+                          {ade.name}
                         </span>
                         <div className="nf-bar-track">
                           <span className="nf-bar-fill" style={{ width: `${pct.toFixed(1)}%` }} />
@@ -1652,8 +1657,8 @@ const App = component(() => {
                 </ol>
                 <p className="nf-panel-foot">
                   {isZh
-                    ? '* Cursor 正式版禁用 CDP 且无统一本地模型路由，此处保留实测多标签编辑器内存（1,945 MB），其空载峰值达 4,376 MB。'
-                    : '* Cursor disables CDP and unified local model routing; 1,945 MB reflects measured multi-tab editor load (idle peak 4,376 MB).'}
+                    ? '7 款均在同一桌面实例内并发运行 20 路只读分析任务并全部 20/20 完成；Yuri (NSH) 峰值仅 454 MB，较最高者 Cursor（4,060 MB）低 8.9×。'
+                    : 'All 7 ADEs completed 20/20 concurrent tasks inside a single desktop instance; Yuri (NSH) peaks at 454 MB, 8.9× below Cursor (4,060 MB).'}
                 </p>
               </div>
 
@@ -1668,7 +1673,7 @@ const App = component(() => {
                 </div>
                 <ol className="nf-bars">
                   {byIdleCpu.map((ade) => {
-                    const pct = Math.max(2, (ade.idleCpu / 70) * 100);
+                    const pct = Math.max(2, (ade.idleCpu / 52) * 100);
                     const dim = focused !== null && focused !== ade.id && !ade.winner;
                     return (
                       <li
@@ -1695,7 +1700,7 @@ const App = component(() => {
                 <div className="nf-panel-head">
                   <h3 className="nf-panel-title">
                     <Gauge size={15} color="#6ee7a0" />
-                    <span>{isZh ? 'C. 多路并发完成耗时（5 / 10 / 20 路全通 6 款）' : 'C. Concurrent Execution Time (6 Full-Pass ADEs)'}</span>
+                    <span>{isZh ? 'C. 多路并发完成耗时（5 / 10 / 20 路 7 款全通）' : 'C. Concurrent Execution Time (All 7 Full-Pass ADEs)'}</span>
                   </h3>
                   <span className="nf-panel-sub">{isZh ? '单位：秒（越低越快）' : 'Unit: sec (lower is faster)'}</span>
                 </div>
@@ -1727,7 +1732,7 @@ const App = component(() => {
                             {!ade.winner && <span style={{ color: '#73726c', fontSize: 10.5 }}>{fmtRatio(n5, YURI.n5Wall!)}</span>}
                           </div>
                           <div className="nf-mini-track">
-                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (n5 / 72) * 100).toFixed(1)}%` }} />
+                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (n5 / 70) * 100).toFixed(1)}%` }} />
                           </div>
                         </div>
                         <div className="nf-speed-cell">
@@ -1736,7 +1741,7 @@ const App = component(() => {
                             {!ade.winner && <span style={{ color: '#73726c', fontSize: 10.5 }}>{fmtRatio(n10, YURI.n10Wall!)}</span>}
                           </div>
                           <div className="nf-mini-track">
-                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (n10 / 96) * 100).toFixed(1)}%` }} />
+                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (n10 / 48) * 100).toFixed(1)}%` }} />
                           </div>
                         </div>
                         <div className="nf-speed-cell">
@@ -1745,7 +1750,7 @@ const App = component(() => {
                             {!ade.winner && <span style={{ color: '#73726c', fontSize: 10.5 }}>{fmtRatio(p95, YURI.n20TurnP95!)}</span>}
                           </div>
                           <div className="nf-mini-track">
-                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (p95 / 108) * 100).toFixed(1)}%` }} />
+                            <span className="nf-mini-fill" style={{ width: `${Math.max(4, (p95 / 78) * 100).toFixed(1)}%` }} />
                           </div>
                         </div>
                         <span className="nf-speed-wall">{wall20.toFixed(1)} s</span>
@@ -1834,7 +1839,7 @@ const App = component(() => {
 
             <div className="nf-anatomy-list">
               {byAnatomy.map((ade) => {
-                const totalScale = 2100;
+                const totalScale = 4050;
                 const uiPct = (ade.uiMb / totalScale) * 100;
                 const bePct = (ade.backendMb / totalScale) * 100;
                 const dim = focused !== null && focused !== ade.id && !ade.winner;
@@ -1907,9 +1912,7 @@ const App = component(() => {
                   <div className="nf-cpu-top">
                     <span className="nf-cpu-name">{ade.name}</span>
                     <span className="nf-anatomy-ver">
-                      {ade.fullConcurrent
-                        ? (isZh ? '35/35 全通' : '35/35 Passed')
-                        : (isZh ? '未测并发' : 'Idle / Editor Only')}
+                      {isZh ? '35/35 全通' : '35/35 Passed'}
                     </span>
                   </div>
                   <div className="nf-cpu-nums">
@@ -1928,11 +1931,11 @@ const App = component(() => {
                   </div>
                   <div className="nf-cpu-note">
                     {ade.id === 'codex'
-                      ? (isZh ? '空载峰值达 234.4%；N=20 因任务排队拉长至 117s 导致均值被摊薄。' : 'Idle spikes to 234.4%; N=20 mean is diluted by 117s queueing.')
+                      ? (isZh ? '单实例 IPC 并发：空载峰值 215.3%，N=20 均值 19.9%、峰值 112.4%，整轮耗时 86.7s。' : 'Single-instance IPC: 215.3% idle peak, 19.9% mean / 112.4% peak at N=20 (86.7s wall).')
                       : ade.id === 'dsh'
                         ? (isZh ? '单实例固定 5 进程，N=20 均值 26.3%、峰值 140.2% CPU。' : 'Fixed 5 processes; 26.3% mean and 140.2% peak CPU at N=20.')
                         : ade.id === 'cursor'
-                          ? (isZh ? '* 标注为空载实测峰值（190.7%）；正式版未执行并发模型压测。' : '* Shows measured idle peak (190.7%); concurrency not run.')
+                          ? (isZh ? '全量 20 并发下均值 79.5%、峰值 252.2% CPU，为 7 款桌面端中高压负载最高。' : 'Highest stress load across all 7 ADEs: 79.5% mean and 252.2% peak CPU at N=20.')
                           : (isZh ? ade.summaryZh : ade.summaryEn)}
                   </div>
                 </div>
@@ -1959,7 +1962,7 @@ const App = component(() => {
               </div>
               <span className="nf-sec-badge">
                 <Table2 size={12} style={{ display: 'inline', marginRight: 4, verticalAlign: -2 }} />
-                {isZh ? '6/7 全通' : '6/7 Full Pass'}
+                {isZh ? '7/7 全通' : '7/7 Full Pass'}
               </span>
             </div>
 
@@ -2060,8 +2063,8 @@ const App = component(() => {
                 <div className="nf-method-k">{isZh ? '产品边界说明' : 'Product Boundaries'}</div>
                 <div className="nf-method-v">
                   {isZh
-                    ? '6 款 ADE 均完成 5/10/20 全量并发（35/35 全通）；Cursor 3.32.4 正式版禁用 CDP 且无统一本地模型路由，仅保留实测空载与多标签编辑器内存。'
-                    : '6 of 7 ADEs passed 35/35 tasks. Cursor 3.32.4 disables CDP and unified local model routing, retaining measured idle and editor-load metrics.'}
+                    ? '全部 7 款桌面 ADE 均在同一桌面实例内完成 5/10/20 全量并发（35/35 全通，无额外独立 CLI 进程）；Yuri / DS Harness / Paseo / T3 Code / Codex 均走本地 Magpie auto-deepseek-flash，Cursor 3.33.38 经轻量开发扩展触发内置 Composer（deepseek-v41-flash-1017）并保留净冷启动 1,843 ms。'
+                    : 'All 7 ADEs passed 35/35 tasks inside a single desktop instance (no external CLI workers). Cursor 3.33.38 drove built-in Composer (deepseek-v41-flash-1017) via a minimal dev extension and keeps its clean 1,843 ms cold TTI.'}
                 </div>
               </div>
             </div>

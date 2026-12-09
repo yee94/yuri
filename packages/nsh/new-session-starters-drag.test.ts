@@ -128,6 +128,20 @@ describe('homepage chips drag regression (actual production callbacks; synthetic
     expect(f.submit).not.toHaveBeenCalled(); expect(f.request.mock.calls.filter(([, method]) => method === 'PUT')).toHaveLength(0); f.dispose();
   });
 
+  it('keeps row-1 chips visible under fixed 28px sizing and fractional rounding while hiding row-2 chips', async () => {
+    const f = await fixture();
+    const firstChip = f.chip('explore');
+    expect(firstChip.props.class).toContain('h-[28px]');
+    expect(firstChip.props.class).not.toContain('h-7');
+    call(f.wrapper('explore'), 'onLayout', { bounds: { origin: { x: 0, y: 0 }, size: { width: 90, height: 29.68 } } });
+    expect(f.wrapper('explore').props.style.opacity).toBe(1);
+    expect(f.chip('explore').props.disabled).toBe(false);
+    call(f.wrapper('review-accessibility-and-keyboard-navigation'), 'onLayout', { bounds: { origin: { x: 0, y: 31 }, size: { width: 290, height: 28 } } });
+    expect(f.wrapper('review-accessibility-and-keyboard-navigation').props.style.opacity).toBe(0);
+    expect(f.chip('review-accessibility-and-keyboard-navigation').props.disabled).toBe(true);
+    f.dispose();
+  });
+
   it('collapsed offrow chips are hidden from AX and disabled before any hold, and expanded restores them', async () => {
     const f = await fixture(), hidden = f.wrapper('review-accessibility-and-keyboard-navigation'), chip = f.chip('review-accessibility-and-keyboard-navigation');
     expect(hidden.props.accessibilityElementsHidden).toBe(true); expect(chip.props.disabled).toBe(true);

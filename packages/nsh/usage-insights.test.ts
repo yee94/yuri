@@ -127,12 +127,12 @@ function makeAnalytics(costUsd = 14.25): UsageAnalyticsResponse {
 }
 
 describe('NSH usage-insights core & Settings entry', () => {
-  it('places usage-insights directly below instances (切换实例) in SETTINGS_ENTRIES', () => {
+  it('keeps usage visibility under general in SETTINGS_ENTRIES without duplicating usage-insights', () => {
     const source = readFileSync(path.join(root, 'settings-entries.ts'), 'utf8');
     const entriesBlock = source.match(/(?:const ENTRY_SPECS|export const SETTINGS_ENTRIES)[\s\S]*?\];/)?.[0] ?? '';
     const pages = [...entriesBlock.matchAll(/(?:page:\s*|\[)'([^']+)'/g)].map((m) => m[1]);
-    expect(pages[0]).toBe('instances');
-    expect(pages[1]).toBe('usage-insights');
+    expect(pages).toContain('usage');
+    expect(pages).not.toContain('usage-insights');
   });
 
   it('uses the saved header order and preserves account boundaries and low quota indicators', () => {

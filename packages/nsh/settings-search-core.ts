@@ -1,13 +1,39 @@
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
-import { settingsPreferenceFields } from './settings-preferences-core';
-import { settingsBasicSections, settingsBasicTarget } from './settings-basics-core';
-import { retentionSearchItems } from './settings-retention-search';
 
-type SearchPage = 'instances' | 'usage-insights' | 'appearance' | 'chat' | 'sessions' | 'summary-ai' | 'notifications' | 'behavior' | 'voice' | 'about' | 'git' | 'agents' | 'commands' | 'mcp' | 'skills.installed' | 'magic-prompts' | 'usage';
-export type SettingsSearchItem = { page: SearchPage; id: string; title: I18nKey; description?: I18nKey; keywords: string };
+type SearchPage =
+  | 'general'
+  | 'notifications'
+  | 'voice'
+  | 'usage'
+  | 'projects'
+  | 'plugins'
+  | 'instances'
+  | 'providers'
+  | 'summary-ai'
+  | 'behavior'
+  | 'agents'
+  | 'opencode'
+  | 'about'
+  | 'mcp'
+  | 'sessions';
+
+export type SettingsSearchItem = {
+  page: SearchPage;
+  id: string;
+  title: I18nKey;
+  description?: I18nKey;
+  keywords: string;
+};
+
 type SearchRow = readonly [SearchPage, string, I18nKey, string, I18nKey?];
 const toItems = (rows: readonly SearchRow[]): SettingsSearchItem[] =>
-  rows.map(([page, id, title, keywords, description]) => ({ page, id, title, keywords, ...(description ? { description } : {}) }));
+  rows.map(([page, id, title, keywords, description]) => ({
+    page,
+    id,
+    title,
+    keywords,
+    ...(description ? { description } : {}),
+  }));
 
 const collectionSearchItems: readonly SettingsSearchItem[] = toItems([
   ['agents', 'agents.name', 'settings.agents.page.field.agentName', 'agent name 智能体 名称'],
@@ -16,17 +42,10 @@ const collectionSearchItems: readonly SettingsSearchItem[] = toItems([
   ['agents', 'agents.model', 'settings.agents.page.field.overrideModel', 'model provider variant 模型 思考'],
   ['agents', 'agents.system-prompt', 'settings.agents.page.section.systemPrompt', 'prompt instructions 系统 提示词'],
   ['agents', 'agents.permissions', 'settings.agents.page.section.toolPermissions', 'tools permissions allow ask deny 权限 工具'],
-  ['commands', 'commands.name', 'settings.commands.page.field.commandName', 'slash command name 命令 名称'],
-  ['commands', 'commands.agent', 'settings.commands.page.field.overrideAgent', 'command agent execution 智能体'],
-  ['commands', 'commands.model', 'settings.agents.page.field.overrideModel', 'command model provider 模型'],
-  ['commands', 'commands.template', 'settings.commands.page.section.template', 'prompt template arguments shell file 命令 模板'],
   ['mcp', 'mcp.server', 'settings.mcp.page.server.title', 'server name transport 服务器'],
   ['mcp', 'mcp.command', 'settings.mcp.page.connection.command', 'stdio local command 本地 命令'],
   ['mcp', 'mcp.environment', 'settings.mcp.page.env.title', 'env variables api key 环境变量'],
   ['mcp', 'mcp.advanced', 'settings.mcp.page.advanced.title', 'oauth headers timeout 认证 请求头 超时'],
-  ['skills.installed', 'skills.basic-information', 'settings.skills.page.section.basicInformation', 'skill name description 技能 名称 描述'],
-  ['skills.installed', 'skills.instructions', 'settings.skills.page.section.instructions', 'skill instructions prompt 技能 指令'],
-  ['skills.installed', 'skills.supporting-files', 'settings.skills.page.section.supportingFiles', 'skill supporting files 技能 文件'],
 ]);
 
 /** Stable field search opens a local draft before reveal; no entity or project is guessed. */
@@ -36,42 +55,61 @@ export function prepareCollectionSearchTarget(page: string, target?: string): { 
 }
 
 export const settingsSearchItems: readonly SettingsSearchItem[] = [
-  ...collectionSearchItems, ...retentionSearchItems,
+  ...collectionSearchItems,
   ...toItems([
-    ['instances', 'instances.manage', 'mobile.connect.saved.title', 'instance server connection switch 实例 服务器 切换'],
+    // General (Appearance + Typography & Layout + Chat core)
+    ['general', 'appearance.theme-mode', 'settings.yuri.visual.section.colorMode', 'theme dark light system 主题 深色 浅色 外观'],
+    ['general', 'appearance.light-theme', 'settings.yuri.visual.field.lightTheme', 'light theme color palette 浅色 主题 配色'],
+    ['general', 'appearance.dark-theme', 'settings.yuri.visual.field.darkTheme', 'dark theme color palette 深色 主题 配色'],
+    ['general', 'appearance.language', 'settings.appearance.language.label', 'locale language 语言 語言', 'settings.appearance.language.description'],
+    ['general', 'appearance.code-font', 'settings.yuri.visual.field.codeFont', 'mono code font family 代码 字体'],
+    ['general', 'appearance.font-size', 'settings.yuri.visual.field.interfaceFontSize', 'font size scale 界面 字号 字体 大小'],
+    ['general', 'appearance.code-font-size', 'settings.yuri.visual.field.codeFontSize', 'code font size 代码 字号 字体'],
+    ['general', 'appearance.editor-font-size', 'settings.yuri.visual.field.editorFontSize', 'editor font size 编辑器 字号 字体'],
+    ['general', 'appearance.spacing-density', 'settings.yuri.visual.field.spacingDensity', 'spacing density padding 间距 密度'],
+    ['general', 'chat.follow-up-behavior', 'settings.yuri.visual.field.followUpBehavior', 'follow up queue steer chat 追问 排队 引导 发送', 'settings.yuri.visual.field.followUpBehaviorDescription'],
+    ['general', 'chat.reasoning-traces', 'settings.yuri.visual.field.showReasoningTraces', 'thinking reasoning traces 思考 推理', 'settings.yuri.visual.field.showReasoningTracesHint'],
+    ['general', 'chat.subagent-read-only-banner', 'settings.yuri.visual.field.allowPromptingSubagentSessions', 'subagent child session read only prompt 子智能体 会话 发消息'],
+    ['general', 'chat.question-auto-delegate', 'settings.chat.questionDelegate.label', 'question auto delegate 问题 自动 委派', 'settings.chat.questionDelegate.description'],
+    ['notifications', 'notifications.nativeNotificationsEnabled', 'settings.page.notifications.title', 'notifications alerts push 通知 提醒 推送'],
+    ['notifications', 'notifications.notifyOnCompletion', 'settings.notifications.page.events.completionLabel', 'notifications completion done 完成 通知'],
+    ['notifications', 'notifications.notifyOnError', 'settings.notifications.page.events.errorLabel', 'notifications error failure 报错 异常 通知'],
+    ['notifications', 'notifications.notifyOnPermission', 'settings.notifications.page.events.permissionLabel', 'notifications permission approval 权限 审批 通知'],
+    ['notifications', 'notifications.notifyOnQuestion', 'settings.notifications.page.events.questionLabel', 'notifications question prompt 提问 确认 通知'],
+    ['notifications', 'notifications.notifyOnScheduledTasks', 'settings.notifications.page.events.scheduledTasksLabel', 'notifications scheduled tasks 定时任务 通知'],
+    ['notifications', 'notifications.notifyOnAssistants', 'settings.notifications.page.events.assistantsLabel', 'notifications assistants bot 助理 通知'],
+    ['notifications', 'notifications.notifyOnGoals', 'settings.notifications.page.events.goalsLabel', 'notifications goals 目标 通知'],
+    ['voice', 'voice.sttProvider', 'settings.voice.page.field.enableVoiceInput', 'voice input dictation mic stt volcengine 语音 输入 麦克风 火山引擎'],
+    ['voice', 'voice.voiceProvider', 'settings.voice.page.field.messageReadAloudButton', 'voice output tts read aloud volcengine 语音 朗读 火山引擎 音色'],
+
+    // Connections & Usage
+    ['instances', 'instances.manage', 'mobile.connect.saved.title', 'instance server connection switch ssh 实例 服务器 切换 连接'],
     ['instances', 'instances.add', 'mobile.instances.addTitle', 'add pairing QR link 配对 扫码 链接'],
-    ['usage-insights', 'usage-insights.overview', 'usageInsights.title', 'usage analytics tokens spend limits quota reset 用量 统计 套餐 额度 重置', 'usageInsights.entry.description'],
-    ['git', 'git.github-account', 'settings.github.page.oauth.title', 'GitHub OAuth device account CLI 账户 授权'],
-    ['git', 'git.discovered-credentials', 'settings.gitIdentities.page.discoveredCredentials.title', 'git credentials token import discovered 凭据 导入'],
-    ['magic-prompts', 'magic-prompts.visible-prompt', 'settings.magicPrompts.page.block.visiblePrompt', 'prompt text user message template'],
-    ['magic-prompts', 'magic-prompts.instructions', 'settings.magicPrompts.page.block.instructions', 'hidden prompt instructions template'],
-    ['magic-prompts', 'magic-prompts.reset-overrides', 'settings.magicPrompts.page.actions.resetAllOverrides', 'reset default prompts overrides'],
-    ['usage', 'usage.magpie', 'settings.usage.magpie.url', 'usage quota provider Magpie 用量 额度', 'settings.usage.magpie.description'],
-  ]),
-  ...settingsPreferenceFields.map(f => ({ page: f.page, id: f.id, title: f.title, description: f.description, keywords: `${f.key} ${f.id} ${(f.options || []).map(o => o.value).join(' ')}` })),
-  ...settingsBasicSections.flatMap(s => s.fields.map(f => ({ page: s.page, id: settingsBasicTarget(s.page, f), title: f.title, keywords: `${f.key} ${(f.options || []).join(' ')}` }))),
-  ...toItems([
-    ['behavior', 'behavior.system-prompt', 'settings.behavior.page.section.systemPrompt', 'AGENTS.md system prompt 行为 指令', 'settings.behavior.page.warning.title'],
-    ['appearance', 'appearance.theme-mode', 'settings.yuri.visual.field.themeMode', 'theme system light dark 主题 明暗'],
-    ['appearance', 'appearance.light-theme', 'settings.yuri.visual.field.lightTheme', 'palette color light 亮色 主题'],
-    ['appearance', 'appearance.dark-theme', 'settings.yuri.visual.field.darkTheme', 'palette color dark 暗色 主题'],
-    ['appearance', 'appearance.language', 'settings.appearance.language.label', 'locale language 语言 語言', 'settings.appearance.language.description'],
-    ['sessions', 'sessions.default-model', 'settings.yuri.defaults.field.defaultModel', 'default model 模型 provider'],
-    ['sessions', 'sessions.default-thinking', 'settings.yuri.defaults.field.defaultThinking', 'thinking reasoning variant 推理 思考'],
-    ['sessions', 'sessions.default-agent', 'settings.yuri.defaults.field.defaultAgent', 'default agent 默认 智能体'],
-    ['sessions', 'sessions.opencode-binary', 'settings.yuri.opencodeCli.field.binaryPath', 'OpenCode CLI binary executable path reload 命令行 路径 重载'],
-    ['sessions', 'sessions.opencode-update-notifications', 'settings.yuri.opencodeCli.field.showUpdateNotifications', 'OpenCode CLI update upgrade notifications 升级 更新 通知'],
-    ['sessions', 'sessions.passkeys', 'settings.yuri.passkeys.title', 'passkey management WebAuthn authentication security sign out 通行密钥 管理 认证 安全 登出'],
+    ['usage', 'usage.header-menu', 'settings.usage.page.options.showInHeader', 'usage quota header menu visibility 用量 额度 顶栏 显隐', 'settings.usage.page.options.showInHeaderTooltip'],
+    ['usage', 'usage.display-mode', 'settings.usage.sidebar.field.display', 'usage remaining used percent 用量 剩余 已用'],
+
+    // AI & Models
+    ['summary-ai', 'sessions.default-model', 'settings.yuri.defaults.field.defaultModel', 'default model 模型 provider 默认'],
+    ['summary-ai', 'sessions.default-thinking', 'settings.yuri.defaults.field.defaultThinking', 'thinking reasoning variant 推理 思考'],
+    ['summary-ai', 'sessions.default-agent', 'settings.yuri.defaults.field.defaultAgent', 'default agent 默认 智能体'],
     ['summary-ai', 'summary-ai.configuration', 'settings.yuri.defaults.summary.providerModel', 'summary model provider 摘要 模型', 'settings.yuri.defaults.summary.description'],
     ['summary-ai', 'summary-ai.test-connection', 'settings.yuri.defaults.summary.testConnection', 'test connection 连接 测试'],
     ['summary-ai', 'summary-ai.commit-prompt', 'settings.yuri.defaults.summary.commitPrompt', 'git commit prompt 提交 提示词'],
     ['summary-ai', 'summary-ai.title-prompt', 'settings.yuri.defaults.summary.sessionTitlePrompt', 'session title prompt 标题 提示词'],
-    ['about', 'about.feedback', 'settings.yuri.about.actions.submitFeedback', 'feedback issue 反馈'],
+    ['behavior', 'behavior.system-prompt', 'settings.behavior.page.section.systemPrompt', 'AGENTS.md global instructions system prompt 全局 提示词 行为'],
+    ['behavior', 'behavior.responseStylePreset', 'settings.behavior.page.section.responseStyle', 'response style tone concise 回复 风格 行为'],
+
+    // OpenCode engine-specific
+    ['opencode', 'opencode.global-config', 'settings.globalConfig.title', 'opencode.json opencode.jsonc global config json 全局配置 配置文件', 'settings.globalConfig.description'],
+    ['opencode', 'opencode.mcp', 'settings.page.mcp.title', 'mcp servers tools status 服务 工具 状态'],
+
+    // About
     ['about', 'about.host-update', 'settings.yuri.about.hostUpdate.title', 'host update version 服务 更新 版本', 'settings.yuri.about.hostUpdate.description'],
-    ['about', 'about.check-updates', 'settings.yuri.about.actions.checkForUpdates', 'client update native unsupported 客户端 更新'],
+    ['about', 'about.check-updates', 'settings.yuri.about.actions.checkForUpdates', 'client update 客户端 更新'],
     ['about', 'about.beta-updates', 'settings.yuri.about.betaUpdates.label', 'client beta update 测试版 更新', 'settings.yuri.about.betaUpdates.description'],
     ['about', 'about.diagnostics', 'settings.yuri.about.diagnostics.label', 'diagnostics snapshot 诊断 快照'],
     ['about', 'about.export-diagnostics', 'settings.yuri.about.diagnostics.export', 'export share diagnostics snapshot 导出 分享 诊断'],
+    ['about', 'about.clear-cache', 'settings.yuri.visual.transcriptCache.label', 'clear cache local transcript 清除 缓存', 'settings.yuri.visual.transcriptCache.description'],
   ]),
 ];
 

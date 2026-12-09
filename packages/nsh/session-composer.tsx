@@ -10,6 +10,7 @@ import { t } from './i18n';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
 import { NativeInputMetadata } from './native-input-metadata';
+import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import type { Attachment } from './model';
 import type { NativeReference } from './composer-references';
 
@@ -28,6 +29,7 @@ export function NativeSessionComposer(props: {
   onFocus?: () => void; onBlur?: () => void; onChange: NonNullable<InputProps['onChange']>;
   onKeyPress?: InputProps['onKeyPress'];
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
+  dictation?: { enabled: () => boolean; recording: () => boolean; disabled?: () => boolean; onPress: () => void }; dictationID?: string;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
   accessories?: JSX.Element; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
@@ -92,6 +94,18 @@ export function NativeSessionComposer(props: {
           </Button>
         </If>
         {props.modeControl}
+        <If when={props.dictation?.enabled()}>
+          <Button
+            testID={props.dictationID ?? 'composer-dictation'}
+            class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
+            hitSlop={platform.os === 'android' ? { top: 4, bottom: 4, left: 4, right: 4 } : { left: 2, right: 2 }}
+            disabled={props.dictation?.disabled?.() === true}
+            accessibilityLabel={t(props.dictation?.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')}
+            onPress={() => { if (props.dictation && props.dictation.disabled?.() !== true) props.dictation.onPress(); }}
+          >
+            <NativeVoiceActivityIcon kind="mic" active={props.dictation?.recording() === true} visible={props.active} size={18} />
+          </Button>
+        </If>
         <View class="flex-1" />
         {props.children}
       </View>

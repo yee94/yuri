@@ -4,8 +4,8 @@ import { YuriMark } from './branding';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { bindRawRequest, native } from './runtime';
-import { app } from './state';
-import { createStore, createTimeout, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { app, clearHistoryCache } from './state';
+import { confirmSettingsAction, createStore, createTimeout, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
@@ -37,7 +37,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
 
   const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, undefined, androidNavigationHeaderTopInset);
   const controller = createSettingsAbout({ ...(props.dependencies ?? dependencies(lifetime.operation())), changed: next => setS('about', next) });
-  const [s, setS] = createStore({ about: controller.state() as AboutState, toast: null as ToastMessage | null, hostOpen: false, displayPlan: null as NonNullable<NonNullable<AboutState['hostUpdate']['value']>['plan']> | null, hostRelease: null as { key: string; status: 'loading' | 'ready' | 'failed'; release: PublicRelease | null } | null });
+  const [s, setS] = createStore({ about: controller.state() as AboutState, toast: null as ToastMessage | null, hostOpen: false, cacheBusy: false, displayPlan: null as NonNullable<NonNullable<AboutState['hostUpdate']['value']>['plan']> | null, hostRelease: null as { key: string; status: 'loading' | 'ready' | 'failed'; release: PublicRelease | null } | null });
   const client = createSettingsClientUpdate(pageCurrent, msg => setS('toast', msg), !!props.dependencies);
   const ClientDialog = client.dialog, updateTask = () => s.about().hostUpdate.value?.task;
   cleanup(() => controller.dispose());
@@ -139,6 +139,26 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   };
   const hostReleaseFailed = () => { const r = hostReleaseResult(); return r?.kind === 'discover' && r.status === 'failed'; };
   const openAboutLink = async (url: string) => { if (!pageCurrent()) return; try { if ((await openUrl(url)).opened || !pageCurrent()) return; } catch { if (!pageCurrent()) return; } lifetime.error.set(t('settings.view.unavailable.description')); };
+  const requestCacheClear = async () => {
+    if (!pageCurrent() || s.cacheBusy()) return;
+    const confirmed = await confirmSettingsAction({
+      title: t('settings.yuri.visual.transcriptCache.dialog.title'),
+      description: t('settings.yuri.visual.transcriptCache.dialog.description'),
+      confirmLabel: t('settings.yuri.visual.transcriptCache.action'),
+      confirmId: 'clear',
+      current: pageCurrent,
+    });
+    if (!confirmed || !pageCurrent()) return;
+    setS('cacheBusy', true);
+    try {
+      await clearHistoryCache();
+      if (pageCurrent()) setS('toast', { kind: 'success', title: t('filesView.editor.saved') });
+    } catch {
+      if (pageCurrent()) setS('toast', { kind: 'error', title: t('settings.yuri.visual.transcriptCache.toast.failed') });
+    } finally {
+      setS('cacheBusy', false);
+    }
+  };
 
   return <View class="flex-1"><Scroll testID="about-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (props.active !== false && !refreshing()) void controller.refresh(); })}>
     <View class="items-center gap-4"><YuriMark pixelSize={72} decorative testID="about-brand-mark" /><Text class="text-base font-semibold text-foreground">Yuri</Text></View>
@@ -176,6 +196,11 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
         </SettingsTarget>
       </If>
       <If when={s.about().exportOutcome === 'shared'}><SettingsRow separated layout="stacked"><Text testID="about-export-success" class="text-sm text-muted-foreground">{t(s.about().exportEventCount === 0 ? 'settings.yuri.about.diagnostics.toast.empty' : 'settings.yuri.about.diagnostics.toast.exported')}</Text></SettingsRow></If>
+      <SettingsTarget id="about.clear-cache" target={props.target} onReveal={navigation.reveal}>
+        <SettingsRow separated label={t('settings.yuri.visual.transcriptCache.label')}>
+          <AboutAction testID="about-clear-cache" label={t('settings.yuri.visual.transcriptCache.action')} disabled={s.cacheBusy() || !pageCurrent()} onPress={() => { void requestCacheClear(); }} />
+        </SettingsRow>
+      </SettingsTarget>
     </SettingsGroup>
     <View class="items-center gap-3">
       <Button class={platform?.desktop === true ? 'h-8 px-2.5 rounded-md flex-row items-center justify-center gap-1.5 hover:bg-accent' : 'min-h-9 flex-row items-center justify-center gap-1.5'} onPress={() => { void openAboutLink(githubUrl); }}><Icon name="github-fill" size={20} /><Text class="text-muted-foreground">GitHub</Text></Button>
