@@ -3,13 +3,20 @@ export type CleanupBridge = { ready(): Promise<{ owner: string; tickets: string[
 /** Validate the untyped host boundary; absent handlers/responses are never success. */
 export function authorizationCacheCleanupBridge(call: (name: string, body: Record<string, unknown>) => Promise<unknown>): CleanupBridge & { retry(): Promise<void> } {
   const id = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
+  // Desktop SSH connections use `ssh:<hostId>` where hostId matches desktop-ssh-core validation (1–255 non-whitespace, non-control chars).
+  const connectionId = (v: unknown): v is string => {
+    if (id(v)) return true;
+    if (typeof v !== 'string' || !v.startsWith('ssh:') || v.length <= 4 || v.length > 259 || /\s/.test(v)) return false;
+    for (let i = 4; i < v.length; i++) { const code = v.charCodeAt(i); if (code <= 0x20 || code === 0x7f) return false; }
+    return true;
+  };
   const obj = (v: unknown, keys: string[]): Record<string, unknown> => { if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length !== keys.length || !keys.every(k => Object.hasOwn(v, k))) throw Error('authorization-cache-invalid-response'); return v as Record<string, unknown>; };
   const tickets = (v: unknown): string[] => { if (!Array.isArray(v) || !v.every(id) || new Set(v).size !== v.length) throw Error('authorization-cache-invalid-tickets'); return v; };
   const confirm = async (name: string, body: Record<string, unknown>) => { if (await call(name, body) !== true) throw Error('authorization-cache-unconfirmed'); };
   return {
     async ready() { const v = obj(await call('authorization.cache.ready', {}), ['owner', 'tickets']); if (!id(v.owner)) throw Error('authorization-cache-invalid-owner'); return { owner: v.owner, tickets: tickets(v.tickets) }; },
     list: async owner => tickets(await call('authorization.cache.list', { owner })),
-    async claim(owner, ticket) { const v = obj(await call('authorization.cache.claim', { owner, ticket }), ['connectionID', 'authorizationID']); if (!id(v.connectionID) || !id(v.authorizationID)) throw Error('authorization-cache-invalid-identity'); return { connectionID: v.connectionID, authorizationID: v.authorizationID }; },
+    async claim(owner, ticket) { const v = obj(await call('authorization.cache.claim', { owner, ticket }), ['connectionID', 'authorizationID']); if (!connectionId(v.connectionID) || !id(v.authorizationID)) throw Error('authorization-cache-invalid-identity'); return { connectionID: v.connectionID, authorizationID: v.authorizationID }; },
     ack: (owner, ticket) => confirm('authorization.cache.ack', { owner, ticket }),
     retry: () => confirm('authorization.cache.retry', {}),
   };

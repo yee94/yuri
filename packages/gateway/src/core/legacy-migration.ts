@@ -619,21 +619,34 @@ async function migrateSessionIndexState(
 ): Promise<{ migrated: boolean; indexedSessionIds: string[] }> {
   if (!fs.existsSync(srcSessionIndexDbPath)) return { migrated: false, indexedSessionIds: [] };
 
+  const inPlace = sameResolvedPath(srcSessionIndexDbPath, dstSessionIndexDbPath);
   let srcDb: SqliteDb | null = null;
   let dstDb: SqliteDb | null = null;
   try {
-    srcDb = await openSqliteDb(srcSessionIndexDbPath, { readonly: true, foreignKeys: false });
+    dstDb = await openSqliteDb(dstSessionIndexDbPath, { foreignKeys: false });
+    srcDb = inPlace ? dstDb : await openSqliteDb(srcSessionIndexDbPath, { readonly: true, foreignKeys: false });
     if (!tableExists(srcDb, 'session_summary')) return { migrated: false, indexedSessionIds: [] };
 
-    const activeRuntime = srcDb
-      .prepare(
-        `SELECT runtime_key
-         FROM session_summary
-         GROUP BY runtime_key
-         ORDER BY MAX(activity_updated_at) DESC, COUNT(*) DESC
-         LIMIT 1`,
-      )
-      .get<{ runtime_key: string }>();
+    const activeRuntime = inPlace
+      ? srcDb
+          .prepare(
+            `SELECT runtime_key
+             FROM session_summary
+             WHERE runtime_key != ?
+             GROUP BY runtime_key
+             ORDER BY MAX(activity_updated_at) DESC, COUNT(*) DESC
+             LIMIT 1`,
+          )
+          .get<{ runtime_key: string }>(GATEWAY_LOCAL_RUNTIME_KEY)
+      : srcDb
+          .prepare(
+            `SELECT runtime_key
+             FROM session_summary
+             GROUP BY runtime_key
+             ORDER BY MAX(activity_updated_at) DESC, COUNT(*) DESC
+             LIMIT 1`,
+          )
+          .get<{ runtime_key: string }>();
     if (!activeRuntime?.runtime_key) return { migrated: false, indexedSessionIds: [] };
     const sourceKey = activeRuntime.runtime_key;
 
@@ -664,7 +677,6 @@ async function migrateSessionIndexState(
           .all<{ session_id: string; override: string; settled_at: number }>(sourceKey)
       : [];
 
-    dstDb = await openSqliteDb(dstSessionIndexDbPath, { foreignKeys: false });
     dstDb.exec(`
       CREATE TABLE IF NOT EXISTS session_pin (
         runtime_key TEXT NOT NULL, session_id TEXT NOT NULL, pinned_at INTEGER NOT NULL,
@@ -711,7 +723,7 @@ async function migrateSessionIndexState(
   } catch {
     return { migrated: false, indexedSessionIds: [] };
   } finally {
-    srcDb?.close();
+    if (srcDb && srcDb !== dstDb) srcDb.close();
     dstDb?.close();
   }
 }
@@ -881,23 +893,36 @@ async function migrateOpenCodeSessions(
 
 async function pickActiveContentSearchSource(
   candidatePaths: string[],
+  dstContentSearchDbPath: string,
 ): Promise<{ dbPath: string; runtime: string; maxUpdated: number } | null> {
   let best: { dbPath: string; runtime: string; maxUpdated: number } | null = null;
   for (const candidate of candidatePaths) {
     if (!fs.existsSync(candidate)) continue;
+    const inPlace = sameResolvedPath(candidate, dstContentSearchDbPath);
     let db: SqliteDb | null = null;
     try {
       db = await openSqliteDb(candidate, { readonly: true, foreignKeys: false });
       if (!tableExists(db, 'search_session') || !tableExists(db, 'search_message')) continue;
-      const row = db
-        .prepare(
-          `SELECT runtime, MAX(updated) AS max_updated
-           FROM search_session
-           GROUP BY runtime
-           ORDER BY MAX(updated) DESC, COUNT(*) DESC
-           LIMIT 1`,
-        )
-        .get<{ runtime: string; max_updated: number | null }>();
+      const row = inPlace
+        ? db
+            .prepare(
+              `SELECT runtime, MAX(updated) AS max_updated
+               FROM search_session
+               WHERE runtime != ?
+               GROUP BY runtime
+               ORDER BY MAX(updated) DESC, COUNT(*) DESC
+               LIMIT 1`,
+            )
+            .get<{ runtime: string; max_updated: number | null }>(GATEWAY_LOCAL_RUNTIME_KEY)
+        : db
+            .prepare(
+              `SELECT runtime, MAX(updated) AS max_updated
+               FROM search_session
+               GROUP BY runtime
+               ORDER BY MAX(updated) DESC, COUNT(*) DESC
+               LIMIT 1`,
+            )
+            .get<{ runtime: string; max_updated: number | null }>();
       if (!row?.runtime) continue;
       const maxUpdated = Number(row.max_updated ?? 0);
       if (!best || maxUpdated > best.maxUpdated) {
@@ -917,15 +942,16 @@ async function migrateContentSearch(
   dstContentSearchDbPath: string,
   builtinDbPath: string,
 ): Promise<{ migrated: boolean; sessions: number; messages: number }> {
-  const chosen = await pickActiveContentSearchSource(candidateSourcePaths);
+  const chosen = await pickActiveContentSearchSource(candidateSourcePaths, dstContentSearchDbPath);
   if (!chosen) return { migrated: false, sessions: 0, messages: 0 };
 
+  const inPlace = sameResolvedPath(chosen.dbPath, dstContentSearchDbPath);
   let srcDb: SqliteDb | null = null;
   let dstDb: SqliteDb | null = null;
   let builtinDb: SqliteDb | null = null;
   try {
-    srcDb = await openSqliteDb(chosen.dbPath, { readonly: true, foreignKeys: false });
     dstDb = await openSqliteDb(dstContentSearchDbPath, { foreignKeys: false });
+    srcDb = inPlace ? dstDb : await openSqliteDb(chosen.dbPath, { readonly: true, foreignKeys: false });
     dstDb.exec(`
       CREATE TABLE IF NOT EXISTS search_session(runtime TEXT, id TEXT, directory TEXT, title TEXT, updated REAL, since REAL, indexed_at REAL, PRIMARY KEY(runtime,id));
       CREATE TABLE IF NOT EXISTS search_message(id INTEGER PRIMARY KEY, runtime TEXT, session TEXT, message TEXT, role TEXT, created REAL, body TEXT, UNIQUE(runtime,session,message));
@@ -1091,7 +1117,7 @@ async function migrateContentSearch(
     return { migrated: false, sessions: 0, messages: 0 };
   } finally {
     builtinDb?.close();
-    srcDb?.close();
+    if (srcDb && srcDb !== dstDb) srcDb.close();
     dstDb?.close();
   }
 }
@@ -1211,12 +1237,8 @@ export async function runLegacyMigration(
     opencodeDataDir: explicitSources?.opencodeDataDir ?? defaults.opencodeDataDir,
   };
 
-  if (
-    sameResolvedPath(config.dataDir, sources.yuriConfigDir) ||
-    sameResolvedPath(config.dataDir, sources.electronAppDataDir)
-  ) {
-    return empty('same-directory');
-  }
+  const sameAsYuriConfig = sameResolvedPath(config.dataDir, sources.yuriConfigDir);
+  const sameAsElectronAppData = sameResolvedPath(config.dataDir, sources.electronAppDataDir);
 
   const hasYuriConfig = fs.existsSync(sources.yuriConfigDir);
   const hasElectronAppData = fs.existsSync(sources.electronAppDataDir);
@@ -1230,9 +1252,10 @@ export async function runLegacyMigration(
   fs.mkdirSync(config.dataDir, { recursive: true });
   const builtinDbPath = path.join(config.dataDir, 'opencode-builtin.sqlite');
   const contentSearchSources = [
-    path.join(sources.electronAppDataDir, 'content-search.sqlite'),
+    ...(!sameAsElectronAppData ? [path.join(sources.electronAppDataDir, 'content-search.sqlite')] : []),
     path.join(sources.yuriConfigDir, 'content-search.sqlite'),
-  ];
+    ...(sameAsElectronAppData ? [path.join(sources.electronAppDataDir, 'content-search.sqlite')] : []),
+  ].filter((candidate, idx, arr) => arr.findIndex((p) => sameResolvedPath(p, candidate)) === idx);
 
   // Upgrade path for installations that completed v1/v2 migration before newer assets existed:
   // v1 -> v2: backfill missing 30-day sessions and migrate Electron content-search.sqlite via INSERT OR IGNORE.
@@ -1286,7 +1309,9 @@ export async function runLegacyMigration(
     }
 
     const assistantData = !config.devMode
-      ? await migrateAssistantData(sources.yuriConfigDir, config, prev.assistantDbMerged === true)
+      ? sameAsYuriConfig
+        ? { assistantsMigrated: 0, attachmentsCopied: 0, assistantDbMerged: true, assistantAttachmentsCopied: true }
+        : await migrateAssistantData(sources.yuriConfigDir, config, prev.assistantDbMerged === true)
       : undefined;
     if (assistantData?.attachmentsCopied && !auxFilesCopied.includes('prompt-attachments/')) {
       auxFilesCopied.push('prompt-attachments/');
@@ -1327,61 +1352,78 @@ export async function runLegacyMigration(
     return summary;
   }
 
-  // 1. Settings & projects
-  const settingsResult = migrateSettings(
-    path.join(sources.yuriConfigDir, 'settings.json'),
-    config.settingsPath,
-    config.devMode,
-  );
+  // 1. Settings & projects (in-place CLI/SSH-remote keeps existing settings.json directly)
+  const settingsResult = sameAsYuriConfig
+    ? (() => {
+        const existing = fs.existsSync(config.settingsPath)
+          ? safeJsonParse<{ projects?: unknown[] }>(fs.readFileSync(config.settingsPath, 'utf8'))
+          : undefined;
+        const projects = Array.isArray(existing?.projects) ? existing.projects.filter(isRecord) : [];
+        return { migrated: false, projects };
+      })()
+    : migrateSettings(
+        path.join(sources.yuriConfigDir, 'settings.json'),
+        config.settingsPath,
+        config.devMode,
+      );
 
   // 2. Auxiliary Yuri state & voice/speech configuration files
   const auxFilesCopied: string[] = [];
-  const auxFiles: Array<[string, number | undefined]> = [
-    ['sessions-metadata.json', 0o600],
-    ['session-order.json', 0o600],
-    ['magic-prompts.json', 0o600],
-  ];
-  for (const [name, mode] of auxFiles) {
-    if (copyFileIfMissing(path.join(sources.yuriConfigDir, name), path.join(config.dataDir, name), mode)) {
-      auxFilesCopied.push(name);
-    }
-  }
-  if (migrateSpeechConfig(path.join(sources.yuriConfigDir, 'speech'), path.join(config.dataDir, 'speech'))) {
-    auxFilesCopied.push('speech/');
-  }
-  if (copyDirIfMissing(path.join(sources.yuriConfigDir, 'project-icons'), path.join(config.dataDir, 'project-icons'))) {
-    auxFilesCopied.push('project-icons/');
-  }
-  // Live IM channel credentials, auth artifacts, assistants, and scheduled tasks are ONLY migrated
-  // in production mode so dev mode keeps isolated assistant & scheduled-task DBs while sharing OpenCode sessions.
-  if (!config.devMode) {
-    if (
-      copyDirIfMissing(
-        path.join(sources.yuriConfigDir, 'assistant-workspaces'),
-        path.join(config.dataDir, 'assistant-workspaces'),
-      )
-    ) {
-      auxFilesCopied.push('assistant-workspaces/');
-    }
-    for (const dirName of ['channels', 'weixin']) {
-      if (copyDirIfMissing(path.join(sources.yuriConfigDir, dirName), path.join(config.dataDir, dirName))) {
-        auxFilesCopied.push(`${dirName}/`);
+  if (!sameAsYuriConfig) {
+    const auxFiles: Array<[string, number | undefined]> = [
+      ['sessions-metadata.json', 0o600],
+      ['session-order.json', 0o600],
+      ['magic-prompts.json', 0o600],
+    ];
+    for (const [name, mode] of auxFiles) {
+      if (copyFileIfMissing(path.join(sources.yuriConfigDir, name), path.join(config.dataDir, name), mode)) {
+        auxFilesCopied.push(name);
       }
     }
-    for (const fileName of ['ui-passkeys.json', 'apns-tokens.json', 'remote-clients.json']) {
-      if (copyFileIfMissing(path.join(sources.yuriConfigDir, fileName), path.join(config.dataDir, fileName), 0o600)) {
-        auxFilesCopied.push(fileName);
+    if (migrateSpeechConfig(path.join(sources.yuriConfigDir, 'speech'), path.join(config.dataDir, 'speech'))) {
+      auxFilesCopied.push('speech/');
+    }
+    if (copyDirIfMissing(path.join(sources.yuriConfigDir, 'project-icons'), path.join(config.dataDir, 'project-icons'))) {
+      auxFilesCopied.push('project-icons/');
+    }
+    // Live IM channel credentials, auth artifacts, assistants, and scheduled tasks are ONLY migrated
+    // in production mode so dev mode keeps isolated assistant & scheduled-task DBs while sharing OpenCode sessions.
+    if (!config.devMode) {
+      if (
+        copyDirIfMissing(
+          path.join(sources.yuriConfigDir, 'assistant-workspaces'),
+          path.join(config.dataDir, 'assistant-workspaces'),
+        )
+      ) {
+        auxFilesCopied.push('assistant-workspaces/');
+      }
+      for (const dirName of ['channels', 'weixin']) {
+        if (copyDirIfMissing(path.join(sources.yuriConfigDir, dirName), path.join(config.dataDir, dirName))) {
+          auxFilesCopied.push(`${dirName}/`);
+        }
+      }
+      for (const fileName of ['ui-passkeys.json', 'apns-tokens.json', 'remote-clients.json']) {
+        if (copyFileIfMissing(path.join(sources.yuriConfigDir, fileName), path.join(config.dataDir, fileName), 0o600)) {
+          auxFilesCopied.push(fileName);
+        }
       }
     }
   }
 
   // 3. Unread state
-  if (await migrateSessionUnread(path.join(sources.yuriConfigDir, 'session-unread.sqlite'), config.notificationsDbPath)) {
+  if (
+    !sameAsYuriConfig &&
+    (await migrateSessionUnread(path.join(sources.yuriConfigDir, 'session-unread.sqlite'), config.notificationsDbPath))
+  ) {
     auxFilesCopied.push('session-unread.sqlite');
   }
 
   // 4. Assistants DB + contact attachments (production only; dev mode keeps an isolated assistants.sqlite)
-  const assistantData = !config.devMode ? await migrateAssistantData(sources.yuriConfigDir, config) : undefined;
+  const assistantData = !config.devMode
+    ? sameAsYuriConfig
+      ? { assistantsMigrated: 0, attachmentsCopied: 0, assistantDbMerged: true, assistantAttachmentsCopied: true }
+      : await migrateAssistantData(sources.yuriConfigDir, config)
+    : undefined;
   const assistantsMigrated = assistantData?.assistantsMigrated ?? 0;
   if (assistantData?.attachmentsCopied) auxFilesCopied.push('prompt-attachments/');
 
@@ -1395,10 +1437,23 @@ export async function runLegacyMigration(
     : 0;
 
   // 6. Session-index settle baseline, pins, and explicit settle/active overrides
-  const sessionIndexResult = await migrateSessionIndexState(
-    path.join(sources.electronAppDataDir, 'session-index.sqlite'),
-    config.sessionIndexDbPath,
-  );
+  // Check both electronAppDataDir and yuriConfigDir (covers both PC Electron and Linux CLI/SSH-remote in-place upgrades).
+  const sessionIndexCandidates = [
+    ...(!sameAsElectronAppData ? [path.join(sources.electronAppDataDir, 'session-index.sqlite')] : []),
+    path.join(sources.yuriConfigDir, 'session-index.sqlite'),
+    ...(sameAsElectronAppData ? [path.join(sources.electronAppDataDir, 'session-index.sqlite')] : []),
+  ].filter((candidate, idx, arr) => arr.findIndex((p) => sameResolvedPath(p, candidate)) === idx);
+  let sessionIndexResult: { migrated: boolean; indexedSessionIds: string[] } = {
+    migrated: false,
+    indexedSessionIds: [],
+  };
+  for (const candidate of sessionIndexCandidates) {
+    const res = await migrateSessionIndexState(candidate, config.sessionIndexDbPath);
+    if (res.migrated) {
+      sessionIndexResult = res;
+      break;
+    }
+  }
 
   // 7. OpenCode session metadata (messages/parts hydrate lazily on demand from opencode.db)
   const localProjectDirs = settingsResult.projects

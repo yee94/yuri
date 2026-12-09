@@ -246,3 +246,24 @@ it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens media links inside
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 70_000);
+
+it('bounds broken inline Markdown images inside a user bubble to the bubble content width instead of window width', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', '--release'], {
+    cwd: directory, encoding: 'utf8', timeout: 80_000,
+    input: [
+      'await app.press("id:media-broken-inline");',
+      'await app.waitFor("id:media-broken-inline-col >> id:attachment-preview-retry");',
+      'const img = app.layout("id:media-broken-inline-col >> id:attachment-image");',
+      'const retry = app.layout("id:media-broken-inline-col >> id:attachment-preview-retry");',
+      // Bubble max width for a 260pt column is (260 - 24) * 0.85 = 200.6pt; inner max width is 176pt.
+      'expect(img.width).toBeLessThanOrEqual(176);',
+      'expect(img.height).toBe(160);',
+      'expect(img.clipped).toBe(false);',
+      'expect(retry.width).toBeLessThanOrEqual(img.width);',
+      'expect(retry.clipped).toBe(false);',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 90_000);

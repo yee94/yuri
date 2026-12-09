@@ -256,14 +256,21 @@ function resolveDesktopPaletteFromTheme(
     foreground,
     dark ? 0.06 : 0.07,
   );
-  const hover = normalizeDesktopColor(
-    interactive.hover,
-    desktopColorWithAlpha(foreground, dark ? 0.06 : 0.04),
-  );
-  const selection = normalizeDesktopColor(
-    interactive.selection,
-    desktopColorWithAlpha(foreground, dark ? 0.11 : 0.075),
-  );
+  // Mirror Electron cssGenerator & ELECTRON_LIGHT_PALETTE in light mode: neutral translucent
+  // foreground tints stay harmonious across warm/cool light themes (e.g. Ayu, Cursor, Gruvbox)
+  // instead of leaking raw editor hover/selection hues onto UI rows and sidebars.
+  const hover = !dark
+    ? desktopColorWithAlpha(foreground, 0.045)
+    : normalizeDesktopColor(
+        interactive.hover,
+        desktopColorWithAlpha(foreground, 0.06),
+      );
+  const selection = !dark
+    ? desktopColorWithAlpha(foreground, 0.075)
+    : normalizeDesktopColor(
+        interactive.selection,
+        desktopColorWithAlpha(foreground, 0.11),
+      );
   const rawSelectionForeground = normalizeDesktopColor(
     interactive.selectionForeground,
     dark ? '#FFFFFF' : foreground,
@@ -432,7 +439,7 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
           ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.06)' } : {}),
           backgroundColor: 'transparent',
           glassEffect: dark ? 'regular' : 'clear',
-          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.92)' } : {}),
+          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.74)' } : {}),
           backdropFilter: 'blur(28px) saturate(1.5)',
           boxShadow: dark
             ? '0 18px 44px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.18)'
@@ -442,7 +449,7 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.90)',
+          backgroundColor: dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.74)',
           backdropFilter: 'blur(24px) saturate(1.4)',
           boxShadow: dark
             ? '0 16px 40px rgba(0, 0, 0, 0.42)'
@@ -515,7 +522,7 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
           ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.055)' } : {}),
           backgroundColor: 'transparent',
           glassEffect: dark ? 'regular' : 'clear',
-          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.92)' } : {}),
+          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.74)' } : {}),
           backdropFilter: 'blur(22px) saturate(1.5)',
           boxShadow: dark
             ? '0 10px 28px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
@@ -525,7 +532,7 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)',
+          backgroundColor: dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.74)',
           backdropFilter: 'blur(20px)',
           boxShadow: dark
             ? '0 8px 24px rgba(0, 0, 0, 0.34)'

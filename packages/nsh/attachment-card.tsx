@@ -9,6 +9,7 @@ import { createNativeMediaSaver } from './native-media-save';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { ResourceSVGImage } from './resource-svg';
 import { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead } from './resources-request';
+import { getDesktopImageThumbnail, isImmutableDesktopImageSource, setDesktopImageThumbnail } from './desktop-image-cache';
 import type { ResourceContent } from './resources-model';
 import { app } from './state';
 import { native } from './runtime';
@@ -17,7 +18,7 @@ import { id, type ChatTarget, type Row } from './model';
 import { t } from './i18n';
 
 type AttachmentCardProps = {
-  file: Row; target: ChatTarget; current: () => boolean; compact?: boolean; messageThumbnail?: boolean; stagedAttachmentPreview?: boolean;
+  file: Row; target: ChatTarget; current: () => boolean; compact?: boolean; messageThumbnail?: boolean; stagedAttachmentPreview?: boolean; maxWidth?: number;
   messageGallery?: NativeMessageImageGallery; galleryKey?: string; galleryOrder?: number; onOpen?: () => void; onRemove?: () => void; removeDisabled?: boolean; removeTestID?: string;
 };
 const releaseLease = (lease: string) => { void native('resources.close', { lease }).catch(() => {}).then(() => native('resources.release', { lease })).catch(() => {}); };
@@ -25,7 +26,7 @@ const releaseLease = (lease: string) => { void native('resources.close', { lease
 /** A renewed native authority retires the old leaf before a new read can start. */
 export function NativeAttachmentCard(props: AttachmentCardProps) {
   const authority = computed(() => { const r = props.target.remote; return JSON.stringify(r ? ['remote', r.hubId, r.hostId, r.instanceId, app.runtimeScope()] : ['local', app.runtimeScope()]); });
-  return <Each of={[authority()]}>{key => <AttachmentCardOwner file={props.file} target={props.target} current={() => authority() === key() && props.current()} compact={props.compact} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.stagedAttachmentPreview} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} onOpen={props.onOpen} onRemove={props.onRemove} removeDisabled={props.removeDisabled} removeTestID={props.removeTestID} />}</Each>;
+  return <Each of={[authority()]}>{key => <AttachmentCardOwner file={props.file} target={props.target} current={() => authority() === key() && props.current()} compact={props.compact} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.stagedAttachmentPreview} maxWidth={props.maxWidth} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} onOpen={props.onOpen} onRemove={props.onRemove} removeDisabled={props.removeDisabled} removeTestID={props.removeTestID} />}</Each>;
 }
 
 /** One mounted source owns its exact read and lease. No file bytes or credentials enter URLs. */
@@ -35,32 +36,80 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const sourceKey = () => { const s = source(); return s.kind === 'contact' ? JSON.stringify([s.kind, s.file.attachmentID, s.file.sha256, s.file.generation]) : s.kind === 'direct' ? s.src : s.kind === 'file' ? s.path : s.kind === 'local' ? s.uri : null; };
   const image = () => nativeAttachmentImage(props.file), video = () => !image() && nativeAttachmentVideo(props.file), audio = () => !image() && !video() && nativeAttachmentAudio(props.file), cropped = () => props.compact || props.messageThumbnail, contact = () => props.target.kind === 'assistant' && !props.compact;
   const name = () => nativeAttachmentName(props.file) || t(contact() ? (image() ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file') : 'chat.chatInput.fileFallback');
-  const [state, setState] = createStore({ content: null as ResourceContent | null, error: false, loading: false, localPreview: '' });
-  const active = createActive(() => props.current() && (!!props.target.remote || sameRuntimeScope(scope, app.runtimeScope())));
+  const desktop = platform?.desktop === true;
+  const lookupDesktopCache = (key: ReturnType<typeof sourceKey>, s = source()) => (
+    desktop && !props.target.remote && (s.kind === 'file' || s.kind === 'contact')
+      ? getDesktopImageThumbnail(scope, key)
+      : null
+  );
+  const initialSource = untracked(source);
+  const initialKey = untracked(sourceKey);
+  const initialCache = untracked(image) ? lookupDesktopCache(initialKey, initialSource) : null;
+  const [state, setState] = createStore({ content: (initialCache?.content ?? null) as ResourceContent | null, error: false, loading: false, localPreview: '' });
+  const alive = createActive(undefined, false);
+  const scopeValid = () => alive() && (!!props.target.remote || sameRuntimeScope(scope, app.runtimeScope()));
+  const active = createActive(() => props.current() && scopeValid(), !desktop);
   const canOpen = () => active() && !!props.onOpen && (props.target.remote ? ['remoteMedia', 'inlineMedia'].includes(source().kind) : source().kind !== 'local');
 
-  let revision = 0, requestID: string | undefined, held: string | undefined, readKey: ReturnType<typeof sourceKey> | undefined, wasVisible = false;
-  const clear = () => { revision++; if (requestID) void native('resources.cancel', { requestId: requestID }).catch(() => {}); if (held) releaseLease(held); requestID = held = undefined; setState({ content: null, localPreview: '', loading: false }); };
-  async function load() {
+  let revision = 0, requestID: string | undefined, held: string | undefined, readKey: ReturnType<typeof sourceKey> | undefined, wasVisible = false, wasScopeValid = false, needsRevalidate = initialCache ? !initialCache.fresh : false;
+  const cancelPending = () => { revision++; if (requestID) void native('resources.cancel', { requestId: requestID }).catch(() => {}); requestID = undefined; setState('loading', false); };
+  const clear = () => { cancelPending(); if (held) releaseLease(held); held = undefined; needsRevalidate = false; setState({ content: null, localPreview: '' }); };
+  async function load(options?: { background?: boolean }) {
     if (!active() || !image() || state.loading()) return;
     const s = source();
-    if (s.kind !== 'local' && s.kind !== 'contact' && s.kind !== 'file') { if (s.kind === 'unavailable') setState('error', true); return; }
-    if (!scope || (props.target.remote && s.kind !== 'local')) { setState('error', true); return; }
+    if (s.kind !== 'local' && s.kind !== 'contact' && s.kind !== 'file') { if (s.kind === 'unavailable' && !options?.background) setState('error', true); return; }
+    if (!scope || (props.target.remote && s.kind !== 'local')) { if (!options?.background) setState('error', true); return; }
     const token = ++revision, key = sourceKey(), current = () => token === revision && active() && sourceKey() === key;
-    setState({ loading: true, error: false });
+    setState(options?.background ? { loading: true } : { loading: true, error: false });
     try {
       if (s.kind === 'local') { const preview = await scheduleResourceRead(current, () => native<string>('runtime.previewStagedAttachment', { uri: s.uri, expectedHost: scope })); if (current()) setState(typeof preview === 'string' && preview ? { localPreview: preview } : { error: true }); return; }
       const next = await scheduleResourceRead(current, () => { requestID = id(); return (s.kind === 'contact' ? bindContactAttachmentRead(scope, native)(s.file, requestID) : bindResourceRead(scope, native)(s.path, requestID)) as Promise<ResourceContent>; });
       if (!current()) { releaseLease(next.lease); return; }
-      if ((next.kind !== 'svg' && (next.kind !== 'image' || !next.thumbnail)) || (platform.desktop && next.kind === 'svg' && !next.thumbnail)) { releaseLease(next.lease); setState('error', true); return; }
-      const previous = held; held = next.lease; setState('content', next); if (previous) releaseLease(previous);
-    } catch { if (current()) setState('error', true); }
+      if ((next.kind !== 'svg' && (next.kind !== 'image' || !next.thumbnail)) || (desktop && next.kind === 'svg' && !next.thumbnail)) { releaseLease(next.lease); if (!options?.background) setState('error', true); return; }
+      if (desktop) setDesktopImageThumbnail(scope, key, next, isImmutableDesktopImageSource(s));
+      needsRevalidate = false;
+      const previous = held; held = next.lease; setState({ content: next, error: false }); if (previous) releaseLease(previous);
+    } catch { if (current() && !options?.background) setState('error', true); }
     finally { if (current()) { requestID = undefined; setState('loading', false); } }
   }
-  effect(() => { const key = sourceKey(), visible = active() && image(); untracked(() => { if (readKey !== key || wasVisible !== visible) { readKey = key; wasVisible = visible; clear(); setState('error', false); if (visible && source().kind !== 'direct') void load(); } }); });
+  effect(() => {
+    const key = sourceKey(), valid = scopeValid(), img = image(), visible = active() && img;
+    untracked(() => {
+      if (!desktop) {
+        if (readKey !== key || wasVisible !== visible) { readKey = key; wasVisible = visible; clear(); setState('error', false); if (visible && source().kind !== 'direct') void load(); }
+        return;
+      }
+      const sourceChanged = readKey !== key, invalidated = !valid || !img, scopeChanged = wasScopeValid !== valid;
+      const becameVisible = !wasVisible && visible, becameHidden = wasVisible && !visible;
+      readKey = key; wasScopeValid = valid; wasVisible = visible;
+      if (invalidated) { clear(); setState('error', false); return; }
+      const s = source();
+      if (sourceChanged || scopeChanged) {
+        const hit = lookupDesktopCache(key, s);
+        if (hit) {
+          cancelPending();
+          if (held) releaseLease(held);
+          held = undefined;
+          needsRevalidate = !hit.fresh;
+          setState({ content: hit.content, localPreview: '', error: false });
+          if (visible && !hit.fresh) void load({ background: true });
+          return;
+        }
+        clear(); setState('error', false);
+        if (visible && s.kind !== 'direct') void load();
+        return;
+      }
+      if (becameHidden) { cancelPending(); return; }
+      if (becameVisible && s.kind !== 'direct') {
+        const hasLoaded = s.kind === 'local' ? Boolean(state.localPreview()) : Boolean(state.content());
+        if (!hasLoaded && !state.error()) void load();
+        else if (hasLoaded && needsRevalidate) void load({ background: true });
+      }
+    });
+  });
   cleanup(clear);
 
-  const src = computed(() => { if (!active()) return ''; const s = source(); if (s.kind === 'direct') return s.src; if (s.kind === 'local') return state.localPreview(); const v = props.target.remote ? null : state.content(); return v?.kind === 'svg' ? (platform.desktop ? v.thumbnail ?? '' : `resource:${v.lease}`) : v?.thumbnail ?? ''; });
+  const src = computed(() => { if (!(desktop ? scopeValid() : active())) return ''; const s = source(); if (s.kind === 'direct') return s.src; if (s.kind === 'local') return state.localPreview(); const v = props.target.remote ? null : state.content(); return v?.kind === 'svg' ? (desktop ? v.thumbnail ?? '' : `resource:${v.lease}`) : v?.thumbnail ?? ''; });
   const renderImage = computed(() => {
     if (platform.desktop) return undefined;
     const v = state.content();
@@ -73,13 +122,20 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     const s = source();
     if (s.kind === 'unavailable' || s.kind === 'local') return undefined;
     return createNativeMediaSaver({
-      getLease: () => state.content()?.lease,
+      getLease: () => state.content()?.lease || undefined,
       source: s,
       directSrc: s.kind === 'direct' ? s.src : undefined,
       label: name(),
       kind: 'image',
       getScope: () => scope ?? app.runtimeScope(),
     });
+  };
+  const defaultFrameWidth = () => (desktop ? 280 : 240);
+  const maxFrameWidth = () => {
+    const bound = typeof props.maxWidth === 'number' && Number.isFinite(props.maxWidth) && props.maxWidth > 0
+      ? props.maxWidth
+      : Math.max(1, windowSize().width - 32);
+    return Math.max(1, Math.floor(bound));
   };
   return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
     <If when={image() && !(props.target.remote && source().kind === 'unavailable')} else={
@@ -92,19 +148,19 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
         <Text class="text-sm text-foreground" style={{ ...(props.messageThumbnail ? { maxWidth: 140 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
       </Button>}>
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
-        <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border border-border/40 bg-muted/10' : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : windowSize().width} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && (source().kind === 'direct' || (!props.target.remote && ['file', 'contact', 'local'].includes(source().kind)))} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} save={imageSaver()} saveKey={`${scope?.hostID ?? ''}\n${sourceKey() ?? name()}`} />
+        <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border border-border/40 bg-muted/10' : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : defaultFrameWidth()} maxFrameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : maxFrameWidth()} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && (source().kind === 'direct' || (!props.target.remote && ['file', 'contact', 'local'].includes(source().kind)))} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} save={imageSaver()} saveKey={`${scope?.hostID ?? ''}\n${sourceKey() ?? name()}`} />
         <If when={state.error()}>
           <If
             when={platform.desktop}
             else={() => (
-              <View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{props.compact ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View>
+              <View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{cropped() ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View>
             )}
           >
-            <View class="absolute inset-0 items-center justify-center">
-              <View class="flex-row items-center gap-2 rounded-lg border border-border/50 bg-muted/40 px-3 py-2">
-                <Icon name="file-image" size={14} />
-                <If when={!props.compact}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{t('chat.fileAttachment.image.loadFailed')}</Text></If>
-                <Button testID="attachment-preview-retry" class="min-h-6 px-2 rounded-md bg-secondary" onPress={() => { void load(); }}>
+            <View class="absolute inset-0 items-center justify-center" style={{ paddingHorizontal: cropped() ? 4 : 12 }}>
+              <View class={cropped() ? 'flex-row items-center gap-1 rounded-lg border border-border/50 bg-muted/40 px-2 py-1' : 'flex-row items-center gap-2 rounded-lg border border-border/50 bg-muted/40 px-3 py-2'} style={{ maxWidth: '100%' }}>
+                <If when={!cropped()}><Icon name="file-image" size={14} /></If>
+                <If when={!cropped()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, flexShrink: 1 }}>{t('chat.fileAttachment.image.loadFailed')}</Text></If>
+                <Button testID="attachment-preview-retry" class="min-h-6 px-2 rounded-md bg-secondary" style={{ flexShrink: 0 }} onPress={() => { void load(); }}>
                   <Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text>
                 </Button>
               </View>

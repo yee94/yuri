@@ -1165,4 +1165,59 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     expect(revivedRt!.projects().map(p => p.id)).toEqual(['proj-local']);
     expect(observed).toHaveLength(2);
   });
+
+  it('seamlessly reconnects an active SSH host runtime after backgroundUpdate succeeds with rotated lease', async () => {
+    const mock = createMultiHostMock();
+    let upgradedLease = false;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'connection.list' && upgradedLease) {
+        return {
+          connections: [
+            localConn,
+            { ...sshConn, authorizationID: 'auth-ssh-2' },
+          ],
+          selected: 'ssh:prod',
+          runtimeScope: { hostID: 'ssh:prod', lease: 'lease-ssh-2' },
+          leases: {
+            local: { hostID: 'local', lease: 'lease-local-1' },
+            'ssh:prod': { hostID: 'ssh:prod', lease: 'lease-ssh-2' },
+          },
+        };
+      }
+      return mock.handler(name, body);
+    });
+
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks(16);
+    expect(sshRt.online()).toBe(true);
+
+    // Simulate remote restart invalidating the old token / disconnecting SSE.
+    hoisted.rt.host.emit('runtime.disconnected', {
+      key: 'global:ssh:prod',
+      expectedHost: { hostID: 'ssh:prod', lease: 'lease-ssh-1' },
+      reason: 'unauthorized',
+    });
+    expect(sshRt.online()).toBe(false);
+    expect(sshRt.authExpired()).toBe(true);
+
+    // Native SSH manager completes upgrade and rotates credentials in ConnectionStore.
+    upgradedLease = true;
+    hoisted.rt.host.emit('desktop.ssh.status', {
+      id: 'prod',
+      phase: 'connected',
+      connectionId: 'ssh:prod',
+      remoteVersion: '0.4.0-beta.42',
+      backgroundUpdate: { state: 'succeeded', from: '0.4.0-beta.20', to: '0.4.0-beta.42', progress: 100 },
+      updatedAt: Date.now(),
+    });
+    await flushMicrotasks(24);
+
+    expect(sshRt.runtimeScope()).toEqual({ hostID: 'ssh:prod', lease: 'lease-ssh-2' });
+    expect(sshRt.authExpired()).toBe(false);
+    expect(sshRt.online()).toBe(true);
+    expect(mock.calls.some(c => c.name === 'runtime.stream' && (c.body.expectedHost as { lease?: string })?.lease === 'lease-ssh-2')).toBe(true);
+
+    releaseSsh();
+  });
 });

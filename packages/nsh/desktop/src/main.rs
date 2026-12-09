@@ -186,6 +186,8 @@ fn main() -> ExitCode {
         }
     };
 
+    ssh_manager.set_client_version(&client_metadata.version);
+
     bridge::register(
         &host,
         rt.handle().clone(),

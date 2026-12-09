@@ -6,6 +6,7 @@ import {
   keymap,
   LayoutAnimation,
   lifecycle,
+  platform,
   reduceMotion,
   signal,
   Text,
@@ -251,8 +252,19 @@ export const DESKTOP_SEND_ACTIVE_STYLE: ViewStyle = Object.freeze({
   transform: [{ scale: 0.96 }],
 });
 
-/** Subtle glass highlight for floating Liquid Glass pills (e.g. jump-to-bottom); avoids transform op-list snap on press. */
+/**
+ * Subtle glass highlight for floating Liquid Glass pills (e.g. jump-to-bottom, composer
+ * changes pill); avoids transform op-list snap on press. Modulates native `glassTintColor`
+ * on macOS instead of painting a flat `backgroundColor`, which would replace the
+ * `NSGlassEffectView` material with an opaque layer and flatten the pill on hover.
+ */
 export function desktopFloatingPillHoverStyle(): ViewStyle {
+  if (platform.os === 'macos') {
+    const dark = desktopPalette().dark;
+    return {
+      glassTintColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.62)',
+    };
+  }
   return {
     backgroundColor: desktopGlassHoverFill(),
   };
@@ -906,7 +918,7 @@ export type DesktopToastMessage = {
   countdown?: { deadline: number; duration: number };
 };
 
-/** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit and left-swipe dismiss. */
+/** Desktop bottom-right Sonner-style toast with 180ms slide-up + opacity enter/exit and horizontal swipe dismiss. */
 export function DesktopToastHost(props: {
   testID?: string;
   message: DesktopToastMessage | null;
@@ -919,7 +931,7 @@ export function DesktopToastHost(props: {
   let dismissedBySwipe = false;
 
   const swipe = createSwipeNotice({
-    directions: ['left'],
+    directions: ['right', 'left'],
     canStart: () => isOpen() && Boolean(props.onDismiss),
     onDismiss: () => {
       dismissedBySwipe = true;

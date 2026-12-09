@@ -93,17 +93,25 @@ import {
   desktopOpenCommandPalette,
   desktopOpenContextTab,
   desktopOpenMainTab,
+  desktopOpenRightSidebar,
   desktopOpenSession,
   desktopOpenSettings,
+  desktopOpenSubagentTab,
+  desktopOpenTurnDiff,
   desktopPinnedSessionKeys,
   desktopResetForHostSwitch,
+  desktopSelectContextTab,
   desktopState,
+  desktopToggleBrowserTab,
+  desktopToggleContextUsageTab,
   desktopToggleProjectCollapsed,
   desktopToggleSessionPinned,
+  desktopUpdateBrowserTabUrl,
   DesktopWindowStateProvider,
   desktopZoomIn,
   desktopZoomOut,
   disposeDesktopWindowState,
+  flushAllDesktopLayouts,
   freezeDesktopWindowSessionForQuit,
   getDesktopWindowState,
   getFocusedDesktopWindowId,
@@ -508,5 +516,158 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
         fallbackApplied: false,
       },
     ]);
+  });
+
+  it('persists and restores right sidebar document tabs, active tab, browser URL, and per-session snapshots across restart', async () => {
+    const winMain = createDesktopWindowState('main', { initialConnectionId: 'local' });
+
+    runWithDesktopWindowState(winMain, () => {
+      desktopOpenSession({ kind: 'session', id: 'ses-a', title: 'Session A', directory: '/repo' });
+      desktopOpenContextTab({
+        id: 'file:/repo/a.ts',
+        kind: 'file',
+        title: 'a.ts',
+        directory: '/repo',
+        path: '/repo/a.ts',
+        targetLine: 18,
+        targetColumn: 4,
+      });
+      desktopOpenTurnDiff(
+        {
+          kind: 'turn',
+          directory: '/repo',
+          sessionID: 'ses-a',
+          messageID: 'msg-1',
+          files: [{ path: 'src/a.ts', status: 'modified', additions: 3, deletions: 1, patch: '@@ -1 +1 @@\n-old\n+new\n' }],
+          loadFile: async () => undefined,
+        },
+        'Turn Changes',
+      );
+      desktopToggleBrowserTab('/repo', 'Browser');
+      desktopUpdateBrowserTabUrl('browser:/repo', 'http://localhost:3000/docs');
+      desktopToggleContextUsageTab('ses-a', '/repo', 'Context');
+      desktopOpenSubagentTab({ kind: 'session', id: 'ses-sub', title: 'Researcher', directory: '/repo' });
+      // Transient BTW tab must be excluded from persistence.
+      desktopOpenContextTab({ id: 'btw:ses-a', kind: 'btw', title: 'Ask', sessionId: 'ses-a', directory: '/repo' });
+      desktopSelectContextTab('browser:/repo');
+
+      // Switch to Session B with its own file + git rail so Session A moves into sessionWorkspaceSnapshots.
+      desktopOpenSession({ kind: 'session', id: 'ses-b', title: 'Session B', directory: '/repo' });
+      desktopOpenRightSidebar('git', { toggle: false });
+      desktopOpenContextTab({
+        id: 'file:/repo/b.ts',
+        kind: 'file',
+        title: 'b.ts',
+        directory: '/repo',
+        path: '/repo/b.ts',
+      });
+    });
+
+    await flushAllDesktopLayouts();
+
+    // Verify stored payload stripped heavy diff patch bodies & transient BTW tabs.
+    const rawSaved = JSON.parse(hoisted.rt.Storage._map.get('yuri.nsh.desktop.layout.v1')!);
+    expect(rawSaved.contextPanelOpen).toBe(true);
+    expect(rawSaved.contextTabsConnectionId).toBe('local');
+    expect(rawSaved.contextTabs.map((t: { id: string }) => t.id)).toEqual(['file:/repo/b.ts']);
+    expect(rawSaved.sessionWorkspaces['session:ses-a'].contextTabs.some((t: { kind: string }) => t.kind === 'btw')).toBe(false);
+    const savedDiff = rawSaved.sessionWorkspaces['session:ses-a'].contextTabs.find((t: { kind: string }) => t.kind === 'diff');
+    expect(savedDiff.turnSource.files[0].patch).toBeUndefined();
+    expect(savedDiff.turnSource.files[0].path).toBe('src/a.ts');
+
+    // Simulate full restart into a clean window instance.
+    disposeDesktopWindowState('main');
+    const restarted = createDesktopWindowState('main', { initialConnectionId: 'local' });
+    await restarted.hydrateLayout();
+
+    // Active Session B sidebar restores immediately with its file tab and git rail.
+    expect(restarted.state.contextPanelOpen()).toBe(true);
+    expect(restarted.state.rightSidebarOpen()).toBe(true);
+    expect(restarted.state.rightSidebarTab()).toBe('git');
+    expect(restarted.state.contextTabs().map(t => t.id)).toEqual(['file:/repo/b.ts']);
+    expect(restarted.state.activeContextTabId()).toBe('file:/repo/b.ts');
+
+    // Switching back to Session A restores Session A's tabs, browser URL, and active tab.
+    runWithDesktopWindowState(restarted, () => {
+      restarted.setState('activeChat', { kind: 'session', id: 'ses-b', title: 'Session B', directory: '/repo' });
+      desktopOpenSession({ kind: 'session', id: 'ses-a', title: 'Session A', directory: '/repo' });
+    });
+    expect(restarted.state.contextPanelOpen()).toBe(true);
+    expect(restarted.state.rightSidebarOpen()).toBe(false);
+    expect(restarted.state.contextTabs().map(t => t.id)).toEqual([
+      'file:/repo/a.ts',
+      'diff:/repo',
+      'browser:/repo',
+      'context:ses-a',
+      'session:ses-sub',
+    ]);
+    expect(restarted.state.activeContextTabId()).toBe('browser:/repo');
+    const restoredBrowser = restarted.state.contextTabs().find(t => t.kind === 'browser');
+    expect(restoredBrowser && restoredBrowser.kind === 'browser' ? restoredBrowser.url : undefined).toBe(
+      'http://localhost:3000/docs',
+    );
+  });
+
+  it('prevents blank workbench on legacy or btw-only persisted layouts and clears tabs on host mismatch', async () => {
+    // 1. Legacy persisted layout: contextPanelOpen: true, rightSidebarOpen: false, no contextTabs key.
+    hoisted.rt.Storage._map.set(
+      'yuri.nsh.desktop.layout.v1',
+      JSON.stringify({ contextPanelOpen: true, rightSidebarOpen: false, rightSidebarTab: 'files' }),
+    );
+    await hydrateDesktopLayout();
+    expect(desktopState.contextPanelOpen()).toBe(false);
+    expect(desktopState.contextTabs()).toEqual([]);
+
+    // 2. Rail-only persisted layout stays open.
+    disposeDesktopWindowState('main');
+    createDesktopWindowState('main');
+    hoisted.rt.Storage._map.set(
+      'yuri.nsh.desktop.layout.v1',
+      JSON.stringify({ contextPanelOpen: true, rightSidebarOpen: true, rightSidebarTab: 'git' }),
+    );
+    await hydrateDesktopLayout();
+    expect(desktopState.contextPanelOpen()).toBe(true);
+    expect(desktopState.rightSidebarOpen()).toBe(true);
+    expect(desktopState.rightSidebarTab()).toBe('git');
+
+    // 3. BTW-only + malformed tabs normalize contextPanelOpen to false.
+    disposeDesktopWindowState('main');
+    createDesktopWindowState('main');
+    hoisted.rt.Storage._map.set(
+      'yuri.nsh.desktop.layout.v1',
+      JSON.stringify({
+        contextPanelOpen: true,
+        rightSidebarOpen: false,
+        contextTabs: [
+          { id: 'btw:ses-1', kind: 'btw', title: 'Ask', sessionId: 'ses-1', directory: '/repo' },
+          { id: '', kind: 'file', path: '' },
+          null,
+        ],
+        activeContextTabId: 'btw:ses-1',
+      }),
+    );
+    await hydrateDesktopLayout();
+    expect(desktopState.contextPanelOpen()).toBe(false);
+    expect(desktopState.contextTabs()).toEqual([]);
+    expect(desktopState.activeContextTabId()).toBeNull();
+
+    // 4. Persisted tabs from another host are dropped on reconcile/mismatch.
+    disposeDesktopWindowState('main');
+    const win = createDesktopWindowState('main');
+    hoisted.rt.Storage._map.set(
+      'yuri.nsh.desktop.layout.v1',
+      JSON.stringify({
+        contextPanelOpen: true,
+        rightSidebarOpen: false,
+        contextTabsConnectionId: 'relay-1',
+        contextTabs: [{ id: 'file:/srv/x.ts', kind: 'file', title: 'x.ts', directory: '/srv', path: '/srv/x.ts' }],
+        activeContextTabId: 'file:/srv/x.ts',
+      }),
+    );
+    await win.hydrateLayout();
+    expect(win.state.contextTabs().map(t => t.id)).toEqual(['file:/srv/x.ts']);
+    win.reconcilePersistedWorkspaceConnection('local');
+    expect(win.state.contextTabs()).toEqual([]);
+    expect(win.state.contextPanelOpen()).toBe(false);
   });
 });

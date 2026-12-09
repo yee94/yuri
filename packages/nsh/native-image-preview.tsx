@@ -28,6 +28,12 @@ import {
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
 import { createStore } from './kit/store';
+import {
+  forgetDesktopImageLoaded,
+  getDesktopLoadedImageSize,
+  hasDesktopLoadedImage,
+  markDesktopImageLoaded,
+} from './desktop-image-cache';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
@@ -153,6 +159,7 @@ export type NativeContentImageProps = {
   height?: number;
   intrinsicSize?: NativeImagePreviewSize;
   frameWidth?: number;
+  maxFrameWidth?: number;
   frameHeight?: number;
   compact?: boolean;
   gallery?: readonly NativeImagePreviewItem[];
@@ -2169,13 +2176,16 @@ export function NativeContentImage(props: NativeContentImageProps) {
   let openToken = 0;
   const closeWaiters: (() => void)[] = [];
   const alive = makeAlive();
+  const isDesktop = platform?.desktop === true;
+  const initialSrc = props.src;
+  const initiallyLoaded = isDesktop && !!initialSrc && hasDesktopLoadedImage(initialSrc);
   const [state, setState] = createStore({
     viewer: false,
     closeRequested: false,
     origin: null as NativeImagePreviewRect | null,
     failed: false,
-    loadedSrc: '',
-    loadedSize: null as NativeImagePreviewSize | null,
+    loadedSrc: initiallyLoaded ? initialSrc : '',
+    loadedSize: (initiallyLoaded ? getDesktopLoadedImageSize(initialSrc) : null) as NativeImagePreviewSize | null,
     gallerySources: [] as readonly NativeGallerySource[],
     gallerySnapshot: null as NativeGallerySnapshot | null,
     galleryStart: 0,
@@ -2186,9 +2196,10 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const intrinsicSize = (): NativeImagePreviewSize | undefined =>
     validSize(props.intrinsicSize) ?? (props.width && props.width > 0 && props.height && props.height > 0 ? { width: props.width, height: props.height } : loadedSize() ?? undefined);
   const frameW = () => Math.max(1, props.frameWidth ?? (compact() ? 64 : 240));
+  const maxFrameW = () => (props.maxFrameWidth !== undefined ? Math.max(1, props.maxFrameWidth) : frameW());
   const frameH = () => Math.max(1, props.frameHeight ?? (compact() ? 64 : 160));
   const fittedSize = () => (props.thumbnailPosition === 'left' && !compact() && !state.failed() ? loadedSize() ?? intrinsicSize() : undefined);
-  const displayW = () => { const s = fittedSize(); return s ? Math.max(1, Math.min(frameW(), frameH() * s.width / s.height)) : frameW(); };
+  const displayW = () => { const s = fittedSize(); return s ? Math.max(1, Math.min(maxFrameW(), frameH() * s.width / s.height)) : Math.min(frameW(), maxFrameW()); };
   const renderable = () => Boolean(props.src || props.renderImage);
   const stillActive = () => props.active !== false && (props.current?.() ?? true);
   const customThumb = () => !!props.renderImage && props.renderImageInThumbnail !== false;
@@ -2296,7 +2307,15 @@ export function NativeContentImage(props: NativeContentImageProps) {
     untracked(() => {
       if (nextSrc !== lastSrc) {
         lastSrc = nextSrc;
-        setState({ failed: false, ...(state.loadedSrc() !== nextSrc ? { loadedSrc: '', loadedSize: null } : {}) });
+        const cachedLoaded = isDesktop && !!nextSrc && hasDesktopLoadedImage(nextSrc);
+        setState({
+          failed: false,
+          ...(state.loadedSrc() !== nextSrc
+            ? cachedLoaded
+              ? { loadedSrc: nextSrc, loadedSize: getDesktopLoadedImageSize(nextSrc) }
+              : { loadedSrc: '', loadedSize: null }
+            : {}),
+        });
       }
       if (key !== lastIdentity) {
         lastIdentity = key;
@@ -2325,13 +2344,18 @@ export function NativeContentImage(props: NativeContentImageProps) {
         style={{ ...FILL, objectFit: compact() ? 'cover' : 'contain', objectPosition: props.thumbnailPosition === 'left' ? 'left center' : 'center' }}
         onLoad={e => {
           if (props.src) {
+            const loadedSize = e?.size?.width > 0 && e?.size?.height > 0 ? { width: e.size.width, height: e.size.height } : null;
+            if (isDesktop) markDesktopImageLoaded(props.src, loadedSize);
             setState({
               loadedSrc: props.src,
-              ...(e?.size?.width > 0 && e?.size?.height > 0 ? { loadedSize: { width: e.size.width, height: e.size.height } } : {}),
+              ...(loadedSize ? { loadedSize } : {}),
             });
           }
         }}
-        onError={() => setState({ failed: true, loadedSrc: '', loadedSize: null })}
+        onError={() => {
+          if (isDesktop && props.src) forgetDesktopImageLoaded(props.src);
+          setState({ failed: true, loadedSrc: '', loadedSize: null });
+        }}
       />
     </If>
     <If when={!customThumb() && (state.failed() || (!props.src && !props.hidePendingIcon && !showLoading()))}>

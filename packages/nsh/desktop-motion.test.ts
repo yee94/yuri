@@ -581,7 +581,7 @@ describe('createDesktopPanelMotion', () => {
     expect(slideMotion.play).toHaveBeenCalledTimes(3);
   });
 
-  it('omits the close icon on DesktopToastHost and dismisses on left swipe without replaying downward exit', async () => {
+  it('omits the close icon on DesktopToastHost and dismisses on right or left swipe without replaying downward exit', async () => {
     type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
     const collect = (value: unknown): Node[] => {
       if (Array.isArray(value)) return value.flatMap(collect);
@@ -632,9 +632,9 @@ describe('createDesktopPanelMotion', () => {
     const swipeNode = tree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!;
     const pan = swipeNode.props as unknown as Pan;
 
-    // Only horizontal leftward drag claims; vertical upward or rightward drags do not.
+    // Horizontal rightward or leftward drags claim; vertical drags do not.
     expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: -20, numberActiveTouches: 1 })).toBe(false);
-    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(true);
     expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -16, dy: 2, numberActiveTouches: 1 })).toBe(true);
 
     // Small leftward drag snaps back to 0 without dismissing.
@@ -646,23 +646,32 @@ describe('createDesktopPanelMotion', () => {
     expect(animatedValues[0].value).toBe(1);
     expect(onDismiss).not.toHaveBeenCalled();
 
-    // Past threshold slides out to the left, calls onDismiss, and skips redundant downward exit motion.
-    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -14, dy: 0, numberActiveTouches: 1 })).toBe(true);
+    // Past threshold slides out to the right, calls onDismiss, and skips redundant downward exit motion.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 14, dy: 0, numberActiveTouches: 1 })).toBe(true);
     pan.onPanResponderGrant();
-    pan.onPanResponderMove(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
-    pan.onPanResponderRelease(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
+    pan.onPanResponderMove(null, { dx: 64, dy: 0, vx: 200, vy: 0 });
+    pan.onPanResponderRelease(null, { dx: 64, dy: 0, vx: 200, vy: 0 });
     await Promise.resolve();
+    expect(animatedValues[2].value).toBeGreaterThanOrEqual(220);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(toastMotion.play).toHaveBeenCalledTimes(1);
 
-    // Next toast resets translateX/opacity and can also be dismissed with a trackpad left-scroll.
+    // Next toast resets translateX/opacity and can be dismissed with trackpad right-scroll (negative delta.x) or left-scroll.
     msg.set({ title: 'Copied', kind: 'info' });
     expect(animatedValues[0].value).toBe(1);
     expect(animatedValues[2].value).toBe(0);
     expect(toastMotion.play).toHaveBeenCalledTimes(2);
-    pan.onWheel?.({ delta: { x: 56, y: 0 }, deltaMode: 'points' });
+    pan.onWheel?.({ delta: { x: -56, y: 0 }, deltaMode: 'points' });
     await Promise.resolve();
+    expect(animatedValues[2].value).toBeGreaterThanOrEqual(220);
     expect(onDismiss).toHaveBeenCalledTimes(2);
     expect(toastMotion.play).toHaveBeenCalledTimes(2);
+
+    msg.set({ title: 'Saved', kind: 'success' });
+    pan.onWheel?.({ delta: { x: 56, y: 0 }, deltaMode: 'points' });
+    await Promise.resolve();
+    expect(animatedValues[2].value).toBeLessThanOrEqual(-220);
+    expect(onDismiss).toHaveBeenCalledTimes(3);
+    expect(toastMotion.play).toHaveBeenCalledTimes(3);
   });
 });

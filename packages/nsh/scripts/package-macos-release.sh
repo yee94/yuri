@@ -56,7 +56,7 @@ while IFS= read -r bin; do
   fi
   if file -b "$bin" | grep -q "Mach-O"; then
     echo "  codesign nested: ${bin#"$APP_BUNDLE/"}"
-    codesign --force --options runtime --timestamp "${KEYCHAIN_ARGS[@]}" \
+    codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
       --entitlements "$ENTITLEMENTS" \
       --sign "$SIGN_IDENTITY" \
       "$bin"
@@ -64,7 +64,7 @@ while IFS= read -r bin; do
 done < <(find "$APP_BUNDLE/Contents" -type f ! -type l | awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-)
 
 echo "Signing app bundle: $APP_BUNDLE"
-codesign --force --options runtime --timestamp "${KEYCHAIN_ARGS[@]}" \
+codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
   --entitlements "$ENTITLEMENTS" \
   --sign "$SIGN_IDENTITY" \
   "$APP_BUNDLE"
@@ -112,7 +112,7 @@ hdiutil create \
   -format UDZO \
   "$DMG_PATH"
 
-codesign --force --timestamp "${KEYCHAIN_ARGS[@]}" --sign "$SIGN_IDENTITY" "$DMG_PATH"
+codesign --force --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$DMG_PATH"
 
 if [[ "${YURI_SKIP_NOTARIZE:-0}" != "1" ]]; then
   echo "Notarizing DMG..."

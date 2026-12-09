@@ -347,5 +347,10 @@ export const nativeChatSurfaceStyle = (role: 'user' | 'assistant'): ViewStyle =>
 /** Code parts only: the caller retains its body typography, colors and metadata. */
 export function nativeCodeTextViewStyles(): TextViewStyles {
   const code = nativeChatTextStyle('code');
-  return { code, codeBlockCode: { ...code, lineHeight: 20 * (code.fontSize ?? 13) / 13 } };
+  return {
+    // Match Web (.inline-code { font-size: inherit }): inline code follows surrounding prose size,
+    // while fenced code blocks keep the dedicated code typography scale.
+    code: { ...code, fontSize: '1em' },
+    codeBlockCode: { ...code, lineHeight: 20 * (code.fontSize ?? 13) / 13 },
+  };
 }

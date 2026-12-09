@@ -26,6 +26,7 @@ import { mergeHistoryMessages, reconcileStreamOverlay, retainStreamedBody, stabl
 import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
+import { clearDesktopImageCache } from './desktop-image-cache';
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
@@ -814,14 +815,14 @@ export type SendOptions = {
 
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage, { sessions: 24, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
-export const clearHistoryCache = async (): Promise<void> => { await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
+export const clearHistoryCache = async (): Promise<void> => { clearDesktopImageCache(); await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise<void> => {
   const key = nativeHistoryCacheKey(app.connection(), target);
   historyCache.invalidateValidation(key);
   await historyCache.invalidate(key).catch(() => {});
 };
-export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
 
 const turnChangeFlights = new Map<string, Promise<readonly HistoricalChange[]>>();
 // Legacy connections without an authorization generation have no disk partition. They still keep

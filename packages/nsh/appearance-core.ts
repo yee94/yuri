@@ -122,13 +122,25 @@ export function nativeAppearanceModePatch(appearance: NativeAppearance, mode: Na
   return { useSystemTheme: mode === 'system', themeVariant: variant, themeId: appearance.themeIDs[variant], lightThemeId: appearance.themeIDs.light, darkThemeId: appearance.themeIDs.dark };
 }
 
+const hexWithAlpha = (c: string, alpha: number): string => {
+  if (!isHex(c)) return c;
+  const v = c.slice(1), h = v.length <= 4 ? [...v].map(x => x + x).join('') : v;
+  const a = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, '0');
+  return `#${h.slice(0, 6)}${a}`;
+};
+
 /** Same semantic sources as CSSVariableGenerator, with NSH's existing neutral-action tokens. */
 export function nativeThemeTokens(theme: Theme): Record<string, string> {
   const { surface: s, interactive: i, status: st, chat: c } = theme.colors;
+  const isLight = theme.metadata.variant === 'light';
+  // Mirror CSSVariableGenerator light-mode neutral selection (7% foreground tint, ordinary foreground ink)
+  // so editor selection colors (e.g. Ayu blue-gray, Cursor #E1E1E1) never leak into light UI hover/selection fills.
+  const accent = isLight ? hexWithAlpha(s.foreground, 0.07) : i.selection;
+  const accentForeground = isLight ? s.foreground : i.selectionForeground;
   const tokens = {
     background: s.background, foreground: s.foreground, card: s.elevated, 'card-foreground': s.elevatedForeground,
     primary: s.foreground, 'primary-foreground': s.background, secondary: s.muted, 'secondary-foreground': s.foreground,
-    muted: s.muted, 'muted-foreground': s.mutedForeground, accent: i.selection, 'accent-foreground': i.selectionForeground,
+    muted: s.muted, 'muted-foreground': s.mutedForeground, accent, 'accent-foreground': accentForeground,
     border: i.border, input: i.border, ring: i.focusRing, destructive: st.error, success: st.success,
     'chat-user': c?.userMessageBackground || s.elevated, 'chat-user-foreground': c?.userMessage || s.foreground,
     'chat-assistant': c?.assistantMessageBackground || s.background, 'chat-assistant-foreground': c?.assistantMessage || s.foreground,

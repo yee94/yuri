@@ -82,8 +82,10 @@ import {
   desktopOpenFileDiff,
   desktopOpenRightSidebar,
   desktopOpenSettings,
+  desktopSelectContextTab,
   desktopShowToast,
   desktopState,
+  desktopUpdateBrowserTabUrl,
   desktopUpdateContextTabTitle,
   desktopUpdateDiffTabScope,
   schedulePersistDesktopLayout,
@@ -3067,6 +3069,7 @@ function DesktopBrowserTabContent(props: {
       currentUrl: target,
       reloadNonce: prev.reloadNonce + 1,
     }));
+    desktopUpdateBrowserTabUrl(props.tab.id, target);
   };
 
   return (
@@ -3278,7 +3281,7 @@ export function DesktopWorkbench() {
                     >
                       <Button
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 5, ...DESKTOP_BTN_TRANSITION }}
-                        onPress={() => desktopState.activeContextTabId.set(tab().id)}
+                        onPress={() => desktopSelectContextTab(tab().id)}
                       >
                         <If
                           when={tab().kind === 'file'}

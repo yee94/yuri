@@ -416,6 +416,8 @@ describe('desktop-theme Electron theme projection', () => {
       const pal = themeApi.desktopPalette();
       if (variant === 'light') {
         expect(pal.selectionForeground, theme.metadata.id).toBe(pal.foreground);
+        expect(pal.hover, theme.metadata.id).toBe(themeApi.desktopColorWithAlpha(pal.foreground, 0.045));
+        expect(pal.selection, theme.metadata.id).toBe(themeApi.desktopColorWithAlpha(pal.foreground, 0.075));
       } else {
         expect(toLum(pal.selectionForeground), theme.metadata.id).toBeGreaterThanOrEqual(
           toLum(pal.foreground) - 1e-6,

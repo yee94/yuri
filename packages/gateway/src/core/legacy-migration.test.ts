@@ -646,4 +646,106 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
       dictationEnabled: false,
     });
   });
+
+  it('migrates SSH/CLI legacy data in-place when dataDir equals yuriConfigDir without clobbering existing files', async () => {
+    const root = mkTmpDir('yuri-mig-ssh-inplace-');
+    const sources = await seedLegacySources(root);
+
+    // Move legacy SQLite DBs (including WAL/SHM sidecars) into yuriConfigDir (matching legacy Linux/macOS CLI & SSH-remote layout).
+    for (const dbName of ['session-index.sqlite', 'content-search.sqlite']) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const src = path.join(sources.electronAppDataDir, `${dbName}${suffix}`);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(sources.yuriConfigDir, `${dbName}${suffix}`));
+        }
+      }
+    }
+    fs.writeFileSync(
+      path.join(sources.yuriConfigDir, 'remote-clients.json'),
+      JSON.stringify({ clients: [{ id: 'cli-1', tokenHash: 'preserved-hash' }] }),
+    );
+
+    const config = buildGatewayConfig({
+      dataDir: sources.yuriConfigDir,
+      devMode: false,
+      runtime: 'ssh-remote',
+      opencodeMode: 'shared-service',
+    });
+
+    const summary = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: path.join(root, 'missing-electron-dir'),
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+
+    expect(summary.ran).toBe(true);
+    expect(summary.scheduledTasksMigrated).toBe(1);
+    expect(summary.sessionIndexMigrated).toBe(true);
+    expect(summary.contentSearchMigrated).toBe(true);
+    expect(summary.contentSearchSessionsMigrated).toBe(1);
+    expect(summary.contentSearchMessagesMigrated).toBe(1);
+
+    // Existing remote-clients.json & settings.json remain intact in place
+    expect(JSON.parse(fs.readFileSync(path.join(sources.yuriConfigDir, 'remote-clients.json'), 'utf8'))).toEqual({
+      clients: [{ id: 'cli-1', tokenHash: 'preserved-hash' }],
+    });
+
+    // Verify in-place migrated runtime_key rows in session-index.sqlite & content-search.sqlite
+    const gwKey = crypto.createHash('sha256').update('local-managed-opencode').digest('hex');
+    const idxDb = await openSqliteDb(config.sessionIndexDbPath, { readonly: true });
+    try {
+      const pins = idxDb.prepare('SELECT session_id FROM session_pin WHERE runtime_key = ?').all<{ session_id: string }>(gwKey);
+      expect(pins.map((p) => p.session_id)).toEqual(['ses_active_recent']);
+    } finally {
+      idxDb.close();
+    }
+
+    const csDb = await openSqliteDb(config.contentSearchDbPath, { readonly: true });
+    try {
+      const sessions = csDb.prepare('SELECT id FROM search_session WHERE runtime = ?').all<{ id: string }>(gwKey);
+      expect(sessions.map((s) => s.id)).toEqual(['ses_active_recent']);
+    } finally {
+      csDb.close();
+    }
+
+    // Re-running is idempotent and skipped cleanly
+    const second = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: path.join(root, 'missing-electron-dir'),
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+    expect(second.ran).toBe(false);
+    expect(second.skippedReason).toBe('already-migrated');
+  });
+
+  it('migrates from yuriConfigDir even when dataDir equals electronAppDataDir (Linux default layout)', async () => {
+    const root = mkTmpDir('yuri-mig-linux-xdg-');
+    const sources = await seedLegacySources(root);
+    fs.writeFileSync(
+      path.join(sources.yuriConfigDir, 'remote-clients.json'),
+      JSON.stringify({ clients: [{ id: 'ssh-client', tokenHash: 'hash-1' }] }),
+    );
+
+    const linuxDataDir = path.join(root, 'linux-xdg-data-yuri');
+    fs.mkdirSync(linuxDataDir, { recursive: true });
+    const config = buildGatewayConfig({
+      dataDir: linuxDataDir,
+      devMode: false,
+      runtime: 'ssh-remote',
+      opencodeMode: 'shared-service',
+    });
+
+    const summary = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: linuxDataDir,
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+
+    expect(summary.ran).toBe(true);
+    expect(summary.settingsMigrated).toBe(true);
+    expect(summary.projectsMigrated).toBe(1);
+    expect(summary.scheduledTasksMigrated).toBe(1);
+    expect(summary.auxFilesCopied).toContain('remote-clients.json');
+    expect(fs.existsSync(path.join(linuxDataDir, 'remote-clients.json'))).toBe(true);
+  });
 });

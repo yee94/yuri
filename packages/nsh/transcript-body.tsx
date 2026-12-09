@@ -68,6 +68,17 @@ function bubbleMaxWidth(body: BodyProps): number {
   const width = typeof measured === 'number' && measured > 0 ? measured : windowSize().width;
   return Math.max(0, width - 24) * .85;
 }
+function markdownImageMaxWidth(body: BodyProps, options?: { bubble?: boolean; contact?: boolean; outgoing?: boolean; inset?: number }): number {
+  const measured = body.containerWidth?.();
+  const column = typeof measured === 'number' && measured > 0 ? measured : Math.max(120, windowSize().width - 32);
+  if (options?.bubble) return Math.max(120, Math.floor(bubbleMaxWidth(body) - 24));
+  if (options?.contact) {
+    const desktop = platform?.desktop === true;
+    const outer = desktop ? Math.min(Math.max(120, column - (options.outgoing ? 16 : 62)), options.outgoing ? 480 : 544) : column * (options.outgoing ? .82 : .84);
+    return Math.max(120, Math.floor(outer - (desktop ? 24 : 20)));
+  }
+  return Math.max(120, Math.floor(column - (options?.inset ?? 0)));
+}
 function activityAgentsMaxWidth(body: BodyProps): number {
   const measured = body.containerWidth?.();
   return typeof measured === 'number' && measured > 0
@@ -139,13 +150,18 @@ function stableTranscriptMarkdownStyles(role: 'user' | 'assistant', compact = fa
   return cached;
 }
 
-function stableMarkdownTextStyle(role: 'markdown' | 'assistant' | 'user') {
+// NSH host `SetStyle` merges against mount-time `inst.root.attrs.inline`, so TextView host `style`
+// must carry the live text color whenever `styles.root` also sets one (zero extra per-row signals).
+function stableMarkdownTextStyle(role: 'markdown' | 'assistant' | 'assistant-markdown' | 'user', color?: string) {
   syncMarkdownStyleCache();
-  let cached = markdownTextStyleCache.get(role);
+  const key = color === undefined ? role : `${role}:${color}`;
+  let cached = markdownTextStyleCache.get(key);
   if (!cached) {
-    const base = nativeChatTextStyle(role);
-    cached = role === 'user' ? { ...base, flexShrink: 0 } : base;
-    markdownTextStyleCache.set(role, cached);
+    const base = nativeChatTextStyle(role === 'assistant-markdown' ? 'markdown' : role);
+    const resolvedColor = color ?? (role === 'assistant-markdown' ? nativeChatTextStyle('assistant').color ?? token('foreground') : undefined);
+    const styled = resolvedColor === undefined ? base : { ...base, color: resolvedColor };
+    cached = role === 'user' ? { ...styled, flexShrink: 0 } : styled;
+    markdownTextStyleCache.set(key, cached);
   }
   return cached;
 }
@@ -212,7 +228,7 @@ const Tool = (props: { part: NativeBodyPart; body: BodyProps; agentGroup?: boole
 
 function Reasoning(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolean }) {
   const presentation = computed(() => nativeReasoningPresentation(text(props.part.source.text), nativeAppearance.current()?.collapsibleThinkingBlocks, props.inActivity));
-  return <If when={!!presentation().content.trim()}><If when={presentation().collapsible} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={presentation().content} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />} streamFade={(props.body.live === true || props.body.streaming === true) && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number' && (!props.inActivity || nativeAppearance.current()?.chatRenderMode !== 'sorted')} streamFadeKey={props.part.key} streamFadeTone="muted" class="text-muted-foreground" style={stableMarkdownTextStyle('markdown')} styles={stableTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={CODE_BLOCK_ACTIONS} />}><CollapsibleReasoning part={props.part} body={props.body} content={presentation().content} /></If></If>;
+  return <If when={!!presentation().content.trim()}><If when={presentation().collapsible} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={presentation().content} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} maxWidth={markdownImageMaxWidth(props.body)} />} streamFade={(props.body.live === true || props.body.streaming === true) && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number' && (!props.inActivity || nativeAppearance.current()?.chatRenderMode !== 'sorted')} streamFadeKey={props.part.key} streamFadeTone="muted" class="text-muted-foreground" style={stableMarkdownTextStyle('markdown', token('muted-foreground'))} styles={stableTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={CODE_BLOCK_ACTIONS} />}><CollapsibleReasoning part={props.part} body={props.body} content={presentation().content} /></If></If>;
 }
 
 function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; content: string }) {
@@ -221,7 +237,7 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
   const choiceSignal = useRetained<{ key: string; expansion: ReasoningExpansionState }>(props.body, () => `reasoning:${props.part.key}`, () => ({ key: props.part.key, expansion: initialReasoningExpansion(undefined, streaming()) }));
   effect(() => { const key = props.part.key, active = streaming(), choice = choiceSignal(); untracked(() => { const prev = choice(), next = prev.key === key ? reconcileReasoningExpansion(prev.expansion, active) : initialReasoningExpansion(undefined, active); if (prev.key !== key || prev.expansion !== next) choice.set({ key, expansion: next }); }); });
   const expanded = () => choiceSignal()().key === props.part.key && choiceSignal()().expansion.expanded;
-  const body = () => <NativeMessageText testID={`body-part-${props.part.key}`} markdown={content()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />} streamFade={(props.body.live === true || props.body.streaming === true) && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number' && nativeAppearance.current()?.chatRenderMode === 'live'} streamFadeKey={props.part.key} streamFadeTone="muted" class="text-muted-foreground" style={stableMarkdownTextStyle('markdown')} styles={stableTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={CODE_BLOCK_ACTIONS} />;
+  const body = () => <NativeMessageText testID={`body-part-${props.part.key}`} markdown={content()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} maxWidth={markdownImageMaxWidth(props.body, { inset: 21 })} />} streamFade={(props.body.live === true || props.body.streaming === true) && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number' && nativeAppearance.current()?.chatRenderMode === 'live'} streamFadeKey={props.part.key} streamFadeTone="muted" class="text-muted-foreground" style={stableMarkdownTextStyle('markdown', token('muted-foreground'))} styles={stableTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={CODE_BLOCK_ACTIONS} />;
   const desktop = platform?.desktop === true;
   return <If when={!!content()}><View class="py-1">
     <Button testID={`body-reasoning-${props.part.key}`} class={rowToggleBtn} hitSlop={8} accessibilityLabel={t(expanded() ? 'chat.reasoningTrace.collapseAria' : 'chat.reasoningTrace.expandAria')} onPress={() => { if (props.body.current()) { chatPressFeedback(); desktopConfigureDisclosureLayout(180); choiceSignal().set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); } }}>
@@ -233,14 +249,14 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
     <If when={expanded()}><DisclosureReveal class="ml-2 pl-3 border-l pt-0.5 pb-1" style={nativeToolRailStyle()}><If when={streaming()} else={<Scroll style={{ maxHeight: 320 }}>{body()}</Scroll>}>{body()}</If></DisclosureReveal></If>
   </View></If>;
 }
-const MarkdownImage = (props: { image: TextViewImage; body: BodyProps; part?: NativeBodyPart; messageID?: string }) => {
+const MarkdownImage = (props: { image: TextViewImage; body: BodyProps; part?: NativeBodyPart; messageID?: string; maxWidth?: number }) => {
   const subIndex = () => {
     if (!props.part) return 0;
     const found = extractMarkdownMediaFromText(text(props.part.source.text));
     const idx = found.findIndex(item => item.kind === 'image' && item.url === props.image.src);
     return idx >= 0 ? idx : 0;
   };
-  return <NativeAttachmentCard file={{ type: 'file', url: props.image.src, filename: props.image.alt, mime: 'image/*' }} target={props.body.target} current={props.body.current} messageGallery={props.body.imageGallery?.(props.part?.messageID ?? props.messageID ?? '')} galleryKey={props.part ? sessionMarkdownMediaKey(props.part.key, props.image.src, subIndex()) : undefined} galleryOrder={props.part ? imageGalleryOrder(props.body, props.part, subIndex()) : 0} />;
+  return <NativeAttachmentCard file={{ type: 'file', url: props.image.src, filename: props.image.alt, mime: 'image/*' }} target={props.body.target} current={props.body.current} maxWidth={props.maxWidth} messageGallery={props.body.imageGallery?.(props.part?.messageID ?? props.messageID ?? '')} galleryKey={props.part ? sessionMarkdownMediaKey(props.part.key, props.image.src, subIndex()) : undefined} galleryOrder={props.part ? imageGalleryOrder(props.body, props.part, subIndex()) : 0} />;
 };
 
 function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boolean; current: () => boolean; onClamp: UserClamp; onFlightReady?: (key: string) => void }) {
@@ -258,7 +274,7 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
   };
   return <View style={{ position: 'relative', paddingBottom: expanded() ? 12 : 0 }}>
     <View testID={`user-text-viewport-${props.part.key}`} style={{ maxHeight: clamped() ? limit() : undefined, overflow: clamped() ? 'hidden' : 'visible' }}>
-      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, false)} referenceContext={referenceContext()} onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill} onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? p => { if (!props.body.target.remote) props.body.onOpenFile?.(p, props.body.target); } : undefined} current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />} class="text-foreground" style={stableMarkdownTextStyle('user')} styles={stableTranscriptMarkdownStyles('user', clamped())} onLayout={props.enabled || props.onFlightReady ? e => { const height = e.bounds.size.height; if (height > 0) { measured.set({ key: props.part.key, height }); if (!preview()) props.onFlightReady?.(props.part.key); } } : undefined} codeBlockActions={CODE_BLOCK_ACTIONS} />
+      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, false)} referenceContext={referenceContext()} onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill} onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? p => { if (!props.body.target.remote) props.body.onOpenFile?.(p, props.body.target); } : undefined} current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} maxWidth={markdownImageMaxWidth(props.body, { bubble: true })} />} class="text-foreground" style={stableMarkdownTextStyle('user')} styles={stableTranscriptMarkdownStyles('user', clamped())} onLayout={props.enabled || props.onFlightReady ? e => { const height = e.bounds.size.height; if (height > 0) { measured.set({ key: props.part.key, height }); if (!preview()) props.onFlightReady?.(props.part.key); } } : undefined} codeBlockActions={CODE_BLOCK_ACTIONS} />
       <If when={preview()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: nativeChatTextStyle('user').lineHeight, pointerEvents: 'none', backgroundImage: `linear-gradient(to bottom, transparent, ${nativeSessionUserBubbleStyle().backgroundColor ?? token('chat-user')})` }} /></If>
     </View>
     <If when={preview()}><Button testID={`user-show-more-${props.part.key}`} class="min-h-0 flex-row items-center gap-1" style={{ alignSelf: 'flex-start' }} accessibilityLabel={t('chat.message.userText.showMore')} onPress={() => { if (props.current()) choice.set(true); }}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('user'), color: token('muted-foreground') }}>{t('chat.message.userText.showMore')}</Text><View style={{ width: 14, height: 14, flexShrink: 0 }} onLayout={props.onFlightReady ? () => props.onFlightReady?.(props.part.key) : undefined}><Icon name="arrow-down-s" size={14} /></View></Button></If>
@@ -269,7 +285,7 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
 function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps; messageThumbnail?: boolean }) {
   const slim = () => props.part.source.slim === true, image = () => nativeAttachmentImage(props.part.source), ids = () => [props.part.messageID], fill = () => props.body.activityMaterialization?.state(ids());
   effect(() => { if (slim() && props.body.current() && props.body.activityMaterialization) untracked(() => { void props.body.activityMaterialization?.request(ids(), { automatic: true }); }); });
-  return <If when={slim()} else={<NativeAttachmentCard file={props.part.source} target={props.body.target} current={props.body.current} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.body.stagedAttachmentPreview} messageGallery={props.body.imageGallery?.(props.part.messageID)} galleryKey={sessionAttachmentMediaKey(props.part.key)} galleryOrder={imageGalleryOrder(props.body, props.part)} onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
+  return <If when={slim()} else={<NativeAttachmentCard file={props.part.source} target={props.body.target} current={props.body.current} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.body.stagedAttachmentPreview} maxWidth={props.messageThumbnail ? undefined : markdownImageMaxWidth(props.body, props.body.target.kind === 'assistant' ? { contact: true, outgoing: nativeMessageRole(props.body.row.head) === 'user' } : undefined)} messageGallery={props.body.imageGallery?.(props.part.messageID)} galleryKey={sessionAttachmentMediaKey(props.part.key)} galleryOrder={imageGalleryOrder(props.body, props.part)} onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
     <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full overflow-hidden rounded-lg border border-border/40 bg-muted/10' : 'w-full overflow-hidden rounded-xl bg-secondary'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44 }}>
       <If when={image() && props.body.current() && !!props.body.activityMaterialization && !fill()?.failed && !fill()?.empty}><NativeImageLoadingPlaceholder active={props.body.current()} /></If>
       <If when={!image() || fill()?.failed || fill()?.empty}><Text class="text-xs text-muted-foreground">{fill()?.loading ? '' : t('mobile.files.error.readUnavailable')}</Text><If when={!fill()?.loading && !!props.body.activityMaterialization}><Button class="min-h-8 px-2" onPress={() => { if (props.body.current()) void props.body.activityMaterialization?.request(ids()); }}><Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If></If>
@@ -307,7 +323,7 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   const seed = () => text(props.body.contactBot?.avatarSeed) || props.body.target.id;
   const contactStyles = computed(() => { const root = assistantContactTextStyle(role() === 'user', seed()); return { ...stableTranscriptMarkdownStyles(role()), root, paragraph: { fontSize: root.fontSize, lineHeight: root.lineHeight, marginTop: 0, marginBottom: 7 } }; });
   const contactTextStyle = computed(() => ({ ...assistantContactTextStyle(false, seed()), width: '100%' as const, flexShrink: 0 }));
-  const renderImage = (image: TextViewImage) => <MarkdownImage image={image} body={props.body} part={props.part} />;
+  const renderImage = (image: TextViewImage) => <MarkdownImage image={image} body={props.body} part={props.part} maxWidth={markdownImageMaxWidth(props.body, contact() ? { contact: true, outgoing: role() === 'user' } : undefined)} />;
   const flightHidden = () => role() === 'user' && props.body.sendFlight?.hidesBubble(props.part.messageID) === true, flightTranslation = () => role() === 'user' ? props.body.sendFlight?.textTranslation(props.part.messageID) : undefined, fileFlightHidden = () => !contact() && flightHidden() && !props.body.row.head.text.trim();
   let flightView: ViewRef | null = null; const layoutGate = createSendFlightLayoutGate();
   // A collapsed message's footprint is final only after its disclosure control has laid out.
@@ -322,7 +338,7 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
     <If when={props.part.source.type === 'text' && !shellAction()}><If when={contact()} else={<View class={role() === 'user' ? 'flex-row items-center justify-end gap-2' : ''}>
       <If when={role() === 'user'}><UserSendMark body={props.body} messageID={props.part.messageID} /></If>
       <View class={role() === 'user' ? nativeSessionUserBubbleClass : ''} testID={role() === 'user' ? 'session-user-text-bubble' : undefined} ref={flightHidden() ? registerFlight : undefined} onLayout={flightHidden() ? landFlight : undefined} accessibilityElementsHidden={flightHidden()} style={role() === 'user' ? userBubbleStyle(props.body, flightHidden(), flightTranslation()) : undefined}>
-        <If when={role() === 'user'} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current} speech={props.body.target.remote ? undefined : props.body.speech} speechMessageID={props.part.messageID} speechFollow={props.body.target.remote ? undefined : props.body.speechFollow} streamFade={props.body.streaming === true && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number' && (!props.inActivity || nativeAppearance.current()?.chatRenderMode !== 'sorted')} streamFadeKey={props.part.key} class="text-foreground" style={stableMarkdownTextStyle('markdown')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} />}>
+        <If when={role() === 'user'} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current} speech={props.body.target.remote ? undefined : props.body.speech} speechMessageID={props.part.messageID} speechFollow={props.body.target.remote ? undefined : props.body.speechFollow} streamFade={props.body.streaming === true && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number' && (!props.inActivity || nativeAppearance.current()?.chatRenderMode !== 'sorted')} streamFadeKey={props.part.key} class="text-foreground" style={stableMarkdownTextStyle('assistant-markdown')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} />}>
           <UserText part={props.part} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp} onFlightReady={flightHidden() ? key => { layoutGate.markReady(key); landFlight(); } : undefined} />
         </If>
       </View>
@@ -347,7 +363,7 @@ function CompactionSeparator(props: { part: SessionCompactionPart; body: BodyPro
         <View role="button" accessible testID={`compaction-toggle-${props.part.messageID}`} class="min-h-7 px-2 flex-row items-center gap-1 rounded-lg active:bg-foreground/6" accessibilityLabel={label()} accessibilityState={{ expanded: expanded() }} onPress={() => { if (!props.body.current()) return; chatPressFeedback(); if (props.body.compactionDisclosure) props.body.compactionDisclosure.toggle(props.part.id); else local.set(!expanded()); }}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{label()}</Text><View accessible={false} style={{ transform: [{ rotate: expanded() ? 180 : 0 }] }}><Icon name="arrow-down-s" size={16} color={token('muted-foreground')} /></View></View>
       </If><View class="flex-1 border-t border-border" accessibilityElementsHidden />
     </View>
-    <If when={expanded() && !!summary()}><View class="py-2"><NativeMessageText testID={`compaction-summary-${props.part.messageID}`} markdown={summary()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, running())} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} messageID={props.part.messageID} />} streamFade={running()} streamFadeKey={`compaction:${props.part.id}`} class="text-foreground" style={stableMarkdownTextStyle('assistant')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} /></View></If>
+    <If when={expanded() && !!summary()}><View class="py-2"><NativeMessageText testID={`compaction-summary-${props.part.messageID}`} markdown={summary()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, running())} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} messageID={props.part.messageID} maxWidth={markdownImageMaxWidth(props.body)} />} streamFade={running()} streamFadeKey={`compaction:${props.part.id}`} class="text-foreground" style={stableMarkdownTextStyle('assistant')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} /></View></If>
   </View>;
 }
 

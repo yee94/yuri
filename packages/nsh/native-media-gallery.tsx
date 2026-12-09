@@ -133,7 +133,7 @@ function SessionLazyImageSlide(props: {
     loading: false,
     failed: false,
   });
-  const alive = createActive(() => props.active() && sameRuntimeScope(props.scope, app.runtimeScope()));
+  const alive = createActive(() => props.active() && sameRuntimeScope(props.scope, app.runtimeScope()), !platform?.desktop);
   let heldLease: string | undefined;
   let requestId: string | undefined;
   let started = false;
@@ -270,7 +270,7 @@ function SessionLazyVideoSlide(props: {
     duration: 0,
   });
 
-  const alive = createActive(() => props.sessionActive() && sameRuntimeScope(props.scope, app.runtimeScope()));
+  const alive = createActive(() => props.sessionActive() && sameRuntimeScope(props.scope, app.runtimeScope()), !platform?.desktop);
   let heldLease: string | undefined;
   let requestId: string | undefined;
   let started = false;

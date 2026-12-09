@@ -52,6 +52,8 @@ import {
   disconnectConnection,
   loadConnections,
   refresh,
+  rootErrorActions,
+  rootErrorFeedback,
   run,
   runtimeLifecycle,
 } from './state';
@@ -1543,6 +1545,10 @@ function YuriDesktopShell(props: {
   effect(() => {
     const conn = app.connection();
     const scope = conn ? `${conn.id}:${conn.authorizationID ?? ''}` : '';
+    if (boot.phase() !== 'ready') {
+      lastHostScope = scope;
+      return;
+    }
     if (lastHostScope && scope !== lastHostScope) {
       untracked(() => {
         clearDesktopModHints();
@@ -1683,6 +1689,7 @@ function YuriDesktopShell(props: {
       testID: 'desktop-startup-switch-local',
       label: t('desktopHostSwitcher.actions.switchToLocal'),
       onPress: () => {
+        desktopResetForHostSwitch();
         void ensureLocalServerReady(true);
       },
     },
@@ -1715,9 +1722,18 @@ function YuriDesktopShell(props: {
       </If>
       <DesktopToastHost
         testID="desktop-error-toast"
-        message={app.error() ? { title: app.error(), kind: 'error' } : desktopState.toast()}
+        message={(() => {
+          const feedback = rootErrorFeedback();
+          const rootErr = app.error();
+          if (rootErr && (!feedback || (feedback.visible && feedback.current()))) {
+            return { title: rootErr, kind: 'error' as const };
+          }
+          return desktopState.toast();
+        })()}
         onDismiss={() => {
-          app.error.set('');
+          const feedback = rootErrorFeedback();
+          if (feedback) rootErrorActions.dismiss(feedback.id);
+          else app.error.set('');
           desktopDismissToast();
         }}
       />

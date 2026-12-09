@@ -244,6 +244,93 @@ describe('desktop sidebar brand parity with Electron SidebarBrandMark', () => {
   });
 });
 
+function extractDesktopTitleBarInsetHelpers(): {
+  resolveTitleBarLeftInset: (params: {
+    isMac: boolean;
+    isDesktopAvailable: boolean;
+    zoomFactor: number;
+    titleBarLeft: number;
+    windowMode?: string | null;
+  }) => number;
+  resolveSidebarTopBarPaddingLeft: (params: {
+    isMac: boolean;
+    leftInset: number;
+  }) => number;
+} {
+  const titlebarSource = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
+  const start = titlebarSource.indexOf('const DESKTOP_DEFAULT_LEFT_INSET =');
+  const end = titlebarSource.indexOf('\nfunction titleBarLeftInset(): number {', start);
+  if (start < 0 || end < 0) throw new Error('Desktop titlebar inset helpers not found');
+  const snippet = `${titlebarSource.slice(start, end)}\nexports.resolveTitleBarLeftInset = resolveTitleBarLeftInset;\nexports.resolveSidebarTopBarPaddingLeft = resolveSidebarTopBarPaddingLeft;`;
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports as ReturnType<typeof extractDesktopTitleBarInsetHelpers>;
+}
+
+const { resolveTitleBarLeftInset, resolveSidebarTopBarPaddingLeft } = extractDesktopTitleBarInsetHelpers();
+
+describe('desktop sidebar topbar fullscreen left alignment', () => {
+  it('clears macOS traffic lights when windowed or when fullscreen temporarily reveals them, and aligns flush left in fullscreen', () => {
+    // Windowed macOS with native traffic lights reported
+    const windowedInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 76,
+      windowMode: 'normal',
+    });
+    expect(windowedInset).toBe(84);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: windowedInset })).toBe(68);
+
+    // Initial macOS windowed frame before AppKit reports titleBar/windowState
+    const initialInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 0,
+      windowMode: null,
+    });
+    expect(initialInset).toBe(78);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: initialInset })).toBe(62);
+
+    // macOS fullscreen without traffic lights: flush left aligned with sidebar nav icons (16 + 4 === 12 + 8 === 20)
+    const fullscreenInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 0,
+      windowMode: 'fullScreen',
+    });
+    expect(fullscreenInset).toBe(12);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: fullscreenInset })).toBe(16);
+
+    // macOS fullscreen when pointer reveals notch traffic lights in app title bar
+    const fullscreenRevealedInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 76,
+      windowMode: 'fullScreen',
+    });
+    expect(fullscreenRevealedInset).toBe(84);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: fullscreenRevealedInset })).toBe(68);
+
+    // Windows keeps compact left inset in both windowed and fullscreen modes
+    const winInset = resolveTitleBarLeftInset({
+      isMac: false,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 0,
+      windowMode: 'fullScreen',
+    });
+    expect(winInset).toBe(12);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: false, leftInset: winInset })).toBe(8);
+  });
+});
+
 function extractConnectedDeviceHelpers(): {
   parseDesktopConnectedDevices: (raw: unknown) => Array<{ id: string; label: string; devicePlatform?: string }>;
   desktopConnectedDeviceIcon: (devicePlatform?: string) => 'device-ios' | 'device-android' | 'device-desktop';

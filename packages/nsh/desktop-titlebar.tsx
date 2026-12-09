@@ -17,7 +17,7 @@ import {
   type ViewRef,
 } from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
-import { isAvailable as isDesktopAvailable, titleBar } from 'nsh/desktop';
+import { isAvailable as isDesktopAvailable, titleBar, windowState } from 'nsh/desktop';
 import { desktopHostConnectionIcon } from '../ui/src/components/desktop/desktopHostConnectionIcon';
 import {
   DEFAULT_OPEN_IN_APP_ID,
@@ -328,13 +328,61 @@ function ensureOpenInAppsInitialized() {
   void refreshInstalledOpenInApps(false);
 }
 
+const DESKTOP_DEFAULT_LEFT_INSET = 12;
+const MAC_SIDEBAR_TOPBAR_FULLSCREEN_PADDING_LEFT = 16;
+
+function resolveTitleBarLeftInset(params: {
+  isMac: boolean;
+  isDesktopAvailable: boolean;
+  zoomFactor: number;
+  titleBarLeft: number;
+  windowMode?: string | null;
+}): number {
+  const z = params.zoomFactor > 0 ? params.zoomFactor : 1;
+  if (params.isDesktopAvailable) {
+    if (params.titleBarLeft > 0) return Math.ceil((params.titleBarLeft + 8) / z);
+    if (params.isMac && params.windowMode === 'fullScreen') return DESKTOP_DEFAULT_LEFT_INSET;
+  }
+  return params.isMac ? Math.ceil(78 / z) : DESKTOP_DEFAULT_LEFT_INSET;
+}
+
+function resolveSidebarTopBarPaddingLeft(params: {
+  isMac: boolean;
+  leftInset: number;
+}): number {
+  if (params.isMac) {
+    return Math.max(MAC_SIDEBAR_TOPBAR_FULLSCREEN_PADDING_LEFT, params.leftInset - 16);
+  }
+  return Math.max(8, params.leftInset - 5);
+}
+
 function titleBarLeftInset(): number {
   const z = desktopState.zoomFactor();
+  const mac = isMac();
   if (isDesktopAvailable) {
     const tb = titleBar();
-    if (tb.left > 0) return Math.ceil((tb.left + 8) / z);
+    if (tb.left > 0) {
+      return resolveTitleBarLeftInset({
+        isMac: mac,
+        isDesktopAvailable: true,
+        zoomFactor: z,
+        titleBarLeft: tb.left,
+      });
+    }
+    return resolveTitleBarLeftInset({
+      isMac: mac,
+      isDesktopAvailable: true,
+      zoomFactor: z,
+      titleBarLeft: 0,
+      windowMode: mac ? (windowState()?.mode ?? null) : null,
+    });
   }
-  return isMac() ? Math.ceil(78 / z) : 12;
+  return resolveTitleBarLeftInset({
+    isMac: mac,
+    isDesktopAvailable: false,
+    zoomFactor: z,
+    titleBarLeft: 0,
+  });
 }
 
 function titleBarRightInset(): number {
@@ -556,7 +604,10 @@ export function DesktopSidebarTopBar() {
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: isMac() ? Math.max(8, titleBarLeftInset() - 16) : Math.max(8, titleBarLeftInset() - 5),
+        paddingLeft: resolveSidebarTopBarPaddingLeft({
+          isMac: isMac(),
+          leftInset: titleBarLeftInset(),
+        }),
         paddingRight: isWindows() ? 114 : 68,
         overflow: 'hidden',
       }}

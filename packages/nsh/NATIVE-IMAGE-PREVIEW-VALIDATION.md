@@ -15,7 +15,7 @@ NativeContentImage({
   fullSrc?,            // authorized full-resolution URL, when the caller already has one
   label?, active?, current?,
   width?, height?,     // metadata pixels (resources.read); intrinsic aspect, not the card frame
-  frameWidth?, frameHeight?, compact?, thumbnailPosition?, frameClass?,
+  frameWidth?, maxFrameWidth?, frameHeight?, compact?, thumbnailPosition?, frameClass?,
   renderImage?,        // fullscreen => JSX.Element; draws the bitmap itself
   intrinsicSize?,      // { width, height } when not passed as width/height
   identity?,            // caller source identity (lease generation, attachment id)
@@ -24,7 +24,9 @@ NativeContentImage({
 ```
 
 - **Fixed frame.** The card measures `frameWidth`/`frameHeight` (compact: 64×64; otherwise
-  240×160pt) once. `width`/`height` are the metadata pixels used for the intrinsic aspect and
+  240×160pt) once. When `thumbnailPosition: 'left'` fits a known aspect ratio, `maxFrameWidth`
+  (defaulting to `frameWidth`) bounds wide fitted images while keeping unfitted/loading/failed
+  cards at `min(frameWidth, maxFrameWidth)` instead of stretching to the full window width. `width`/`height` are the metadata pixels used for the intrinsic aspect and
   the fullscreen fit — metadata arriving late never changes the card frame. The root also sets
   `maxWidth: '100%'` so a narrow message/composer column clips instead of overflowing. A message
   thumbnail draws `contain` inside the 160pt frame; only the compact square crops with `cover`.

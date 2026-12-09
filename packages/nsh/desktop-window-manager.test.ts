@@ -416,7 +416,13 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 1, transport: 'direct' };
     mocks.globalConnections.set([localConn]);
     mocks.globalConnection.set(localConn);
-    createDesktopWindowState('main', { initialConnectionId: 'local' });
+    const mainWin = createDesktopWindowState('main', { initialConnectionId: 'local' });
+    mainWin.setState({
+      contextPanelOpen: true,
+      rightSidebarOpen: false,
+      contextTabs: [{ id: 'file:/repo/app.ts', kind: 'file', title: 'app.ts', directory: '/repo', path: '/repo/app.ts' }],
+      activeContextTabId: 'file:/repo/app.ts',
+    });
 
     const target = { kind: 'session' as const, id: 'ses_quit_draft', title: 'Quit Draft', directory: '/repo/app' };
     const draft = openDraft('local', target, { persistChatDraft: () => true });
@@ -428,6 +434,13 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     const saved = mocks.storageMap.get(draft.key);
     expect(saved).toBeDefined();
     expect(JSON.parse(saved!).draft).toBe('typed right before Cmd+Q');
+
+    const savedLayout = mocks.storageMap.get('yuri.nsh.desktop.layout.v1');
+    expect(savedLayout).toBeDefined();
+    const parsedLayout = JSON.parse(savedLayout!);
+    expect(parsedLayout.contextPanelOpen).toBe(true);
+    expect(parsedLayout.contextTabs.map((t: { id: string }) => t.id)).toEqual(['file:/repo/app.ts']);
+    expect(parsedLayout.activeContextTabId).toBe('file:/repo/app.ts');
     await draft.close();
   });
 });

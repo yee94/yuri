@@ -16,7 +16,7 @@
 
 | 场景 | 端口与本轮实现 | 仍需验收 |
 | --- | --- | --- |
-| Chat user/assistant/Thought Markdown | `nativeTranscriptMarkdownStyles` 同时提供 `styles.code`（行内）与 NSH 0.4 真实 `styles.codeBlockCode`（fenced code）；后者行高随代码字号缩放 | UIKit 的长行横滚、copy、连选、200% 代码和历史阅读位置 |
+| Chat user/assistant/Thought Markdown | `nativeTranscriptMarkdownStyles` 提供 `styles.code`（行内等宽，字号 `1em` 随所在正文继承，对齐 Web `.inline-code { font-size: inherit }`）与 `styles.codeBlockCode`（fenced code，字号与行高随代码字号缩放） | UIKit 的长行横滚、copy、连选、200% 代码和历史阅读位置 |
 | RawToolText、tool task Markdown | 复用同一 markdown styles，覆盖 literal codeBlock 与 task 内 fenced code | UIKit 工具展开/切换 |
 | Shell command/output literal Text | 现有 code role，20pt 行高按 code scale 缩放 | UIKit 选区/长输出 |
 | Changes 历史与 workspace Diff | 原 `DiffView.fontSize/fontFamily` 消费 code role；20pt 行高改为同倍率，layout/remount key 不变 | UIKit unified/split、目标行、阅读位置 |
@@ -35,7 +35,7 @@
 | GUI CSS projection | `nativeFullThemeCSS` 使用同一根投影的设备 code scale | GUI mount/style 更新仍由原 GUI owner 验收 |
 | Terminal WK | 初始化 prop + ready 后原地 fontPreferences；同值 JS 不 fit | 生产 root 未装配；UIKit/真实 Ghostty canvas 与 resize/selection 未验 |
 
-共享 `nativeCodeTextViewStyles(): TextViewStyles` 定义在 `appearance.tsx`，只返回 `code` / `codeBlockCode` 两个 parts；不选择 assistant/user 正文 role，不设置 root、paragraph、metadata 或 body color。`nativeTranscriptMarkdownStyles` 组合它并继续拥有自己原本的正文、列表和 compact leading。每个消费者只读取现有根 appearance，不创建 Storage/GET/effect/store owner。
+共享 `nativeCodeTextViewStyles(): TextViewStyles` 定义在 `appearance.tsx`，只返回 `code`（行内等宽字体 + `fontSize: '1em'` 继承上下文正文字号）与 `codeBlockCode`（消费设备代码字号与缩放行高）两个 parts；不选择 assistant/user 正文 role，不设置 root、paragraph、metadata 或 body color。`nativeTranscriptMarkdownStyles` 组合它并继续拥有自己原本的正文、列表和 compact leading。每个消费者只读取现有根 appearance，不创建 Storage/GET/effect/store owner。
 
 后续全量扫描已完成当前 `packages/nsh` 的生产 TSX TextView 盘点：18 处代码消费者全部消费同一根 code size，另 1 处明确的 ASR literal TextView 保留纯文本；当前没有留下待其它 owner 接入的生产 TextView code 分支。该结论是代码消费覆盖，不是 UIKit 1:1 验收完成。fixture/test app、生成 `.nsh` 产物及普通 Input 不计生产代码呈现；原生 Diff、Shell literal Text 和资源精确源码行是独立非 TextView 消费者，见上表。
 

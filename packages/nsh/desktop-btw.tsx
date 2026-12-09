@@ -28,7 +28,7 @@ import { t } from './i18n';
 import { NativeConversationMessageText, NativeMessageText } from './message-text';
 import type { ChatTarget } from './model';
 import { app } from './state';
-import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { formatAbsoluteMessageTimestamp } from './transcript-time-core';
 import { NativeTurnMetrics } from './transcript-tools-turn';
 import {
@@ -126,7 +126,7 @@ function DesktopBtwTurnRow(props: {
             selectable
             links={props.onOpenLink ? 'report' : 'open'}
             onLinkPress={e => props.onOpenLink?.(e.url)}
-            style={nativeChatTextStyle('markdown')}
+            style={nativeAssistantMarkdownTextStyle()}
             styles={nativeTranscriptMarkdownStyles('assistant')}
             codeBlockActions={[{ id: 'copy' }]}
           />

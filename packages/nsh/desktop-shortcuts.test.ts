@@ -82,6 +82,19 @@ interface DesktopShortcutsModule {
     arm(): void;
     clear(): void;
   };
+  desktopLeaderKey: {
+    pending: SignalBox<boolean>;
+    arm(): void;
+    clear(): void;
+  };
+  DesktopLeaderKeyHint: (props: {
+    showProjectAction?: boolean;
+    showBranchAction?: boolean;
+  }) => {
+    type: unknown;
+    props: Record<string, unknown>;
+    children: unknown[];
+  };
   clearDesktopModHints: () => void;
   ensureDesktopModifierMonitor: () => void;
   parseDesktopShortcutTokens: (shortcut: string) => string[];
@@ -220,8 +233,21 @@ function loadDesktopShortcuts(os: 'macos' | 'windows' | 'linux' = 'macos') {
       }
       if (id === './desktop-theme') {
         return {
-          desktopGlassKbdStyle: () => ({}),
-          desktopGlassPillStyle: () => ({}),
+          desktopColorWithAlpha: (color: string, alpha: number) => `${color}@${alpha}`,
+          desktopGlassDividerColor: () => 'rgba(255, 255, 255, 0.06)',
+          desktopGlassKbdStyle: () => ({
+            borderWidth: 0,
+            borderRadius: 5,
+            backgroundColor: 'rgba(255, 255, 255, 0.09)',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }),
+          desktopGlassPillStyle: (radius = 999) => ({
+            borderRadius: radius,
+            borderWidth: os === 'macos' ? 0 : 1,
+            backgroundColor: os === 'macos' ? 'transparent' : 'rgba(30, 30, 34, 0.88)',
+            ...(os === 'macos' ? { glassEffect: 'regular' } : {}),
+          }),
           desktopPalette: () => ({
             dark: true,
             foreground: '#fff',
@@ -651,18 +677,115 @@ describe('desktop-shortcut-registry parity with Web shortcuts', () => {
 });
 
 describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
-  it('renders an absolutely positioned floating HUD without occupying layout height', () => {
-    const source = readFileSync(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), 'desktop-shortcuts.tsx'),
-      'utf8',
+  it('renders an absolutely positioned Liquid Glass pill HUD without occupying layout height', () => {
+    const { mod } = loadDesktopShortcuts('macos');
+    mod.desktopLeaderKey.arm();
+    const tree = mod.DesktopLeaderKeyHint({ showProjectAction: true, showBranchAction: true });
+
+    type VNode = { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
+    const findNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findNode(item, predicate);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const v = node as VNode;
+      if (predicate(v)) return v;
+      for (const child of v.children ?? []) {
+        const hit = findNode(child, predicate);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    const anchor = findNode(tree, v => v.props?.testID === 'desktop-leader-key-hint-anchor');
+    const pill = findNode(tree, v => v.props?.testID === 'desktop-leader-key-hint');
+    const divider = findNode(
+      pill,
+      v =>
+        v.type === 'View' &&
+        (v.props?.style as Record<string, unknown> | undefined)?.width === 0.5 &&
+        (v.props?.style as Record<string, unknown> | undefined)?.backgroundColor === 'rgba(255, 255, 255, 0.06)',
     );
-    expect(source).toContain('testID="desktop-leader-key-hint-anchor"');
-    expect(source).toContain("position: 'absolute'");
-    expect(source).toContain('top: -42');
-    expect(source).toContain('borderRadius: 8');
-    expect(source).toContain('borderWidth: 1');
-    expect(source).toContain('backgroundColor: p().elevated');
-    expect(source).toContain('opacity: 0.35');
+    const eachActions = findNode(pill, v => v.type === 'Each');
+
+    expect(anchor?.props?.style).toMatchObject({
+      position: 'absolute',
+      top: -42,
+      height: 36,
+      pointerEvents: 'none',
+    });
+    expect(pill?.props?.style).toMatchObject({
+      borderRadius: 999,
+      borderWidth: 0,
+      backgroundColor: 'transparent',
+      glassEffect: 'regular',
+      height: 30,
+      pointerEvents: 'none',
+    });
+    expect(divider).not.toBeNull();
+    expect(Array.isArray(eachActions?.props?.of)).toBe(true);
+    const items = eachActions?.props?.of as Array<{ key: string }>;
+    expect(items.map(i => i.key)).toEqual(['M', 'A', 'N', 'C', 'P', 'B']);
+
+    const renderAction = eachActions?.children?.[0] as ((item: () => { key: string; labelKey: string }) => VNode) | undefined;
+    const renderedItem = renderAction?.(() => items[0]!);
+    const keycap = findNode(
+      renderedItem,
+      v => (v.props?.style as Record<string, unknown> | undefined)?.borderRadius === 999,
+    );
+    expect(keycap?.props?.style).toMatchObject({
+      borderWidth: 0,
+      borderRadius: 999,
+      backgroundColor: 'rgba(255, 255, 255, 0.09)',
+      height: 18,
+    });
+
+    mod.desktopLeaderKey.clear();
+  });
+
+  it('uses frosted pill fallback without native glassEffect on non-macOS desktops', () => {
+    const { mod } = loadDesktopShortcuts('windows');
+    mod.desktopLeaderKey.arm();
+    const tree = mod.DesktopLeaderKeyHint({});
+
+    type VNode = { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
+    const findNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findNode(item, predicate);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const v = node as VNode;
+      if (predicate(v)) return v;
+      for (const child of v.children ?? []) {
+        const hit = findNode(child, predicate);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    const pill = findNode(tree, v => v.props?.testID === 'desktop-leader-key-hint');
+    const style = pill?.props?.style as Record<string, unknown> | undefined;
+    expect(style).toMatchObject({
+      borderRadius: 999,
+      borderWidth: 1,
+      backgroundColor: 'rgba(30, 30, 34, 0.88)',
+      height: 30,
+    });
+    expect(style?.glassEffect).toBeUndefined();
+
+    const eachActions = findNode(pill, v => v.type === 'Each');
+    const items = eachActions?.props?.of as Array<{ key: string }>;
+    expect(items.map(i => i.key)).toEqual(['M', 'A', 'N', 'C']);
+
+    mod.desktopLeaderKey.clear();
   });
 });
 
@@ -811,6 +934,8 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './gui-plugin-native-context') return { nativeGuiRuntimeKey: () => '' };
       if (id === './gui-plugin-preview') return { readGuiAppCatalog: () => [] };
       if (id === './gui-plugin-transport') return { validateGuiPluginWireRequest: () => null };
+      if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
+      if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 
@@ -1002,6 +1127,8 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './gui-plugin-native-context') return { nativeGuiRuntimeKey: () => '' };
       if (id === './gui-plugin-preview') return { readGuiAppCatalog: () => [] };
       if (id === './gui-plugin-transport') return { validateGuiPluginWireRequest: () => null };
+      if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
+      if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 
@@ -1551,6 +1678,8 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './gui-plugin-native-context') return { nativeGuiRuntimeKey: () => '' };
       if (id === './gui-plugin-preview') return { readGuiAppCatalog: () => [] };
       if (id === './gui-plugin-transport') return { validateGuiPluginWireRequest: () => null };
+      if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
+      if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 

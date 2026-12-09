@@ -223,6 +223,8 @@ async function serveCommand(options) {
       }
 
       // Propagate resolved values into env before importing the server module.
+      const resolvedDataDir = getDataDir();
+      process.env.YURI_DATA_DIR = resolvedDataDir;
       if (opencodeBinary) {
         process.env.OPENCODE_BINARY = opencodeBinary;
       }
@@ -265,6 +267,7 @@ async function serveCommand(options) {
       const controller = await startWebUiServer({
         port: targetPort,
         host: effectiveHost,
+        dataDir: resolvedDataDir,
         uiPassword: effectiveUiPassword,
         apiOnly: options.apiOnly === true,
         attachSignals: false,
@@ -346,6 +349,7 @@ async function serveCommand(options) {
       stdio: ['ignore', logFd, logFd, 'ipc'],
       env: {
         ...process.env,
+        YURI_DATA_DIR: getDataDir(),
         YURI_PORT: String(targetPort),
         YURI_RUNTIME: serveRuntime,
         OPENCODE_BINARY: opencodeBinary,

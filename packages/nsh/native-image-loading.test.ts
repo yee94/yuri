@@ -4,12 +4,14 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import * as desktopImageCache from './desktop-image-cache';
 import * as previewModel from './native-image-preview-model';
 import * as imageViewerTransform from '../ui/src/components/chat/message/imageViewerTransform';
 
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 
-function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boolean; active?: boolean; width?: number; height?: number }) {
+function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boolean; active?: boolean; width?: number; height?: number; frameWidth?: number; maxFrameWidth?: number; frameHeight?: number; desktop?: boolean; preserveDesktopCache?: boolean }) {
+  if (!initial.preserveDesktopCache) desktopImageCache.clearDesktopImageCache();
   let src = initial.src ?? '';
   let showLoadingPlaceholder = initial.showLoadingPlaceholder ?? true;
   let active = initial.active ?? true;
@@ -49,7 +51,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
       Image: 'Image',
       Scroll: 'Scroll',
       Video: 'Video',
-      platform: { os: 'ios', desktop: false },
+      platform: { os: initial.desktop ? 'macos' : 'ios', desktop: initial.desktop === true },
       colorScheme: () => 'dark',
       keymap: { bind: () => () => {} },
       Easing: { bezier: () => () => 0 },
@@ -100,6 +102,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
       MOBILE_MEDIA_HIT_SIZE: 36,
       NativeMediaSaveButton: 'NativeMediaSaveButton',
     },
+    './desktop-image-cache': desktopImageCache,
     './native-image-preview-model': previewModel,
     '../ui/src/components/chat/message/imageViewerTransform': imageViewerTransform,
   };
@@ -138,6 +141,9 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
     get active() { return active; },
     get width() { return width; },
     get height() { return height; },
+    frameWidth: initial.frameWidth,
+    maxFrameWidth: initial.maxFrameWidth,
+    frameHeight: initial.frameHeight,
     current: () => active,
     thumbnailPosition: 'left',
   });
@@ -152,6 +158,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
   return {
     sync: () => effects.forEach(fn => fn()),
     dispose: () => cleanups.forEach(fn => fn()),
+    root: () => tree,
     image: () => nodes(tree).find(node => node.type === 'Image'),
     placeholder: () => nodes(tree).find(node => node.type === 'LoadingPlaceholder'),
     setSrc(next: string) { src = next; },
@@ -227,5 +234,54 @@ describe('NativeContentImage loading placeholder lifecycle', () => {
     f.setActive(true);
     expect(f.placeholder()?.props.active).toBe(true);
     f.dispose();
+  });
+
+  it('on desktop, remounting a previously loaded image skips the loading placeholder on frame 0 and resets if onError fires', () => {
+    const url = 'https://cdn.example/cached-diagram.png';
+    const first = mountContentImage({ src: url, desktop: true });
+    first.sync();
+    expect(first.placeholder()).toBeDefined();
+    (first.image()!.props.onLoad as (e: { size: { width: number; height: number } }) => void)({ size: { width: 400, height: 200 } });
+    expect(first.placeholder()).toBeUndefined();
+    first.dispose();
+
+    const remounted = mountContentImage({ src: url, desktop: true, preserveDesktopCache: true });
+    expect(remounted.placeholder()).toBeUndefined();
+    remounted.sync();
+    expect(remounted.placeholder()).toBeUndefined();
+
+    // If the cached image later fails to decode, it is forgotten so the next mount shows loading again.
+    (remounted.image()!.props.onError as () => void)();
+    remounted.dispose();
+
+    const afterError = mountContentImage({ src: url, desktop: true, preserveDesktopCache: true });
+    expect(afterError.placeholder()).toBeDefined();
+    afterError.dispose();
+  });
+
+  it('keeps unfitted, failed, and narrow-container frames bounded by frameWidth and maxFrameWidth', () => {
+    const f = mountContentImage({ src: 'https://cdn.example/wide.png', frameWidth: 280, maxFrameWidth: 500, frameHeight: 160, desktop: true });
+    f.sync();
+    // Before dimensions arrive, unfitted width uses frameWidth (280), not maxFrameWidth (500).
+    expect((f.root().props.style as { width: number }).width).toBe(280);
+
+    // Wide panorama (1600x200 => 1280px at height 160) caps to maxFrameWidth (500).
+    (f.image()!.props.onLoad as (e: { size: { width: number; height: number } }) => void)({ size: { width: 1600, height: 200 } });
+    expect((f.root().props.style as { width: number }).width).toBe(500);
+
+    // Normal 3:2 image narrows to its fitted width (240).
+    (f.image()!.props.onLoad as (e: { size: { width: number; height: number } }) => void)({ size: { width: 600, height: 400 } });
+    expect((f.root().props.style as { width: number }).width).toBe(240);
+
+    // On decode failure, width falls back to min(frameWidth, maxFrameWidth) instead of overflowing.
+    (f.image()!.props.onError as () => void)();
+    expect((f.root().props.style as { width: number }).width).toBe(280);
+    f.dispose();
+
+    // Narrow container clamps even the unfitted/error frame width to maxFrameWidth.
+    const narrow = mountContentImage({ src: '', frameWidth: 280, maxFrameWidth: 180, frameHeight: 160, desktop: true });
+    narrow.sync();
+    expect((narrow.root().props.style as { width: number }).width).toBe(180);
+    narrow.dispose();
   });
 });

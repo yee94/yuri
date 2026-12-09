@@ -10,14 +10,14 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; clock?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
   const draftDir = options?.draftDir ?? null;
   const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
   const promptDelayMs = options?.promptDelayMs ?? 0;
-  const macTestDir = options?.platform || options?.clock || options?.quoteControls ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
+  const macTestDir = options?.platform || options?.clock || options?.quoteControls || options?.windowModeControls ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
     `
@@ -518,6 +518,31 @@ mount(() => (
                 );
                 return wrapperPath;
               })()
+            : options?.windowModeControls
+              ? (() => {
+                  const wrapperPath = path.join(macTestDir, 'window-mode-entry.tsx');
+                  writeFileSync(
+                    wrapperPath,
+                    `import { mount, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { currentWindow } from 'nsh/desktop';
+import { NativeStartup } from ${JSON.stringify(path.join(nshRoot, 'native-startup'))};
+mount(() => {
+  const win = currentWindow();
+  return (
+    <View style={{ flex: 1, position: 'relative' }}>
+      <NativeStartup forceDesktop />
+      <View style={{ position: 'absolute', bottom: 0, right: 0, flexDirection: 'row', zIndex: 9999 }}>
+        <Button testID="test-enter-fullscreen" style={{ width: 8, height: 8 }} onPress={() => { win.setMode('fullScreen'); }} />
+        <Button testID="test-exit-fullscreen" style={{ width: 8, height: 8 }} onPress={() => { win.setMode('normal'); }} />
+      </View>
+    </View>
+  );
+});
+`,
+                  );
+                  return wrapperPath;
+                })()
             : path.join(nshRoot, 'desktop-test-app.tsx');
           writeFileSync(
             testFile,
@@ -959,6 +984,53 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-sidebar-brand-button", { state: "gone" });
       await app.press("id:desktop-settings-close");
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('aligns sidebar brand and collapsed titlebar controls flush left in macOS fullscreen and restores traffic-light clearance on exit', () => {
+    runDesktopSmoke(`
+      await app.waitFor("id:desktop-sidebar-brand-mark");
+      await app.waitFor("id:desktop-nav-new-session");
+
+      const navWindowed = app.layout("id:desktop-nav-new-session");
+      const brandMarkWindowed = app.layout("id:desktop-sidebar-brand-mark");
+      expect(navWindowed).not.toBeNull();
+      expect(brandMarkWindowed).not.toBeNull();
+      // Windowed macOS keeps left clearance for traffic lights
+      expect(brandMarkWindowed.x).toBeGreaterThan(navWindowed.x + 40);
+
+      // Enter macOS fullscreen: brand aligns flush left with nav row icons (x = nav.x + 8)
+      await app.press("id:test-enter-fullscreen");
+      await app.waitUntil(() => app.window("main").state()?.mode === "fullScreen");
+      await app.waitUntil(() => {
+        const nav = app.layout("id:desktop-nav-new-session");
+        const mark = app.layout("id:desktop-sidebar-brand-mark");
+        return Boolean(nav && mark && Math.abs(mark.x - (nav.x + 8)) <= 1);
+      });
+
+      // Collapsing sidebar in fullscreen keeps floating left controls flush left (no traffic-light gap)
+      await app.press("id:desktop-sidebar-toggle-button");
+      await app.waitFor("id:desktop-sidebar-brand-mark", { state: "gone" });
+      await app.waitUntil(() => {
+        const controls = app.layout("id:desktop-titlebar-left-controls");
+        return Boolean(controls && controls.x <= 20);
+      });
+
+      // Exit fullscreen: collapsed controls and expanded brand restore traffic-light clearance
+      await app.press("id:test-exit-fullscreen");
+      await app.waitUntil(() => app.window("main").state()?.mode === "normal");
+      await app.waitUntil(() => {
+        const controls = app.layout("id:desktop-titlebar-left-controls");
+        return Boolean(controls && controls.x >= 76);
+      });
+
+      await app.press("id:desktop-sidebar-toggle-button");
+      await app.waitFor("id:desktop-sidebar-brand-mark");
+      await app.waitUntil(() => {
+        const nav = app.layout("id:desktop-nav-new-session");
+        const mark = app.layout("id:desktop-sidebar-brand-mark");
+        return Boolean(nav && mark && mark.x > nav.x + 40);
+      });
+    `, { platform: 'macos', windowModeControls: true });
   }, 60_000);
 
   test('renders Windows titlebar controls, app menu button, Ctrl shortcuts, and mask-free views on Windows', () => {
@@ -1436,4 +1508,76 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(app.texts().join("\\n")).not.toContain("Save failed");
     `, { platform: 'macos' });
   }, 60_000);
+
+  test('restores opened right sidebar document tabs and files/git rail content after app restart', () => {
+    const entryPath = path.join(nshRoot, 'desktop-test-app.tsx');
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+
+      // 1. Open Right Workbench -> Files tree -> index.ts, then hide the Files rail so only the document tab remains.
+      await app.press("id:desktop-header-right-panel-button");
+      await app.waitFor("index.ts");
+      await app.press("index.ts");
+      await app.waitFor("id:desktop-file-editor-pane");
+      await app.press("id:desktop-right-rail-files");
+      await app.waitFor("id:desktop-files-tree", { state: "gone" });
+      await app.waitUntil(() => {
+        const raw = app.storage()["yuri.nsh.desktop.layout.v1"];
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        return parsed.contextPanelOpen === true && parsed.rightSidebarOpen === false && Array.isArray(parsed.contextTabs) && parsed.contextTabs.length === 1;
+      }, { timeout: 5000 });
+      const savedDocStorage = { ...app.storage() };
+
+      // 2. Restart with the persisted storage: right sidebar must re-open AND render the restored file editor (never blank).
+      const restartedDoc = await open(${JSON.stringify(entryPath)}, {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        network: "live",
+        storage: savedDocStorage,
+      });
+      await restartedDoc.waitFor("id:desktop-workbench");
+      await restartedDoc.waitFor("id:desktop-file-editor-pane");
+      await restartedDoc.waitFor("index.ts");
+      const wbLayout = restartedDoc.layout("id:desktop-workbench");
+      const editorLayout = restartedDoc.layout("id:desktop-file-editor-pane");
+      expect(wbLayout.width).toBeGreaterThan(250);
+      expect(editorLayout.width).toBeGreaterThan(200);
+      expect(editorLayout.height).toBeGreaterThan(200);
+
+      // 3. Switch to Git rail only (close file tab, open Git rail), persist, and restart again.
+      await restartedDoc.press("id:desktop-right-rail-git");
+      await restartedDoc.waitFor("id:desktop-git-sidebar");
+      await restartedDoc.waitFor("id:changes-working-index.ts");
+      await restartedDoc.keyboard.press("mod+w");
+      await restartedDoc.waitFor("id:desktop-file-editor-pane", { state: "gone" });
+      await restartedDoc.press("id:desktop-header-right-panel-button");
+      await restartedDoc.waitFor("id:desktop-git-sidebar");
+      await restartedDoc.waitUntil(() => {
+        const raw = restartedDoc.storage()["yuri.nsh.desktop.layout.v1"];
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        return parsed.contextPanelOpen === true && parsed.rightSidebarOpen === true && parsed.rightSidebarTab === "git" && parsed.contextTabs.length === 0;
+      }, { timeout: 5000 });
+      const savedRailStorage = { ...restartedDoc.storage() };
+
+      const restartedRail = await open(${JSON.stringify(entryPath)}, {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        network: "live",
+        storage: savedRailStorage,
+      });
+      await restartedRail.waitFor("id:desktop-workbench");
+      await restartedRail.waitFor("id:desktop-git-sidebar");
+      await restartedRail.waitFor("id:changes-working-index.ts");
+      const gitLayout = restartedRail.layout("id:desktop-git-sidebar");
+      expect(gitLayout.width).toBeGreaterThan(180);
+      expect(gitLayout.height).toBeGreaterThan(200);
+    `, { platform: 'macos' });
+  }, 90_000);
 });

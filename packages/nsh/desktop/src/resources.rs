@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use ring::digest::{SHA256, digest};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -14,6 +16,12 @@ use crate::os::{app_data_dir, guess_mime, random_uuid, write_atomic_private};
 pub(crate) const RESOURCE_TEXT_LIMIT: usize = 1_000_000;
 pub(crate) const RESOURCE_BINARY_LIMIT: usize = 25 * 1024 * 1024;
 pub(crate) const MAX_LEASES: usize = 64;
+pub(crate) const IMAGE_CACHE_MAX_ENTRIES: usize = 64;
+pub(crate) const IMAGE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const IMAGE_CACHE_MAX_ITEM_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const DISK_IMAGE_CACHE_MAX_ENTRIES: usize = 256;
+pub(crate) const DISK_IMAGE_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+const DISK_IMAGE_CACHE_FORMAT_VERSION: u32 = 1;
 
 const URI_COMPONENT_SET: &AsciiSet = &CONTROLS
     .add(b' ')
@@ -442,6 +450,572 @@ pub(crate) fn attach_desktop_media_url(content: &mut Value, lease_path: &Path) {
     }
 }
 
+/// Matches iOS/Android `ResourceBridge`: prompt attachment files under `prompt-attachments` or
+/// `yuri-prompt-*` are content-immutable once written.
+pub(crate) fn is_immutable_prompt_attachment(path: &str) -> bool {
+    let mut count = 0usize;
+    let mut has_prompt_attachments = false;
+    for part in path.split('/').filter(|s| !s.is_empty()) {
+        count += 1;
+        if part.starts_with("yuri-prompt-") {
+            return true;
+        }
+        if part == "prompt-attachments" {
+            has_prompt_attachments = true;
+        }
+    }
+    has_prompt_attachments && count >= 3
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedDesktopImage {
+    pub(crate) host_id: String,
+    pub(crate) kind: String,
+    pub(crate) preview: String,
+    pub(crate) mime: String,
+    pub(crate) bytes: Arc<Vec<u8>>,
+    pub(crate) thumbnail: String,
+    pub(crate) text: Option<String>,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    pub(crate) stat: Option<(u64, f64, bool)>,
+}
+
+fn thumbnail_mime_from_data_uri(thumbnail: &str, kind: &str) -> String {
+    if let Some(rest) = thumbnail.strip_prefix("data:")
+        && let Some((mime, _)) = rest.split_once(";base64,")
+        && !mime.trim().is_empty()
+    {
+        return mime.trim().to_owned();
+    }
+    if kind == "svg" {
+        "image/svg+xml".to_owned()
+    } else {
+        "image/png".to_owned()
+    }
+}
+
+impl CachedDesktopImage {
+    pub(crate) fn from_resource_content(
+        host_id: &str,
+        bytes: Arc<Vec<u8>>,
+        content: &Value,
+        stat: Option<(u64, f64, bool)>,
+    ) -> Option<Self> {
+        let obj = content.as_object()?;
+        let kind = obj.get("kind").and_then(Value::as_str)?;
+        if kind != "image" && kind != "svg" {
+            return None;
+        }
+        let thumbnail = obj
+            .get("thumbnail")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())?
+            .to_owned();
+        let mime = thumbnail_mime_from_data_uri(&thumbnail, kind);
+        let preview = obj
+            .get("preview")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| preview_mode_for_kind(kind))
+            .to_owned();
+        let text = obj.get("text").and_then(Value::as_str).map(str::to_owned);
+        let width = obj
+            .get("width")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let height = obj
+            .get("height")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        Some(Self {
+            host_id: host_id.to_owned(),
+            kind: kind.to_owned(),
+            preview,
+            mime,
+            bytes,
+            thumbnail,
+            text,
+            width,
+            height,
+            stat,
+        })
+    }
+
+    pub(crate) fn matches_stat(&self, size: u64, mtime_ms: f64, is_binary: bool) -> bool {
+        match self.stat {
+            Some((s, m, b)) => s == size && m.to_bits() == mtime_ms.to_bits() && b == is_binary,
+            None => false,
+        }
+    }
+
+    pub(crate) fn approx_bytes(&self) -> usize {
+        self.bytes.len()
+            + self.thumbnail.len()
+            + self.text.as_ref().map_or(0, String::len)
+    }
+
+    pub(crate) fn to_resource_content(&self, lease_id: &str) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("kind".into(), json!(self.kind));
+        obj.insert("preview".into(), json!(self.preview));
+        obj.insert("lease".into(), json!(lease_id));
+        obj.insert("size".into(), json!(self.bytes.len()));
+        if let Some((size, mtime_ms, binary)) = self.stat {
+            obj.insert(
+                "stat".into(),
+                json!({
+                    "size": size,
+                    "mtimeMs": mtime_ms,
+                    "isBinary": binary,
+                }),
+            );
+        }
+        obj.insert("thumbnail".into(), Value::String(self.thumbnail.clone()));
+        if let Some(w) = self.width {
+            obj.insert("width".into(), json!(w));
+        }
+        if let Some(h) = self.height {
+            obj.insert("height".into(), json!(h));
+        }
+        if let Some(ref t) = self.text {
+            obj.insert("text".into(), Value::String(t.clone()));
+        }
+        Value::Object(obj)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskImageCacheMeta {
+    version: u32,
+    key: String,
+    host_id: String,
+    kind: String,
+    preview: String,
+    mime: String,
+    size: usize,
+    width: Option<u32>,
+    height: Option<u32>,
+    stat_size: Option<u64>,
+    stat_mtime_ms: Option<f64>,
+    stat_is_binary: Option<bool>,
+    accessed_ms: u64,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn desktop_image_cache_root() -> PathBuf {
+    app_data_dir().join("image-cache")
+}
+
+fn disk_host_tag(host_id: &str) -> String {
+    sha256_hex(host_id.as_bytes())[..16].to_owned()
+}
+
+fn disk_partition_name(host_id: &str, auth_id: Option<&str>) -> Option<String> {
+    let auth = auth_id?.trim();
+    if host_id.trim().is_empty() || auth.is_empty() || auth == "legacy" {
+        return None;
+    }
+    let partition_hash = sha256_hex(format!("yuri.desktop.image.cache.v1\0{host_id}\0{auth}").as_bytes());
+    Some(format!("{}_{}", disk_host_tag(host_id), partition_hash))
+}
+
+fn prune_disk_image_cache(disk_root: &Path, max_entries: usize, max_bytes: usize) {
+    let Ok(partitions) = std::fs::read_dir(disk_root) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, u64, usize)> = Vec::new();
+    let mut total_bytes: usize = 0;
+
+    for part in partitions.flatten() {
+        let part_path = part.path();
+        if !part_path.is_dir() {
+            continue;
+        }
+        let Ok(children) = std::fs::read_dir(&part_path) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let entry_dir = child.path();
+            if !entry_dir.is_dir() {
+                continue;
+            }
+            let meta_path = entry_dir.join("meta.json");
+            let data_path = entry_dir.join("data.bin");
+            let parsed = std::fs::read(&meta_path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<DiskImageCacheMeta>(&raw).ok());
+            let data_len = std::fs::metadata(&data_path).ok().map(|m| m.len() as usize);
+            match (parsed, data_len) {
+                (Some(meta), Some(len))
+                    if meta.version == DISK_IMAGE_CACHE_FORMAT_VERSION && meta.size == len =>
+                {
+                    total_bytes = total_bytes.saturating_add(len);
+                    entries.push((entry_dir, meta.accessed_ms, len));
+                }
+                _ => {
+                    let _ = std::fs::remove_dir_all(&entry_dir);
+                }
+            }
+        }
+    }
+
+    if entries.len() <= max_entries && total_bytes <= max_bytes {
+        return;
+    }
+    entries.sort_by_key(|(_, accessed_ms, _)| *accessed_ms);
+    let mut remaining = entries.len();
+    for (dir, _, len) in entries {
+        if remaining <= max_entries && total_bytes <= max_bytes {
+            break;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        remaining = remaining.saturating_sub(1);
+        total_bytes = total_bytes.saturating_sub(len);
+    }
+}
+
+struct DesktopImageCacheSlot {
+    image: CachedDesktopImage,
+    approx_bytes: usize,
+    last_used: u64,
+}
+
+/// Two-tier bounded, host/authorization-isolated LRU cache for Desktop `resources.read`
+/// image/SVG payloads: L1 in-memory LRU + L2 persistent disk cache under `app_data_dir()/image-cache`
+/// (matching Electron's `bufferedImages` + `runtime-file-store` and mobile `ResourceImageCache`).
+pub(crate) struct DesktopImageCache {
+    entries: HashMap<String, DesktopImageCacheSlot>,
+    total_bytes: usize,
+    seq: u64,
+    epoch: u64,
+    max_entries: usize,
+    max_bytes: usize,
+    max_item_bytes: usize,
+    disk_root: PathBuf,
+    disk_max_entries: usize,
+    disk_max_bytes: usize,
+}
+
+impl DesktopImageCache {
+    pub(crate) fn new() -> Self {
+        Self::with_limits_and_dir(
+            IMAGE_CACHE_MAX_ENTRIES,
+            IMAGE_CACHE_MAX_BYTES,
+            IMAGE_CACHE_MAX_ITEM_BYTES,
+            desktop_image_cache_root(),
+            DISK_IMAGE_CACHE_MAX_ENTRIES,
+            DISK_IMAGE_CACHE_MAX_BYTES,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_limits(
+        max_entries: usize,
+        max_bytes: usize,
+        max_item_bytes: usize,
+    ) -> Self {
+        Self::with_limits_and_dir(
+            max_entries,
+            max_bytes,
+            max_item_bytes,
+            std::env::temp_dir().join(format!("yuri-img-cache-test-{}", random_uuid())),
+            DISK_IMAGE_CACHE_MAX_ENTRIES,
+            DISK_IMAGE_CACHE_MAX_BYTES,
+        )
+    }
+
+    pub(crate) fn with_limits_and_dir(
+        max_entries: usize,
+        max_bytes: usize,
+        max_item_bytes: usize,
+        disk_root: PathBuf,
+        disk_max_entries: usize,
+        disk_max_bytes: usize,
+    ) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            seq: 0,
+            epoch: 0,
+            max_entries: max_entries.max(1),
+            max_bytes: max_bytes.max(1),
+            max_item_bytes: max_item_bytes.max(1),
+            disk_root,
+            disk_max_entries: disk_max_entries.max(1),
+            disk_max_bytes: disk_max_bytes.max(1),
+        }
+    }
+
+    pub(crate) fn current_epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(crate) fn disk_config(&self) -> (PathBuf, usize, usize, usize) {
+        (
+            self.disk_root.clone(),
+            self.disk_max_entries,
+            self.disk_max_bytes,
+            self.max_item_bytes,
+        )
+    }
+
+    /// Keyed by `(host_id, auth_id, remote_tag, path)` so local/SSH ephemeral port changes
+    /// across restarts still hit the L2 disk cache while credential rotation invalidates it.
+    pub(crate) fn file_key(
+        host_id: &str,
+        auth_id: Option<&str>,
+        remote_tag: &str,
+        path: &str,
+    ) -> String {
+        let joined = format!(
+            "file\0{host_id}\0{}\0{remote_tag}\0{path}",
+            auth_id.unwrap_or("")
+        );
+        sha256_hex(joined.as_bytes())
+    }
+
+    pub(crate) fn contact_key(
+        host_id: &str,
+        auth_id: Option<&str>,
+        assistant_id: &str,
+        attachment_id: &str,
+        expected_sha: &str,
+        expected_size: usize,
+    ) -> String {
+        let joined = format!(
+            "contact\0{host_id}\0{}\0{assistant_id}\0{attachment_id}\0{expected_sha}\0{expected_size}",
+            auth_id.unwrap_or("")
+        );
+        sha256_hex(joined.as_bytes())
+    }
+
+    pub(crate) fn read_from_disk(
+        disk_root: &Path,
+        host_id: &str,
+        auth_id: Option<&str>,
+        key: &str,
+        expected_stat: Option<(u64, f64, bool)>,
+    ) -> Option<CachedDesktopImage> {
+        let partition = disk_partition_name(host_id, auth_id)?;
+        let entry_dir = disk_root.join(&partition).join(key);
+        let meta_path = entry_dir.join("meta.json");
+        let data_path = entry_dir.join("data.bin");
+        let raw_meta = std::fs::read(&meta_path).ok()?;
+        let mut meta = match serde_json::from_slice::<DiskImageCacheMeta>(&raw_meta) {
+            Ok(m)
+                if m.version == DISK_IMAGE_CACHE_FORMAT_VERSION
+                    && m.key == key
+                    && m.host_id == host_id
+                    && (m.kind == "image" || m.kind == "svg") =>
+            {
+                m
+            }
+            _ => {
+                let _ = std::fs::remove_dir_all(&entry_dir);
+                return None;
+            }
+        };
+
+        let cached_stat = match (meta.stat_size, meta.stat_mtime_ms, meta.stat_is_binary) {
+            (Some(s), Some(m), Some(b)) => Some((s, m, b)),
+            _ => None,
+        };
+        if let Some((exp_size, exp_mtime, exp_bin)) = expected_stat {
+            let matches = matches!(
+                cached_stat,
+                Some((s, m, b)) if s == exp_size && m.to_bits() == exp_mtime.to_bits() && b == exp_bin
+            );
+            if !matches {
+                let _ = std::fs::remove_dir_all(&entry_dir);
+                return None;
+            }
+        }
+
+        let bytes = match std::fs::read(&data_path) {
+            Ok(b) if b.len() == meta.size => b,
+            _ => {
+                let _ = std::fs::remove_dir_all(&entry_dir);
+                return None;
+            }
+        };
+
+        let encoded = STANDARD.encode(&bytes);
+        let thumbnail = format!("data:{};base64,{encoded}", meta.mime);
+        let text = if meta.kind == "svg" {
+            std::str::from_utf8(&bytes).ok().map(str::to_owned)
+        } else {
+            None
+        };
+
+        meta.accessed_ms = now_epoch_ms();
+        if let Ok(updated) = serde_json::to_vec(&meta) {
+            let _ = write_atomic_private(&meta_path, &updated);
+        }
+
+        Some(CachedDesktopImage {
+            host_id: meta.host_id,
+            kind: meta.kind,
+            preview: meta.preview,
+            mime: meta.mime,
+            bytes: Arc::new(bytes),
+            thumbnail,
+            text,
+            width: meta.width,
+            height: meta.height,
+            stat: cached_stat,
+        })
+    }
+
+    pub(crate) fn write_to_disk(
+        disk_root: &Path,
+        auth_id: Option<&str>,
+        key: &str,
+        image: &CachedDesktopImage,
+        max_entries: usize,
+        max_bytes: usize,
+        max_item_bytes: usize,
+    ) {
+        let Some(partition) = disk_partition_name(&image.host_id, auth_id) else {
+            return;
+        };
+        if image.bytes.is_empty() || image.bytes.len() > max_item_bytes {
+            return;
+        }
+        let entry_dir = disk_root.join(&partition).join(key);
+        let data_path = entry_dir.join("data.bin");
+        let meta_path = entry_dir.join("meta.json");
+        if write_atomic_private(&data_path, image.bytes.as_slice()).is_err() {
+            let _ = std::fs::remove_dir_all(&entry_dir);
+            return;
+        }
+        let meta = DiskImageCacheMeta {
+            version: DISK_IMAGE_CACHE_FORMAT_VERSION,
+            key: key.to_owned(),
+            host_id: image.host_id.clone(),
+            kind: image.kind.clone(),
+            preview: image.preview.clone(),
+            mime: image.mime.clone(),
+            size: image.bytes.len(),
+            width: image.width,
+            height: image.height,
+            stat_size: image.stat.map(|s| s.0),
+            stat_mtime_ms: image.stat.map(|s| s.1),
+            stat_is_binary: image.stat.map(|s| s.2),
+            accessed_ms: now_epoch_ms(),
+        };
+        let Ok(encoded_meta) = serde_json::to_vec(&meta) else {
+            let _ = std::fs::remove_dir_all(&entry_dir);
+            return;
+        };
+        if write_atomic_private(&meta_path, &encoded_meta).is_err() {
+            let _ = std::fs::remove_dir_all(&entry_dir);
+            return;
+        }
+        prune_disk_image_cache(disk_root, max_entries, max_bytes);
+    }
+
+    pub(crate) fn remove_host_on_disk(disk_root: &Path, host_id: &str) {
+        let prefix = format!("{}_", disk_host_tag(host_id));
+        let Ok(entries) = std::fs::read_dir(disk_root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    pub(crate) fn clear_disk(disk_root: &Path) {
+        let _ = std::fs::remove_dir_all(disk_root);
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        key: &str,
+        expected_stat: Option<(u64, f64, bool)>,
+    ) -> Option<CachedDesktopImage> {
+        let matches = {
+            let slot = self.entries.get(key)?;
+            match expected_stat {
+                Some((sz, mtime, is_bin)) => slot.image.matches_stat(sz, mtime, is_bin),
+                None => true,
+            }
+        };
+        if !matches {
+            if let Some(removed) = self.entries.remove(key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+            }
+            return None;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        let seq = self.seq;
+        let slot = self.entries.get_mut(key)?;
+        slot.last_used = seq;
+        Some(slot.image.clone())
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        key: String,
+        image: CachedDesktopImage,
+        expected_epoch: u64,
+    ) {
+        if expected_epoch != self.epoch {
+            return;
+        }
+        let approx_bytes = image.approx_bytes();
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.approx_bytes);
+        }
+        if approx_bytes == 0 || approx_bytes > self.max_item_bytes {
+            return;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+        self.entries.insert(
+            key,
+            DesktopImageCacheSlot {
+                image,
+                approx_bytes,
+                last_used: self.seq,
+            },
+        );
+        while self.entries.len() > self.max_entries || self.total_bytes > self.max_bytes {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, slot)| slot.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.approx_bytes);
+            }
+        }
+    }
+
+    pub(crate) fn remove_host(&mut self, host_id: &str) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.entries.retain(|_, slot| slot.image.host_id != host_id);
+        self.total_bytes = self.entries.values().map(|s| s.approx_bytes).sum();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,5 +1075,151 @@ mod tests {
             "file:///tmp/yuri%20prompt/shot%201.png"
         );
         assert!(file_uri_from_host_path("relative/path.png").is_err());
+    }
+
+    #[test]
+    fn detects_immutable_prompt_attachments() {
+        assert!(is_immutable_prompt_attachment("/tmp/yuri-prompt-abc123/img.png"));
+        assert!(is_immutable_prompt_attachment("/home/u/.yuri/prompt-attachments/123.png"));
+        assert!(!is_immutable_prompt_attachment("/prompt-attachments/123.png"));
+        assert!(!is_immutable_prompt_attachment("/work/docs/diagram.png"));
+    }
+
+    #[test]
+    fn desktop_image_cache_validates_stat_evicts_lru_and_isolates_hosts() {
+        let make_img = |host: &str, size: u64, mtime: f64, byte: u8, payload_len: usize| {
+            let mut png = vec![byte; payload_len.max(24)];
+            png[0..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            png[16..20].copy_from_slice(&16u32.to_be_bytes());
+            png[20..24].copy_from_slice(&12u32.to_be_bytes());
+            let content = build_resource_content(
+                "/work/a.png",
+                "image/png",
+                &png,
+                "seed-lease",
+                Some((size, mtime, true)),
+            )
+            .expect("image content");
+            CachedDesktopImage::from_resource_content(
+                host,
+                Arc::new(png),
+                &content,
+                Some((size, mtime, true)),
+            )
+            .expect("cached image")
+        };
+
+        let mut cache = DesktopImageCache::with_limits(2, 1024 * 1024, 512 * 1024);
+        let epoch0 = cache.current_epoch();
+        let k1 = DesktopImageCache::file_key("host-a", Some("auth-1"), "", "/work/1.png");
+        let k2 = DesktopImageCache::file_key("host-a", Some("auth-1"), "", "/work/2.png");
+        let k3 = DesktopImageCache::file_key("host-b", Some("auth-1"), "", "/work/3.png");
+
+        cache.insert(k1.clone(), make_img("host-a", 32, 100.0, 1, 32), epoch0);
+        cache.insert(k2.clone(), make_img("host-a", 32, 200.0, 2, 32), epoch0);
+
+        // Stat match hits and updates LRU recency for k1; k2 becomes oldest.
+        let hit = cache.get(&k1, Some((32, 100.0, true))).expect("cache hit");
+        let materialized = hit.to_resource_content("fresh-lease");
+        assert_eq!(materialized["lease"], "fresh-lease");
+        assert_eq!(materialized["width"], 16);
+        assert_eq!(materialized["height"], 12);
+
+        // Inserting k3 evicts k2 (LRU), keeping k1 and k3.
+        cache.insert(k3.clone(), make_img("host-b", 32, 300.0, 3, 32), epoch0);
+        assert!(cache.get(&k2, Some((32, 200.0, true))).is_none());
+        assert!(cache.get(&k1, Some((32, 100.0, true))).is_some());
+
+        // Stat mismatch evicts stale entry and returns None.
+        assert!(cache.get(&k1, Some((32, 101.0, true))).is_none());
+        assert!(cache.get(&k1, Some((32, 100.0, true))).is_none());
+
+        // Host removal drops only target host entries and bumps epoch to block stale writes.
+        cache.insert(k1.clone(), make_img("host-a", 32, 100.0, 1, 32), epoch0);
+        cache.remove_host("host-a");
+        assert!(cache.get(&k1, None).is_none());
+        assert!(cache.get(&k3, None).is_some());
+        // Stale epoch insert is ignored.
+        cache.insert(k1.clone(), make_img("host-a", 32, 100.0, 1, 32), epoch0);
+        assert!(cache.get(&k1, None).is_none());
+
+        // Clear removes everything and bumps epoch.
+        let epoch2 = cache.current_epoch();
+        cache.clear();
+        assert!(cache.get(&k3, None).is_none());
+        cache.insert(k3.clone(), make_img("host-b", 32, 300.0, 3, 32), epoch2);
+        assert!(cache.get(&k3, None).is_none());
+    }
+
+    #[test]
+    fn desktop_image_cache_persists_to_disk_validates_stat_prunes_lru_and_isolates_auth() {
+        let dir = std::env::temp_dir().join(format!("yuri-desktop-img-disk-test-{}", random_uuid()));
+        let make_img = |host: &str, size: u64, mtime: f64, byte: u8| {
+            let mut png = vec![byte; 48];
+            png[0..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            png[16..20].copy_from_slice(&32u32.to_be_bytes());
+            png[20..24].copy_from_slice(&24u32.to_be_bytes());
+            let content = build_resource_content(
+                "/work/pic.png",
+                "image/png",
+                &png,
+                "seed-lease",
+                Some((size, mtime, true)),
+            )
+            .expect("image content");
+            CachedDesktopImage::from_resource_content(
+                host,
+                Arc::new(png),
+                &content,
+                Some((size, mtime, true)),
+            )
+            .expect("cached image")
+        };
+
+        let k1 = DesktopImageCache::file_key("local", Some("auth-1"), "", "/work/a.png");
+        let k2 = DesktopImageCache::file_key("local", Some("auth-1"), "", "/work/b.png");
+        let k3 = DesktopImageCache::file_key("local", Some("auth-1"), "", "/work/c.png");
+        let img1 = make_img("local", 48, 1000.0, 1);
+        let img2 = make_img("local", 48, 2000.0, 2);
+        let img3 = make_img("local", 48, 3000.0, 3);
+
+        // Persist k1 and k2 (max 2 entries on disk).
+        DesktopImageCache::write_to_disk(&dir, Some("auth-1"), &k1, &img1, 2, 1024 * 1024, 512 * 1024);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        DesktopImageCache::write_to_disk(&dir, Some("auth-1"), &k2, &img2, 2, 1024 * 1024, 512 * 1024);
+
+        // Cold restart read hits disk with matching stat and reconstructs thumbnail + dimensions.
+        let hit = DesktopImageCache::read_from_disk(&dir, "local", Some("auth-1"), &k1, Some((48, 1000.0, true)))
+            .expect("disk cache hit");
+        assert_eq!(hit.width, Some(32));
+        assert_eq!(hit.height, Some(24));
+        assert_eq!(hit.thumbnail, img1.thumbnail);
+        assert_eq!(hit.bytes.as_slice(), img1.bytes.as_slice());
+
+        // Different authorization_id cannot read auth-1's partition.
+        assert!(DesktopImageCache::read_from_disk(&dir, "local", Some("auth-2"), &k1, None).is_none());
+        // Legacy/missing auth never persists or reads disk.
+        DesktopImageCache::write_to_disk(&dir, None, &k1, &img1, 2, 1024 * 1024, 512 * 1024);
+        assert!(DesktopImageCache::read_from_disk(&dir, "local", None, &k1, None).is_none());
+
+        // Writing k3 evicts oldest entry (k2 since k1 was just touched).
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        DesktopImageCache::write_to_disk(&dir, Some("auth-1"), &k3, &img3, 2, 1024 * 1024, 512 * 1024);
+        assert!(DesktopImageCache::read_from_disk(&dir, "local", Some("auth-1"), &k2, Some((48, 2000.0, true))).is_none());
+        assert!(DesktopImageCache::read_from_disk(&dir, "local", Some("auth-1"), &k1, Some((48, 1000.0, true))).is_some());
+
+        // Stat mismatch evicts stale disk entry.
+        assert!(DesktopImageCache::read_from_disk(&dir, "local", Some("auth-1"), &k1, Some((48, 9999.0, true))).is_none());
+        assert!(DesktopImageCache::read_from_disk(&dir, "local", Some("auth-1"), &k1, Some((48, 1000.0, true))).is_none());
+
+        // Host removal cleans only that host's partitions on disk.
+        let khost = DesktopImageCache::file_key("ssh-prod", Some("auth-9"), "", "/srv/x.png");
+        DesktopImageCache::write_to_disk(&dir, Some("auth-9"), &khost, &make_img("ssh-prod", 48, 4000.0, 9), 4, 1024 * 1024, 512 * 1024);
+        DesktopImageCache::remove_host_on_disk(&dir, "local");
+        assert!(DesktopImageCache::read_from_disk(&dir, "local", Some("auth-1"), &k3, None).is_none());
+        assert!(DesktopImageCache::read_from_disk(&dir, "ssh-prod", Some("auth-9"), &khost, None).is_some());
+
+        DesktopImageCache::clear_disk(&dir);
+        assert!(!dir.exists());
     }
 }

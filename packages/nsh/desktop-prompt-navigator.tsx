@@ -385,7 +385,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
   const promptPreviewStyles = computed<TextViewStyles>(() => ({
     root: { fontSize: 12.5, lineHeight: 19, fontWeight: 500, color: p().foreground },
     paragraph: { fontSize: 12.5, lineHeight: 19, fontWeight: 500, color: p().foreground, marginTop: 0, marginBottom: 0 },
-    code: { fontSize: 11.5, lineHeight: 18, color: p().foreground },
+    code: { fontSize: '1em', color: p().foreground },
   }));
 
   const replyPreviewStyles = computed<TextViewStyles>(() => ({
@@ -395,7 +395,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
     heading2: { fontSize: 12.5, lineHeight: 18.5, fontWeight: 600, color: p().mutedForeground, marginTop: 0, marginBottom: 4 },
     heading3: { fontSize: 12, lineHeight: 18.5, fontWeight: 600, color: p().mutedForeground, marginTop: 0, marginBottom: 4 },
     listItem: { fontSize: 12, lineHeight: 18.5, color: p().mutedForeground },
-    code: { fontSize: 11.5, lineHeight: 17.5, color: p().mutedForeground },
+    code: { fontSize: '1em', color: p().mutedForeground },
   }));
 
   const availablePaneHeight = computed(() =>

@@ -117,12 +117,29 @@ export function clampDesktopZoomFactor(factor: number): number {
   );
 }
 
+type DesktopTurnSource = Extract<ChangesSource, { kind: 'turn' }>;
+
+type PersistedDesktopSessionWorkspace = {
+  contextPanelOpen: boolean;
+  contextPanelWidth?: number;
+  contextTabs?: DesktopContextTab[];
+  activeContextTabId?: string | null;
+  rightSidebarOpen: boolean;
+  rightSidebarTab: DesktopRightSidebarTab;
+  bottomTerminalOpen: boolean;
+  touchedAt?: number;
+};
+
 type PersistedDesktopLayout = {
   sidebarOpen?: boolean;
   sidebarWidth?: number;
   sidebarView?: DesktopSidebarView;
   contextPanelOpen?: boolean;
   contextPanelWidth?: number;
+  contextTabs?: DesktopContextTab[];
+  activeContextTabId?: string | null;
+  contextTabsConnectionId?: string | null;
+  sessionWorkspaces?: Record<string, PersistedDesktopSessionWorkspace>;
   rightSidebarOpen?: boolean;
   rightSidebarTab?: DesktopRightSidebarTab;
   rightSidebarWidth?: number;
@@ -134,6 +151,263 @@ type PersistedDesktopLayout = {
   pinnedSessionIds?: string[];
   zoomFactor?: number;
 };
+
+const PERSISTED_CONTEXT_TABS_MAX = 12;
+const PERSISTED_SESSION_WORKSPACES_MAX = 20;
+const PERSISTED_TURN_FILES_MAX = 200;
+
+function sanitizePersistedTurnSource(raw: unknown): DesktopTurnSource | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = record(raw);
+  if (r.kind !== 'turn') return undefined;
+  const directory = typeof r.directory === 'string' && r.directory.trim() ? r.directory : '';
+  const sessionID = typeof r.sessionID === 'string' && r.sessionID.trim() ? r.sessionID.trim() : '';
+  const messageID = typeof r.messageID === 'string' && r.messageID.trim() ? r.messageID.trim() : '';
+  if (!directory || !sessionID || !messageID) return undefined;
+  const rawFiles = Array.isArray(r.files) ? r.files : [];
+  const files: DesktopTurnSource['files'] = [];
+  for (const item of rawFiles) {
+    if (files.length >= PERSISTED_TURN_FILES_MAX) break;
+    const f = record(item);
+    const path = typeof f.path === 'string' && f.path.trim() ? f.path : '';
+    if (!path) continue;
+    const status =
+      f.status === 'added' || f.status === 'deleted' || f.status === 'modified' || f.status === 'renamed'
+        ? f.status
+        : undefined;
+    files.push({
+      path,
+      ...(typeof f.repoDirectory === 'string' && f.repoDirectory ? { repoDirectory: f.repoDirectory } : {}),
+      ...(typeof f.repoRelativePath === 'string' && f.repoRelativePath ? { repoRelativePath: f.repoRelativePath } : {}),
+      ...(status ? { status } : {}),
+      ...(typeof f.additions === 'number' && Number.isFinite(f.additions) ? { additions: f.additions } : {}),
+      ...(typeof f.deletions === 'number' && Number.isFinite(f.deletions) ? { deletions: f.deletions } : {}),
+    });
+  }
+  const path = typeof r.path === 'string' && r.path.trim() ? r.path : undefined;
+  const targetLine =
+    typeof r.targetLine === 'number' && Number.isFinite(r.targetLine) && r.targetLine >= 0
+      ? Math.floor(r.targetLine)
+      : undefined;
+  const revision =
+    typeof r.revision === 'string' || (typeof r.revision === 'number' && Number.isFinite(r.revision))
+      ? r.revision
+      : undefined;
+  const remote = sanitizeRemoteTarget(r.remote);
+  return {
+    kind: 'turn',
+    directory,
+    sessionID,
+    messageID,
+    files,
+    ...(path !== undefined ? { path } : {}),
+    ...(targetLine !== undefined ? { targetLine } : {}),
+    ...(revision !== undefined ? { revision } : {}),
+    ...(remote ? { remote } : {}),
+  };
+}
+
+function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = record(raw);
+  const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : '';
+  const kind = r.kind;
+  if (!id || typeof kind !== 'string') return null;
+  // BTW conversations live in memory only (aligned with Electron useUIStore partialize).
+  if (kind === 'btw') return null;
+
+  if (kind === 'file') {
+    const path = typeof r.path === 'string' && r.path.trim() ? r.path : '';
+    if (!path) return null;
+    const directory = typeof r.directory === 'string' ? r.directory : '';
+    const title = typeof r.title === 'string' && r.title.trim() ? r.title : fileBaseTitle(path) || path;
+    const targetLine =
+      typeof r.targetLine === 'number' && Number.isFinite(r.targetLine) && r.targetLine >= 0
+        ? Math.floor(r.targetLine)
+        : undefined;
+    const targetColumn =
+      targetLine !== undefined &&
+      typeof r.targetColumn === 'number' &&
+      Number.isFinite(r.targetColumn) &&
+      r.targetColumn >= 0
+        ? Math.floor(r.targetColumn)
+        : undefined;
+    return {
+      id,
+      kind: 'file',
+      title,
+      directory,
+      path,
+      ...(targetLine !== undefined ? { targetLine } : {}),
+      ...(targetColumn !== undefined ? { targetColumn } : {}),
+    };
+  }
+
+  if (kind === 'diff') {
+    const directory = typeof r.directory === 'string' && r.directory.trim() ? r.directory : '';
+    if (!directory) return null;
+    const mode = r.mode === 'diff' || r.mode === 'file-diff' ? r.mode : undefined;
+    const scope = r.scope === 'working' || r.scope === 'staged' || r.scope === 'turn' ? r.scope : undefined;
+    const path = typeof r.path === 'string' && r.path.trim() ? r.path : undefined;
+    if (mode === 'file-diff' && !path) return null;
+    const title =
+      typeof r.title === 'string' && r.title.trim()
+        ? r.title
+        : path
+          ? diffBasename(path) || path
+          : diffBasename(directory) || directory;
+    const staged = typeof r.staged === 'boolean' ? r.staged : undefined;
+    const targetLine =
+      typeof r.targetLine === 'number' && Number.isFinite(r.targetLine) && r.targetLine >= 0
+        ? Math.floor(r.targetLine)
+        : undefined;
+    const turnSource = sanitizePersistedTurnSource(r.turnSource);
+    const sessionID = typeof r.sessionID === 'string' && r.sessionID.trim() ? r.sessionID.trim() : undefined;
+    const remote = sanitizeRemoteTarget(r.remote);
+    return {
+      id,
+      kind: 'diff',
+      title,
+      directory,
+      ...(mode !== undefined ? { mode } : {}),
+      ...(scope !== undefined ? { scope } : {}),
+      ...(path !== undefined ? { path } : {}),
+      ...(staged !== undefined ? { staged } : {}),
+      ...(targetLine !== undefined ? { targetLine } : {}),
+      ...(turnSource ? { turnSource } : {}),
+      ...(sessionID !== undefined ? { sessionID } : {}),
+      ...(remote ? { remote } : {}),
+    };
+  }
+
+  if (kind === 'context') {
+    const sessionId = typeof r.sessionId === 'string' && r.sessionId.trim() ? r.sessionId.trim() : '';
+    if (!sessionId) return null;
+    const directory = typeof r.directory === 'string' ? r.directory : '';
+    const title = typeof r.title === 'string' && r.title.trim() ? r.title : sessionId;
+    return { id, kind: 'context', title, sessionId, directory };
+  }
+
+  if (kind === 'browser') {
+    const directory = typeof r.directory === 'string' ? r.directory : '';
+    const title = typeof r.title === 'string' && r.title.trim() ? r.title : 'Browser';
+    const url = typeof r.url === 'string' && r.url.trim() ? r.url.trim() : undefined;
+    return { id, kind: 'browser', title, directory, ...(url !== undefined ? { url } : {}) };
+  }
+
+  if (kind === 'chat') {
+    const target = sanitizePersistedChat(r.target);
+    if (!target || target.kind !== 'session') return null;
+    const chatTarget: ChatTarget = {
+      kind: 'session',
+      id: target.id,
+      title: target.title,
+      directory: target.directory,
+      ...(target.remote ? { remote: target.remote } : {}),
+    };
+    const title = typeof r.title === 'string' && r.title.trim() ? r.title : target.title || target.id;
+    return { id, kind: 'chat', title, target: chatTarget };
+  }
+
+  return null;
+}
+
+function sanitizePersistedContextTabs(raw: unknown): DesktopContextTab[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const tabs: DesktopContextTab[] = [];
+  for (const item of raw) {
+    const parsed = sanitizePersistedContextTab(item);
+    if (!parsed || seen.has(parsed.id)) continue;
+    seen.add(parsed.id);
+    tabs.push(parsed);
+  }
+  return tabs.length > PERSISTED_CONTEXT_TABS_MAX
+    ? tabs.slice(tabs.length - PERSISTED_CONTEXT_TABS_MAX)
+    : tabs;
+}
+
+function resolvePersistedActiveContextTabId(
+  tabs: readonly DesktopContextTab[],
+  rawId: unknown,
+): string | null {
+  if (tabs.length === 0) return null;
+  if (typeof rawId === 'string' && tabs.some(tab => tab.id === rawId)) return rawId;
+  return tabs.at(-1)?.id ?? null;
+}
+
+function serializeSessionWorkspaceSnapshots(
+  snapshots: ReadonlyMap<string, DesktopSessionWorkspaceSnapshot>,
+): Record<string, PersistedDesktopSessionWorkspace> | undefined {
+  if (snapshots.size === 0) return undefined;
+  const sorted = [...snapshots.entries()].sort((a, b) => b[1].touchedAt - a[1].touchedAt);
+  const result: Record<string, PersistedDesktopSessionWorkspace> = {};
+  let count = 0;
+  for (const [scopeKey, snap] of sorted) {
+    if (count >= PERSISTED_SESSION_WORKSPACES_MAX) break;
+    const tabs = sanitizePersistedContextTabs(snap.contextTabs);
+    const activeTabId = resolvePersistedActiveContextTabId(tabs, snap.activeContextTabId);
+    const contextPanelOpen = snap.contextPanelOpen && (tabs.length > 0 || snap.rightSidebarOpen);
+    if (!contextPanelOpen && tabs.length === 0 && !snap.rightSidebarOpen && !snap.bottomTerminalOpen) {
+      continue;
+    }
+    result[scopeKey] = {
+      contextPanelOpen,
+      contextPanelWidth: snap.contextPanelWidth,
+      contextTabs: tabs,
+      activeContextTabId: activeTabId,
+      rightSidebarOpen: snap.rightSidebarOpen,
+      rightSidebarTab: snap.rightSidebarTab,
+      bottomTerminalOpen: snap.bottomTerminalOpen,
+      touchedAt: snap.touchedAt,
+    };
+    count++;
+  }
+  return count > 0 ? result : undefined;
+}
+
+function hydrateSessionWorkspaceSnapshots(
+  raw: unknown,
+  fallbackWidth: number,
+): Array<[string, DesktopSessionWorkspaceSnapshot]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const entries: Array<[string, DesktopSessionWorkspaceSnapshot]> = [];
+  for (const [scopeKey, value] of Object.entries(record(raw))) {
+    const key = scopeKey.trim();
+    if (!key || !value || typeof value !== 'object') continue;
+    const row = record(value);
+    const tabs = sanitizePersistedContextTabs(row.contextTabs);
+    const activeTabId = resolvePersistedActiveContextTabId(tabs, row.activeContextTabId);
+    const rightSidebarOpen = row.rightSidebarOpen === true;
+    const rightSidebarTab: DesktopRightSidebarTab = row.rightSidebarTab === 'git' ? 'git' : 'files';
+    const contextPanelOpen = row.contextPanelOpen === true && (tabs.length > 0 || rightSidebarOpen);
+    const contextPanelWidth =
+      typeof row.contextPanelWidth === 'number'
+        ? clamp(row.contextPanelWidth, DESKTOP_GEOMETRY.contextPanelMinWidth, DESKTOP_GEOMETRY.contextPanelMaxWidth)
+        : fallbackWidth;
+    const bottomTerminalOpen = row.bottomTerminalOpen === true;
+    const touchedAt =
+      typeof row.touchedAt === 'number' && Number.isFinite(row.touchedAt) ? row.touchedAt : 0;
+    entries.push([
+      key,
+      {
+        contextPanelOpen,
+        contextPanelExpanded: false,
+        contextPanelWidth,
+        contextTabs: tabs,
+        activeContextTabId: activeTabId,
+        rightSidebarOpen,
+        rightSidebarTab,
+        latestTurnChanges: null,
+        bottomTerminalOpen,
+        bottomTerminalExpanded: false,
+        touchedAt,
+      },
+    ]);
+  }
+  entries.sort((a, b) => b[1].touchedAt - a[1].touchedAt);
+  return entries.slice(0, PERSISTED_SESSION_WORKSPACES_MAX);
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -440,7 +714,12 @@ export type DesktopWindowState = Readonly<{
   layoutStorageKey: string;
   draftTargetStorageKey: string;
   schedulePersistLayout: () => void;
+  flushPersistLayout: () => Promise<void>;
   hydrateLayout: () => Promise<void>;
+  reconcilePersistedWorkspaceConnection: (
+    connectionId: string,
+    options?: { clearMismatched?: boolean },
+  ) => void;
   isLayoutHydrating: () => boolean;
   showToast: (
     title: string,
@@ -562,15 +841,25 @@ export function createDesktopWindowState(
   const sessionWorkspaceSnapshots = new Map<string, DesktopSessionWorkspaceSnapshot>();
   const toastTimer = createModuleTimeout();
   let layoutHydrating = 0;
+  let persistedTabsConnectionId: string | null = null;
 
-  const persistLayout = createModuleDebounce(() => {
+  const buildPersistedLayoutPayload = (): PersistedDesktopLayout => {
     const s = setState.peek();
-    const payload: PersistedDesktopLayout = {
+    const persistedTabs = sanitizePersistedContextTabs(s.contextTabs);
+    const activeContextTabId = resolvePersistedActiveContextTabId(persistedTabs, s.activeContextTabId);
+    const contextPanelOpen = s.contextPanelOpen && (persistedTabs.length > 0 || s.rightSidebarOpen);
+    const connId = untracked(boundConnectionId)?.trim() || null;
+    const sessionWorkspaces = serializeSessionWorkspaceSnapshots(sessionWorkspaceSnapshots);
+    return {
       sidebarOpen: s.sidebarOpen,
       sidebarWidth: s.sidebarWidth,
       sidebarView: s.sidebarView,
-      contextPanelOpen: s.contextPanelOpen,
+      contextPanelOpen,
       contextPanelWidth: s.contextPanelWidth,
+      contextTabs: persistedTabs,
+      activeContextTabId,
+      ...(connId ? { contextTabsConnectionId: connId } : {}),
+      ...(sessionWorkspaces ? { sessionWorkspaces } : {}),
       rightSidebarOpen: s.rightSidebarOpen,
       rightSidebarTab: s.rightSidebarTab,
       rightSidebarWidth: s.rightSidebarWidth,
@@ -582,8 +871,54 @@ export function createDesktopWindowState(
       pinnedSessionIds: [...untracked(pinnedMirror.keySet.values)],
       zoomFactor: s.zoomFactor,
     };
-    void Storage.setItem(layoutStorageKey, JSON.stringify(payload)).catch(() => {});
+  };
+
+  const writePersistedLayout = async () => {
+    try {
+      await Storage.setItem(layoutStorageKey, JSON.stringify(buildPersistedLayoutPayload()));
+    } catch {
+      // Ignore storage write failures without interrupting UI updates.
+    }
+  };
+
+  const persistLayout = createModuleDebounce(() => {
+    void writePersistedLayout();
   }, 200);
+
+  const flushPersistLayout = async () => {
+    persistLayout.cancel();
+    await writePersistedLayout();
+  };
+
+  const clearMismatchedPersistedWorkspace = () => {
+    sessionWorkspaceSnapshots.clear();
+    const s = setState.peek();
+    const patch: Partial<DesktopStateFields> = {
+      contextTabs: [],
+      activeContextTabId: null,
+      latestTurnChanges: null,
+    };
+    if (s.contextPanelOpen && !s.rightSidebarOpen) {
+      patch.contextPanelOpen = false;
+      patch.contextPanelExpanded = false;
+    }
+    setState(patch);
+  };
+
+  const reconcilePersistedWorkspaceConnection = (
+    connectionId: string,
+    options?: { clearMismatched?: boolean },
+  ) => {
+    const normalizedConn = connectionId.trim();
+    if (!normalizedConn) return;
+    const mismatched =
+      options?.clearMismatched === true ||
+      Boolean(persistedTabsConnectionId && persistedTabsConnectionId !== normalizedConn);
+    persistedTabsConnectionId = normalizedConn;
+    if (mismatched) {
+      clearMismatchedPersistedWorkspace();
+    }
+  };
 
   async function hydrateLayout() {
     try {
@@ -619,6 +954,31 @@ export function createDesktopWindowState(
         if (data.rightSidebarTab === 'files' || data.rightSidebarTab === 'git') patch.rightSidebarTab = data.rightSidebarTab;
         if (typeof data.rightSidebarWidth === 'number') {
           patch.rightSidebarWidth = clamp(data.rightSidebarWidth, DESKTOP_GEOMETRY.rightSidebarMinWidth, DESKTOP_GEOMETRY.rightSidebarMaxWidth);
+        }
+        const savedConnId =
+          typeof data.contextTabsConnectionId === 'string' && data.contextTabsConnectionId.trim()
+            ? data.contextTabsConnectionId.trim()
+            : null;
+        const currentConnId = untracked(boundConnectionId)?.trim() || null;
+        const hostMismatch = Boolean(currentConnId && savedConnId && currentConnId !== savedConnId);
+        persistedTabsConnectionId = hostMismatch ? currentConnId : (savedConnId ?? currentConnId);
+
+        if (!hostMismatch && Array.isArray(data.contextTabs)) {
+          const restoredTabs = sanitizePersistedContextTabs(data.contextTabs);
+          patch.contextTabs = restoredTabs;
+          patch.activeContextTabId = resolvePersistedActiveContextTabId(restoredTabs, data.activeContextTabId);
+        }
+        if (!hostMismatch && data.sessionWorkspaces && sessionWorkspaceSnapshots.size === 0) {
+          const fallbackWidth = patch.contextPanelWidth ?? untracked(rawState.contextPanelWidth);
+          for (const [scopeKey, snapshot] of hydrateSessionWorkspaceSnapshots(data.sessionWorkspaces, fallbackWidth)) {
+            sessionWorkspaceSnapshots.set(scopeKey, snapshot);
+          }
+        }
+        const resolvedRightSidebarOpen = patch.rightSidebarOpen ?? untracked(rawState.rightSidebarOpen);
+        const resolvedTabs = patch.contextTabs ?? untracked(rawState.contextTabs);
+        if (patch.contextPanelOpen === true && resolvedTabs.length === 0 && !resolvedRightSidebarOpen) {
+          patch.contextPanelOpen = false;
+          patch.contextPanelExpanded = false;
         }
         if (typeof data.bottomTerminalOpen === 'boolean') patch.bottomTerminalOpen = data.bottomTerminalOpen;
         if (typeof data.workStatusPanelEnabled === 'boolean') patch.workStatusPanelEnabled = data.workStatusPanelEnabled;
@@ -692,7 +1052,9 @@ export function createDesktopWindowState(
     layoutStorageKey,
     draftTargetStorageKey,
     schedulePersistLayout: persistLayout.run,
+    flushPersistLayout,
     hydrateLayout,
+    reconcilePersistedWorkspaceConnection,
     isLayoutHydrating: () => layoutHydrating > 0,
     showToast,
     dismissToast,
@@ -921,6 +1283,10 @@ export function desktopResetZoom(): number {
 
 export function schedulePersistDesktopLayout() {
   resolveDesktopWindowState().schedulePersistLayout();
+}
+
+export async function flushAllDesktopLayouts(): Promise<void> {
+  await Promise.all([...windowRegistry.values()].map(win => win.flushPersistLayout()));
 }
 
 /** True while `hydrateDesktopLayout` is restoring persisted panel state on startup. */
@@ -1478,6 +1844,7 @@ export function desktopUpdateDiffTabScope(tabId: string, scope: DesktopDiffScope
   const next = [...existing];
   next[idx] = nextTab;
   setDesktopState('contextTabs', next);
+  schedulePersistDesktopLayout();
 }
 
 export function desktopOpenContextTab(tab: DesktopContextTab) {
@@ -1602,6 +1969,28 @@ export function desktopOpenSubagentTab(target: ChatTarget) {
   });
 }
 
+export function desktopSelectContextTab(tabId: string) {
+  const existing = untracked(desktopState.contextTabs);
+  if (!existing.some(tab => tab.id === tabId)) return;
+  if (untracked(desktopState.activeContextTabId) === tabId) return;
+  setDesktopState('activeContextTabId', tabId);
+  schedulePersistDesktopLayout();
+}
+
+export function desktopUpdateBrowserTabUrl(tabId: string, url: string) {
+  const trimmed = url.trim();
+  const existing = untracked(desktopState.contextTabs);
+  const idx = existing.findIndex(item => item.id === tabId && item.kind === 'browser');
+  if (idx < 0) return;
+  const current = existing[idx] as Extract<DesktopContextTab, { kind: 'browser' }>;
+  const nextUrl = trimmed || undefined;
+  if (current.url === nextUrl) return;
+  const next = [...existing];
+  next[idx] = { ...current, ...(nextUrl !== undefined ? { url: nextUrl } : { url: undefined }) };
+  setDesktopState('contextTabs', next);
+  schedulePersistDesktopLayout();
+}
+
 export function desktopUpdateContextTabTitle(tabId: string, title: string) {
   const trimmed = title.trim();
   if (!trimmed) return;
@@ -1611,6 +2000,7 @@ export function desktopUpdateContextTabTitle(tabId: string, title: string) {
   const next = [...existing];
   next[idx] = { ...existing[idx], title: trimmed };
   setDesktopState('contextTabs', next);
+  schedulePersistDesktopLayout();
 }
 
 export function desktopCloseContextTab(tabId: string) {
@@ -1980,6 +2370,7 @@ export function desktopResetForHostSwitch() {
     pendingFocusMessage: null,
     pendingComposerFocus: null,
   });
+  win.schedulePersistLayout();
 }
 
 // ---- Desktop GUI Plugin Host Bridge (pure TypeScript for Vitest + NSH runtime) ----

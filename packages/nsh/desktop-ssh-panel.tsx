@@ -218,7 +218,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
     setState({ notice: message, noticeKind: kind });
   };
   const noticeSwipe = createSwipeNotice({
-    directions: ['left'],
+    directions: ['right', 'left'],
     canStart: () => state.notice().length > 0,
     onDismiss: () => setState('notice', ''),
   });

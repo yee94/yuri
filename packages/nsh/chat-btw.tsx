@@ -8,7 +8,7 @@ import { Icon } from './Icon';
 import { NativeComposerSend } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
 import { NativeConversationMessageText, NativeMessageText, nativeQuoteBorderColor } from './message-text';
-import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './assistants-send-flight';
 import { NativeSpeechAction, type NativeSpeech } from './speech';
 import { NativeModelLogo } from './chat-identity';
@@ -85,15 +85,17 @@ function NativeBtwTurn(props: Omit<BtwContext, 'model'> & { turn: BtwTurn; id: s
   const copied = signal(false), color = () => token('muted-foreground'), turn = () => props.turn, current = () => props.active;
   const btwImages: NativeMessageImageGallery = new Set();
   let btwImageSeq = 0;
-  const renderImg = (img: TextViewImage, g: NativeMessageImageGallery) => <NativeAttachmentCard file={{ type: 'file', url: img.src, filename: img.alt, mime: 'image/*' }} target={props.target!} current={current} messageGallery={g} galleryOrder={++btwImageSeq} />;
+  const btwUserMaxWidth = () => Math.max(120, Math.floor(Math.max(0, windowSize().width - 48) * .85 - 24));
+  const btwAssistantMaxWidth = () => Math.max(120, Math.floor(windowSize().width - 48));
+  const renderImg = (img: TextViewImage, g: NativeMessageImageGallery, maxWidth: number) => <NativeAttachmentCard file={{ type: 'file', url: img.src, filename: img.alt, mime: 'image/*' }} target={props.target!} current={current} maxWidth={maxWidth} messageGallery={g} galleryOrder={++btwImageSeq} />;
   effect(() => { turn().answer; copied.set(false); });
   const copy = async () => { const v = turn().answer; if (!current()) return; try { await Clipboard.writeText(v); if (current() && v === turn().answer) copied.set(true); } catch { /* The original message remains available for native selection. */ } };
   return <View class="gap-2">
-    <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 48) * .85 }}><NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} current={current} renderImage={props.target ? img => renderImg(img, btwImages) : undefined} /></View></View>
+    <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 48) * .85 }}><NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} current={current} renderImage={props.target ? img => renderImg(img, btwImages, btwUserMaxWidth()) : undefined} /></View></View>
     <If when={turn().status === 'pending'}><View class="flex-row items-center gap-1.5"><View class={props.active && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={14} color={color()} /></View><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.pending')}</Text></View></If>
     <If when={turn().status === 'failed'}><Text role="alert" class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.failed')}</Text></If>
     <If when={turn().status === 'cancelled'}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.cancelled')}</Text></If>
-    <If when={!!turn().answer}><NativeMessageText markdown={turn().answer} selectable current={current} renderImage={props.target ? img => renderImg(img, btwImages) : undefined} links={props.onOpenLink ? 'report' : 'open'} onLinkPress={e => props.onOpenLink?.(e.url)} speech={props.speech} speechMessageID={props.id} class="text-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} /></If>
+    <If when={!!turn().answer}><NativeMessageText markdown={turn().answer} selectable current={current} renderImage={props.target ? img => renderImg(img, btwImages, btwAssistantMaxWidth()) : undefined} links={props.onOpenLink ? 'report' : 'open'} onLinkPress={e => props.onOpenLink?.(e.url)} speech={props.speech} speechMessageID={props.id} class="text-foreground" style={nativeAssistantMarkdownTextStyle()} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} /></If>
     <If when={turn().status !== 'pending' && (!!turn().answer || !!props.retry)}><View class="flex-row items-center gap-2">
       <If when={!!turn().answer}><Button class={iconAction} hitSlop={10} disabled={!props.active} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} onPress={() => { void copy(); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={color()} /></Button><If when={!!props.speech}><NativeSpeechAction speech={props.speech!} messageID={props.id} text={turn().answer} color={color()} current={current} /></If></If>
       <If when={!!props.retry}><Button class={iconAction} hitSlop={10} disabled={!props.active} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={props.retry}><Icon name="refresh" size={16} color={color()} /></Button></If>

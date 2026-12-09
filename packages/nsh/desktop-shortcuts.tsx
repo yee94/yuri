@@ -8,6 +8,10 @@ import {
   getEffectiveDesktopShortcutCombo,
 } from './desktop-shortcut-registry';
 import {
+  desktopColorWithAlpha,
+  desktopGlassDividerColor,
+  desktopGlassKbdStyle,
+  desktopGlassPillStyle,
   desktopPalette,
 } from './desktop-theme';
 import type { DesktopFirstSendHandoff } from './desktop-state';
@@ -523,8 +527,8 @@ const LEADER_CORE_ACTIONS = [
 ] as const;
 
 /**
- * Subtle floating pending-state HUD anchored above the desktop composer without occupying
- * layout height while the leader chord window is armed (matching Electron `LeaderKeyHint.tsx`).
+ * Subtle floating Liquid Glass pending-state HUD anchored above the desktop composer
+ * without occupying layout height while the leader chord window is armed.
  */
 export function DesktopLeaderKeyHint(props: {
   showProjectAction?: boolean;
@@ -533,7 +537,6 @@ export function DesktopLeaderKeyHint(props: {
   const p = () => desktopPalette();
   const leaderDisplay = () =>
     formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('leader_key') || 'ctrl+x');
-  const leaderTokens = () => parseDesktopShortcutTokens(leaderDisplay());
 
   const actions = () => [
     ...LEADER_CORE_ACTIONS,
@@ -541,32 +544,29 @@ export function DesktopLeaderKeyHint(props: {
     ...(props.showBranchAction ? [{ key: 'B', labelKey: 'chat.leaderKey.action.branch' as const }] : []),
   ];
 
-  const keycapBg = () =>
-    p().dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(33, 33, 33, 0.06)';
-  const keycapColor = () =>
-    p().dark ? 'rgba(138, 138, 138, 0.65)' : 'rgba(134, 133, 133, 0.65)';
+  const actionKeycapInk = () =>
+    desktopColorWithAlpha(p().foreground, p().dark ? 0.86 : 0.82);
+  const actionLabelColor = () =>
+    desktopColorWithAlpha(p().foreground, p().dark ? 0.68 : 0.64);
 
-  const renderSubtleKeycap = (label: string) => (
+  const renderActionKeycap = (label: string) => (
     <View
       accessible={false}
       style={{
-        height: 20,
-        minWidth: 20,
-        paddingHorizontal: 6,
-        borderRadius: 6,
-        borderWidth: 0,
-        backgroundColor: keycapBg(),
-        alignItems: 'center',
-        justifyContent: 'center',
+        ...desktopGlassKbdStyle(),
+        height: 18,
+        minWidth: 18,
+        paddingHorizontal: 5,
+        borderRadius: 999,
         flexShrink: 0,
       }}
     >
       <Text
         style={{
-          fontSize: 11,
-          fontWeight: '500',
+          fontSize: 10.5,
+          fontWeight: '600',
           lineHeight: 12,
-          color: keycapColor(),
+          color: actionKeycapInk(),
         }}
       >
         {formatKeycapText(label)}
@@ -594,70 +594,51 @@ export function DesktopLeaderKeyHint(props: {
           testID="desktop-leader-key-hint"
           accessibilityLabel={t('chat.leaderKey.pendingAria')}
           style={{
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: p().border,
-            backgroundColor: p().elevated,
+            ...desktopGlassPillStyle(999),
+            height: 30,
+            paddingLeft: 6,
+            paddingRight: 12,
             flexDirection: 'row',
             alignItems: 'center',
             gap: 8,
             pointerEvents: 'none',
-            ...(platform.os === 'android'
-              ? {}
-              : {
-                  boxShadow: p().dark
-                    ? '0 1px 2px rgba(0, 0, 0, 0.25)'
-                    : '0 1px 2px rgba(0, 0, 0, 0.06)',
-                }),
           }}
         >
+          <DesktopShortcutKbd shortcut={leaderDisplay()} variant="hint" />
+          <View
+            accessible={false}
+            style={{
+              width: 0.5,
+              height: 12,
+              backgroundColor: desktopGlassDividerColor(),
+              flexShrink: 0,
+            }}
+          />
           <View
             style={{
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 4,
-              opacity: 0.35,
-              flexShrink: 0,
+              gap: 10,
             }}
           >
-            <Each of={leaderTokens()} key={(tok, idx) => `${tok}-${idx}`}>
-              {(tok, idx) => (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <If when={idx() > 0}>
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: '600',
-                        lineHeight: 12,
-                        color: p().mutedForeground,
-                      }}
-                    >
-                      +
-                    </Text>
-                  </If>
-                  {renderSubtleKeycap(tok())}
+            <Each of={actions()} key={item => item.key}>
+              {item => (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  {renderActionKeycap(item().key)}
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '400',
+                      lineHeight: 14,
+                      color: actionLabelColor(),
+                    }}
+                  >
+                    {t(item().labelKey)}
+                  </Text>
                 </View>
               )}
             </Each>
           </View>
-          <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
-          <Each of={actions()} key={item => item.key}>
-            {(item, index) => (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <If when={index() > 0}>
-                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
-                </If>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  {renderSubtleKeycap(item().key)}
-                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                    {t(item().labelKey)}
-                  </Text>
-                </View>
-              </View>
-            )}
-          </Each>
         </View>
       </View>
     </If>

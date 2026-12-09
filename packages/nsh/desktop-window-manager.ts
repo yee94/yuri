@@ -8,6 +8,7 @@ import {
   collectOpenDesktopWindowSessionEntries,
   createDesktopWindowState,
   disposeDesktopWindowState,
+  flushAllDesktopLayouts,
   freezeDesktopWindowSessionForQuit,
   getDesktopWindowState,
   getFocusedDesktopWindowId,
@@ -269,6 +270,7 @@ export async function handleDesktopQuitFreeze(): Promise<PersistedDesktopWindowE
   const entries = collectOpenDesktopWindowSessionEntries();
   await Promise.all([
     freezeDesktopWindowSessionForQuit(entries),
+    flushAllDesktopLayouts().catch(() => {}),
     flushAllDrafts().catch(() => {}),
   ]);
   return entries;
@@ -331,11 +333,13 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
       const currentConn = untracked(app.connection);
       if (currentConn && currentConn.id !== 'local') {
         mainWin.boundConnectionId.set(currentConn.id);
+        mainWin.reconcilePersistedWorkspaceConnection(currentConn.id);
         await options.connectRemotePrimary?.(currentConn);
       } else {
         await options.ensureLocalReady(!currentConn);
         const resolvedId = untracked(app.connection)?.id ?? 'local';
         mainWin.boundConnectionId.set(resolvedId);
+        mainWin.reconcilePersistedWorkspaceConnection(resolvedId);
       }
       return {
         plan: [
@@ -363,6 +367,9 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
         ...(item.placement !== undefined ? { placement: item.placement } : {}),
       });
       winState.boundConnectionId.set(item.connectionId);
+      winState.reconcilePersistedWorkspaceConnection(item.connectionId, {
+        clearMismatched: item.fallbackApplied,
+      });
       if (item.mainTab) {
         winState.setState('activeMainTab', item.mainTab);
       }
