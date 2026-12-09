@@ -32,8 +32,8 @@ explicitly unsupported. Other OS/CPU combinations retain npm installation.
 Artifacts are `yuri-<version>-linux-{x64,arm64}.tar.gz` and per-file SHA-256 sums.
 The final build stage runs in a slim Linux image without system Node, npm,
 Python or a compiler: SQLite read, real PTY execution, speech addon loading,
-CLI/OpenCode versions, assets, daemon start/status/stop, HTTP health, browser
-entrypoint and upstream OpenCode readiness must pass before export.
+CLI/OpenCode versions, assets, daemon start/status/stop, HTTP health, API-only
+root and upstream OpenCode readiness must pass before export.
 
 `bin/install-portable.sh` downloads and verifies the exact release, runs its
 preflight, then atomically switches `<install-dir>/current`. Old version
