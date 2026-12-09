@@ -52,7 +52,7 @@ bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过
 
 ## iOS Native Beta
 
-自 `v0.4.0-beta.2` 起，完整发布使用同一版本和构建号签名并上传 NSH iOS 到 TestFlight 内测，同时把签名 `YuriNative-<version>-android.apk` 放进 GitHub Release。桌面与移动发布完成后，同一流水线把 NSH 签名 `.nshpkg` 也附到该 Release，并验证 EdgeOne 的清单、包哈希和 Range 下载。预发布只推进 NSH beta 通道。
+完整发布使用同一版本和构建号签名并上传 Yuri Native iOS 到 TestFlight 内测，同时把签名 `YuriNative-<version>-android.apk` 放进 GitHub Release。稳定版验证内测关联后，由独立工作流将 Yuri Native 送 TestFlight 外测审核。桌面与移动发布完成后，同一流水线把 NSH 签名 `.nshpkg` 也附到该 Release，并验证 EdgeOne 的清单、包哈希和 Range 下载。预发布只推进 NSH beta 通道。
 
 需要补传同版本的 iOS 原生修复时，可在 `main` 手动运行 `Yuri NSH Native Beta`，提供原发布版本和新的 TestFlight 构建号。该入口使用当前提交构建 iOS，内置已配置的 NSH OTA 源和信任根，并验证内测分发。
 
@@ -60,7 +60,7 @@ bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过
 
 把 `nsh-native/vX.Y.Z-beta.N` 标签推到要发的提交，`Yuri NSH Native Beta` 会在 macOS runner 构建并签名主 App 和 Live Activity 扩展，上传 TestFlight，再回读确认内测组关联。标签可指向发布分支。`N` 是 Apple 构建号，须高于先前的 NSH 构建号。上传成功后，若只有分发失败，可在 Actions 重跑失败的 job。
 
-使用 `NSH_IOS_DISTRIBUTION_CERTIFICATE_BASE64`、`NSH_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`、`NSH_IOS_APP_PROFILE_BASE64`、`NSH_IOS_LIVE_ACTIVITY_PROFILE_BASE64`，并复用仓库 App Store Connect API secrets。`NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 NSH 内测组。流程沿用已保存的出口合规配置（含标准加密，本次分发范围不含法国）。加密实现或分发范围改变时，重新确认 Apple 出口合规，再调整 `NSH_IOS_NON_EXEMPT_ENCRYPTION` 和相关申报。
+使用 `NSH_IOS_DISTRIBUTION_CERTIFICATE_BASE64`、`NSH_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`、`NSH_IOS_APP_PROFILE_BASE64`、`NSH_IOS_LIVE_ACTIVITY_PROFILE_BASE64`，并复用仓库 App Store Connect API secrets。`NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 和 `NSH_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID` 分别指向 Yuri Native 的内测组与外测组。失败重试见[发布手册](../../docs/RELEASING.md#ios-testflight-分发)。流程沿用已保存的出口合规配置（含标准加密，本次分发范围不含法国）。加密实现或分发范围改变时，重新确认 Apple 出口合规，再调整 `NSH_IOS_NON_EXEMPT_ENCRYPTION` 和相关申报。
 
 ## Android
 

@@ -30,6 +30,7 @@ import {
   type DesktopRenameDeviceTarget,
 } from './desktop-device-pairing';
 import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { extractSshErrorCode, formatSshErrorMessage, resolveSshHostId } from './desktop-ssh-core';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -39,7 +40,7 @@ import {
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopOpenMainTab, desktopState } from './desktop-state';
+import { desktopOpenMainTab, desktopShowToast, desktopState } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -1977,8 +1978,18 @@ function DesktopHostsSettingsPane(props: {
                         hoverStyle={isBusy() ? undefined : desktopButtonHoverStyle('solid')}
                         activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                         onPress={() => {
-                          setState('busyId', conn().id);
-                          void switchDesktopWindowConnection(conn().id)
+                          const target = conn();
+                          const sid = resolveSshHostId(target);
+                          setState('busyId', target.id);
+                          void switchDesktopWindowConnection(target.id)
+                            .catch(err => {
+                              desktopShowToast(
+                                sid
+                                  ? formatSshErrorMessage(extractSshErrorCode(err))
+                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: target.label }),
+                                'error',
+                              );
+                            })
                             .finally(() => { if (alive()) setState('busyId', null); });
                         }}
                       >

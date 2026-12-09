@@ -127,7 +127,7 @@ beforeAll(async () => {
         publishRemoteHostEvent: (event) => {
           publishedRemoteEvents.push(event);
         },
-        config: { homeDir: home, opencodeConfigDir: path.join(home, '.config', 'opencode') },
+        config: { version: '9.9.9-test', homeDir: home, opencodeConfigDir: path.join(home, '.config', 'opencode') },
         ops: {
           home,
           env: {},
@@ -982,5 +982,6 @@ describe('ops authorization', () => {
     expect((await call('GET', '/api/yuri/onboarding/desktop-tools')).status).toBe(401);
     const authorized = await call('GET', '/api/system/update', undefined, { 'x-test-client': 'client-1' });
     expect(authorized.data.supported).toBe(false);
+    expect(authorized.data.currentVersion).toBe('9.9.9-test');
   });
 });

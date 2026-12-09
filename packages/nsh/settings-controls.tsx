@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, context, effect, Image, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, context, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
 import { AlertDialog, Button, Editor, Input, type InputProps, type SelectItem } from 'nsh/base';
 import { createInterval, createPullToRefresh, createScopeLane, createStore, createTimeout, createToastSignal, queryClient, type QueryKey } from './kit';
 export { createInterval, createStore, createTimeout };
@@ -428,7 +428,13 @@ export function settingsPageContent(bottomInset = 0) {
       paddingBottom: page.paddingBottom + bottomInset,
     };
   }
-  return { ...page, paddingTop: page.paddingTop + androidNavigationHeaderTopInset(), paddingBottom: page.paddingBottom + bottomInset };
+  const androidHeaderInset = androidNavigationHeaderTopInset();
+  const safeBottom = typeof safeArea === 'function' ? safeArea().bottom : 0;
+  return {
+    ...page,
+    paddingTop: androidHeaderInset > 0 ? androidHeaderInset + 4 : page.paddingTop,
+    paddingBottom: page.paddingBottom + Math.max(bottomInset, safeBottom),
+  };
 }
 
 // NSH's resolved color tokens are #rrggbbaa. CSS's sRGB mix premultiplies alpha;

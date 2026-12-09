@@ -926,3 +926,53 @@ describe('desktop sidebar directory branch probe queue', () => {
     expect(sidebarSource).not.toContain('loadedDirBranches');
   });
 });
+
+function extractUpdateRingHelper(): {
+  desktopUpdateProgressRingSvgDataUri: (percent: number, trackColor: string, arcColor: string) => string;
+} {
+  const start = sidebarSource.indexOf('const UPDATE_RING_SIZE =');
+  const end = sidebarSource.indexOf('\nfunction DesktopSidebarUpdateButton(', start);
+  if (start < 0 || end < 0) throw new Error('desktopUpdateProgressRingSvgDataUri not found');
+  const snippet = sidebarSource.slice(start, end);
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports as ReturnType<typeof extractUpdateRingHelper>;
+}
+
+describe('desktop sidebar footer Liquid Glass update icon button', () => {
+  it('generates clamped SVG progress ring data URIs for downloading state', () => {
+    const { desktopUpdateProgressRingSvgDataUri } = extractUpdateRingHelper();
+    const zero = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(-10, 'rgba(255,255,255,0.2)', '#fff'));
+    expect(zero).toMatch(/^data:image\/svg\+xml,<svg/);
+    expect(zero).not.toContain('stroke-dasharray');
+
+    const half = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(50, 'rgba(255,255,255,0.2)', '#fff'));
+    expect(half).toContain('stroke-dasharray=');
+    expect(half).toContain('stroke="#fff"');
+
+    const full = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(140, 'rgba(255,255,255,0.2)', '#fff'));
+    const exact100 = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(100, 'rgba(255,255,255,0.2)', '#fff'));
+    expect(full).toBe(exact100);
+  });
+
+  it('mounts a right-aligned Liquid Glass circular update icon button gated by hasClientUpdateOffer', () => {
+    const btnStart = sidebarSource.indexOf('function DesktopSidebarUpdateButton(');
+    const footerEnd = sidebarSource.indexOf('\nexport function DesktopSidebar(', btnStart);
+    expect(btnStart).toBeGreaterThan(-1);
+    expect(footerEnd).toBeGreaterThan(btnStart);
+    const block = sidebarSource.slice(btnStart, footerEnd);
+
+    expect(block).toContain('testID="desktop-footer-update"');
+    expect(block).toContain('...desktopGlassPillStyle(999)');
+    expect(block).toContain('hoverStyle={desktopFloatingPillHoverStyle()}');
+    expect(block).toContain('testID="desktop-footer-update-progress"');
+    expect(block).toContain('name="restart"');
+    expect(block).toContain('void client.restart();');
+    expect(block).toContain('<ClientDialog />');
+    expect(block).toContain('<If when={hasClientUpdateOffer()}>');
+    expect(block).toContain("marginLeft: 'auto'");
+  });
+});

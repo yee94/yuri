@@ -1,6 +1,6 @@
 import { cleanup, effect, host, locale, openUrl, platform, Storage, untracked } from 'nsh';
 import { showNativeConfirm } from './confirm-dialog';
-import { checkForPackage, checkForUpdate, downloadPackage, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
+import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
 import { native } from './runtime';
 import { discoverPublicRelease, readReleaseNotes } from './settings-about-release';
@@ -12,6 +12,8 @@ type Offer = { kind: 'package'; update: PackageUpdate } | { kind: 'installer'; u
 type Channel = 'stable' | 'beta';
 type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'current' | 'checkFailed' | 'downloadFailed';
 const prefKey = 'yuri.clientUpdate.channel', dismissedKey = 'yuri.clientUpdate.dismissedVersion';
+const DESKTOP_BACKGROUND_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+const canAutoDownload = (offer: Offer) => offer.kind === 'package' || offer.update.canInstall;
 
 /** Pending version for the root ready toast when download finishes outside the update sheet. */
 /** Tracks currently visible update sheets across root notice and About page instances. */
@@ -20,6 +22,9 @@ const [shared, setShared] = createStore({ channel: null as Channel | null, phase
 const visibleSheets = createKeySet<string>(), sheetVisible = () => visibleSheets.size() > 0;
 let reading: Promise<Channel> | undefined, sheetSerial = 0, launchChecked = false;
 const PHASE_STATUS: Partial<Record<Phase, Parameters<typeof t>[0]>> = { checking: 'settings.yuri.about.state.checking', current: 'settings.yuri.about.state.upToDate', downloading: 'updateDialog.status.downloading', restarting: 'updateDialog.status.updating', checkFailed: 'settings.yuri.about.toast.checkFailed', downloadFailed: 'updateDialog.error.updateFailed' };
+
+/** Lightweight gate so desktop sidebar chrome mounts zero update hooks/sheets until an offer exists. */
+export const hasClientUpdateOffer = () => shared.offer() != null;
 
 export function createSettingsClientUpdate(active: () => boolean, notify: (message: ToastMessage) => void, fixture = false) {
   const shell = fixture ? null : shellInfo(), supported = !!shell?.version, sheetKey = `sheet-${++sheetSerial}`;
@@ -30,7 +35,8 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   cleanup(() => syncSheet(false));
 
   const busy = () => shared.phase() === 'checking' || shared.phase() === 'downloading' || shared.phase() === 'restarting';
-  const desktopRestart = () => !fixture && platform?.desktop === true && typeof restartToPackage === 'function';
+  const desktopRestart = () => !fixture && platform?.desktop === true
+    && (shared.offer()?.kind === 'installer' ? typeof installAndRestart === 'function' : typeof restartToPackage === 'function');
   const canRestart = () => !fixture && !shared.reloadFailed() && ((host.available() && host.params?.runtimeReload === true) || desktopRestart());
   const runningVersion = () => runningPackage()?.version ?? shell?.version ?? undefined;
   const readChannel = (): Promise<Channel> => shared.channel() ? Promise.resolve(shared.channel()!) : (reading ??= Storage.getItem(prefKey).then(v => { const s: Channel = v === 'beta' || v == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable'; setShared('channel', s); return s; }).finally(() => { reading = undefined; }));
@@ -89,7 +95,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
         };
       }
       const rollback = changeChannel === 'stable' && prev === 'beta' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
-      if (rollback) {
+      if (rollback && found) {
         let ok = false;
         try { if (active()) ok = (await showNativeConfirm({ title: t('settings.yuri.about.betaUpdates.rollback.title'), description: t('settings.yuri.about.betaUpdates.rollback.description', { version: found.update.version }), actions: [{ id: 'cancel', label: t('settings.yuri.about.betaUpdates.rollback.actions.cancel'), role: 'cancel' }, { id: 'confirm', label: t('settings.yuri.about.betaUpdates.rollback.actions.confirm') }] })).action === 'confirm'; }
         finally { if (!ok || !active()) await saveChannel(prev); }
@@ -105,9 +111,15 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     if (busy() || shared.phase() === 'ready' || shared.offer() !== selected || !active()) return;
     setShared({ phase: 'downloading', progress: undefined });
     try {
-      if (selected.kind === 'installer') { if (!/^https:\/\//i.test(selected.update.url) || !(await openUrl(selected.update.url)).opened) throw new Error('installer_unavailable'); setOpen(false); setShared('phase', 'idle'); return; }
-      await downloadPackage(({ received, total }) => { if (total && total > 0) setShared('progress', Math.min(100, received * 100 / total)); });
-      setShared({ reloadFailed: false, phase: 'ready', ...(!sheetVisible() ? { readyNoticeVersion: selected.update.version } : {}) });
+      if (selected.kind === 'installer' && !selected.update.canInstall) { if (!/^https:\/\//i.test(selected.update.url) || !(await openUrl(selected.update.url)).opened) throw new Error('installer_unavailable'); setOpen(false); setShared('phase', 'idle'); return; }
+      const onProgress = ({ received, total }: { received: number; total?: number | null }) => {
+        if (total && total > 0) {
+          const next = Math.round(Math.min(100, received * 100 / total));
+          if (shared.progress() !== next) setShared('progress', next);
+        }
+      };
+      await (selected.kind === 'installer' ? downloadUpdate(onProgress) : downloadPackage(onProgress));
+      setShared({ reloadFailed: false, phase: 'ready', ...(!sheetVisible() && platform?.desktop !== true ? { readyNoticeVersion: selected.update.version } : {}) });
     } catch { setShared('phase', 'downloadFailed'); }
   }
 
@@ -116,16 +128,20 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     setShared({ phase: 'restarting', readyNoticeVersion: null });
     try {
       if (desktopRestart()) {
-        await restartToPackage();
+        await (shared.offer()?.kind === 'installer' ? installAndRestart() : restartToPackage());
         return;
       }
       if (await native<boolean>('runtime.reload') !== true) throw new Error('reload_unavailable');
-    } catch { const version = !sheetVisible() ? shared.offer()?.update.version ?? null : null; setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) }); }
+    } catch { const version = !sheetVisible() && platform?.desktop !== true ? shared.offer()?.update.version ?? null : null; setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) }); }
   }
 
   const status = () => shared.phase() === 'ready' ? t(canRestart() ? 'settings.nsh.about.clientUpdateReadyRestart' : 'settings.nsh.about.clientUpdateReady') : PHASE_STATUS[shared.phase()] ? t(PHASE_STATUS[shared.phase()]!) : undefined;
   const actionLabel = () => {
     const p = shared.phase(), sel = shared.offer();
+    if (p === 'downloading') {
+      const pct = shared.progress();
+      return typeof pct === 'number' ? `${t('updateDialog.status.downloading')} ${pct}%` : t('updateDialog.status.downloading');
+    }
     return p === 'checking' || p === 'restarting' ? t(PHASE_STATUS[p]!) : p === 'ready' ? t(canRestart() ? 'updateDialog.actions.restartToUpdate' : 'settings.nsh.about.clientUpdated')
       : sel ? t(sel.kind === 'installer' ? 'settings.yuri.about.actions.installNativeToVersion' : 'settings.yuri.about.actions.applyOtaToVersion', { version: sel.update.version }) : t('settings.yuri.about.actions.checkForUpdates');
   };
@@ -142,32 +158,49 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   };
 
   return {
-    channel: shared.channel, busy, phase: shared.phase, status, offer: shared.offer, showUnsupported: local.showUnsupported, actionLabel, dialog, restart, canRestart,
+    channel: shared.channel, busy, phase: shared.phase, progress: shared.progress, status, offer: shared.offer, showUnsupported: local.showUnsupported, actionLabel, dialog, restart, canRestart,
+    openSheet: () => { if (active() && shared.offer()) setOpen(true); },
     pressUpdate: async () => { if (!active()) return; if (shared.phase() === 'ready' && canRestart()) await restart(); else if (shared.offer() && shared.phase() !== 'checking') setOpen(true); else await refresh(); },
     checkSilently: async () => { await refresh(undefined, true); return shared.phase() === 'idle' ? shared.offer() : null; },
+    downloadSilently: (selected?: Offer) => { const f = selected ?? shared.offer(); if (f && active() && !busy() && shared.phase() !== 'ready' && canAutoDownload(f)) void apply(f); },
     updateNow: () => { const f = shared.offer(); if (f && active() && !busy() && shared.phase() !== 'ready') { setOpen(true); void apply(f); } },
     changeChannel: (enabled: boolean) => refresh(enabled ? 'beta' : 'stable'),
   };
 }
 
-/** One silent check per process launch; the notice only offers what the About page would offer. */
+/** One silent check per process launch; desktop auto-downloads installable updates in the background and surfaces progress/restart in the sidebar footer. */
 export function NativeClientUpdateNotice(props: { active: () => boolean; ready: () => boolean }) {
   const [state, setState] = createStore({ notice: null as ToastMessage | null, kind: null as 'available' | 'ready' | null });
   const client = createSettingsClientUpdate(props.active, () => {});
   const clear = () => setState({ notice: null, kind: null });
 
+  const runSilentCheck = async () => {
+    const found = await client.checkSilently();
+    if (!found || !props.active() || shared.phase() !== 'idle' || sheetVisible()) return;
+    if (platform?.desktop === true) {
+      if (canAutoDownload(found)) client.downloadSilently(found);
+      return;
+    }
+    const version = found.update.version;
+    if (await Storage.getItem(dismissedKey).catch(() => null) === version || client.offer() !== found || !props.active() || shared.phase() !== 'idle' || sheetVisible()) return;
+    setState({ kind: 'available', notice: { kind: 'info', icon: 'download', title: t('mobileUpdate.toast.available.title'), description: t('mobileUpdate.ota.toast.available.description', { version }),
+      action: { label: t('settings.yuri.about.actions.update'), onPress: () => { clear(); client.updateNow(); } },
+      dismiss: { label: t('mobileUpdate.toast.actions.dismiss'), onPress: () => { clear(); void Storage.setItem(dismissedKey, version).catch(() => {}); } } } });
+  };
+
   effect(() => {
     if (launchChecked || !props.active() || !props.ready()) return;
     launchChecked = true;
-    untracked(() => { void (async () => {
-      const found = await client.checkSilently();
-      if (!found || !props.active() || shared.phase() !== 'idle' || sheetVisible()) return;
-      const version = found.update.version;
-      if (await Storage.getItem(dismissedKey).catch(() => null) === version || client.offer() !== found || !props.active() || shared.phase() !== 'idle' || sheetVisible()) return;
-      setState({ kind: 'available', notice: { kind: 'info', icon: 'download', title: t('mobileUpdate.toast.available.title'), description: t('mobileUpdate.ota.toast.available.description', { version }),
-        action: { label: t('settings.yuri.about.actions.update'), onPress: () => { clear(); client.updateNow(); } },
-        dismiss: { label: t('mobileUpdate.toast.actions.dismiss'), onPress: () => { clear(); void Storage.setItem(dismissedKey, version).catch(() => {}); } } } });
-    })(); });
+    untracked(() => { void runSilentCheck(); });
+  });
+  effect(() => {
+    if (platform?.desktop !== true || !props.active() || !props.ready() || typeof setInterval !== 'function') return;
+    const timer = setInterval(() => {
+      if (props.active() && props.ready() && !client.busy() && shared.phase() !== 'ready') {
+        void runSilentCheck();
+      }
+    }, DESKTOP_BACKGROUND_CHECK_INTERVAL_MS);
+    return () => clearInterval(timer);
   });
   effect(() => {
     const shown = sheetVisible(), p = shared.phase(), version = shared.readyNoticeVersion(), active = props.active(), ready = props.ready();

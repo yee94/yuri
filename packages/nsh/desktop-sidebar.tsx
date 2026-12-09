@@ -1,4 +1,4 @@
-import { batch, cleanup, colorScheme, computed, effect, lifecycle, List, Overlay, platform, reduceMotion, Scroll, signal, Text, untracked, View, type ListRef, type Point, type PressEvent, type Signal, type ViewRef, type ViewStyle } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, Image, lifecycle, List, Overlay, platform, reduceMotion, Scroll, signal, Text, untracked, View, type ListRef, type Point, type PressEvent, type Signal, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, Input, Popover, Tab, Tabs } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
@@ -66,7 +66,9 @@ import {
   DESKTOP_ICON_SPRING_ACTIVE_STYLE,
   DesktopBusyRing,
   DesktopModalOverlay,
+  DesktopSpinner,
   desktopConfigureDisclosureLayout,
+  desktopFloatingPillHoverStyle,
   desktopGlassPillHoverStyle,
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
@@ -86,6 +88,7 @@ import {
   desktopGlassDividerColor,
   desktopGlassInsetFill,
   desktopGlassModalStyle,
+  desktopGlassPillStyle,
   DESKTOP_GLASS_POPOVER_FADE_CLASS,
   DESKTOP_GLASS_POPOVER_TRANSITION,
   desktopGlassPopoverStyle,
@@ -132,6 +135,7 @@ import { cachedCatalogFor } from './desktop-model-catalog';
 import { nativeUserCopyText } from './transcript-body-model';
 import { resolveDesktopSessionHoverModel, type DesktopSessionHoverModel } from './desktop-session-hover-core';
 import { createSessionHoverCardController, DesktopSessionHoverCard } from './desktop-session-hover';
+import { createSettingsClientUpdate, hasClientUpdateOffer } from './settings-client-update';
 
 type MenuIconName = keyof typeof iconSpriteData;
 const menuIconCache = new Map<string, string>();
@@ -1270,6 +1274,120 @@ function DesktopDeviceConnectionsButton() {
   );
 }
 
+const UPDATE_RING_SIZE = 16;
+const UPDATE_RING_RADIUS = 6.25;
+const UPDATE_RING_STROKE = 1.75;
+const UPDATE_RING_CIRCUMFERENCE = 2 * Math.PI * UPDATE_RING_RADIUS;
+
+export function desktopUpdateProgressRingSvgDataUri(percent: number, trackColor: string, arcColor: string): string {
+  const c = UPDATE_RING_SIZE / 2;
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const arc = clamped > 0
+    ? `<circle cx="${c}" cy="${c}" r="${UPDATE_RING_RADIUS}" fill="none" stroke="${arcColor}" stroke-width="${UPDATE_RING_STROKE}" stroke-linecap="round" stroke-dasharray="${((UPDATE_RING_CIRCUMFERENCE * clamped) / 100).toFixed(2)} ${UPDATE_RING_CIRCUMFERENCE.toFixed(2)}"/>`
+    : '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${UPDATE_RING_SIZE}" height="${UPDATE_RING_SIZE}" viewBox="0 0 ${UPDATE_RING_SIZE} ${UPDATE_RING_SIZE}"><g transform="rotate(-90 ${c} ${c})"><circle cx="${c}" cy="${c}" r="${UPDATE_RING_RADIUS}" fill="none" stroke="${trackColor}" stroke-width="${UPDATE_RING_STROKE}"/>${arc}</g></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function DesktopSidebarUpdateButton() {
+  const p = () => desktopPalette();
+  const alive = createActive(() => true, false);
+  const client = createSettingsClientUpdate(alive, () => {});
+  const phase = () => client.phase();
+  const progress = () => client.progress();
+  const restarting = () => phase() === 'restarting';
+  const ready = () => phase() === 'ready';
+  const downloading = () => phase() === 'downloading';
+  const failed = () => phase() === 'downloadFailed';
+  const percent = () => {
+    const value = progress();
+    return typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(0, Math.min(100, Math.round(value)))
+      : null;
+  };
+  const label = () => {
+    if (downloading()) {
+      const pct = percent();
+      return pct !== null ? `${t('updateDialog.status.downloading')} ${pct}%` : t('updateDialog.status.downloading');
+    }
+    if (restarting()) return t('updateDialog.status.updating');
+    if (ready()) return client.canRestart() ? t('sessions.sidebar.footer.actions.restartUpdate') : t('settings.nsh.about.clientUpdateReady');
+    if (failed()) return t('updateDialog.error.updateFailed');
+    return t('sessions.sidebar.footer.actions.update');
+  };
+  const handlePress = () => {
+    if (restarting()) return;
+    if (ready() && client.canRestart()) {
+      void client.restart();
+      return;
+    }
+    client.openSheet();
+  };
+  const ClientDialog = client.dialog;
+
+  return (
+    <>
+      <Button
+        testID="desktop-footer-update"
+        disabled={restarting()}
+        tooltip={label()}
+        accessibilityLabel={label()}
+        accessibilityValue={downloading() && percent() !== null ? { min: 0, max: 100, now: percent()! } : undefined}
+        style={{
+          ...desktopGlassPillStyle(999),
+          width: 28,
+          height: 28,
+          alignItems: 'center',
+          justifyContent: 'center',
+          ...desktopSpringTransition(),
+        }}
+        hoverStyle={desktopFloatingPillHoverStyle()}
+        activeStyle={DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+        disabledStyle={{ opacity: 0.72 }}
+        onPress={handlePress}
+      >
+        <If when={downloading()}>
+          <If
+            when={percent() !== null}
+            else={<DesktopSpinner size={15} color={p().foreground} />}
+          >
+            <Image
+              testID="desktop-footer-update-progress"
+              accessible={false}
+              style={{ width: UPDATE_RING_SIZE, height: UPDATE_RING_SIZE }}
+              src={desktopUpdateProgressRingSvgDataUri(
+                percent() ?? 0,
+                desktopColorWithAlpha(p().foreground, 0.22),
+                p().foreground,
+              )}
+            />
+          </If>
+        </If>
+        <If when={restarting()}>
+          <DesktopSpinner name="restart" size={15} color={p().foreground} durationMs={1000} />
+        </If>
+        <If when={ready()}>
+          <Icon
+            name="restart"
+            size={15}
+            strokeWidth={DESKTOP_FOOTER_ICON_STROKE}
+            color={p().foreground}
+          />
+        </If>
+        <If when={!downloading() && !restarting() && !ready()}>
+          <Icon
+            name="download"
+            size={15}
+            strokeWidth={DESKTOP_FOOTER_ICON_STROKE}
+            color={failed() ? p().error : p().foreground}
+          />
+        </If>
+      </Button>
+      <ClientDialog />
+    </>
+  );
+}
+
 function DesktopSidebarFooter() {
   return (
     <View
@@ -1306,6 +1424,11 @@ function DesktopSidebarFooter() {
         active={() => desktopState.shortcutsHelpOpen()}
         onPress={() => desktopOpenShortcutsHelp()}
       />
+      <If when={hasClientUpdateOffer()}>
+        <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center' }}>
+          <DesktopSidebarUpdateButton />
+        </View>
+      </If>
     </View>
   );
 }

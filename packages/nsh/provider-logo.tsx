@@ -1,5 +1,6 @@
-import { computed, Image, signal, token, View } from 'nsh';
+import { computed, Image, platform, signal, token, View } from 'nsh';
 import { getProviderLogoCandidates } from '../ui/src/lib/providerBrand';
+import { nativeControlScale } from './native-density';
 import anthropic from './assets/provider-logos/anthropic.svg';
 import bailian from './assets/provider-logos/bailian-coding-plan.svg';
 import cursor from './assets/provider-logos/cursor.svg';
@@ -52,5 +53,7 @@ function resolveCachedProviderLogo(providerID: string): typeof openai | undefine
 export function NativeProviderLogo(props: { providerID: string; size?: number }) {
   const source = computed(() => resolveCachedProviderLogo(props.providerID));
   const failed = signal<typeof openai | null>(null);
-  return <If when={source() && failed() !== source()} else={<View testID={`provider-logo-${props.providerID}`} style={{ width: props.size ?? 14, height: props.size ?? 14 }}><Icon name="stack" size={props.size ?? 14} /></View>}><Image testID={`provider-logo-${props.providerID}`} src={source()!} fadeDuration={0} accessible={false} onError={() => failed.set(source()!)} style={{ width: props.size ?? 14, height: props.size ?? 14, objectFit: 'contain', tintColor: token('foreground') }} /></If>;
+  const size = () => props.size ?? 14;
+  const fallbackIconSize = () => Math.round(size() / (platform.desktop ? 1 : nativeControlScale));
+  return <If when={source() && failed() !== source()} else={<View testID={`provider-logo-${props.providerID}`} class="items-center justify-center shrink-0" style={{ width: size(), height: size(), flexShrink: 0 }}><Icon name="stack" size={fallbackIconSize()} color={token('foreground')} /></View>}><Image testID={`provider-logo-${props.providerID}`} src={source()!} fadeDuration={0} accessible={false} onError={() => failed.set(source()!)} style={{ width: size(), height: size(), flexShrink: 0, objectFit: 'contain', tintColor: source() === wafer ? undefined : token('foreground') }} /></If>;
 }

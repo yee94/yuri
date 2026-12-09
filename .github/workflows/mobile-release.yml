@@ -30,11 +30,6 @@ on:
         required: false
         default: false
         type: boolean
-      publish_external_testflight:
-        description: Associate the uploaded iOS build with the external TestFlight group and submit Beta App Review. Leave off for internal-only beta builds.
-        required: false
-        default: true
-        type: boolean
       ota_channel:
         description: OTA channel baked into the native shell at mobile:sync (beta or stable).
         required: false
@@ -68,11 +63,6 @@ on:
         description: Build iOS IPA and upload it to TestFlight.
         required: false
         default: false
-        type: boolean
-      publish_external_testflight:
-        description: Associate the uploaded iOS build with the external TestFlight group and submit Beta App Review.
-        required: false
-        default: true
         type: boolean
       ota_channel:
         description: OTA channel baked into the native shell at mobile:sync (beta or stable).
@@ -502,17 +492,16 @@ jobs:
             --apiKey "$APP_STORE_CONNECT_KEY_ID" \
             --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
 
-      - name: Prepare asynchronous TestFlight review request
+      - name: Prepare YuriAI internal distribution request
         shell: bash
         env:
           VERSION: ${{ needs.resolve-version.outputs.version_name }}
           BUILD_NUMBER: ${{ needs.resolve-version.outputs.build_number }}
-          PUBLISH_EXTERNAL: ${{ inputs.publish_external_testflight && !contains(needs.resolve-version.outputs.version_name, '-') }}
         run: |
           node --input-type=module - <<'NODE'
           import { writeFileSync } from 'node:fs';
           const { VERSION: version, BUILD_NUMBER: buildNumber, GITHUB_RUN_ID: runId, GITHUB_SHA: sha, RUNNER_TEMP: temp } = process.env;
-          writeFileSync(`${temp}/testflight-review.json`, JSON.stringify({ version, buildNumber, runId, sha, publishExternal: process.env.PUBLISH_EXTERNAL === 'true' }));
+          writeFileSync(`${temp}/testflight-review.json`, JSON.stringify({ version, buildNumber, runId, sha }));
           NODE
 
       - name: Queue TestFlight distribution

@@ -148,6 +148,7 @@ function phaseDotColor(phase: SshConnectionPhase): string {
     case 'connected':
       return p.success;
     case 'connecting':
+    case 'bootstrapping':
     case 'tunneling':
     case 'probing':
       return p.warning;

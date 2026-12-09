@@ -12,8 +12,13 @@ pub struct DesktopClientMetadata {
 
 impl Default for DesktopClientMetadata {
     fn default() -> Self {
+        let version = std::env::var("YURI_NSH_CLIENT_VERSION")
+            .ok()
+            .map(|v| v.trim().trim_start_matches(['v', 'V']).to_owned())
+            .filter(|v| !v.is_empty() && v != "0.0.0")
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         Self {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version,
             build: "1".to_owned(),
             updates_supported: false,
             channels: Map::new(),

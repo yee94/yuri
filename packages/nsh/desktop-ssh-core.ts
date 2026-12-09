@@ -25,6 +25,7 @@ export type SshHostConfig = {
 export type SshConnectionPhase =
   | 'disconnected'
   | 'connecting'
+  | 'bootstrapping'
   | 'tunneling'
   | 'probing'
   | 'connected'
@@ -122,6 +123,8 @@ export type SshValidationResult =
 export type SshConnectOptions = {
   password?: string;
   select?: boolean;
+  reuseIfConnected?: boolean;
+  timeoutMs?: number;
 };
 
 export type SshConnectResult = {
@@ -163,6 +166,7 @@ const FORBIDDEN_RELAY_KEYS = [
 const VALID_PHASES = new Set<SshConnectionPhase>([
   'disconnected',
   'connecting',
+  'bootstrapping',
   'tunneling',
   'probing',
   'connected',
@@ -433,8 +437,32 @@ export function formatSshTargetSummary(
   return `${userPrefix}${formattedHost}:${sshPort} -> :${remotePort}`;
 }
 
+export function resolveSshHostId(
+  target:
+    | string
+    | { id?: string | null; sshHostId?: string | null; transport?: string | null }
+    | null
+    | undefined,
+): string | null {
+  if (!target) return null;
+  if (typeof target === 'string') {
+    const trimmed = target.trim();
+    if (!trimmed.startsWith('ssh:')) return null;
+    const id = trimmed.slice('ssh:'.length).trim();
+    return id.length > 0 ? id : null;
+  }
+  const explicit = typeof target.sshHostId === 'string' ? target.sshHostId.trim() : '';
+  if (explicit) return explicit;
+  const connId = typeof target.id === 'string' ? target.id.trim() : '';
+  if (connId.startsWith('ssh:')) {
+    const id = connId.slice('ssh:'.length).trim();
+    return id.length > 0 ? id : null;
+  }
+  return null;
+}
+
 export function isSshPhaseBusy(phase: SshConnectionPhase | undefined | null): boolean {
-  return phase === 'connecting' || phase === 'tunneling' || phase === 'probing';
+  return phase === 'connecting' || phase === 'bootstrapping' || phase === 'tunneling' || phase === 'probing';
 }
 
 export function isSshPhaseConnected(phase: SshConnectionPhase | undefined | null): boolean {
@@ -455,6 +483,8 @@ export function sshPhaseLabelKey(phase: SshConnectionPhase | undefined | null): 
   switch (phase) {
     case 'connecting':
       return 'desktopHostSwitcher.sshPhase.connectingSsh';
+    case 'bootstrapping':
+      return 'desktopHostSwitcher.sshPhase.startingServer';
     case 'tunneling':
       return 'desktopHostSwitcher.sshPhase.forwardingPorts';
     case 'probing':
@@ -499,7 +529,7 @@ export function formatSshErrorMessage(raw: string | undefined | null): string {
   if (code === 'ssh_tunnel_timeout') {
     return t('desktopHostSwitcher.sshError.timeout.title');
   }
-  if (code === 'ssh_health_probe_failed') {
+  if (code === 'ssh_health_probe_failed' || code === 'ssh_bootstrap_yuri_binary_missing') {
     return t('desktopHostSwitcher.sshError.serverStart.title');
   }
   if (code === 'ssh_host_not_found' || code === 'invalid_ssh_host') {
@@ -832,7 +862,14 @@ export async function connectSshHost(
   if (typeof options.select === 'boolean') {
     payload.select = options.select;
   }
-  const response = record(await native('desktop.ssh.connect', payload, { timeout: 60_000 }));
+  if (typeof options.reuseIfConnected === 'boolean') {
+    payload.reuseIfConnected = options.reuseIfConnected;
+  }
+  const timeout =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 60_000;
+  const response = record(await native('desktop.ssh.connect', payload, { timeout }));
   const status =
     normalizeSshHostStatus(response.status) ?? {
       id: hostId,

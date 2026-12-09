@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { native } from './runtime';
 import { loadConnections, refresh } from './state';
+import { isSshPhaseBusy, sshPhaseLabel, type SshConnectionPhase } from './desktop-ssh-core';
 import { DesktopConnectionSurface } from './desktop-command-palette';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -137,7 +138,7 @@ export function isDesktopSplashPhase(phase: DesktopBootPhase): boolean {
 
 export function resolveDesktopStartupStatus(
   phase: DesktopBootPhase,
-  options?: { remoteHostLabel?: string; locale?: string },
+  options?: { remoteHostLabel?: string; locale?: string; sshPhase?: SshConnectionPhase | null },
 ): string {
   const host = options?.remoteHostLabel?.trim() ?? '';
   switch (phase) {
@@ -147,10 +148,18 @@ export function resolveDesktopStartupStatus(
       return `${t('desktopHostSwitcher.sshPhase.startingServer')}…`;
     case 'starting-opencode':
       return desktopStartupBootstrapMessage('startingApi', options?.locale);
-    case 'connecting-remote':
-      return host
+    case 'connecting-remote': {
+      const base = host
         ? t('desktopHostSwitcher.startup.connectingTo', { host }).replace(/\.{3}$/, '…')
         : desktopStartupBootstrapMessage('connectingRemote', options?.locale);
+      if (options?.sshPhase && isSshPhaseBusy(options.sshPhase)) {
+        const step = sshPhaseLabel(options.sshPhase).replace(/\.{3}$/, '').replace(/…$/, '');
+        if (step) {
+          return `${base.replace(/…$/, '')} · ${step}…`;
+        }
+      }
+      return base;
+    }
     case 'syncing':
       return `${t('sessions.startupSync.title')}…`;
     case 'remote-error':
@@ -164,6 +173,7 @@ export function resolveDesktopStartupStatus(
 
 export function DesktopStartupSplash(props: {
   statusText?: string;
+  detailText?: string;
   actions?: readonly DesktopStartupSplashAction[];
 }) {
   const p = () => desktopPalette();
@@ -223,6 +233,23 @@ export function DesktopStartupSplash(props: {
               }}
             >
               {props.statusText ?? ''}
+            </Text>
+          </If>
+          <If when={!!props.detailText}>
+            <Text
+              testID="desktop-startup-splash-detail"
+              style={{
+                maxWidth: 420,
+                fontSize: 12,
+                lineHeight: 16,
+                color: p().mutedForeground,
+                opacity: 0.78,
+                textAlign: 'center',
+                numberOfLines: 2,
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {props.detailText ?? ''}
             </Text>
           </If>
           <If when={(props.actions?.length ?? 0) > 0}>

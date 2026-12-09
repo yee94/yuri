@@ -228,8 +228,11 @@ it('Provider model rows expose real catalog capabilities and bulk add preserves 
   const f = fixture('providers'); f.setProviders([{ id: 'fixture', name: 'Fixture', models: { coder: { name: 'Coder', capabilities: { toolcall: true, reasoning: true, input: { image: true } }, limit: { context: 32000, output: 4000 } } } }]);
   f.setPreferences({ hiddenModels: [{ providerID: 'fixture', modelID: 'coder' }, { providerID: 'other', modelID: 'keep' }] });
   const page = f.open({ entity: 'fixture' }); await flush();
-  const texts = f.nodes(page).flatMap(node => node.children).filter(value => typeof value === 'string').join('\n');
-  for (const key of ['toolCalling', 'reasoning', 'imageInput']) expect(texts).toContain('settings.providers.page.models.capability.' + key);
+  const pageNodes = f.nodes(page);
+  const texts = pageNodes.flatMap(node => node.children).filter(value => typeof value === 'string').join('\n');
+  for (const key of ['toolCalling', 'reasoning', 'imageInput']) {
+    expect(pageNodes.some(node => node.props.accessibilityLabel === 'settings.providers.page.models.capability.' + key)).toBe(true);
+  }
   expect(texts).toContain('32K'); expect(texts).toContain('4K');
   f.press(page, 'settings-provider-add-all'); await flush();
   expect(f.calls.find(call => call.method === 'PUT')?.body).toEqual({ hiddenModels: [{ providerID: 'other', modelID: 'keep' }] });
@@ -484,4 +487,78 @@ it('Desktop Providers view aligns with Electron: logo list, connection details c
   expect(f.find(choices, 'settings-provider-choice-openai')).toBeTruthy();
   f.press(choices, 'settings-provider-choice-anthropic');
   expect(f.nodes(choices).some(node => node.type === 'Integration' && node.props.integrationID === 'anthropic')).toBe(true);
+});
+
+it('Mobile Providers view renders header add button, pill search, logo list grouped by user/project, connect screen, and detail identity/connection details/cap', async () => {
+  const f = fixture('providers');
+  const manyModels: Record<string, model.Row> = {};
+  for (let i = 0; i < 105; i++) manyModels[`m-${String(i).padStart(3, '0')}`] = { name: `Model ${i}` };
+  f.setProviders([
+    { id: 'deepseek', name: 'DeepSeek', models: { r1: { name: 'R1' }, v3: { name: 'V3' } } },
+    { id: 'openai', name: 'OpenAI', models: manyModels },
+  ]);
+  f.setPreferences({ hiddenModels: [{ providerID: 'openai', modelID: 'm-000' }] });
+  f.setResponse(async (resource) => {
+    if (resource.startsWith('/api/provider')) return { data: [{ id: 'deepseek', integrationID: 'deepseek' }, { id: 'openai', integrationID: 'openai' }] };
+    if (resource.startsWith('/api/integration')) return {
+      data: [
+        { id: 'mcp_linear', name: 'Linear MCP', connections: [], methods: [{ type: 'oauth', label: 'OAuth' }] },
+        { id: 'openai', name: 'OpenAI', connections: [{ id: 'cred-openai', type: 'credential', method: 'oauth' }], methods: [{ type: 'oauth', label: 'OAuth' }] },
+        { id: 'anthropic', name: 'Anthropic', connections: [], methods: [{ type: 'key', label: 'API Key' }] },
+      ],
+    };
+    if (resource.startsWith('/api/config/providers/sources')) return {
+      deepseek: { origin: 'config', files: [{ scope: 'user', path: '/u/opencode.json' }], auth: { exists: true, type: 'api' }, user: { exists: true }, project: { exists: false }, custom: { exists: false } },
+      openai: { origin: 'config', files: [{ scope: 'project', path: '/p/opencode.json' }], auth: { exists: true, type: 'oauth' }, user: { exists: false }, project: { exists: true }, custom: { exists: false } },
+    };
+    return undefined;
+  });
+
+  // 1. Mobile list: header +, pill search + clear, custom entry, user/project groups, logos, auth subtitle & counts
+  const list = f.open(); await flush();
+  expect(f.find(list, 'settings-provider-add')).toBeTruthy();
+  expect(f.find(list, 'settings-provider-search')).toBeTruthy();
+  expect(f.find(list, 'settings-provider-custom-entry')).toBeTruthy();
+  const listNodes = f.nodes(list);
+  const groupLabels = listNodes.filter(node => node.type === 'SettingsGroup' && node.props.label).map(node => node.props.label);
+  expect(groupLabels).toEqual([
+    'settings.providers.sidebar.section.userProviders',
+    'settings.providers.sidebar.section.projectProviders',
+  ]);
+  const deepseekItem = f.find(list, 'settings-provider-item-deepseek');
+  expect(f.nodes(deepseekItem).some(node => node.type === 'NativeProviderLogo' && node.props.providerID === 'deepseek')).toBe(true);
+  const deepseekTexts = f.nodes(deepseekItem).flatMap(node => node.children).filter(v => typeof v === 'string');
+  expect(deepseekTexts).toContain('DeepSeek');
+  expect(deepseekTexts).toContain('settings.providers.page.auth.apiKeyLabel');
+  expect(deepseekTexts).toContain('2');
+
+  // 2. Mobile connect screen (__add__): filters mcp_ and already-connected, opens inline integration and steps back
+  const choices = f.open({ entity: '__add__' }); await flush();
+  expect(f.find(choices, 'settings-provider-connect-search')).toBeTruthy();
+  expect(f.find(choices, 'settings-provider-choice-custom')).toBeTruthy();
+  expect(f.find(choices, 'settings-provider-choice-anthropic')).toBeTruthy();
+  expect(f.nodes(choices).some(node => node.props.testID === 'settings-provider-choice-mcp_linear')).toBe(false);
+  expect(f.nodes(choices).some(node => node.props.testID === 'settings-provider-choice-openai')).toBe(false);
+  f.press(choices, 'settings-provider-choice-anthropic');
+  expect(f.nodes(choices).some(node => node.type === 'Integration' && node.props.integrationID === 'anthropic')).toBe(true);
+  f.press(choices, 'settings-provider-connect-back');
+  expect(f.nodes(choices).some(node => node.type === 'Integration')).toBe(false);
+
+  // 3. Mobile detail: identity header, connection details, hideEmptyAuthNotice, added-first order & 100-model cap
+  const detail = f.open({ entity: 'openai' }); await flush();
+  expect(f.find(detail, 'settings-provider-identity')).toBeTruthy();
+  expect(f.nodes(f.find(detail, 'settings-provider-identity')).some(node => node.type === 'NativeProviderLogo' && node.props.providerID === 'openai')).toBe(true);
+  const detailNodes = f.nodes(detail);
+  const connectionGroup = detailNodes.find(node => node.type === 'SettingsGroup' && node.props.label === 'settings.providers.page.connectionDetails.title');
+  expect(connectionGroup).toBeTruthy();
+  const integrationNode = detailNodes.find(node => node.type === 'Integration');
+  expect(integrationNode?.props.hideEmptyAuthNotice).toBe(true);
+  expect(detailNodes.some(node => node.props.testID === 'settings-provider-delete-metadata-retry')).toBe(false);
+  const editIDs = detailNodes.filter(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('settings-provider-edit-')).map(node => node.props.testID);
+  expect(editIDs).toHaveLength(100);
+  expect(editIDs[0]).toBe('settings-provider-edit-m-001');
+  expect(editIDs).not.toContain('settings-provider-edit-m-000');
+  expect(detailNodes.some(node => node.type === 'NativeModelLogo' && node.props.modelID === 'm-001')).toBe(true);
+  const detailTexts = detailNodes.flatMap(node => node.children).filter(v => typeof v === 'string').join('\n');
+  expect(detailTexts).toContain('settings.providers.models.limit');
 });

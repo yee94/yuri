@@ -110,6 +110,22 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
     },
     './runtime': { native: async () => null },
     './state': { loadConnections: async () => {}, refresh: async () => {} },
+    './desktop-ssh-core': {
+      isSshPhaseBusy: (phase: string | null | undefined) =>
+        phase === 'connecting' || phase === 'bootstrapping' || phase === 'tunneling' || phase === 'probing',
+      sshPhaseLabel: (phase: string | null | undefined) => {
+        const keyMap: Record<string, keyof typeof en> = {
+          connecting: 'desktopHostSwitcher.sshPhase.connectingSsh',
+          bootstrapping: 'desktopHostSwitcher.sshPhase.startingServer',
+          tunneling: 'desktopHostSwitcher.sshPhase.forwardingPorts',
+          probing: 'desktopHostSwitcher.sshPhase.probingRemote',
+          connected: 'desktopHostSwitcher.status.connected',
+          error: 'desktopHostSwitcher.sshPhase.error',
+        };
+        const key = (phase && keyMap[phase]) || 'assistants.channels.status.disconnected';
+        return dict[key] ?? en[key];
+      },
+    },
     './desktop-command-palette': { DesktopConnectionSurface: component('DesktopConnectionSurface') },
     './desktop-motion': {
       DESKTOP_BTN_TRANSITION: {},
@@ -230,6 +246,12 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(
       enMod.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: 'Build Box' }),
     ).toBe('Connecting to Build Box…');
+    expect(
+      enMod.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: 'Build Box', sshPhase: 'bootstrapping' }),
+    ).toBe('Connecting to Build Box · Starting server…');
+    expect(
+      zh.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: '开发机', sshPhase: 'connecting' }),
+    ).toBe('正在连接到 开发机 · 连接 SSH 中…');
   });
 
   test('keeps the 120px Yuri portrait mark centered while anchoring single-line status text 24px below it', () => {
@@ -415,5 +437,98 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
+
+  test('rebuilds a persisted stale SSH connection during startup instead of failing unreachable without initializing', () => {
+    const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-ssh-startup-'));
+    const hostPath = path.join(temp, 'ssh-startup-host.js');
+    writeFileSync(
+      hostPath,
+      `
+      export const params = { desktop: true, platform: 'macos' };
+      export function createHost() {
+        const staleSsh = { id: 'ssh:devbox', label: '构建机 C++', url: 'http://127.0.0.1:60038', transport: 'ssh', sshHostId: 'devbox', lastUsedAt: 1 };
+        const liveSsh = { ...staleSsh, url: 'http://127.0.0.1:61234', lastUsedAt: 2 };
+        let tunnelConnected = false;
+        let sshConnectCalls = 0;
+        const snapshot = () => ({
+          selected: 'ssh:devbox',
+          runtimeScope: { hostID: 'ssh:devbox', lease: tunnelConnected ? 'ssh-live-lease' : 'ssh-stale-lease' },
+          leases: { 'ssh:devbox': { hostID: 'ssh:devbox', lease: tunnelConnected ? 'ssh-live-lease' : 'ssh-stale-lease' } },
+          connections: [tunnelConnected ? liveSsh : staleSsh],
+        });
+        return {
+          call(name, input) {
+            if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
+            if (name === 'authorization.cache.list') return [];
+            if (name === 'authorization.cache.retry') return true;
+            if (name === 'connection.list') return snapshot();
+            if (name === 'desktop.ssh.list') {
+              return { hosts: [{ id: 'devbox', label: '构建机 C++', host: 'devbox.example', createdAt: 1, updatedAt: 1 }], statuses: {} };
+            }
+            if (name === 'desktop.ssh.status') return { statuses: {} };
+            if (name === 'desktop.ssh.connect') {
+              sshConnectCalls += 1;
+              if (input?.id === 'devbox' && input?.reuseIfConnected === true) {
+                tunnelConnected = true;
+                return {
+                  status: { id: 'devbox', phase: 'connected', localPort: 61234, connectionId: 'ssh:devbox', updatedAt: 10 },
+                  connection: liveSsh,
+                  runtimeScope: { hostID: 'ssh:devbox', lease: 'ssh-live-lease' },
+                  snapshot: snapshot(),
+                };
+              }
+              throw new Error('unexpected_ssh_connect_input');
+            }
+            if (name === 'connection.activate') {
+              return { connection: tunnelConnected ? liveSsh : staleSsh, runtimeScope: snapshot().runtimeScope, snapshot: snapshot() };
+            }
+            if (name === 'runtime.stream') return { ok: true };
+            if (name === 'runtime.stop') return { ok: true };
+            if (name === 'desktop.getInstalledApps') return { apps: [], isCacheStale: false };
+            if (name === 'runtime.request') {
+              if (!tunnelConnected) throw new Error('ECONNREFUSED 127.0.0.1:60038');
+              const p = String(input?.path || '');
+              if (p === '/api/config/settings') {
+                return { status: 200, body: { projects: [{ id: 'proj-ssh', label: 'SSH Remote Repo', path: '/data/buildbox' }] } };
+              }
+              if (p.startsWith('/api/yuri/session-index')) {
+                return { status: 200, body: { directories: [{ directory: '/data/buildbox', sessions: [] }], pinnedSessionIds: [], supportsTaskSettle: true } };
+              }
+              if (p === '/api/session-folders/order') {
+                return { status: 200, body: { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } };
+              }
+              if (p === '/api/yuri/assistants/capability') return { status: 200, body: { supported: true, enabled: false } };
+              if (p === '/api/yuri/assistants/snapshot') return { status: 200, body: { enabled: false, revision: 1, assistants: [] } };
+              if (p === '/api/yuri/scheduled-tasks') return { status: 200, body: { tasks: [], failedProjectIds: [] } };
+              if (p === '/api/session/active') return { status: 200, body: { data: {} } };
+              return { status: 200, body: {} };
+            }
+            return {};
+          },
+        };
+      }
+      `,
+    );
+
+    try {
+      const result = spawnSync(
+        cli,
+        ['test', 'desktop-test-app.tsx', '--web-host', hostPath],
+        {
+          cwd: nshRoot,
+          input: `
+            await app.setViewport(1280, 800);
+            await app.waitFor("SSH Remote Repo");
+          `,
+          encoding: 'utf8',
+          timeout: 60_000,
+        },
+      );
+      expect(result.error, result.stdout + result.stderr).toBeUndefined();
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

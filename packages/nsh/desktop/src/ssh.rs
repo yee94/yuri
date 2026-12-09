@@ -57,6 +57,7 @@ pub struct SshHostConfig {
 pub enum SshConnectionPhase {
     Disconnected,
     Connecting,
+    Bootstrapping,
     Tunneling,
     Probing,
     Connected,
@@ -333,27 +334,63 @@ pub fn build_ssh_args_with_remote_port(
     Ok(args)
 }
 
-/// Probes the remote host's `~/.config/yuri/run/yuri-*.pid` files to detect the live
-/// managed Yuri server port when no explicit `remote_port` was configured.
+const REMOTE_SHELL_PATH_SETUP: &str = r#"export PATH="$HOME/.local/share/yuri/current:$HOME/.bun/bin:$HOME/.npm/node_modules/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+for _yuri_p in /codev/opt/nodejs/*/bin /opt/codev/nodejs/*/bin "$HOME"/.nvm/versions/node/*/bin "$HOME"/.fnm/node-versions/*/installation/bin "$HOME"/.local/share/fnm/node-versions/*/installation/bin "$HOME"/.local/share/mise/installs/node/*/bin "$HOME"/.volta/bin; do
+  if [ -d "$_yuri_p" ]; then PATH="$_yuri_p:$PATH"; fi
+done
+if command -v npm >/dev/null 2>&1; then
+  _yuri_npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+  if [ -n "$_yuri_npm_prefix" ] && [ -d "$_yuri_npm_prefix/bin" ]; then
+    PATH="$_yuri_npm_prefix/bin:$PATH"
+  fi
+fi
+export PATH"#;
+
+/// Probes the remote host for an already-running Yuri server port.
+/// Returns `Ok(Some(port))` when a live process is detected, `Ok(None)` when SSH succeeded
+/// but no managed Yuri daemon is running yet, and `Err(reason)` when SSH itself failed.
 /// Only reads PID files (never JSON state files containing passwords).
-fn detect_live_remote_yuri_port(cfg: &SshHostConfig) -> Option<u16> {
-    const PROBE_CMD: &str = r#"for d in "${XDG_CONFIG_HOME:-$HOME/.config}/yuri/run" "$HOME/.config/yuri/run"; do [ -d "$d" ] || continue; for f in $(ls -t "$d"/yuri-*.pid 2>/dev/null); do p=$(cat "$f" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p'; exit 0; fi; done; done"#;
-    let args = build_ssh_exec_args(cfg, PROBE_CMD).ok()?;
-    let output = Command::new("ssh")
-        .args(&args)
+fn detect_live_remote_yuri_port(
+    cfg: &SshHostConfig,
+    preferred_port: Option<u16>,
+) -> Result<Option<u16>, String> {
+    let probe_cmd = match preferred_port.filter(|&p| p > 0) {
+        Some(port) => format!(
+            r#"for d in "${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri/run" "$HOME/.config/yuri/run"; do [ -r "$d/yuri-{port}.pid" ] || continue; p=$(cat "$d/yuri-{port}.pid" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then printf '%s\n' "{port}"; exit 0; fi; done
+if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:{port}/health" >/dev/null 2>&1; then printf '%s\n' "{port}"; exit 0; fi
+exit 0"#
+        ),
+        None => r#"for d in "${XDG_CONFIG_HOME:-$HOME/.config}/yuri/run" "$HOME/.config/yuri/run"; do [ -d "$d" ] || continue; for f in $(ls -t "$d"/yuri-*.pid 2>/dev/null); do p=$(cat "$f" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p'; exit 0; fi; done; done; exit 0"#.to_owned(),
+    };
+    let args = build_ssh_exec_args(cfg, &probe_cmd)?;
+    let mut cmd = Command::new("ssh");
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
         .output()
-        .ok()?;
+        .map_err(|e| format!("ssh_spawn_failed: {}", sanitize_log_line(&e.to_string())))?;
     if !output.status.success() {
-        return None;
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if !stderr.is_empty() {
+            sanitize_log_line(&stderr)
+        } else {
+            format!("ssh_process_exited_{}", output.status.code().unwrap_or(-1))
+        };
+        return Err(detail);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
+    Ok(stdout
         .lines()
         .map(str::trim)
-        .find_map(|line| line.parse::<u16>().ok().filter(|&p| p > 0))
+        .find_map(|line| line.parse::<u16>().ok().filter(|&p| p > 0)))
 }
 
 fn parse_managed_ui_password_json(raw: &[u8]) -> Option<String> {
@@ -817,6 +854,10 @@ pub fn parse_host_update_check(
     endpoint: Option<&str>,
     expected_local_version: Option<&str>,
 ) -> ParsedHostUpdateCheck {
+    let is_placeholder_version = |v: &str| {
+        let trimmed = v.trim().trim_start_matches(['v', 'V']);
+        trimmed.is_empty() || trimmed == "0.0.0"
+    };
     let remote_version = update_body
         .and_then(|b| {
             b.get("currentVersion")
@@ -824,12 +865,17 @@ pub fn parse_host_update_check(
                 .or_else(|| b.get("version"))
                 .and_then(Value::as_str)
         })
-        .or_else(|| {
-            health_body
-                .and_then(|h| h.get("version").and_then(Value::as_str))
-        })
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !is_placeholder_version(s))
+        .or_else(|| {
+            health_body.and_then(|h| {
+                h.get("version")
+                    .or_else(|| h.get("yuriVersion"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !is_placeholder_version(s))
+            })
+        })
         .map(str::to_owned);
 
     let update_obj = update_body.and_then(|b| b.get("update")).filter(|v| v.is_object());
@@ -1202,18 +1248,39 @@ fn spawn_ssh_process(args: &[String]) -> Result<Child, String> {
     cmd.spawn().map_err(|e| format!("ssh_spawn_failed: {e}"))
 }
 
-fn run_ssh_exec_script(cfg: &SshHostConfig, remote_cmd: &str) -> Result<String, String> {
+fn run_ssh_exec_script_with_stdin(
+    cfg: &SshHostConfig,
+    remote_cmd: &str,
+    stdin_payload: Option<&str>,
+) -> Result<String, String> {
     let args = build_ssh_exec_args(cfg, remote_cmd)?;
     let mut cmd = Command::new("ssh");
-    cmd.args(&args).stdin(Stdio::null());
+    cmd.args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ssh_exec_failed: {}", sanitize_log_line(&e.to_string())))?;
+    if let Some(payload) = stdin_payload
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        use std::io::Write;
+        let _ = stdin.write_all(payload.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    }
+    let output = child
+        .wait_with_output()
         .map_err(|e| format!("ssh_exec_failed: {}", sanitize_log_line(&e.to_string())))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -1228,6 +1295,10 @@ fn run_ssh_exec_script(cfg: &SshHostConfig, remote_cmd: &str) -> Result<String, 
         return Err(sanitize_log_line(&detail));
     }
     Ok(sanitize_log_line(&stdout))
+}
+
+fn run_ssh_exec_script(cfg: &SshHostConfig, remote_cmd: &str) -> Result<String, String> {
+    run_ssh_exec_script_with_stdin(cfg, remote_cmd, None)
 }
 
 pub fn is_valid_release_version(version: &str) -> bool {
@@ -1290,7 +1361,7 @@ pub fn build_ssh_install_script(
     let ver_literal = version.as_deref().unwrap_or("");
     let script = format!(
         r#"set -eu
-export PATH="$HOME/.local/share/yuri/current:$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+{REMOTE_SHELL_PATH_SETUP}
 TARGET_VERSION='{ver_literal}'
 PREF='{pref}'
 PKG_SPEC='{pkg_spec}'
@@ -1362,7 +1433,7 @@ pub fn build_ssh_restart_script(remote_port: u16) -> Result<String, String> {
     }
     let script = format!(
         r#"set -eu
-export PATH="$HOME/.local/share/yuri/current:$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+{REMOTE_SHELL_PATH_SETUP}
 PORT='{remote_port}'
 DATA_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri"
 if [ ! -r "$DATA_DIR/run/yuri-$PORT.json" ] && [ -r "$HOME/.config/yuri/run/yuri-$PORT.json" ]; then
@@ -1414,6 +1485,166 @@ printf 'restarted:%s\n' "$PORT"
 "#
     );
     Ok(script)
+}
+
+/// Builds a remote shell script that ensures a managed Yuri daemon is installed and running
+/// on the target SSH host, reading any ephemeral fallback `uiPassword` from stdin (never CLI args).
+/// Outputs `started:<port>` on stdout without logging or echoing secrets.
+pub fn build_ssh_bootstrap_start_script(
+    preferred_port: Option<u16>,
+    target_version: Option<&str>,
+    preferred_method: Option<&str>,
+) -> Result<String, String> {
+    let version = match target_version.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => {
+            let clean = v.strip_prefix('v').unwrap_or(v);
+            if !is_valid_release_version(clean) {
+                return Err("invalid_target_version".to_owned());
+            }
+            Some(clean.to_owned())
+        }
+        None => None,
+    };
+    let pref = match preferred_method.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("download_release" | "portable") => "portable",
+        Some("bun") => "bun",
+        Some("npm") => "npm",
+        _ => "auto",
+    };
+    let pkg_spec = match version.as_deref() {
+        Some(v) => format!("@yuriai/web@{v}"),
+        None => "@yuriai/web@latest".to_owned(),
+    };
+    let ver_literal = version.as_deref().unwrap_or("");
+    let port_literal = preferred_port
+        .filter(|&p| p > 0)
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    let script = format!(
+        r#"set -eu
+IFS= read -r BOOTSTRAP_PASS || true
+{REMOTE_SHELL_PATH_SETUP}
+TARGET_VERSION='{ver_literal}'
+PREF='{pref}'
+PKG_SPEC='{pkg_spec}'
+PREFERRED_PORT='{port_literal}'
+PORTABLE_DIR="$HOME/.local/share/yuri"
+DATA_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri"
+if [ ! -d "$DATA_DIR/run" ] && [ -d "$HOME/.config/yuri/run" ]; then
+  DATA_DIR="$HOME/.config/yuri"
+fi
+export YURI_DATA_DIR="$DATA_DIR"
+export YURI_RUNTIME="ssh-remote"
+
+for d in "$DATA_DIR/run" "$HOME/.config/yuri/run"; do
+  [ -d "$d" ] || continue
+  if [ -n "$PREFERRED_PORT" ]; then
+    if [ -r "$d/yuri-$PREFERRED_PORT.pid" ]; then
+      p=$(cat "$d/yuri-$PREFERRED_PORT.pid" 2>/dev/null || true)
+      if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        printf 'started:%s\n' "$PREFERRED_PORT"
+        exit 0
+      fi
+    fi
+  else
+    for f in $(ls -t "$d"/yuri-*.pid 2>/dev/null); do
+      p=$(cat "$f" 2>/dev/null || true)
+      if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        existing_port=$(basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p')
+        if [ -n "$existing_port" ]; then
+          printf 'started:%s\n' "$existing_port"
+          exit 0
+        fi
+      fi
+    done
+  fi
+done
+
+find_yuri_bin() {{
+  if [ -x "$PORTABLE_DIR/current/yuri" ]; then
+    printf '%s\n' "$PORTABLE_DIR/current/yuri"
+    return 0
+  fi
+  command -v yuri 2>/dev/null || true
+}}
+
+YURI_BIN="$(find_yuri_bin)"
+if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
+  INSTALLED=0
+  if [ "$PREF" = "portable" ] || [ "$PREF" = "auto" ]; then
+    if [ -x "$PORTABLE_DIR/current/install.sh" ]; then
+      if [ -n "$TARGET_VERSION" ]; then
+        bash "$PORTABLE_DIR/current/install.sh" --version "$TARGET_VERSION" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+      else
+        bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+      fi
+    fi
+  fi
+  if [ "$INSTALLED" = "0" ]; then
+    if [ "$PREF" = "npm" ]; then
+      (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || (command -v bun >/dev/null 2>&1 && bun add -g "$PKG_SPEC" --trust) || true
+    else
+      (command -v bun >/dev/null 2>&1 && bun add -g "$PKG_SPEC" --trust) || (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || true
+    fi
+  fi
+  YURI_BIN="$(find_yuri_bin)"
+fi
+
+if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
+  echo "ssh_bootstrap_yuri_binary_missing" >&2
+  exit 1
+fi
+
+PORT="$PREFERRED_PORT"
+if [ -z "$PORT" ]; then
+  for d in "$DATA_DIR/run" "$HOME/.config/yuri/run"; do
+    [ -d "$d" ] || continue
+    for f in $(ls -t "$d"/yuri-*.json 2>/dev/null); do
+      cand=$(basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.json$/\1/p')
+      if [ -n "$cand" ]; then
+        PORT="$cand"
+        break
+      fi
+    done
+    [ -n "$PORT" ] && break
+  done
+fi
+[ -n "$PORT" ] || PORT='{DEFAULT_REMOTE_PORT}'
+
+UI_PASS=""
+META_FILE="$DATA_DIR/run/yuri-$PORT.json"
+if [ -r "$META_FILE" ]; then
+  if command -v bun >/dev/null 2>&1; then
+    JS_BIN="bun"
+  elif command -v node >/dev/null 2>&1; then
+    JS_BIN="node"
+  else
+    JS_BIN=""
+  fi
+  if [ -n "$JS_BIN" ]; then
+    UI_PASS="$("$JS_BIN" -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.uiPassword==="string"&&d.uiPassword.trim())process.stdout.write(d.uiPassword.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
+  fi
+fi
+if [ -z "$UI_PASS" ] && [ -n "$BOOTSTRAP_PASS" ]; then
+  UI_PASS="$BOOTSTRAP_PASS"
+fi
+if [ -n "$UI_PASS" ]; then
+  export YURI_UI_PASSWORD="$UI_PASS"
+fi
+
+"$YURI_BIN" serve --port "$PORT" --host 127.0.0.1 --json >/dev/null
+printf 'started:%s\n' "$PORT"
+"#
+    );
+    Ok(script)
+}
+
+fn parse_bootstrap_started_port(stdout: &str) -> Option<u16> {
+    stdout.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        let rest = trimmed.strip_prefix("started:").unwrap_or(trimmed);
+        rest.parse::<u16>().ok().filter(|&p| p > 0)
+    })
 }
 
 fn legacy_settings_paths(app_data: &std::path::Path) -> Vec<PathBuf> {
@@ -1892,6 +2123,30 @@ impl SshManager {
         st.local_url.clone().or_else(|| Some(tunnel.local_url.clone()))
     }
 
+    /// Checks whether `id` has an active SSH tunnel whose local forwarded `/health`
+    /// endpoint currently responds HTTP 200, returning `(host_config, status, local_url)`.
+    pub async fn healthy_active_tunnel(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Option<(SshHostConfig, SshHostStatus, String)> {
+        let local_url = self.active_connected_url(id)?;
+        let cfg = self.get_host(id)?;
+        let probe_url = format!("{}/health", local_url.trim_end_matches('/'));
+        let ok = tokio::task::spawn_blocking(move || {
+            matches!(http_get_json(&probe_url, "", 2), Ok((200, _)))
+        })
+        .await
+        .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+        let status = self.status(Some(id)).remove(id)?;
+        if status.phase != SshConnectionPhase::Connected {
+            return None;
+        }
+        Some((cfg, status, local_url))
+    }
+
     pub fn save_from_value(
         &self,
         raw: &Value,
@@ -2107,15 +2362,88 @@ impl SshManager {
             st.local_url = None;
         });
 
-        let effective_remote_port = if let Some(configured) = cfg.remote_port {
-            configured
+        let is_external = cfg.remote_mode.as_deref() == Some("external");
+        let mut bootstrap_password: Option<String> = None;
+        let effective_remote_port = if is_external {
+            cfg.remote_port.unwrap_or(DEFAULT_REMOTE_PORT)
         } else {
             let probe_cfg = cfg.clone();
-            tokio::task::spawn_blocking(move || detect_live_remote_yuri_port(&probe_cfg))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(DEFAULT_REMOTE_PORT)
+            let preferred_port = cfg.remote_port;
+            let detected = tokio::task::spawn_blocking(move || {
+                detect_live_remote_yuri_port(&probe_cfg, preferred_port)
+            })
+            .await
+            .map_err(|e| format!("ssh_probe_join: {e}"))
+            .and_then(|r| r);
+
+            match detected {
+                Ok(Some(live_port)) => {
+                    self.append_log(
+                        id,
+                        &format!("Detected running remote Yuri server on 127.0.0.1:{live_port}"),
+                    );
+                    live_port
+                }
+                Ok(None) => {
+                    self.update_status(id, |st| {
+                        st.phase = SshConnectionPhase::Bootstrapping;
+                    });
+                    self.append_log(
+                        id,
+                        "No live remote Yuri daemon found; initializing managed Yuri over SSH",
+                    );
+                    let target_ver = self.client_version();
+                    let script = match build_ssh_bootstrap_start_script(
+                        cfg.remote_port,
+                        target_ver.as_deref(),
+                        cfg.install_method.as_deref(),
+                    ) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            self.append_log(id, &e);
+                            self.set_error_status(id, &e);
+                            return Err(e);
+                        }
+                    };
+                    let ephemeral_pass = format!(
+                        "{}{}",
+                        random_uuid().replace('-', ""),
+                        random_uuid().replace('-', "")
+                    );
+                    let boot_cfg = cfg.clone();
+                    let pass_for_stdin = ephemeral_pass.clone();
+                    let boot_res = tokio::task::spawn_blocking(move || {
+                        run_ssh_exec_script_with_stdin(&boot_cfg, &script, Some(&pass_for_stdin))
+                    })
+                    .await
+                    .map_err(|e| format!("ssh_bootstrap_join: {e}"))
+                    .and_then(|r| r);
+
+                    match boot_res {
+                        Ok(stdout) => {
+                            let started_port = parse_bootstrap_started_port(&stdout)
+                                .or(cfg.remote_port)
+                                .unwrap_or(DEFAULT_REMOTE_PORT);
+                            self.append_log(
+                                id,
+                                &format!("Remote managed Yuri started on 127.0.0.1:{started_port}"),
+                            );
+                            bootstrap_password = Some(ephemeral_pass);
+                            started_port
+                        }
+                        Err(err) => {
+                            self.append_log(id, &format!("Remote Yuri bootstrap failed: {err}"));
+                            self.set_error_status(id, &err);
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.append_log(id, &format!("SSH connection probe failed: {err}"));
+                    self.set_error_status(id, &err);
+                    return Err(err);
+                }
+            }
         };
 
         let local_port = allocate_loopback_port().inspect_err(|e| {
@@ -2271,7 +2599,10 @@ impl SshManager {
                 &probe_url,
                 password_owned.as_deref(),
                 &candidate_tokens_owned,
-                || read_remote_managed_ui_password(&managed_pwd_cfg, effective_remote_port),
+                || {
+                    read_remote_managed_ui_password(&managed_pwd_cfg, effective_remote_port)
+                        .or(bootstrap_password)
+                },
             )
         })
         .await
@@ -3224,6 +3555,24 @@ Host devbox
         assert!(!u.update_available);
         assert!(u.supported);
 
+        // 3b. Placeholder 0.0.0 currentVersion from older remote gateways falls back to /health yuriVersion.
+        let health_yuri = json!({ "status": "ok", "yuriVersion": "0.4.0-beta.41" });
+        let placeholder_update = json!({
+            "currentVersion": "0.0.0",
+            "supported": false,
+            "available": false,
+            "reason": "host_update_unsupported"
+        });
+        let fb = parse_host_update_check(
+            Some(&health_yuri),
+            Some(&placeholder_update),
+            Some("/api/system/update"),
+            Some("0.4.0-beta.44"),
+        );
+        assert_eq!(fb.remote_version.as_deref(), Some("0.4.0-beta.41"));
+        assert_eq!(fb.target_version.as_deref(), Some("0.4.0-beta.44"));
+        assert!(fb.update_available);
+
         // 4. Operation state mapping (downloading -> running, restarting -> restarting).
         let active_resp = json!({
             "currentVersion": "1.18.0",
@@ -3658,6 +4007,29 @@ Host devbox
         assert!(restart_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
         assert!(restart_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
         assert!(!restart_script.contains("echo \"$UI_PASS\""));
+        assert!(restart_script.contains("/codev/opt/nodejs/*/bin"));
+        assert!(restart_script.contains("$HOME/.npm/node_modules/bin"));
+
+        assert_eq!(
+            build_ssh_bootstrap_start_script(None, Some("0.4.0; id"), Some("bun")).unwrap_err(),
+            "invalid_target_version"
+        );
+        let boot_script =
+            build_ssh_bootstrap_start_script(Some(48250), Some("0.4.0-beta.44"), Some("bun"))
+                .expect("valid bootstrap script");
+        assert!(boot_script.contains("IFS= read -r BOOTSTRAP_PASS || true"));
+        assert!(boot_script.contains("PREFERRED_PORT='48250'"));
+        assert!(boot_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
+        assert!(boot_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
+        assert!(boot_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
+        assert!(boot_script.contains("\"$YURI_BIN\" serve --port \"$PORT\" --host 127.0.0.1 --json"));
+        assert!(boot_script.contains("/codev/opt/nodejs/*/bin"));
+        assert!(boot_script.contains("npm prefix -g"));
+        assert!(!boot_script.contains("echo \"$UI_PASS\""));
+
+        assert_eq!(parse_bootstrap_started_port("started:48250"), Some(48250));
+        assert_eq!(parse_bootstrap_started_port("noise\nstarted:3456\n"), Some(3456));
+        assert_eq!(parse_bootstrap_started_port("invalid"), None);
     }
 
     #[test]

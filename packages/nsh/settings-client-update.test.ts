@@ -64,12 +64,15 @@ function createReactiveHarness() {
 function loadReactiveClientUpdate(options: {
   runtimeReload?: boolean;
   desktop?: boolean;
+  shellVersion?: string;
   updaterChannels?: Record<string, string>;
   checkForPackage?: () => Promise<unknown>;
   discoverPublicRelease?: (current: string, channel: string) => Promise<{ version: string; notes: string | null } | null>;
-  download?: () => Promise<void>;
+  download?: (onProgress?: (p: { received: number; total?: number }) => void) => Promise<void>;
+  downloadUpdate?: (onProgress?: (p: { received: number; total?: number }) => void) => Promise<void>;
   reload?: () => Promise<unknown>;
   restartToPackage?: () => Promise<void>;
+  checkForUpdate?: () => Promise<unknown>;
 } = {}) {
   const reactive = createReactiveHarness();
   const storage = new Map<string, string>();
@@ -80,12 +83,24 @@ function loadReactiveClientUpdate(options: {
     options.discoverPublicRelease ? options.discoverPublicRelease(current, channel) : null);
   const openUrl = vi.fn(async (_url: string) => ({ opened: true }));
   const downloadPackage = vi.fn(async (onProgress?: (p: { received: number; total?: number }) => void) => {
+    if (options.download) {
+      await options.download(onProgress);
+      return;
+    }
     onProgress?.({ received: 100, total: 100 });
-    if (options.download) await options.download();
   });
   const restartToPackage = vi.fn(async () => {
     if (options.restartToPackage) await options.restartToPackage();
   });
+  const checkForUpdate = vi.fn(async () => options.checkForUpdate ? options.checkForUpdate() : null);
+  const downloadUpdate = vi.fn(async (onProgress?: (p: { received: number; total?: number }) => void) => {
+    if (options.downloadUpdate) {
+      await options.downloadUpdate(onProgress);
+      return;
+    }
+    onProgress?.({ received: 100, total: 100 });
+  });
+  const installAndRestart = vi.fn(async () => {});
   const nativeCall = vi.fn(async (name: string) => {
     if (name === 'runtime.reload') return options.reload ? options.reload() : true;
     throw new Error(`unexpected native call: ${name}`);
@@ -120,11 +135,13 @@ function loadReactiveClientUpdate(options: {
     './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
     'nsh/updater': {
       checkForPackage,
-      checkForUpdate: vi.fn(async () => null),
+      checkForUpdate,
+      downloadUpdate,
+      installAndRestart,
       downloadPackage,
       restartToPackage,
-      runningPackage: () => ({ version: '0.4.0-beta.16', build: 16 }),
-      shellInfo: () => ({ version: '0.4.0-beta.16', build: 16, nshVersion: '0.8.0', packages: true }),
+      runningPackage: () => ({ version: options.shellVersion ?? '0.4.0-beta.16', build: 16 }),
+      shellInfo: () => ({ version: options.shellVersion ?? '0.4.0-beta.16', build: 16, nshVersion: '0.8.0', packages: true }),
     },
     './i18n': {
       language: () => 'zh-CN',
@@ -197,6 +214,8 @@ function loadReactiveClientUpdate(options: {
     openUrl,
     downloadPackage,
     restartToPackage,
+    downloadUpdate,
+    installAndRestart,
     getToast: () => toastPropReader?.() ?? null,
     getSheet: () => sheetPropReader?.() ?? null,
   };
@@ -418,6 +437,36 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
+  test('desktop installs a full installer update in-app (download + installAndRestart) without opening a URL', async () => {
+    const env = loadReactiveClientUpdate({
+      runtimeReload: false,
+      desktop: true,
+      checkForPackage: async () => null,
+      checkForUpdate: async () => ({ version: '0.5.0', url: 'https://updates.example.com/yuri.zip', canInstall: true, shell: true }),
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, () => {});
+    client.dialog();
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(client.offer()).toMatchObject({ kind: 'installer', update: { canInstall: true } });
+
+    client.updateNow();
+    await ticks();
+    expect(env.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(env.downloadPackage).not.toHaveBeenCalled();
+    expect(env.openUrl).not.toHaveBeenCalled();
+    expect(client.phase()).toBe('ready');
+
+    await client.restart();
+    await ticks();
+    expect(env.installAndRestart).toHaveBeenCalledTimes(1);
+    expect(env.restartToPackage).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
   test('degrades to official GitHub installer link when signed epoch feed fails (e.g. 404) and newer release exists', async () => {
     const notifications: ToastMessage[] = [];
     const env = loadReactiveClientUpdate({
@@ -454,6 +503,111 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
+  test('desktop silently auto-downloads OTA updates on both beta and stable channels without popping toasts, tracking progress to ready', async () => {
+    for (const shellVersion of ['0.4.0-beta.16', '0.4.0']) {
+      let emitProgress!: (p: { received: number; total?: number }) => void;
+      let finishDownload!: () => void;
+      const env = loadReactiveClientUpdate({
+        runtimeReload: false,
+        desktop: true,
+        shellVersion,
+        checkForPackage: async () => ({ version: shellVersion.includes('-beta.') ? '0.4.0-beta.17' : '0.4.1', build: 17, notes: 'Notes' }),
+        download: onProgress => new Promise<void>(resolve => {
+          emitProgress = p => onProgress?.(p);
+          finishDownload = resolve;
+        }),
+      });
+      const active = env.reactive.signal(true);
+      const ready = env.reactive.signal(true);
+      expect(env.mod.hasClientUpdateOffer()).toBe(false);
+      env.mod.NativeClientUpdateNotice({ active, ready });
+      const sidebarClient = env.mod.createSettingsClientUpdate(active, () => {});
+      await ticks();
+
+      expect(env.mod.hasClientUpdateOffer()).toBe(true);
+      expect(env.downloadPackage).toHaveBeenCalledTimes(1);
+      expect(sidebarClient.phase()).toBe('downloading');
+      expect(sidebarClient.progress()).toBeUndefined();
+      expect(env.getToast()).toBeNull();
+
+      emitProgress({ received: 42, total: 100 });
+      await ticks();
+      expect(sidebarClient.progress()).toBe(42);
+      expect(sidebarClient.actionLabel()).toBe('updateDialog.status.downloading 42%');
+
+      finishDownload();
+      await ticks();
+      expect(sidebarClient.phase()).toBe('ready');
+      expect(env.getToast()).toBeNull();
+
+      await sidebarClient.restart();
+      await ticks();
+      expect(env.restartToPackage).toHaveBeenCalledTimes(1);
+      env.reactive.dispose();
+    }
+  });
+
+  test('desktop silently auto-downloads installable full installer updates in background and installs on restart', async () => {
+    let finishDownload!: () => void;
+    const env = loadReactiveClientUpdate({
+      runtimeReload: false,
+      desktop: true,
+      shellVersion: '0.4.0',
+      checkForPackage: async () => null,
+      checkForUpdate: async () => ({ version: '0.5.0', url: 'https://updates.example.com/yuri.zip', canInstall: true, shell: true }),
+      downloadUpdate: onProgress => new Promise<void>(resolve => {
+        onProgress?.({ received: 60, total: 100 });
+        finishDownload = resolve;
+      }),
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    const sidebarClient = env.mod.createSettingsClientUpdate(active, () => {});
+    await ticks();
+
+    expect(env.mod.hasClientUpdateOffer()).toBe(true);
+    expect(env.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(env.downloadPackage).not.toHaveBeenCalled();
+    expect(env.openUrl).not.toHaveBeenCalled();
+    expect(env.getToast()).toBeNull();
+    expect(sidebarClient.phase()).toBe('downloading');
+    expect(sidebarClient.progress()).toBe(60);
+
+    finishDownload();
+    await ticks();
+    expect(sidebarClient.phase()).toBe('ready');
+    expect(env.getToast()).toBeNull();
+
+    await sidebarClient.restart();
+    await ticks();
+    expect(env.installAndRestart).toHaveBeenCalledTimes(1);
+    expect(env.restartToPackage).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('desktop does not auto-download or open browser for non-installable fallback offers', async () => {
+    const env = loadReactiveClientUpdate({
+      runtimeReload: false,
+      desktop: true,
+      checkForPackage: async () => { throw new Error('HTTP 404'); },
+      discoverPublicRelease: async () => ({ version: '0.4.0-beta.44', notes: 'Notes' }),
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    const sidebarClient = env.mod.createSettingsClientUpdate(active, () => {});
+    await ticks();
+
+    expect(env.mod.hasClientUpdateOffer()).toBe(true);
+    expect(sidebarClient.phase()).toBe('idle');
+    expect(env.downloadPackage).not.toHaveBeenCalled();
+    expect(env.downloadUpdate).not.toHaveBeenCalled();
+    expect(env.openUrl).not.toHaveBeenCalled();
+    expect(env.getToast()).toBeNull();
+    env.reactive.dispose();
+  });
+
   test('still reports checkFailed when both signed updater feed and public release fallback fail or find no newer release', async () => {
     const notifications: ToastMessage[] = [];
     const env = loadReactiveClientUpdate({
@@ -470,5 +624,185 @@ describe('settings-client-update restart & notification flow', () => {
     expect(client.offer()).toBeNull();
     expect(notifications.at(-1)?.kind).toBe('error');
     env.reactive.dispose();
+  });
+});
+
+describe('settings-about-update-view desktop Liquid Glass sheet', () => {
+  type VNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+
+  function loadUpdateView(desktop: boolean) {
+    const source = readFileSync(path.join(root, 'settings-about-update-view.tsx'), 'utf8');
+    const js = ts.transpileModule(source, {
+      fileName: 'settings-about-update-view.tsx',
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.CommonJS,
+        jsx: ts.JsxEmit.React,
+        jsxFactory: '__h',
+        jsxFragmentFactory: '__F',
+      },
+    }).outputText;
+
+    const __h = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): VNode => {
+      const p = props ?? {};
+      if (type === 'If') {
+        const cond = typeof p.when === 'function' ? (p.when as () => unknown)() : p.when;
+        if (cond) {
+          const resolved = children.flatMap(child => (typeof child === 'function' ? [(child as (v: () => unknown) => unknown)(() => cond)] : [child]));
+          return { type: '__F', props: {}, children: resolved };
+        }
+        const fallback = typeof p.else === 'function' ? (p.else as () => unknown)() : p.else;
+        return { type: '__F', props: {}, children: fallback ? [fallback] : [] };
+      }
+      if (type === 'Each') {
+        const list = (Array.isArray(p.of) ? p.of : []) as unknown[];
+        const render = children[0] as ((item: () => unknown, index: () => number) => unknown) | undefined;
+        return { type: '__F', props: {}, children: render ? list.map((item, idx) => render(() => item, () => idx)) : [] };
+      }
+      if (typeof type === 'function') {
+        return (type as (props: Record<string, unknown>) => VNode)({ ...p, children });
+      }
+      return { type, props: p, children };
+    };
+
+    const mods: Record<string, Record<string, unknown>> = {
+      nsh: { openUrl: vi.fn(async () => ({ opened: true })), platform: { os: desktop ? 'macos' : 'ios', desktop }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
+      'nsh/base': { Button: 'Button', Progress: 'Progress', TextView: 'TextView' },
+      './branding': { YuriMark: 'YuriMark' },
+      './Icon': { Icon: 'Icon' },
+      './i18n': { t: (key: string) => key },
+      './native-sheet': { NativeSheet: 'NativeSheet' },
+      './desktop-motion': {
+        DESKTOP_CLOSE_ACTIVE_STYLE: { opacity: 0.7 },
+        DesktopSpinner: 'DesktopSpinner',
+        desktopCloseButtonHoverStyle: () => ({}),
+        desktopSpringTransition: () => ({}),
+      },
+      './desktop-theme': {
+        DESKTOP_BUTTON_ACTIVE_STYLE: { opacity: 0.8 },
+        desktopButtonHoverStyle: () => ({}),
+        desktopButtonStyle: () => ({}),
+        desktopColorWithAlpha: (color: string, alpha: number) => `${color}@${alpha}`,
+        desktopGlassDividerColor: () => 'rgba(255,255,255,0.06)',
+        desktopGlassInsetFill: () => 'rgba(255,255,255,0.065)',
+        desktopIconButtonStyle: () => ({}),
+        desktopPalette: () => ({
+          dark: true,
+          foreground: '#DEDEDE',
+          mutedForeground: '#848484',
+          primary: '#0072C3',
+          success: '#198038',
+          warning: '#F1C21B',
+          error: '#DA1E28',
+        }),
+      },
+      './settings-controls': {
+        SettingsActionButton: 'SettingsActionButton',
+        SettingsEditorSheetHeader: 'SettingsEditorSheetHeader',
+        SettingsErrorToast: 'SettingsErrorToast',
+        SettingsGroup: 'SettingsGroup',
+        SettingsRow: 'SettingsRow',
+        SettingsSpinner: 'SettingsSpinner',
+        settingsActionCompact: '',
+        settingsCanvasStyle: () => ({ backgroundColor: '#121212' }),
+        settingsPageContent: () => ({}),
+        settingsPalette: () => ({ label: '#DEDEDE' }),
+        settingsType: () => ({}),
+      },
+    };
+
+    const exportsObj: Record<string, unknown> = {};
+    const sandbox = {
+      exports: exportsObj,
+      module: { exports: exportsObj },
+      require: (id: string) => {
+        if (id in mods) return mods[id];
+        throw new Error(`Unexpected require: ${id}`);
+      },
+      __h,
+      __F: '__F',
+      If: 'If',
+      Each: 'Each',
+    };
+    vm.runInNewContext(js, sandbox, { filename: 'settings-about-update-view.tsx' });
+    return exportsObj as {
+      AboutUpdateSheet: (props: Record<string, unknown>) => VNode;
+      parseUpdateChangelogSections: (markdown: string) => Array<{ version: string; date: string; content: string }>;
+    };
+  }
+
+  function walkNodes(node: unknown, out: VNode[] = []): VNode[] {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) {
+      for (const item of node) walkNodes(item, out);
+      return out;
+    }
+    const v = node as VNode;
+    out.push(v);
+    if (Array.isArray(v.children)) {
+      for (const child of v.children) walkNodes(child, out);
+    }
+    return out;
+  }
+
+  test('parses Keep-a-Changelog release sections and falls back to empty array for unstructured markdown', () => {
+    const { parseUpdateChangelogSections } = loadUpdateView(true);
+    const sections = parseUpdateChangelogSections([
+      '## [0.4.0-beta.18] - 2026-12-09',
+      '- Liquid Glass modal',
+      '',
+      '## [0.4.0-beta.17] - 2026-12-07',
+      '- Scheduled tasks inspector',
+    ].join('\n'));
+    expect(sections).toEqual([
+      { version: '0.4.0-beta.18', date: '2026-12-09', content: '- Liquid Glass modal' },
+      { version: '0.4.0-beta.17', date: '2026-12-07', content: '- Scheduled tasks inspector' },
+    ]);
+    expect(parseUpdateChangelogSections('- Plain release bullet')).toEqual([]);
+  });
+
+  test('renders desktop Liquid Glass hero, structured changelog, pinned progress dock, and preserves mobile layout', () => {
+    const desktopView = loadUpdateView(true);
+    const desktopTree = walkNodes(desktopView.AboutUpdateSheet({
+      open: true,
+      title: 'Update Available',
+      onClose: vi.fn(),
+      currentVersion: '0.4.0-beta.17',
+      version: '0.4.0-beta.18',
+      notes: '## [0.4.0-beta.18] - 2026-12-09\n- Liquid Glass update sheet',
+      status: 'Downloading...',
+      progress: 64,
+      busy: true,
+      progressID: 'about-client-progress',
+      action: { label: 'Restart to Update', testID: 'about-client-restart', press: vi.fn() },
+    }));
+
+    const sheet = desktopTree.find(n => n.type === 'NativeSheet');
+    expect(sheet?.props.popupStyle).toBeUndefined();
+    expect(desktopTree.some(n => n.type === 'YuriMark')).toBe(true);
+    expect(desktopTree.some(n => n.type === 'SettingsGroup')).toBe(false);
+    expect(desktopTree.find(n => n.props.testID === 'about-client-progress-changelog')).toBeDefined();
+    expect(desktopTree.find(n => n.props.testID === 'about-client-progress-close')).toBeDefined();
+    expect(desktopTree.find(n => n.props.testID === 'about-client-progress-later')).toBeDefined();
+    expect(desktopTree.find(n => n.props.testID === 'about-client-restart')).toBeDefined();
+    const progress = desktopTree.find(n => n.type === 'Progress');
+    expect(progress?.props.testID).toBe('about-client-progress');
+    expect(progress?.props.value).toBe(64);
+    expect(desktopTree.some(n => n.type === 'Text' && n.children.includes('64%'))).toBe(true);
+    expect(desktopTree.some(n => n.type === 'Text' && n.children.includes('v0.4.0-beta.18'))).toBe(true);
+
+    const mobileView = loadUpdateView(false);
+    const mobileTree = walkNodes(mobileView.AboutUpdateSheet({
+      open: true,
+      title: 'Update Available',
+      onClose: vi.fn(),
+      currentVersion: '0.4.0-beta.17',
+      version: '0.4.0-beta.18',
+      notes: '- Mobile notes',
+      progressID: 'about-client-progress',
+    }));
+    expect(mobileTree.some(n => n.type === 'SettingsEditorSheetHeader')).toBe(true);
+    expect(mobileTree.some(n => n.type === 'SettingsGroup')).toBe(true);
+    expect(mobileTree.some(n => n.type === 'YuriMark')).toBe(false);
   });
 });

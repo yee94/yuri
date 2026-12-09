@@ -4686,8 +4686,41 @@ pub fn register(
                     .get("select")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let reuse_if_connected = args
+                    .get("reuseIfConnected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
 
                 let conn_id = format!("ssh:{id}");
+                if reuse_if_connected
+                    && password.is_none()
+                    && let Some((_cfg, status, _local_url)) = ssh.healthy_active_tunnel(&id).await
+                {
+                    let reused = {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.store.get(&conn_id).is_some() {
+                            if select {
+                                let _ = guard.store.select(&conn_id);
+                            }
+                            guard
+                                .store
+                                .activate(&conn_id)
+                                .ok()
+                                .map(|(conn, scope)| (conn, scope, guard.store.snapshot()))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((conn, scope, snap)) = reused {
+                        call.resolve(json!({
+                            "status": status,
+                            "connection": conn.public_value(),
+                            "runtimeScope": scope,
+                            "snapshot": snap,
+                        }));
+                        return;
+                    }
+                }
                 let mut candidate_tokens: Vec<String> = Vec::new();
                 if let Some(stored) = {
                     let guard = st.lock().unwrap_or_else(|e| e.into_inner());

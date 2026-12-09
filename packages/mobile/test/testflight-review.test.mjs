@@ -8,7 +8,7 @@ import path from 'node:path';
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
-function runReview({ alreadySubmitted = false, rejectReview = false, submissionLimit = false, publicLink = true, version = '0.1.0', distribution = 'external', missingLink = false, conflict = false, groupBuilds = [{ id: 'current' }], detailFailure = false, nextPage = false } = {}) {
+function runReview({ alreadySubmitted = false, rejectReview = false, submissionLimit = false, publicLink = true, version = '0.1.0', distribution = 'external', missingLink = false, conflict = false, groupBuilds = [{ id: 'current' }], detailFailure = false, nextPage = false, bundleId = 'com.example.app.nsh', externalGroupId = 'group' } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'testflight-review-'));
   roots.push(root);
   const keyPath = path.join(root, 'key.p8');
@@ -18,7 +18,7 @@ function runReview({ alreadySubmitted = false, rejectReview = false, submissionL
     const calls = [];
     const removed = [];
     globalThis.fetch = async (url, init) => {
-      const { pathname } = new URL(url);
+      const { pathname, searchParams } = new URL(url);
       calls.push([init.method ?? 'GET', pathname]);
       let status = 200;
       let body;
@@ -26,11 +26,22 @@ function runReview({ alreadySubmitted = false, rejectReview = false, submissionL
         { id: 'native', attributes: { bundleId: 'com.example.app.nsh' } },
         { id: 'app', attributes: { bundleId: 'com.example.app' } },
       ] };
-      else if (pathname === '/v1/apps/app/betaGroups') body = { data: [{ id: 'internal', attributes: { isInternalGroup: true } }] };
-      else if (pathname === '/v1/builds') body = { data: [
-        { id: 'other-train', attributes: { processingState: 'VALID' } },
-        { id: 'current', attributes: { processingState: 'VALID' } },
+      else if (pathname === '/v1/apps/native/betaGroups') body = { data: [
+        { id: 'native-internal', attributes: { isInternalGroup: true } },
+        { id: 'group', attributes: { isInternalGroup: false } },
       ] };
+      else if (pathname === '/v1/apps/app/betaGroups') body = { data: [
+        { id: 'yuriai-internal', attributes: { isInternalGroup: true } },
+        { id: 'yuriai-external', attributes: { isInternalGroup: false } },
+      ] };
+      else if (pathname === '/v1/builds') {
+        const expectedApp = ${JSON.stringify(bundleId)}.endsWith('.nsh') ? 'native' : 'app';
+        if (searchParams.get('filter[app]') !== expectedApp) throw new Error('Wrong app selected');
+        body = { data: [
+          { id: 'other-train', attributes: { processingState: 'VALID' } },
+          { id: 'current', attributes: { processingState: 'VALID' } },
+        ] };
+      }
       else if (pathname.endsWith('/preReleaseVersion')) body = { data: { attributes: { version: pathname.includes('other-train') ? '0.0.9' : '0.1.0' } } };
       else if (pathname.endsWith('/relationships/builds')) {
         if (!init.method) body = { data: ${missingLink ? '[]' : "[{ id: 'current' }]"} };
@@ -65,9 +76,9 @@ function runReview({ alreadySubmitted = false, rejectReview = false, submissionL
   `], {
     encoding: 'utf8',
     env: { ...process.env, APP_STORE_CONNECT_KEY_ID: 'test', APP_STORE_CONNECT_ISSUER_ID: 'test', APP_STORE_CONNECT_PRIVATE_KEY_PATH: keyPath,
-      TESTFLIGHT_BUNDLE_ID: 'com.example.app', TESTFLIGHT_BUILD_NUMBER: '5', TESTFLIGHT_VERSION: version,
+      TESTFLIGHT_BUNDLE_ID: bundleId, TESTFLIGHT_BUILD_NUMBER: '5', TESTFLIGHT_VERSION: version,
       TESTFLIGHT_DISTRIBUTION: distribution, TESTFLIGHT_INTERNAL_BETA_GROUP_ID: '',
-      TESTFLIGHT_EXTERNAL_BETA_GROUP_ID: 'group', GITHUB_STEP_SUMMARY: '' },
+      TESTFLIGHT_EXTERNAL_BETA_GROUP_ID: externalGroupId, GITHUB_STEP_SUMMARY: '' },
   });
 }
 
@@ -117,6 +128,30 @@ test('stable builds distribute internally and externally', () => {
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toContain('Internal TestFlight build 0.1.0 (5): verified');
   expect(result.stdout).toContain('["POST","/v1/betaAppReviewSubmissions"]');
+});
+
+test('stable YuriAI builds only associate the YuriAI internal group', () => {
+  const result = runReview({ bundleId: 'com.example.app', distribution: 'internal' });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain('["POST","/v1/betaGroups/yuriai-internal/relationships/builds"]');
+  expect(result.stdout).not.toContain('yuriai-external');
+  expect(result.stdout).not.toContain('/v1/betaAppReviewSubmissions');
+});
+
+test('external review rejects groups from another app and internal groups', () => {
+  for (const externalGroupId of ['yuriai-external', 'native-internal']) {
+    const result = runReview({ externalGroupId });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('does not belong to com.example.app.nsh or is not external');
+    expect(result.stdout).not.toContain('["POST",');
+  }
+});
+
+test('external review waits for a verified group association before submitting', () => {
+  const result = runReview({ conflict: true, missingLink: true });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('external group does not contain the uploaded build');
+  expect(result.stdout).not.toContain('/v1/betaAppReviewSubmissions');
 });
 
 test('a conflict is only successful if the internal association exists', () => {

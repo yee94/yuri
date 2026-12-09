@@ -35,7 +35,7 @@ permissions:
 
 concurrency:
   group: nsh-native-beta-testflight
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   upload:
@@ -245,3 +245,19 @@ jobs:
           trap 'rm -f "$APP_STORE_CONNECT_PRIVATE_KEY_PATH"' EXIT
           printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY_BASE64" | base64 -d > "$APP_STORE_CONNECT_PRIVATE_KEY_PATH"
           node scripts/publish-testflight-external-build.mjs
+      - name: Prepare Yuri Native external review request
+        if: ${{ !contains(needs.upload.outputs.version, '-') }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { writeFileSync } from 'node:fs';
+          const { TESTFLIGHT_VERSION: version, TESTFLIGHT_BUILD_NUMBER: buildNumber, GITHUB_RUN_ID: runId, GITHUB_SHA: sha, RUNNER_TEMP: temp } = process.env;
+          writeFileSync(`${temp}/testflight-review.json`, JSON.stringify({ version, buildNumber, runId, sha }));
+          NODE
+      - name: Queue Yuri Native external review
+        if: ${{ !contains(needs.upload.outputs.version, '-') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsh-testflight-review-request
+          path: ${{ runner.temp }}/testflight-review.json
+          if-no-files-found: error
+          overwrite: true

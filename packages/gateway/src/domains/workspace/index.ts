@@ -71,7 +71,13 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     authorize: options.authorizeRemoteHosts,
     publishEvent: options.publishRemoteHostEvent,
   });
-  const ops = createOpsService({ ...options.ops, config, settings, fetchImpl });
+  const ops = createOpsService({
+    ...options.ops,
+    currentVersion: options.ops?.currentVersion ?? options.config?.version,
+    config,
+    settings,
+    fetchImpl,
+  });
 
   remoteHosts.register(router, RouteTier.YURI_REMOTE_HOSTS);
   fs.register(router, { resolveIdentity: git.resolveIdentity });

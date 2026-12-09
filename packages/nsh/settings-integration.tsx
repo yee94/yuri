@@ -3,14 +3,14 @@ import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
-import { confirmSettingsAction, createStore, createTimeout, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { confirmSettingsAction, createStore, createTimeout, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsPageLifetime, settingsPalette, type SettingsOperation } from './settings-controls';
 import { integrationPayload, integrationSettingsPath, settingsAuthorizationCode, settingsRows } from './settings-protocol';
 import { integrationForm, type IntegrationFormDraft, type IntegrationFormValue } from './settings-integration-form';
 import { SettingsIntegrationFields } from './settings-integration-fields';
 import { DESKTOP_BUTTON_ACTIVE_STYLE, desktopGlassDividerColor, desktopGlassInsetFill, desktopIconButtonHoverStyle, desktopIconButtonStyle, desktopPalette } from './desktop-theme';
 
 /** Official integration transport. OAuth URLs and user-entered secrets live only in this page. */
-export function SettingsIntegration(props: { integrationID: string; directory?: string; disabled?: boolean; onSaved?: () => void }) {
+export function SettingsIntegration(props: { integrationID: string; directory?: string; disabled?: boolean; hideEmptyAuthNotice?: boolean; onSaved?: () => void }) {
   const state = settingsPageLifetime(), pollTimer = createTimeout(), expiryTimer = createTimeout();
   const [s, setS] = createStore({ info: {} as Row, key: '', showKey: false, attempt: null as Row | null, code: '', answers: {} as Record<string, IntegrationFormDraft>, showErrors: {} as Record<string, boolean> });
   let polling: SettingsOperation | null = null, attemptOp: SettingsOperation | null = null;
@@ -173,13 +173,25 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
 
   return <>
     <SettingsFeedback state={state} />
-    <If when={state.ready() && (!methods().length || envMethods().length > 0)}><SettingsGroup label={t('settings.providers.page.auth.title')}>
-      <If when={!methods().length}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>
+    <If when={state.ready() && ((!methods().length && !props.hideEmptyAuthNotice) || envMethods().length > 0)}><SettingsGroup label={t('settings.providers.page.auth.title')}>
+      <If when={!methods().length && !props.hideEmptyAuthNotice}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>
       <Each of={envMethods()}>{(m, i) => <SettingsRow label={t('settings.providers.auth.environment')} description={Array.isArray(m().names) ? (m().names as string[]).join('\n') : undefined} separated={i() > 0} />}</Each>
     </SettingsGroup></If>
-    <If when={!!keyMethod()}><SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')} actions={<SettingsActionButton testID="integration-save-key" label={t('settings.providers.page.actions.saveKey')} disabled={disabled() || !s.key().trim()} onPress={() => { void saveKey(); }} />}>
-      <SettingsRow layout="stacked" footer={<SettingsActionButton label={t('settings.providers.custom.toggleKey')} disabled={disabled()} onPress={() => setS('showKey', !s.showKey())} />}>
-        <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} value={s.key()} masked={!s.showKey()} fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={n => setS('key', n)} />
+    <If when={!!keyMethod()}><SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')} actions={<SettingsActionButton compact testID="integration-save-key" label={t('settings.providers.page.actions.saveKey')} disabled={disabled() || !s.key().trim()} onPress={() => { void saveKey(); }} />}>
+      <SettingsRow layout="inline">
+        <View class="flex-1 flex-row items-center min-w-0" style={{ gap: 6 }}>
+          <View class="flex-1 min-w-0">
+            <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} placeholder={t('settings.providers.page.auth.apiKeyPlaceholder')} value={s.key()} masked={!s.showKey()} fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={n => setS('key', n)} />
+          </View>
+          <Button
+            class="size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40"
+            accessibilityLabel={t('settings.providers.custom.toggleKey')}
+            disabled={disabled()}
+            onPress={() => setS('showKey', !s.showKey())}
+          >
+            <Icon name={s.showKey() ? 'eye-off' : 'eye'} size={18} color={settingsPalette().secondaryLabel} />
+          </Button>
+        </View>
       </SettingsRow>
       {formFields(keyMethod() || {})}
     </SettingsGroup></If>

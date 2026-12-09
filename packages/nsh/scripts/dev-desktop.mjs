@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,11 +74,22 @@ const dataRoot = process.env.YURI_NSH_DATA_DIR || path.join(
   process.platform === 'win32' ? process.env.APPDATA ?? homedir() : path.join(homedir(), 'Library', 'Application Support'),
   'com.yee94.yuri.nsh.dev',
 );
+const workspaceClientVersion = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(webDir, 'package.json'), 'utf8'));
+    return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '';
+  } catch {
+    return '';
+  }
+})();
 const hostEnv = {
   ...process.env,
   YURI_NSH_DATA_DIR: dataRoot,
   YURI_DATA_DIR: path.join(dataRoot, 'yuri'),
   YURI_DEV: '1',
+  ...(workspaceClientVersion && !process.env.YURI_NSH_CLIENT_VERSION
+    ? { YURI_NSH_CLIENT_VERSION: workspaceClientVersion }
+    : {}),
 };
 
 console.log(`[desktop:dev] data: ${dataRoot}`);

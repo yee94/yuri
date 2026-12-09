@@ -629,6 +629,9 @@ export function DesktopGuiPluginSurface(props: {
         onResize: height => {
           if (!alive()) return;
           if (isWorkStatus) {
+            // A hidden (display: none) panel collapses the WebView viewport and the plugin reflows to a
+            // bogus tall height; keep the last visible measurement so reopening never flashes it.
+            if (props.visible && !props.visible() && untracked(st.measured)) return;
             desktopGuiWorkStatusHeightCache.write(scope, readWorkStatusHeightKey(), height);
           }
           if (height !== untracked(st.height) || !untracked(st.measured)) {

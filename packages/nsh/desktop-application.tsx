@@ -73,7 +73,17 @@ import {
   registerDesktopHostRuntimeFallback,
   runWithHostRuntime,
   useHostRuntime,
+  type HostPoolConnectionSnapshot,
 } from './desktop-host-pool';
+import {
+  connectSshHost,
+  extractSshErrorCode,
+  formatSshErrorMessage,
+  listSshHosts,
+  resolveSshHostId,
+  subscribeSshStatus,
+  type SshConnectionPhase,
+} from './desktop-ssh-core';
 import {
   closeDesktopMainWindow,
   focusAnyOpenDesktopWindow,
@@ -779,6 +789,7 @@ function YuriDesktopShell(props: {
     phase: 'booting' as DesktopBootPhase,
     error: '',
     remoteLabel: '',
+    sshPhase: null as SshConnectionPhase | null,
   });
   let bootAttempt = 0;
   let localServerUnavailable = false;
@@ -790,9 +801,18 @@ function YuriDesktopShell(props: {
     activeHostLane = null;
   });
 
+  const resolveTargetHostRuntime = (preferredConnId?: string | null) => {
+    const id = preferredConnId?.trim() || untracked(winState.boundConnectionId);
+    return (id ? desktopHostPool.get(id) : null) ?? useHostRuntime();
+  };
   const isBootCurrent = (attempt: number) => untracked(isAlive) && attempt === bootAttempt;
-  const isBootConnected = () =>
-    app.online() || app.everConnectedForHost() || app.authExpired() || app.relayAuthFailed();
+  const isBootConnected = (preferredConnId?: string | null) => {
+    const rt = resolveTargetHostRuntime(preferredConnId);
+    if (rt) {
+      return rt.online() || rt.everConnectedForHost() || rt.authExpired() || rt.relayAuthFailed();
+    }
+    return app.online() || app.everConnectedForHost() || app.authExpired() || app.relayAuthFailed();
+  };
 
   function raceBootTimeout(work: Promise<unknown>, timeoutMs: number, onTimeout?: () => void) {
     return new Promise<void>((resolve, reject) => {
@@ -823,28 +843,75 @@ function YuriDesktopShell(props: {
   async function connectRemoteStartup(conn: Connection) {
     if (!untracked(isAlive)) return;
     const attempt = ++bootAttempt;
+    const sshHostId = resolveSshHostId(conn);
     setBoot({
       remoteLabel: conn.label?.trim() || '',
       error: '',
+      sshPhase: sshHostId ? 'connecting' : null,
       phase: 'connecting-remote',
     });
-    if (isBootConnected()) {
-      setBoot('phase', 'ready');
+    if (isBootConnected(conn.id)) {
+      setBoot({ sshPhase: null, phase: 'ready' });
       return;
     }
 
+    if (sshHostId) {
+      const stopStatus = subscribeSshStatus(status => {
+        if (status.id !== sshHostId || !isBootCurrent(attempt)) return;
+        setBoot('sshPhase', status.phase);
+      });
+      try {
+        const sshRes = await connectSshHost(sshHostId, {
+          select: props.isPrimaryWindow,
+          reuseIfConnected: true,
+          timeoutMs: 120_000,
+        });
+        if (!isBootCurrent(attempt)) return;
+        if (sshRes.snapshot) {
+          desktopHostPool.syncConnections(sshRes.snapshot as HostPoolConnectionSnapshot);
+        }
+        if (!props.isPrimaryWindow) {
+          try {
+            const activated = (await native('connection.activate', { id: conn.id })) as {
+              snapshot?: HostPoolConnectionSnapshot;
+            } | null;
+            if (activated?.snapshot) {
+              desktopHostPool.syncConnections(activated.snapshot);
+            }
+          } catch {
+            // Fall back to snapshot synced directly from desktop.ssh.connect.
+          }
+        }
+        await loadConnections().catch(() => {});
+        if (!isBootCurrent(attempt)) return;
+        setBoot('sshPhase', null);
+      } catch (err) {
+        if (!isBootCurrent(attempt)) return;
+        const errCode = extractSshErrorCode(err);
+        setBoot({
+          error: formatSshErrorMessage(errCode),
+          sshPhase: null,
+          phase: 'remote-error',
+        });
+        return;
+      } finally {
+        stopStatus();
+      }
+    }
+
+    const targetRt = resolveTargetHostRuntime(conn.id);
     let refreshError: unknown = null;
     let timedOut = false;
     try {
-      await raceBootTimeout(refresh(), REMOTE_STARTUP_TIMEOUT_MS, () => {
+      await raceBootTimeout(targetRt ? targetRt.refresh() : refresh(), REMOTE_STARTUP_TIMEOUT_MS, () => {
         timedOut = true;
       });
     } catch (err) {
       refreshError = err;
     }
     if (!isBootCurrent(attempt)) return;
-    if (isBootConnected()) {
-      setBoot('phase', 'ready');
+    if (isBootConnected(conn.id)) {
+      setBoot({ sshPhase: null, phase: 'ready' });
       return;
     }
     setBoot({
@@ -855,6 +922,7 @@ function YuriDesktopShell(props: {
           : refreshError
             ? String(refreshError)
             : '',
+      sshPhase: null,
       phase: 'remote-error',
     });
   }
@@ -959,7 +1027,23 @@ function YuriDesktopShell(props: {
       if (!untracked(isAlive)) return;
       const boundId = untracked(winState.boundConnectionId);
       if (boundId && boundId !== 'local') {
-        const boundConn = untracked(app.connections).find(c => c.id === boundId);
+        let boundConn = untracked(app.connections).find(c => c.id === boundId);
+        if (!boundConn && boundId.startsWith('ssh:')) {
+          const sshHostId = boundId.slice('ssh:'.length).trim();
+          if (sshHostId) {
+            const listed = await listSshHosts().catch(() => ({ hosts: [], statuses: {} }));
+            if (!untracked(isAlive)) return;
+            const hostCfg = listed.hosts.find(h => h.id === sshHostId);
+            boundConn = {
+              id: boundId,
+              label: hostCfg?.label || hostCfg?.host || sshHostId,
+              url: '',
+              transport: 'ssh',
+              sshHostId,
+              lastUsedAt: Date.now(),
+            };
+          }
+        }
         if (boundConn) {
           await connectRemoteStartup(boundConn);
           return;
@@ -1128,9 +1212,17 @@ function YuriDesktopShell(props: {
     desktopOpenRightSidebar(next);
   };
 
+  // Reactive: callers read it inside an effect so shortcuts are bound only while this window is focused.
+  const isThisWindowFocused = () => {
+    if (!isDesktopAvailable) return true;
+    const focused = focusedWindow();
+    if (!focused) return props.isPrimaryWindow;
+    return focused.id === props.windowId;
+  };
+
   // Register Electron-aligned dynamic desktop keyboard shortcuts (reacts to custom overrides & terminal focus)
   effect(() => {
-    if (desktopShortcutCaptureActive()) return;
+    if (desktopShortcutCaptureActive() || !isThisWindowFocused()) return;
     const overrides = desktopShortcutOverrides();
     const termFocused =
       desktopState.activeMainTab() === 'chat' &&
@@ -1138,12 +1230,6 @@ function YuriDesktopShell(props: {
       isDesktopTerminalFocused(props.windowId);
     const unbinds: Array<() => void> = [];
 
-    const isThisWindowFocused = () => {
-      if (!isDesktopAvailable) return true;
-      const focused = focusedWindow();
-      if (!focused) return props.isPrimaryWindow;
-      return focused.id === props.windowId;
-    };
     const scopedOptions = (options: KeyBindingOptions = { when: 'always' }): KeyBindingOptions =>
       props.isPrimaryWindow ? options : { ...options, scope: 'window' };
 
@@ -1157,10 +1243,7 @@ function YuriDesktopShell(props: {
         unbinds.push(
           safeBindDesktopKeymap(
             shortcutComboToNshKeystroke(combo),
-            () => {
-              if (!isThisWindowFocused()) return;
-              handler();
-            },
+            handler,
             boundOptions,
           ),
         );
@@ -1236,12 +1319,15 @@ function YuriDesktopShell(props: {
       'close_context_panel_tab',
       () => {
         clearDesktopModHints();
-        if (desktopHasOpenModal() || desktopState.activeMainTab() !== 'chat') return;
-        if (isDesktopTerminalFocused(props.windowId) && desktopState.bottomTerminalOpen()) {
-          emitDesktopShortcutCommand('close-terminal-tab', props.windowId);
-          return;
+        if (desktopHasOpenModal()) return;
+        if (desktopState.activeMainTab() === 'chat') {
+          if (isDesktopTerminalFocused(props.windowId) && desktopState.bottomTerminalOpen()) {
+            emitDesktopShortcutCommand('close-terminal-tab', props.windowId);
+            return;
+          }
+          if (desktopCloseActiveContextPanelTab()) return;
         }
-        desktopCloseActiveContextPanelTab();
+        getDesktopWindowRef(props.windowId)?.close();
       },
       { when: 'always', overFocused: true },
     );
@@ -1389,7 +1475,6 @@ function YuriDesktopShell(props: {
         safeBindDesktopKeymap(
           keystroke,
           () => {
-            if (!isThisWindowFocused()) return;
             if (!app.connection() || desktopHasOpenModal() || desktopLeaderKey.pending()) return;
             if (
               desktopState.activeMainTab() !== 'chat' &&
@@ -1481,15 +1566,9 @@ function YuriDesktopShell(props: {
       !(desktopState.bottomTerminalOpen() && isDesktopTerminalFocused(props.windowId)),
   );
   effect(() => {
-    if (desktopShortcutCaptureActive() || !canMoveFocusedSession()) return;
+    if (desktopShortcutCaptureActive() || !canMoveFocusedSession() || !isThisWindowFocused()) return;
     const overrides = desktopShortcutOverrides();
     const unbinds: Array<() => void> = [];
-    const isThisWindowFocused = () => {
-      if (!isDesktopAvailable) return true;
-      const focused = focusedWindow();
-      if (!focused) return props.isPrimaryWindow;
-      return focused.id === props.windowId;
-    };
     const options: KeyBindingOptions = props.isPrimaryWindow
       ? { when: 'always', overFocused: true }
       : { when: 'always', overFocused: true, scope: 'window' };
@@ -1503,7 +1582,6 @@ function YuriDesktopShell(props: {
           safeBindDesktopKeymap(
             shortcutComboToNshKeystroke(combo),
             () => {
-              if (!isThisWindowFocused()) return;
               clearDesktopModHints();
               if (!untracked(canMoveFocusedSession)) return;
               emitDesktopShortcutCommand(command, props.windowId);
@@ -1680,9 +1758,29 @@ function YuriDesktopShell(props: {
         const current = app.connection();
         if (current && current.id !== 'local') {
           void connectRemoteStartup(current);
-        } else {
-          void ensureLocalServerReady(true);
+          return;
         }
+        const boundId = untracked(winState.boundConnectionId);
+        if (boundId && boundId !== 'local') {
+          const matched = untracked(app.connections).find(c => c.id === boundId);
+          if (matched) {
+            void connectRemoteStartup(matched);
+            return;
+          }
+          const sshHostId = resolveSshHostId(boundId);
+          if (sshHostId) {
+            void connectRemoteStartup({
+              id: boundId,
+              label: boot.remoteLabel() || sshHostId,
+              url: '',
+              transport: 'ssh',
+              sshHostId,
+              lastUsedAt: Date.now(),
+            });
+            return;
+          }
+        }
+        void ensureLocalServerReady(true);
       },
     },
     {
@@ -1743,7 +1841,9 @@ function YuriDesktopShell(props: {
         <DesktopStartupSplash
           statusText={resolveDesktopStartupStatus(boot.phase(), {
             remoteHostLabel: boot.remoteLabel(),
+            sshPhase: boot.sshPhase(),
           })}
+          detailText={boot.phase() === 'remote-error' ? boot.error() : undefined}
           actions={boot.phase() === 'remote-error' ? remoteRecoveryActions() : undefined}
         />
       </If>
@@ -2223,7 +2323,7 @@ function YuriDesktopShell(props: {
       </If>
       <If when={props.isPrimaryWindow && isDesktopAvailable}>
         <NativeClientUpdateNotice
-          active={() => lifecycle() === 'active'}
+          active={() => true}
           ready={() => boot.phase() === 'ready'}
         />
         <DesktopStarPrompt

@@ -52,8 +52,11 @@ import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
 import { createHostUsageQuotaCache, usageHostCacheKey } from './usage-insights-cache';
 import {
+  extractSshErrorCode,
+  formatSshErrorMessage,
   formatSshUpdateSummary,
   getSshStatuses,
+  isSshPhaseConnected,
   retrySshHostUpdate,
   subscribeSshStatus,
   type SshHostStatus,
@@ -71,6 +74,7 @@ import {
   desktopOpenSession,
   desktopOpenSettings,
   desktopRequestComposerFocus,
+  desktopShowToast,
   desktopState,
   desktopToggleBottomTerminal,
   desktopToggleBrowserTab,
@@ -2103,7 +2107,22 @@ function DesktopServicesPopover(props: {
                         onPress={() => {
                           desktopState.servicesMenuOpen.set(false);
                           if (!selected()) {
-                            void switchDesktopWindowConnection(conn().id);
+                            const target = conn();
+                            const sid = sshHostId();
+                            if (sid && !isSshPhaseConnected(sshStatus()?.phase)) {
+                              desktopShowToast(
+                                t('desktopHostSwitcher.startup.connectingTo', { host: target.label || sid }),
+                                'info',
+                              );
+                            }
+                            void switchDesktopWindowConnection(target.id).catch(err => {
+                              desktopShowToast(
+                                sid
+                                  ? formatSshErrorMessage(extractSshErrorCode(err))
+                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: target.label }),
+                                'error',
+                              );
+                            });
                           } else {
                             props.onRefresh?.();
                           }

@@ -2,10 +2,15 @@ name: TestFlight External Review
 
 on:
   workflow_run:
-    workflows: [Release, Mobile Release]
+    workflows: [Release, Mobile Release, Yuri NSH Native Beta]
     types: [completed]
   workflow_dispatch:
     inputs:
+      app:
+        description: App with the uploaded build
+        type: choice
+        options: [yuriai, native]
+        default: yuriai
       version:
         description: Release version already uploaded to TestFlight
         required: true
@@ -15,23 +20,27 @@ on:
         required: true
         type: string
       publish_external:
-        description: Also associate external group and submit Beta App Review (stable only)
+        description: Also submit a stable Yuri Native build for Beta App Review
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: testflight-external-review
-  cancel-in-progress: false
-
 jobs:
   review:
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')) }}
+    name: Distribute ${{ matrix.app == 'native' && 'Yuri Native' || 'YuriAI' }}
     runs-on: ubuntu-latest
     timeout-minutes: 70
+    concurrency:
+      group: testflight-review-${{ matrix.app }}
+      queue: max
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["yuriai","native"]' || (inputs.app == 'native' && '["native"]' || '["yuriai"]')) }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -43,6 +52,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          APP: ${{ matrix.app }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
           INPUT_PUBLISH_EXTERNAL: ${{ inputs.publish_external }}
@@ -53,24 +63,27 @@ jobs:
           const env = process.env;
           let version = env.INPUT_VERSION;
           let buildNumber = env.INPUT_BUILD_NUMBER;
-          let publishExternal = env.INPUT_PUBLISH_EXTERNAL === 'true';
+          let distribution = env.INPUT_PUBLISH_EXTERNAL === 'true' ? 'both' : 'internal';
           if (env.SOURCE_RUN_ID) {
+            const artifactName = env.APP === 'native' ? 'nsh-testflight-review-request' : 'testflight-review-request';
             const pages = JSON.parse(execFileSync('gh', ['api', '--paginate', '--slurp', `repos/${env.GITHUB_REPOSITORY}/actions/runs/${env.SOURCE_RUN_ID}/artifacts?per_page=100`], { encoding: 'utf8' }));
-            const artifacts = pages.flatMap(page => page.artifacts).filter(item => item.name === 'testflight-review-request');
+            const artifacts = pages.flatMap(page => page.artifacts).filter(item => item.name === artifactName);
             if (artifacts.length === 0) {
               console.log('No TestFlight distribution requested by this run.');
               process.exit(0);
             }
             if (artifacts.length !== 1 || artifacts[0].expired) throw new Error('Review request is ambiguous or expired.');
-            execFileSync('gh', ['run', 'download', env.SOURCE_RUN_ID, '--repo', env.GITHUB_REPOSITORY, '--name', 'testflight-review-request', '--dir', env.RUNNER_TEMP]);
+            execFileSync('gh', ['run', 'download', env.SOURCE_RUN_ID, '--repo', env.GITHUB_REPOSITORY, '--name', artifactName, '--dir', env.RUNNER_TEMP]);
             const request = JSON.parse(readFileSync(`${env.RUNNER_TEMP}/testflight-review.json`, 'utf8'));
             if (request.runId !== env.SOURCE_RUN_ID || request.sha !== env.SOURCE_SHA) throw new Error('Review request does not match its source run.');
             ({ version, buildNumber } = request);
-            publishExternal = request.publishExternal ?? true;
+            distribution = env.APP === 'native' ? 'external' : 'internal';
           }
           if (!/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(version) || !/^\d+$/.test(buildNumber)) throw new Error('Invalid release version or build number.');
-          if (publishExternal && version.includes('-')) throw new Error('External review requires a stable version.');
-          appendFileSync(env.GITHUB_OUTPUT, `requested=true\nversion=${version}\nbuild_number=${buildNumber}\ndistribution=${publishExternal ? 'both' : 'internal'}\n`);
+          if (distribution !== 'internal' && (env.APP !== 'native' || version.includes('-'))) {
+            throw new Error('External review requires a stable Yuri Native version.');
+          }
+          appendFileSync(env.GITHUB_OUTPUT, `requested=true\nversion=${version}\nbuild_number=${buildNumber}\ndistribution=${distribution}\n`);
           NODE
 
       - name: Distribute existing build to testers
@@ -81,11 +94,11 @@ jobs:
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_BASE64 }}
           APP_STORE_CONNECT_PRIVATE_KEY_PATH: ${{ runner.temp }}/testflight-auth.p8
-          TESTFLIGHT_BUNDLE_ID: com.yee94.yuri
+          TESTFLIGHT_BUNDLE_ID: ${{ matrix.app == 'native' && 'com.yee94.yuri.nsh' || 'com.yee94.yuri' }}
           TESTFLIGHT_VERSION: ${{ steps.request.outputs.version }}
           TESTFLIGHT_BUILD_NUMBER: ${{ steps.request.outputs.build_number }}
-          TESTFLIGHT_EXTERNAL_BETA_GROUP_ID: ${{ vars.TESTFLIGHT_EXTERNAL_BETA_GROUP_ID }}
-          TESTFLIGHT_INTERNAL_BETA_GROUP_ID: ${{ vars.TESTFLIGHT_INTERNAL_BETA_GROUP_ID }}
+          TESTFLIGHT_EXTERNAL_BETA_GROUP_ID: ${{ vars.NSH_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID }}
+          TESTFLIGHT_INTERNAL_BETA_GROUP_ID: ${{ vars[matrix.app == 'native' && 'NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID' || 'TESTFLIGHT_INTERNAL_BETA_GROUP_ID'] }}
           TESTFLIGHT_DISTRIBUTION: ${{ steps.request.outputs.distribution }}
         run: |
           set -euo pipefail

@@ -443,4 +443,73 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     expect(parsedLayout.activeContextTabId).toBe('file:/repo/app.ts');
     await draft.close();
   });
+
+  test('switchDesktopWindowConnection still calls desktop.ssh.connect (reuseIfConnected) when ssh:<id> is already persisted in app.connections', async () => {
+    const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 2, transport: 'direct' };
+    const staleSshConn = {
+      id: 'ssh:devbox',
+      label: 'DevBox',
+      url: 'http://127.0.0.1:60038',
+      lastUsedAt: 1,
+      transport: 'ssh',
+      sshHostId: 'devbox',
+    };
+    const refreshedSshConn = {
+      ...staleSshConn,
+      url: 'http://127.0.0.1:61234',
+      lastUsedAt: 3,
+    };
+    mocks.globalConnections.set([localConn, staleSshConn]);
+    mocks.globalConnection.set(localConn);
+
+    const mainWin = createDesktopWindowState('main', { initialConnectionId: 'local' });
+
+    mocks.state.nativeHandler = async (name, body) => {
+      if (name === 'desktop.ssh.connect') {
+        expect(body).toEqual({ id: 'devbox', select: false, reuseIfConnected: true });
+        return {
+          status: { id: 'devbox', phase: 'connected', localPort: 61234, connectionId: 'ssh:devbox', updatedAt: 20 },
+          connection: refreshedSshConn,
+          runtimeScope: { hostID: 'ssh:devbox', lease: 'lease-ssh-fresh' },
+          snapshot: {
+            connections: [localConn, refreshedSshConn],
+            selected: 'local',
+            runtimeScope: { hostID: 'local', lease: 'lease-local' },
+            leases: {
+              local: { hostID: 'local', lease: 'lease-local' },
+              'ssh:devbox': { hostID: 'ssh:devbox', lease: 'lease-ssh-fresh' },
+            },
+          },
+        };
+      }
+      if (name === 'connection.activate') {
+        return {
+          connection: refreshedSshConn,
+          runtimeScope: { hostID: 'ssh:devbox', lease: 'lease-ssh-fresh' },
+          snapshot: {
+            connections: [localConn, refreshedSshConn],
+            selected: 'local',
+            runtimeScope: { hostID: 'local', lease: 'lease-local' },
+            leases: {
+              local: { hostID: 'local', lease: 'lease-local' },
+              'ssh:devbox': { hostID: 'ssh:devbox', lease: 'lease-ssh-fresh' },
+            },
+          },
+        };
+      }
+      if (name === 'connection.list') {
+        return {
+          connections: [localConn, refreshedSshConn],
+          selected: 'local',
+          runtimeScope: { hostID: 'local', lease: 'lease-local' },
+        };
+      }
+      return null;
+    };
+
+    await switchDesktopWindowConnection('ssh:devbox', 'main');
+    expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(true);
+    expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'ssh:devbox')).toBe(true);
+    expect(mainWin.boundConnectionId()).toBe('ssh:devbox');
+  });
 });

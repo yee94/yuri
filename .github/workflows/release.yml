@@ -58,10 +58,7 @@ jobs:
       # Semver prerelease (e.g. 1.16.94-beta.2) must never become GitHub Latest
       # or enter the Vercel auto-update feed used by stable packaged clients.
       is_prerelease: ${{ steps.get_version.outputs.is_prerelease }}
-      # Mobile plan mode ("ota" | "native") from mobile-release-plan.mjs.
-      # Drives whether iOS/TestFlight builds: native betas and ALL stable
-      # releases upload iOS; web-only betas skip it. Also gates the
-      # minShellReleaseVersion floor raise in mobile-native-targets.
+      # The mobile plan controls the shared OTA shell floor independently of TestFlight.
       plan_mode: ${{ steps.mobile_plan.outputs.mode }}
       source_sha: ${{ steps.recovery.outputs.source_sha || github.sha }}
       build_number: ${{ steps.recovery.outputs.build_number || github.run_number }}
@@ -721,12 +718,7 @@ jobs:
       release_tag: v${{ needs.create-release.outputs.version }}
       upload_github_release: true
       build_android: true
-      # TestFlight follows the native requirement, not the v* tag itself:
-      # native-mode betas and ALL stable releases build + upload iOS (betas
-      # internal-only, stable also publishes the external group); web-only
-      # (mode: ota) betas skip iOS entirely — existing shells update via OTA.
-      build_ios: ${{ !inputs.skip_ios && (needs.create-release.outputs.plan_mode == 'native' || !contains(needs.create-release.outputs.version, '-')) }}
-      publish_external_testflight: ${{ !inputs.skip_ios && !contains(needs.create-release.outputs.version, '-') }}
+      build_ios: ${{ !inputs.skip_ios }}
       # Bake OTA channel into the native shell at mobile:sync. Prerelease tags
       # stay on beta; plain semver store builds use stable.
       ota_channel: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
@@ -1000,16 +992,10 @@ jobs:
           SESSION_KEY_FILE: ${{ steps.zip.outputs.session_key_file }}
           # Match the channel baked into this release's shells (see mobile-release inputs).
           OTA_CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
-          TESTFLIGHT_PUBLIC_URL: ${{ vars.TESTFLIGHT_PUBLIC_URL }}
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/ota-native-targets"
           ANDROID_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}"
-          # Advertise iOS only when this release uploaded a build and the Yuri
-          # external group's public link has been configured. Review remains async.
-          IOS_URL="${TESTFLIGHT_PUBLIC_URL:-}"
-          BUILD_IOS="${{ needs.create-release.outputs.plan_mode == 'native' || !contains(needs.create-release.outputs.version, '-') }}"
-          if [[ -z "$IOS_URL" ]]; then BUILD_IOS=false; fi
           PLAN_JSON="$(node scripts/mobile-release-plan.mjs --json)"
           PLAN_MODE="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).mode || '')" "$PLAN_JSON")"
           echo "mobile-release-plan mode=$PLAN_MODE"
@@ -1039,7 +1025,7 @@ jobs:
           fi
           node scripts/mobile-ota/assemble-snapshot.mjs "${ASSEMBLE_ARGS[@]}"
 
-          OUT="$OUT" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" IOS_URL="$IOS_URL" ANDROID_URL="$ANDROID_URL" OTA_CHANNEL="$OTA_CHANNEL" BUILD_IOS="$BUILD_IOS" PLAN_MODE="$PLAN_MODE" \
+          OUT="$OUT" VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" ANDROID_URL="$ANDROID_URL" OTA_CHANNEL="$OTA_CHANNEL" PLAN_MODE="$PLAN_MODE" \
             node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
           import path from 'node:path';
@@ -1047,10 +1033,8 @@ jobs:
           const out = process.env.OUT;
           const version = process.env.VERSION;
           const build = Number.parseInt(process.env.BUILD_NUMBER, 10);
-          const iosUrl = process.env.IOS_URL;
           const androidUrl = process.env.ANDROID_URL;
           const channel = process.env.OTA_CHANNEL;
-          const buildIos = process.env.BUILD_IOS === 'true';
           const planMode = process.env.PLAN_MODE;
           const channelPath = path.join(out, 'ota', 'channels', `${channel}.json`);
           const manifest = JSON.parse(readFileSync(channelPath, 'utf8'));
@@ -1077,14 +1061,6 @@ jobs:
               build,
               status: 'published',
               installUrl: androidUrl,
-            };
-          }
-          if (buildIos) {
-            manifest.nativeTargets.ios = {
-              version,
-              build,
-              status: 'published',
-              installUrl: iosUrl,
             };
           }
           writeFileSync(channelPath, `${JSON.stringify(manifest, null, 2)}\n`);

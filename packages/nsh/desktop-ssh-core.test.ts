@@ -74,6 +74,7 @@ import {
   normalizeSshBackgroundUpdate,
   normalizeSshHostStatus,
   removeSshHost,
+  resolveSshHostId,
   retrySshHostUpdate,
   saveSshHost,
   sshPhaseLabel,
@@ -242,6 +243,7 @@ describe('formatters and phase helpers', () => {
 
   test('phase helpers identify busy/connected states and resolve existing i18n keys', () => {
     expect(isSshPhaseBusy('connecting')).toBe(true);
+    expect(isSshPhaseBusy('bootstrapping')).toBe(true);
     expect(isSshPhaseBusy('tunneling')).toBe(true);
     expect(isSshPhaseBusy('probing')).toBe(true);
     expect(isSshPhaseBusy('connected')).toBe(false);
@@ -253,13 +255,21 @@ describe('formatters and phase helpers', () => {
 
     expect(sshPhaseLabelKey('disconnected')).toBe('assistants.channels.status.disconnected');
     expect(sshPhaseLabelKey('connecting')).toBe('desktopHostSwitcher.sshPhase.connectingSsh');
+    expect(sshPhaseLabelKey('bootstrapping')).toBe('desktopHostSwitcher.sshPhase.startingServer');
     expect(sshPhaseLabelKey('tunneling')).toBe('desktopHostSwitcher.sshPhase.forwardingPorts');
     expect(sshPhaseLabelKey('probing')).toBe('desktopHostSwitcher.sshPhase.probingRemote');
     expect(sshPhaseLabelKey('connected')).toBe('desktopHostSwitcher.status.connected');
     expect(sshPhaseLabelKey('error')).toBe('desktopHostSwitcher.sshPhase.error');
 
     expect(sshPhaseLabel('connected')).toBe('Connected');
+    expect(sshPhaseLabel('bootstrapping')).toBe('Starting server');
     expect(sshPhaseLabel('tunneling')).toBe('Forwarding ports');
+
+    expect(resolveSshHostId('ssh:devbox')).toBe('devbox');
+    expect(resolveSshHostId({ id: 'ssh:devbox', sshHostId: 'explicit-box' })).toBe('explicit-box');
+    expect(resolveSshHostId({ id: 'ssh:devbox' })).toBe('devbox');
+    expect(resolveSshHostId({ id: 'local' })).toBeNull();
+    expect(resolveSshHostId(null)).toBeNull();
   });
 
   test('formatSshUpdateSummary formats versions, available updates, progress, and failures', () => {
@@ -465,6 +475,17 @@ describe('bridge wrappers and status subscriptions', () => {
     );
     expect(connected.connectionId).toBe('ssh:h1');
     expect(connected.status.localUrl).toBe('http://127.0.0.1:44100');
+
+    mocks.call.mockResolvedValueOnce({
+      status: { id: 'h1', phase: 'connected', localPort: 44100, updatedAt: 100 },
+      connection: { id: 'ssh:h1', url: 'http://127.0.0.1:44100' },
+    });
+    await connectSshHost('h1', { select: false, reuseIfConnected: true, timeoutMs: 120_000 });
+    expect(mocks.call).toHaveBeenCalledWith(
+      'desktop.ssh.connect',
+      { id: 'h1', select: false, reuseIfConnected: true },
+      { timeout: 120_000 },
+    );
 
     mocks.call.mockResolvedValueOnce({
       status: { id: 'h1', phase: 'disconnected', updatedAt: 101 },

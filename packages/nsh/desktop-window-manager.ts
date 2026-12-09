@@ -224,11 +224,15 @@ export async function switchDesktopWindowConnection(
       select: resolvedWindowId === MAIN_WINDOW_ID,
     }).catch(() => {});
   } else if (id.startsWith('ssh:')) {
-    const known = untracked(app.connections).some(c => c.id === id);
-    if (!known) {
-      const sshHostId = id.slice('ssh:'.length).trim();
-      if (sshHostId) {
-        await connectSshHost(sshHostId, { select: false });
+    const sshHostId = id.slice('ssh:'.length).trim();
+    if (sshHostId) {
+      const sshRes = await connectSshHost(sshHostId, {
+        select: false,
+        reuseIfConnected: true,
+        timeoutMs: 120_000,
+      });
+      if (sshRes.snapshot) {
+        desktopHostPool.syncConnections(sshRes.snapshot as HostPoolConnectionSnapshot);
       }
     }
   }
