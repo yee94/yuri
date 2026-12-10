@@ -3486,6 +3486,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.shell.back': '戻る',
   'chat.workStatus.shell.readOnly': 'Agent Shell · AI が操作、閲覧のみ',
   'chat.workStatus.shell.stop': 'シェルを停止',
+  'chat.workStatus.shell.stopping': '停止中…',
+  'chat.workStatus.shell.stopped': '停止済み',
   'chat.workStatus.shell.stopFailed': 'シェルを停止できませんでした',
   'chat.workStatus.shell.exited': '終了しました',
   'chat.workStatus.shell.noOutput': '出力はまだありません',

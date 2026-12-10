@@ -3487,6 +3487,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.shell.back': '뒤로',
   'chat.workStatus.shell.readOnly': 'Agent Shell · AI가 조작하며 보기만 가능',
   'chat.workStatus.shell.stop': '셸 중지',
+  'chat.workStatus.shell.stopping': '중지 중…',
+  'chat.workStatus.shell.stopped': '중지됨',
   'chat.workStatus.shell.stopFailed': '셸을 중지하지 못했습니다',
   'chat.workStatus.shell.exited': '종료됨',
   'chat.workStatus.shell.noOutput': '아직 출력이 없습니다',

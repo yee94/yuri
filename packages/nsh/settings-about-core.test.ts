@@ -23,6 +23,12 @@ describe('three independently authoritative About versions', () => {
     expect(controller.state().host.value).toEqual({ version: '2.3.0' });
     expect(controller.state().opencode.value).toEqual({ version: '2.1.7', management: 'manual-external', canManage: false });
   });
+  test('a desktop shell that ships an updater is still a readable client identity', async () => {
+    const { controller, call } = fixture();
+    call.mockImplementation(async name => name === 'native.clientMetadata' ? { ...metadata, updates: { status: 'supported' } } : { schemaVersion: 2, mode: 'event-recorder', enabled: false });
+    await controller.refresh();
+    expect(controller.state().client).toEqual({ value: { version: '0.1.0', build: '1', update: 'supported' }, status: 'ready', refreshing: false });
+  });
   test('missing native identity remains unknown, not filled from package or Host', () => {
     expect(parseAboutClient({ schemaVersion: 1, yuriVersion: '9.0.0', updates: { status: 'unsupported' } })).toEqual({ version: null, build: null, update: 'unsupported' });
     expect(parseAboutHost({ version: '4.0.0' })).toEqual({ version: null });

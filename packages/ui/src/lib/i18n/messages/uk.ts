@@ -3468,6 +3468,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.workStatus.shell.back": "Назад",
   "chat.workStatus.shell.readOnly": "Agent Shell · Керується ШІ, лише перегляд",
   "chat.workStatus.shell.stop": "Зупинити оболонку",
+  "chat.workStatus.shell.stopping": "Зупинення…",
+  "chat.workStatus.shell.stopped": "Зупинено",
   "chat.workStatus.shell.stopFailed": "Не вдалося зупинити оболонку",
   "chat.workStatus.shell.exited": "Завершено",
   "chat.workStatus.shell.noOutput": "Виводу ще немає",

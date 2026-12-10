@@ -3488,6 +3488,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.shell.back': '返回',
   'chat.workStatus.shell.readOnly': 'Agent Shell · 由 AI 操作，仅可查看',
   'chat.workStatus.shell.stop': '停止 Shell',
+  'chat.workStatus.shell.stopping': '正在停止…',
+  'chat.workStatus.shell.stopped': '已停止',
   'chat.workStatus.shell.stopFailed': '无法停止 Shell',
   'chat.workStatus.shell.exited': '已退出',
   'chat.workStatus.shell.noOutput': '暂无输出',

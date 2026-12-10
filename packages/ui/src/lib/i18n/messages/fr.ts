@@ -3485,6 +3485,8 @@ export const dict = {
   'chat.workStatus.shell.back': 'Retour',
   'chat.workStatus.shell.readOnly': 'Agent Shell · Piloté par l’IA, lecture seule',
   'chat.workStatus.shell.stop': 'Arrêter le shell',
+  'chat.workStatus.shell.stopping': 'Arrêt…',
+  'chat.workStatus.shell.stopped': 'Arrêté',
   'chat.workStatus.shell.stopFailed': 'Impossible d’arrêter le shell',
   'chat.workStatus.shell.exited': 'Terminé',
   'chat.workStatus.shell.noOutput': 'Aucune sortie pour le moment',

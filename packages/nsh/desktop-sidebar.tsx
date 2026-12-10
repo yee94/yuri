@@ -32,6 +32,10 @@ import {
 } from './kit';
 import { id as randomId, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, text, unwrap, type ChatTarget, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
 import { resolveActiveProjectsAttention } from './desktop-host-pool';
+import {
+  createDesktopDoubleClickDetector,
+  recordDesktopPressDoubleClick,
+} from './desktop-double-click-core';
 import { readProjectsBlocking, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
@@ -84,6 +88,10 @@ import {
   subscribeDesktopShortcutCommand,
   type DesktopNavigableSession,
 } from './desktop-shortcuts';
+import {
+  formatDesktopShortcutDisplay,
+  getEffectiveDesktopShortcutCombo,
+} from './desktop-shortcut-registry';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -476,87 +484,6 @@ export function resolveDesktopProjectSessionWorktreeLabel(input: {
   liveBranch?: string | null;
 }): string {
   return resolveDesktopProjectSessionSubtitle(input)?.label ?? '';
-}
-
-export const DESKTOP_SESSION_DOUBLE_CLICK_MS = 400;
-export const DESKTOP_SESSION_DOUBLE_CLICK_DISTANCE_PX = 8;
-
-export type DesktopSessionPressInput = {
-  sessionId: string;
-  clickCount?: number;
-  x?: number;
-  y?: number;
-  hasModifiers?: boolean;
-  now?: number;
-};
-
-/**
- * Detects pointer double-clicks on sidebar session rows so double-clicking opens the
- * session in a floating Mini Chat window (matching Electron `SessionNodeItem`).
- * Prefers native OS `PressEvent.clickCount`, ignores keyboard / assistive activations
- * (`clickCount === 0`) and modified clicks, prevents cross-row misfires when a list
- * shifts between clicks, and provides a bounded time+distance fallback for runtimes
- * that always report `clickCount === 1`.
- */
-export function createDesktopSessionDoubleClickDetector() {
-  let lastClick: { sessionId: string; at: number; x: number; y: number } | null = null;
-
-  return {
-    record(input: DesktopSessionPressInput): boolean {
-      const now = input.now ?? Date.now();
-      const x = typeof input.x === 'number' && Number.isFinite(input.x) ? input.x : Number.NaN;
-      const y = typeof input.y === 'number' && Number.isFinite(input.y) ? input.y : Number.NaN;
-      const clickCount = input.clickCount ?? 1;
-
-      if (input.hasModifiers || clickCount === 0) {
-        lastClick = null;
-        return false;
-      }
-
-      if (clickCount >= 2) {
-        if (clickCount % 2 !== 0) {
-          lastClick = { sessionId: input.sessionId, at: now, x, y };
-          return false;
-        }
-        const shiftedFromOtherRow =
-          lastClick !== null &&
-          lastClick.sessionId !== input.sessionId &&
-          now - lastClick.at >= 0 &&
-          now - lastClick.at <= DESKTOP_SESSION_DOUBLE_CLICK_MS;
-        if (shiftedFromOtherRow) {
-          lastClick = { sessionId: input.sessionId, at: now, x, y };
-          return false;
-        }
-        lastClick = null;
-        return true;
-      }
-
-      if (
-        lastClick !== null &&
-        lastClick.sessionId === input.sessionId &&
-        now - lastClick.at >= 0 &&
-        now - lastClick.at <= DESKTOP_SESSION_DOUBLE_CLICK_MS
-      ) {
-        const bothFinite =
-          Number.isFinite(x) &&
-          Number.isFinite(y) &&
-          Number.isFinite(lastClick.x) &&
-          Number.isFinite(lastClick.y);
-        const withinDistance =
-          !bothFinite || Math.hypot(x - lastClick.x, y - lastClick.y) <= DESKTOP_SESSION_DOUBLE_CLICK_DISTANCE_PX;
-        if (withinDistance) {
-          lastClick = null;
-          return true;
-        }
-      }
-
-      lastClick = { sessionId: input.sessionId, at: now, x, y };
-      return false;
-    },
-    reset() {
-      lastClick = null;
-    },
-  };
 }
 
 export const DESKTOP_DIR_BRANCH_MAX_CONCURRENCY = 2;
@@ -1656,7 +1583,7 @@ export function DesktopSidebar(props: {
       dirBranches.set(key, branch);
     },
   });
-  const sessionDoubleClick = createDesktopSessionDoubleClickDetector();
+  const sessionDoubleClick = createDesktopDoubleClickDetector();
   let canonicalFetchKey = '';
   let canonicalFetchInFlight = false;
   let sidebarListNode: ListRef | null = null;
@@ -3305,18 +3232,7 @@ export function DesktopSidebar(props: {
     }
     const allowDoubleClick = options?.allowDoubleClick !== false;
     const isDoubleClick = allowDoubleClick
-      ? sessionDoubleClick.record({
-          sessionId: session.id,
-          clickCount: event.clickCount,
-          x: event.pagePosition.x,
-          y: event.pagePosition.y,
-          hasModifiers: Boolean(
-            event.modifiers.platform ||
-              event.modifiers.control ||
-              event.modifiers.alt ||
-              event.modifiers.shift,
-          ),
-        })
+      ? recordDesktopPressDoubleClick(sessionDoubleClick, session.id, event)
       : (sessionDoubleClick.reset(), false);
     if (isDoubleClick && props.onOpenMiniChat && session.directory) {
       props.onOpenMiniChat(session);
@@ -3740,7 +3656,21 @@ export function DesktopSidebar(props: {
     return <DesktopProjectBadgeIcon project={() => details.project} size={14} fallbackSize={14} />;
   }
 
-  function DesktopSessionSlotBadge(badgeProps: { slot: () => number | null; right: number; top?: number; centered?: boolean }) {
+  const assistantShortcutLabel = () =>
+    formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('switch_assistant_1'));
+  const assistantHintSlot = () =>
+    desktopModHintsVisible() && app.bots().length > 0 && assistantShortcutLabel() ? 1 : null;
+
+  function DesktopSessionSlotBadge(badgeProps: {
+    slot: () => number | null;
+    right: number;
+    top?: number;
+    centered?: boolean;
+    format?: (slot: number) => string;
+    testIDPrefix?: string;
+  }) {
+    const label = (slot: number) => (badgeProps.format ?? formatSlotBadge)(slot);
+    const testID = (slot: number) => (badgeProps.testIDPrefix ?? 'desktop-session-slot-') + slot;
     return (
       <If when={badgeProps.slot()}>
         {n =>
@@ -3756,16 +3686,16 @@ export function DesktopSidebar(props: {
                 pointerEvents: 'none',
               }}
             >
-              <View testID={'desktop-session-slot-' + n()}>
-                <DesktopShortcutKbd shortcut={formatSlotBadge(n())} variant="hint" />
+              <View testID={testID(n())}>
+                <DesktopShortcutKbd shortcut={label(n())} variant="hint" />
               </View>
             </View>
           ) : (
             <View
-              testID={'desktop-session-slot-' + n()}
+              testID={testID(n())}
               style={{ position: 'absolute', right: badgeProps.right, top: badgeProps.top ?? 6, zIndex: 3, pointerEvents: 'none' }}
             >
-              <DesktopShortcutKbd shortcut={formatSlotBadge(n())} variant="hint" />
+              <DesktopShortcutKbd shortcut={label(n())} variant="hint" />
             </View>
           )
         }
@@ -4388,7 +4318,7 @@ export function DesktopSidebar(props: {
         <If when={app.botsEnabled() || app.bots().length > 0}>
           <Button
             testID="desktop-nav-assistants"
-            style={navBtnStyle(desktopState.activeMainTab() === 'assistant')}
+            style={{ position: 'relative', ...navBtnStyle(desktopState.activeMainTab() === 'assistant') }}
             hoverStyle={{ backgroundColor: p().hover }}
             activeStyle={{ backgroundColor: p().selection }}
             onPress={() => desktopOpenMainTab('assistant')}
@@ -4426,7 +4356,7 @@ export function DesktopSidebar(props: {
                 <If when={anyAssistantWorking()}>
                   <View
                     accessibilityLabel={t('assistants.contact.working')}
-                    style={{ flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}
+                    style={{ flexShrink: 0, alignItems: 'center', justifyContent: 'center', opacity: assistantHintSlot() ? 0 : 1 }}
                   >
                     <DesktopBusyRing size={13} color={p().primary} active={desktopState.sidebarOpen()} />
                   </View>
@@ -4442,6 +4372,7 @@ export function DesktopSidebar(props: {
                   backgroundColor: p().unreadBadge,
                   alignItems: 'center',
                   justifyContent: 'center',
+                  opacity: assistantHintSlot() ? 0 : 1,
                 }}
               >
                 <Text style={{ fontSize: 10, fontWeight: '600', color: '#FFFFFF' }}>
@@ -4449,6 +4380,13 @@ export function DesktopSidebar(props: {
                 </Text>
               </View>
             </If>
+            <DesktopSessionSlotBadge
+              slot={assistantHintSlot}
+              format={assistantShortcutLabel}
+              testIDPrefix="desktop-assistant-slot-"
+              right={8}
+              centered
+            />
           </Button>
         </If>
 

@@ -5,6 +5,10 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import {
+  createDesktopDoubleClickDetector,
+  recordDesktopPressDoubleClick,
+} from './desktop-double-click-core';
 import { record, sessionActivityAt, text, type Session } from './model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -602,87 +606,96 @@ describe('desktop sidebar session unread dot alignment with Electron', () => {
   });
 });
 
-function extractSessionDoubleClickDetector(): () => {
-  record: (input: {
-    sessionId: string;
-    clickCount?: number;
-    x?: number;
-    y?: number;
-    hasModifiers?: boolean;
-    now?: number;
-  }) => boolean;
-  reset: () => void;
-} {
-  const start = sidebarSource.indexOf('export const DESKTOP_SESSION_DOUBLE_CLICK_MS =');
-  const end = sidebarSource.indexOf('\n/** Partitions sessions into pinned', start);
-  if (start < 0 || end < 0) throw new Error('Desktop session double-click detector not found');
-  const snippet = sidebarSource.slice(start, end);
-  const compiled = ts.transpileModule(snippet, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
-  return mod.exports.createDesktopSessionDoubleClickDetector as ReturnType<
-    typeof extractSessionDoubleClickDetector
-  >;
-}
-
-const createDesktopSessionDoubleClickDetector = extractSessionDoubleClickDetector();
-
-describe('desktop sidebar double-click to open Mini Chat window', () => {
+describe('desktop double-click detector to open Mini Chat window', () => {
   it('triggers on native clickCount=2, ignores keyboard/modifier/triple clicks, and rejects shifted rows', () => {
-    const detector = createDesktopSessionDoubleClickDetector();
+    const detector = createDesktopDoubleClickDetector();
 
-    // Native single click followed by native double click on the same session
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 1000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 2, x: 41, y: 121, now: 1180 })).toBe(true);
+    // Native single click followed by native double click on the same item
+    expect(detector.record({ id: 's1', clickCount: 1, x: 40, y: 120, now: 1000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 2, x: 41, y: 121, now: 1180 })).toBe(true);
     // Triple click does not immediately re-trigger
-    expect(detector.record({ sessionId: 's1', clickCount: 3, x: 41, y: 121, now: 1300 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 3, x: 41, y: 121, now: 1300 })).toBe(false);
     // Fourth click (second pair) triggers again
-    expect(detector.record({ sessionId: 's1', clickCount: 4, x: 41, y: 121, now: 1420 })).toBe(true);
+    expect(detector.record({ id: 's1', clickCount: 4, x: 41, y: 121, now: 1420 })).toBe(true);
 
     // Keyboard or assistive activation (clickCount=0) never triggers double-click
-    expect(detector.record({ sessionId: 's1', clickCount: 0, x: 0, y: 0, now: 2000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 0, x: 0, y: 0, now: 2050 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 0, x: 0, y: 0, now: 2000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 0, x: 0, y: 0, now: 2050 })).toBe(false);
 
     // Modified clicks never trigger double-click and clear prior click
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 3000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 2, x: 40, y: 120, hasModifiers: true, now: 3100 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 40, y: 120, now: 3000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 2, x: 40, y: 120, hasModifiers: true, now: 3100 })).toBe(false);
 
     // List shift between click 1 (s1) and click 2 (s2) must not open s2 in Mini Chat
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 4000 })).toBe(false);
-    expect(detector.record({ sessionId: 's2', clickCount: 2, x: 40, y: 120, now: 4120 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 40, y: 120, now: 4000 })).toBe(false);
+    expect(detector.record({ id: 's2', clickCount: 2, x: 40, y: 120, now: 4120 })).toBe(false);
   });
 
   it('supports bounded time and distance fallback when runtime reports clickCount=1', () => {
-    const detector = createDesktopSessionDoubleClickDetector();
+    const detector = createDesktopDoubleClickDetector();
 
-    // Two clicks on same session within 400ms and <= 8px
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 1000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 54, y: 83, now: 1250 })).toBe(true);
+    // Two clicks on same item within 400ms and <= 8px
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 1000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 54, y: 83, now: 1250 })).toBe(true);
     // Immediate third click starts fresh
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 54, y: 83, now: 1320 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 54, y: 83, now: 1320 })).toBe(false);
 
     // Too far apart (> 8px)
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 2000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 70, y: 80, now: 2150 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 2000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 70, y: 80, now: 2150 })).toBe(false);
 
     // Too slow (> 400ms)
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 3000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 3500 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 3000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 3500 })).toBe(false);
 
-    // Different session
+    // Different item
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 4000 })).toBe(false);
-    expect(detector.record({ sessionId: 's2', clickCount: 1, x: 50, y: 80, now: 4100 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 4000 })).toBe(false);
+    expect(detector.record({ id: 's2', clickCount: 1, x: 50, y: 80, now: 4100 })).toBe(false);
 
     // Explicit reset cancels pending first click
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 5000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 5000 })).toBe(false);
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 5100 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 5100 })).toBe(false);
+  });
+
+  it('extracts press event coordinates, clickCount, and modifiers consistently via recordDesktopPressDoubleClick', () => {
+    const detector = createDesktopDoubleClickDetector();
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 1, pagePosition: { x: 24, y: 48 }, modifiers: {} },
+        1000,
+      ),
+    ).toBe(false);
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 2, pagePosition: { x: 25, y: 49 }, modifiers: { platform: true } },
+        1100,
+      ),
+    ).toBe(false);
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 1, pagePosition: { x: 24, y: 48 }, modifiers: {} },
+        2000,
+      ),
+    ).toBe(false);
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 2, pagePosition: { x: 24, y: 48 }, modifiers: {} },
+        2120,
+      ),
+    ).toBe(true);
   });
 });
 

@@ -5,7 +5,7 @@ const aboutOperationStates = ['checking', 'downloading', 'installing', 'restarti
 const resourceKeys = ['client', 'host', 'opencode', 'hostUpdate', 'diagnostics'] as const;
 type AboutManagement = typeof aboutManagement[number];
 type UpdateChannel = 'stable' | 'beta';
-export type AboutClient = { version: string | null; build: string | null; update: 'unsupported' };
+export type AboutClient = { version: string | null; build: string | null; update: 'supported' | 'unsupported' };
 export type AboutHost = { version: string | null };
 export type AboutOpenCode = { version: string | null; management: AboutManagement | null; canManage: boolean | null };
 type AboutUpdatePlan = { version: string; kind: 'ota' | 'installer' | 'cli-package'; planId: string; rollback: boolean; restartRequired: boolean; releaseNotes: string | null };
@@ -26,7 +26,7 @@ const object = (value: unknown) => strictRecord(value, 'about_invalid_snapshot')
 export const aboutVersion = (v: unknown): string | null => typeof v === 'string' && v.trim().length <= 96 && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v.trim()) ? v.trim() : null;
 export const aboutBuild = (v: unknown): string | null => typeof v === 'string' && v.trim() === v && /^\d{1,18}(?:\.\d{1,6}){0,2}$/.test(v) ? v : null;
 export const parseAboutHost = (value: unknown): AboutHost => ({ version: aboutVersion(object(value).yuriVersion) });
-export const parseAboutClient = (value: unknown): AboutClient => { const r = object(value); if (r.schemaVersion !== 1 || object(r.updates).status !== 'unsupported') throw new Error('about_invalid_metadata'); return { version: aboutVersion(r.version), build: aboutBuild(r.build), update: 'unsupported' }; };
+export const parseAboutClient = (value: unknown): AboutClient => { const r = object(value), update = object(r.updates).status; if (r.schemaVersion !== 1 || (update !== 'supported' && update !== 'unsupported')) throw new Error('about_invalid_metadata'); return { version: aboutVersion(r.version), build: aboutBuild(r.build), update }; };
 export const parseAboutOpenCode = (value: unknown): AboutOpenCode => { const r = object(value); return { version: aboutVersion(r.serveVersion) ?? aboutVersion(r.currentVersion), management: aboutManagement.find(e => e === r.management) ?? null, canManage: typeof r.canManage === 'boolean' ? r.canManage : null }; };
 const parseAboutUpdateOperation = (value: unknown): AboutUpdateOperation => {
   const r = object(value), status = aboutOperationStates.find(s => s === r.status), version = aboutVersion(r.version);

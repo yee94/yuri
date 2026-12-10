@@ -488,6 +488,28 @@ export function buildShellOutputPath(id: string, directory: string, cursor: numb
   return `/api/shell/${encodeURIComponent(id)}/output?${params.join('&')}`;
 }
 
+function responseEnvelopeStatus(raw: unknown): number | null {
+  const r = record(raw);
+  if (
+    typeof r.status === 'number' &&
+    Number.isInteger(r.status) &&
+    r.status >= 100 &&
+    r.status <= 599 &&
+    Object.prototype.hasOwnProperty.call(r, 'body')
+  ) {
+    return r.status;
+  }
+  return null;
+}
+
+export function isShellNotFoundError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'status' in err && (err as { status?: unknown }).status === 404) {
+    return true;
+  }
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /\b404\b/i.test(message) || /\bnot[\s._-]*found\b/i.test(message);
+}
+
 export async function fetchWorkspaceShells(
   request: ShellLogRequestFn,
   directory: string,
@@ -503,9 +525,27 @@ export async function fetchWorkspaceShells(
   return out;
 }
 
+export async function stopWorkspaceShell(
+  request: ShellLogRequestFn,
+  id: string,
+  directory: string,
+): Promise<boolean> {
+  try {
+    const raw = await request(buildShellInfoPath(id, directory), 'DELETE');
+    const envelopeStatus = responseEnvelopeStatus(raw);
+    if (envelopeStatus !== null && envelopeStatus !== 404 && (envelopeStatus < 200 || envelopeStatus >= 300)) {
+      return false;
+    }
+    return true;
+  } catch (err) {
+    return isShellNotFoundError(err);
+  }
+}
+
 export type ShellLogStreamController = Readonly<{
   reload: () => void;
   stop: () => Promise<boolean>;
+  markExternalExit?: (info?: { status?: 'exited' | 'cancelled'; exitCode?: number | null }) => void;
   dispose: () => void;
 }>;
 
@@ -537,8 +577,11 @@ export function createDesktopShellLogStream(options: {
   let startedAt: number | null = null;
   let completedAt: number | null = null;
   let fallbackWritten = false;
+  let hasFetchedInfo = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight = false;
+  let recheckAfterFlight = false;
+  let stopPromise: Promise<boolean> | null = null;
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -563,6 +606,20 @@ export function createDesktopShellLogStream(options: {
     }));
   };
 
+  const finalizeTerminal = (nextStatus: 'cancelled' | 'exited', nextExitCode?: number | null) => {
+    if (disposed) return;
+    epoch += 1;
+    clearTimer();
+    inFlight = false;
+    recheckAfterFlight = false;
+    status = nextStatus;
+    if (nextExitCode !== undefined && nextExitCode !== null) {
+      exitCode = nextExitCode;
+    }
+    completedAt = completedAt ?? Date.now();
+    emitMeta();
+  };
+
   const schedule = (delayMs: number, runEpoch: number) => {
     clearTimer();
     if (disposed || runEpoch !== epoch) return;
@@ -575,12 +632,20 @@ export function createDesktopShellLogStream(options: {
   const poll = async (runEpoch: number) => {
     if (disposed || runEpoch !== epoch || inFlight) return;
     inFlight = true;
+    recheckAfterFlight = false;
     try {
       // 1. Read shell status BEFORE draining output so we capture all bytes written prior to exit.
       const rawInfo = await options.request(buildShellInfoPath(options.id, options.directory));
       if (disposed || runEpoch !== epoch) return;
+      const infoEnvelopeStatus = responseEnvelopeStatus(rawInfo);
+      if (infoEnvelopeStatus !== null && (infoEnvelopeStatus < 200 || infoEnvelopeStatus >= 300)) {
+        throw Object.assign(new Error(`HTTP ${infoEnvelopeStatus}: Shell info unavailable`), {
+          status: infoEnvelopeStatus,
+        });
+      }
       const parsedInfo = parseShellRecord(rawInfo, options.directory);
       if (parsedInfo) {
+        hasFetchedInfo = true;
         status = parsedInfo.status;
         if (parsedInfo.command) command = parsedInfo.command;
         if (parsedInfo.cwd) cwd = parsedInfo.cwd;
@@ -599,6 +664,12 @@ export function createDesktopShellLogStream(options: {
           buildShellOutputPath(options.id, options.directory, cursor, CATCHUP_PAGE_LIMIT),
         );
         if (disposed || runEpoch !== epoch) return;
+        const pageEnvelopeStatus = responseEnvelopeStatus(rawPage);
+        if (pageEnvelopeStatus !== null && (pageEnvelopeStatus < 200 || pageEnvelopeStatus >= 300)) {
+          throw Object.assign(new Error(`HTTP ${pageEnvelopeStatus}: Shell output unavailable`), {
+            status: pageEnvelopeStatus,
+          });
+        }
         const page = parseShellOutputPage(rawPage);
         if (!page) throw new Error('Shell output unavailable');
 
@@ -620,7 +691,7 @@ export function createDesktopShellLogStream(options: {
         // Still catching up past 4MB cap; yield 1 frame then continue immediately.
         schedule(16, runEpoch);
       } else if (status === 'running') {
-        schedule(LIVE_POLL_INTERVAL_MS, runEpoch);
+        schedule(recheckAfterFlight ? 0 : LIVE_POLL_INTERVAL_MS, runEpoch);
       }
     } catch (err) {
       if (disposed || runEpoch !== epoch) return;
@@ -637,7 +708,19 @@ export function createDesktopShellLogStream(options: {
         emitMeta();
         return;
       }
-      if (cursor === 0) {
+      if (isShellNotFoundError(err)) {
+        if (cursor > 0 || hasFetchedInfo) {
+          // Shell existed previously and has now been removed by OpenCode (external stop, eviction, or restart).
+          status = status === 'running' ? 'exited' : status;
+          completedAt = completedAt ?? Date.now();
+          emitMeta();
+          return;
+        }
+        status = 'unavailable';
+        emitMeta(errMsg);
+        return;
+      }
+      if (cursor === 0 && !hasFetchedInfo) {
         status = 'unavailable';
       }
       emitMeta(errMsg);
@@ -645,7 +728,9 @@ export function createDesktopShellLogStream(options: {
         schedule(ERROR_RETRY_INTERVAL_MS, runEpoch);
       }
     } finally {
-      inFlight = false;
+      if (runEpoch === epoch) {
+        inFlight = false;
+      }
     }
   };
 
@@ -654,7 +739,7 @@ export function createDesktopShellLogStream(options: {
 
   return {
     reload() {
-      if (disposed) return;
+      if (disposed || status === 'cancelled') return;
       clearTimer();
       epoch += 1;
       cursor = 0;
@@ -662,25 +747,89 @@ export function createDesktopShellLogStream(options: {
       truncated = false;
       formatter.reset();
       fallbackWritten = false;
+      hasFetchedInfo = false;
       status = 'running';
       inFlight = false;
+      recheckAfterFlight = false;
       options.onReset();
       emitMeta();
       void poll(epoch);
     },
     async stop() {
       if (disposed) return false;
-      try {
-        await options.request(buildShellInfoPath(options.id, options.directory), 'DELETE');
-        if (!disposed) {
-          // Trigger immediate final drain to capture exit output + status
-          clearTimer();
-          inFlight = false;
-          void poll(epoch);
+      if (status !== 'running') return true;
+      if (stopPromise) return stopPromise;
+      const run = (async () => {
+        clearTimer();
+        try {
+          const raw = await options.request(buildShellInfoPath(options.id, options.directory), 'DELETE');
+          if (disposed) return false;
+          const envelopeStatus = responseEnvelopeStatus(raw);
+          if (envelopeStatus === 404) {
+            finalizeTerminal('cancelled');
+            return true;
+          }
+          if (envelopeStatus !== null && (envelopeStatus < 200 || envelopeStatus >= 300)) {
+            if (status === 'running' && !inFlight) schedule(LIVE_POLL_INTERVAL_MS, epoch);
+            return false;
+          }
+          const parsedAfterStop = parseShellRecord(raw, options.directory);
+          if (parsedAfterStop) {
+            hasFetchedInfo = true;
+            if (parsedAfterStop.command) command = parsedAfterStop.command;
+            if (parsedAfterStop.cwd) cwd = parsedAfterStop.cwd;
+            exitCode = parsedAfterStop.exitCode;
+            pid = parsedAfterStop.pid;
+            startedAt = parsedAfterStop.startedAt ?? startedAt;
+            completedAt = parsedAfterStop.completedAt ?? completedAt;
+            if (parsedAfterStop.status !== 'running') {
+              status = parsedAfterStop.status;
+              completedAt = completedAt ?? Date.now();
+              epoch += 1;
+              clearTimer();
+              inFlight = false;
+              emitMeta();
+              return true;
+            }
+            epoch += 1;
+            inFlight = false;
+            void poll(epoch);
+            return true;
+          }
+          // OpenCode `DELETE /api/shell/:id` removes the shell record and output file immediately (204 No Content).
+          finalizeTerminal('cancelled');
+          return true;
+        } catch (err) {
+          if (disposed) return false;
+          if (isShellNotFoundError(err)) {
+            finalizeTerminal('cancelled');
+            return true;
+          }
+          if (status === 'running' && !inFlight) {
+            schedule(LIVE_POLL_INTERVAL_MS, epoch);
+          }
+          return false;
+        } finally {
+          stopPromise = null;
         }
-        return true;
-      } catch {
-        return false;
+      })();
+      stopPromise = run;
+      return run;
+    },
+    markExternalExit(info) {
+      if (disposed || status !== 'running') return;
+      if (info?.status === 'cancelled') {
+        finalizeTerminal('cancelled', info.exitCode);
+        return;
+      }
+      if (info?.exitCode !== undefined && info.exitCode !== null) {
+        exitCode = info.exitCode;
+      }
+      clearTimer();
+      if (inFlight) {
+        recheckAfterFlight = true;
+      } else {
+        void poll(epoch);
       }
     },
     dispose() {

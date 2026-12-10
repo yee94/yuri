@@ -3468,6 +3468,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.workStatus.shell.back": "Atrás",
   "chat.workStatus.shell.readOnly": "Agent Shell · Controlado por IA, solo lectura",
   "chat.workStatus.shell.stop": "Detener shell",
+  "chat.workStatus.shell.stopping": "Deteniendo…",
+  "chat.workStatus.shell.stopped": "Detenido",
   "chat.workStatus.shell.stopFailed": "No se pudo detener el shell",
   "chat.workStatus.shell.exited": "Finalizado",
   "chat.workStatus.shell.noOutput": "Aún no hay salida",

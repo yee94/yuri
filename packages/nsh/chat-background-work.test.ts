@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
-import { buildShellInfoPath, formatShellDuration, summarizeShellCommand } from './desktop-shell-log';
+import { buildShellInfoPath, formatShellDuration, isShellNotFoundError, summarizeShellCommand } from './desktop-shell-log';
 import { createTestNshRuntime } from './kit/test-signals';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -203,7 +203,7 @@ function loadBackgroundWork(options: {
         };
       }
       if (id === './desktop-shell-log') {
-        return { buildShellInfoPath, formatShellDuration, summarizeShellCommand };
+        return { buildShellInfoPath, formatShellDuration, isShellNotFoundError, summarizeShellCommand };
       }
       if (id === './desktop-state') return { desktopOpenShellLogTab: openShellLogTab };
       if (id === './desktop-theme') {

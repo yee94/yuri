@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -183,7 +183,12 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = {
               enabled: true,
               revision: 1,
-              assistants: [{ id: 'bot_desk_1', name: 'Desktop Bot', effectiveWorkspacePath: '/workspace/yuri', modelID: 'claude-4' }],
+              assistants: [
+                ...(${JSON.stringify(options?.pinnedAssistant === true)}
+                  ? [{ id: 'bot_desk_pinned', name: 'Pinned Bot', pinnedAt: Date.now() - 1000, effectiveWorkspacePath: '/workspace/yuri', modelID: 'claude-4' }]
+                  : []),
+                { id: 'bot_desk_1', name: 'Desktop Bot', effectiveWorkspacePath: '/workspace/yuri', modelID: 'claude-4' },
+              ],
             };
           } else if (p === '/api/yuri/scheduled-tasks') {
             body = {
@@ -427,6 +432,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { diff: '@@ -1,1 +1,1 @@\\n-export const answer = 41;\\n+export const answer = 42;\\n' };
           } else if (p.startsWith('/api/git/remotes')) {
             body = [];
+          } else if (p.startsWith('/api/yuri/assistants/bot_desk_pinned/contact/messages')) {
+            body = { messages: [], nextCursor: null, complete: true, generation: 1, revision: 1 };
           } else if (p.startsWith('/api/yuri/assistants/bot_desk_1/contact/messages')) {
             body = { messages: sentContactMessages, nextCursor: null, complete: true, generation: 1, revision: 1 + sentContactMessages.length };
           } else if (p === '/api/yuri/assistants/bot_desk_1/messages') {
@@ -1466,6 +1473,44 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.window("mini-chat:desktop-fixture:ses_desk_settled").pressClose();
       await app.waitUntil(() => !app.windowIds().includes("mini-chat:desktop-fixture:ses_desk_settled"), { timeout: 5000 });
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('double-clicking a pinned or unpinned assistant contact opens its Mini Chat window', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("id:desktop-nav-assistants");
+      await app.press("id:desktop-nav-assistants");
+      await app.waitFor("id:desktop-assistants-view");
+      await app.waitFor("id:desktop-assistant-pinned-bot_desk_pinned");
+      await app.waitFor("id:desktop-assistant-row-bot_desk_1");
+
+      // Single-click selects the assistant in the main window without opening a Mini Chat window
+      await app.press("id:desktop-assistant-row-bot_desk_1");
+      await app.wait(450);
+      expect(app.windowIds()).toEqual(["main"]);
+
+      // Rapid cross-contact click (pinned -> unpinned) does not misfire Mini Chat
+      await app.press("id:desktop-assistant-pinned-bot_desk_pinned");
+      await app.press("id:desktop-assistant-row-bot_desk_1");
+      await app.wait(450);
+      expect(app.windowIds()).toEqual(["main"]);
+
+      // Double-clicking an unpinned assistant row opens its Mini Chat window
+      await app.press("id:desktop-assistant-row-bot_desk_1");
+      await app.press("id:desktop-assistant-row-bot_desk_1");
+      await app.waitUntil(() => app.windowIds().includes("mini-chat:desktop-fixture:assistant:bot_desk_1"), { timeout: 5000 });
+      await app.waitFor("id:desktop-mini-chat-assistant-identity");
+      await app.window("mini-chat:desktop-fixture:assistant:bot_desk_1").pressClose();
+      await app.waitUntil(() => !app.windowIds().includes("mini-chat:desktop-fixture:assistant:bot_desk_1"), { timeout: 5000 });
+
+      // Double-clicking a pinned assistant card opens its Mini Chat window
+      await app.press("id:desktop-assistant-pinned-bot_desk_pinned");
+      await app.press("id:desktop-assistant-pinned-bot_desk_pinned");
+      await app.waitUntil(() => app.windowIds().includes("mini-chat:desktop-fixture:assistant:bot_desk_pinned"), { timeout: 5000 });
+      await app.waitFor("id:desktop-mini-chat-assistant-identity");
+      await app.window("mini-chat:desktop-fixture:assistant:bot_desk_pinned").pressClose();
+      await app.waitUntil(() => !app.windowIds().includes("mini-chat:desktop-fixture:assistant:bot_desk_pinned"), { timeout: 5000 });
+    `, { platform: 'macos', pinnedAssistant: true });
   }, 60_000);
 
   test('hovering a sidebar session row in Tasks or Projects view shows its floating detail card to the right', () => {

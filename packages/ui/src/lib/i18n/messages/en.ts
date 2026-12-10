@@ -3488,6 +3488,8 @@ export const dict = {
   'chat.workStatus.shell.back': 'Back',
   'chat.workStatus.shell.readOnly': 'Agent Shell · AI-controlled, view only',
   'chat.workStatus.shell.stop': 'Stop shell',
+  'chat.workStatus.shell.stopping': 'Stopping…',
+  'chat.workStatus.shell.stopped': 'Stopped',
   'chat.workStatus.shell.stopFailed': 'Could not stop the shell',
   'chat.workStatus.shell.exited': 'Exited',
   'chat.workStatus.shell.noOutput': 'No output yet',

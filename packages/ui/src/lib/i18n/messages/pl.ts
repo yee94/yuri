@@ -3504,6 +3504,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.shell.back': 'Wstecz',
   'chat.workStatus.shell.readOnly': 'Agent Shell · Sterowany przez AI, tylko do odczytu',
   'chat.workStatus.shell.stop': 'Zatrzymaj powłokę',
+  'chat.workStatus.shell.stopping': 'Zatrzymywanie…',
+  'chat.workStatus.shell.stopped': 'Zatrzymano',
   'chat.workStatus.shell.stopFailed': 'Nie udało się zatrzymać powłoki',
   'chat.workStatus.shell.exited': 'Zakończono',
   'chat.workStatus.shell.noOutput': 'Brak danych wyjściowych',

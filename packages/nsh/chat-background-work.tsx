@@ -12,7 +12,7 @@ import {
   desktopFloatingPillHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { buildShellInfoPath, formatShellDuration, summarizeShellCommand } from './desktop-shell-log';
+import { buildShellInfoPath, formatShellDuration, isShellNotFoundError, summarizeShellCommand } from './desktop-shell-log';
 import { desktopOpenShellLogTab } from './desktop-state';
 import {
   desktopColorWithAlpha,
@@ -136,7 +136,10 @@ function DesktopShellRow(props: {
     stopping.set(true);
     try {
       await currentLane.request(buildShellInfoPath(props.id, props.directory), 'DELETE');
-    } catch {
+    } catch (err) {
+      if (typeof isShellNotFoundError === 'function' && isShellNotFoundError(err)) {
+        return;
+      }
       if (alive()) {
         stopping.set(false);
         props.onStopFailed?.();
