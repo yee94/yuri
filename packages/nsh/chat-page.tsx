@@ -319,7 +319,7 @@ export function Chat(props: ChatPageProps) {
     onGoalDisabled: () => chat.goal.controller.setArmed(false), editorFocused: pageUi.editorFocused, keyboardElsewhere: answerOwnsKeyboard,
     selectedQuote: () => selection.selectedQuote(), bodyRows, workspaceDirectories, recording, attaching,
     onRevealSearchHit: hit => { if (hit) { scroll.setFollowing(false); scroll.transcriptRef()?.scrollToIndex({ index: historyList.indexOf(hit.rowKey) ?? hit.rowIndex, animated: true, viewPosition: 0.5 }); } },
-    btw: { route: props.route, routes: nav.routes, pushRoute: r => nav.push(r), replaceRoute: (prev, next) => nav.setRoutes(nav.routes().map(e => e === prev ? next : e)), removeRoute: r => nav.setRoutes(nav.routes().filter(e => e !== r)), runtimeScope: app.runtimeScope, createPageOperations, changesGenerationContext, turnModelName, onOpenLink: openBtwMarkdownLink },
+    btw: { route: props.route, pageRoute, routes: nav.routes, pushRoute: r => nav.push(r), replaceRoute: (prev, next) => nav.setRoutes(nav.routes().map(e => e === prev ? next : e)), removeRoute: r => nav.setRoutes(nav.routes().filter(e => e !== r)), runtimeScope: app.runtimeScope, createPageOperations, changesGenerationContext, turnModelName, onOpenLink: openBtwMarkdownLink },
   });
   effect(() => { if (!goalEnabled()) { overlays.goalPanel.set(false); chat.goal.controller.setArmed(false); return; } if (statusCurrent()) return chat.goal.observe(); });
 
