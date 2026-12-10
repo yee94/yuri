@@ -19,6 +19,7 @@ import { desktopShowToast, desktopState } from './desktop-state';
 import { subscribeDesktopPrimaryModifier } from './desktop-shortcuts';
 import { resolveDesktopSessionHoverModel } from './desktop-session-hover-core';
 import {
+  formatWorktreeDirectorySubtitle,
   remoteSessionEntityKey,
   remoteSessionLocationIdentity,
   type RemoteProjectSourceInput,
@@ -124,6 +125,7 @@ export type RemoteTaskItem = Readonly<{
   unread: boolean;
   pinned: boolean;
   branch?: string;
+  worktreeLabel?: string;
   runStartedAt?: number | null;
 }>;
 
@@ -415,7 +417,7 @@ export function projectRemoteTaskItems(input: {
   supported: boolean;
   entries: readonly RemoteProjectEntry[];
   stateFor: (entry: RemoteProjectEntry) => RemoteProjectStateLike;
-  worktreeFor?: (key: string, dir: string) => { branch?: string } | undefined;
+  worktreeFor?: (key: string, dir: string) => { branch?: string; path?: string; name?: string } | undefined;
   searchQuery: string;
 }): RemoteTaskItem[] {
   if (!input.supported) return [];
@@ -445,8 +447,10 @@ export function projectRemoteTaskItems(input: {
         entry.target?.instanceId ?? '',
         row.id,
       ]);
-      const branchRaw = input.worktreeFor?.(entry.key, row.directory)?.branch?.trim();
+      const wt = input.worktreeFor?.(entry.key, row.directory);
+      const branchRaw = wt?.branch?.trim();
       const branch = branchRaw && branchRaw !== 'HEAD' ? branchRaw : undefined;
+      const worktreeLabel = !branch && wt ? formatWorktreeDirectorySubtitle(wt.path ?? row.directory, row.directory, wt.name) : '';
       const runStartedAt = flags.runStartedAtBySessionId.get(row.id) ?? null;
       const candidate: RemoteTaskItem = {
         key: dedupeKey,
@@ -459,6 +463,7 @@ export function projectRemoteTaskItems(input: {
         unread: flags.unreadSessionIds.has(row.id),
         pinned: flags.pinnedSessionIds.has(row.id),
         ...(branch ? { branch } : {}),
+        ...(worktreeLabel ? { worktreeLabel } : {}),
         ...(runStartedAt !== null ? { runStartedAt } : {}),
       };
       const existing = byKey.get(dedupeKey);
@@ -889,8 +894,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         const stamp = Math.max(row.activity, row.updated);
         const existing = tasksByKey.get(identity);
         if (!existing || stamp > existing.stamp) {
-          const branchRaw = catalog.worktree(entry.key, row.directory)?.branch?.trim();
+          const wt = catalog.worktree(entry.key, row.directory);
+          const branchRaw = wt?.branch?.trim();
           const branch = branchRaw && branchRaw !== 'HEAD' ? branchRaw : undefined;
+          const worktreeLabel = !branch && wt ? formatWorktreeDirectorySubtitle(wt.path, row.directory) : '';
           tasksByKey.set(identity, {
             identity,
             hostName,
@@ -899,6 +906,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
             session: row,
             pinned: isPinned,
             ...(branch ? { branch } : {}),
+            ...(worktreeLabel ? { worktreeLabel } : {}),
             stamp,
           });
         }
@@ -942,6 +950,14 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
   function worktreeBranchFor(entryKey: string, directory: string): string {
     const raw = catalog.worktree(entryKey, directory)?.branch?.trim() ?? '';
     return raw && raw !== 'HEAD' ? raw : '';
+  }
+
+  function worktreeLabelFor(entryKey: string, directory: string): string {
+    const wt = catalog.worktree(entryKey, directory);
+    if (!wt) return '';
+    const raw = wt.branch.trim();
+    if (raw && raw !== 'HEAD') return '';
+    return formatWorktreeDirectorySubtitle(wt.path, directory);
   }
 
   function remoteUnreadEntry(entryKey: string, sessionId: string) {
@@ -1357,6 +1373,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     bumpVisibleLimit,
     handleShowMore,
     worktreeBranchFor,
+    worktreeLabelFor,
     openSession: handleOpenSession,
     newSession: handleNewSession,
     togglePin: toggleRemoteSessionPinned,

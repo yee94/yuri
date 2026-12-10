@@ -9,6 +9,7 @@ import { createSessionHoverCardController, DesktopSessionHoverCard } from './des
 import type { DesktopDragDropEdge } from './desktop-sidebar-drag';
 import {
   compactRemoteHostName,
+  type DesktopSidebarSessionSubtitle,
   type UnifiedProjectRecord,
   type UnifiedSessionRecord,
 } from './desktop-sidebar-model';
@@ -73,8 +74,8 @@ export type DesktopSidebarRowEnv = Readonly<{
   blockingState: (item: UnifiedSessionRecord) => Readonly<{ hasPendingQuestion: boolean; hasPendingPermission: boolean }>;
   runStartedAt: (item: UnifiedSessionRecord) => number | undefined;
   resolveTaskProjectLabel: (item: UnifiedSessionRecord) => string;
-  resolveTaskBranch: (item: UnifiedSessionRecord) => string;
-  resolveTreeBranch: (item: UnifiedSessionRecord) => string;
+  resolveTaskSubtitle: (item: UnifiedSessionRecord) => DesktopSidebarSessionSubtitle | null;
+  resolveTreeSubtitle: (item: UnifiedSessionRecord) => DesktopSidebarSessionSubtitle | null;
   acquireDirBranchProbe: (item: UnifiedSessionRecord, mode: 'task' | 'tree') => (() => void) | undefined;
   formatTime: (ms: number) => string;
   hoverActionMask: (active: boolean, actionCount: number, rowPadRight: number) => ViewStyle;
@@ -473,7 +474,7 @@ export function DesktopUnifiedSessionRow(props: {
   const pinned = computed(() => props.env.isPinned(entityKey()));
   const isTitleGenerating = createSessionTitleGeneratingSignal(() => props.item().metadata);
   const slot = computed(() => (props.env.modHintsVisible() ? props.env.slotNumber(props.item()) : null));
-  const branch = computed(() => props.env.resolveTreeBranch(props.item()));
+  const subtitle = computed(() => props.env.resolveTreeSubtitle(props.item()));
   const projectLabel = computed(() => props.env.resolveTaskProjectLabel(props.item()));
   const activityAt = computed(() => props.item().activityAt);
 
@@ -532,7 +533,7 @@ export function DesktopUnifiedSessionRow(props: {
         position: 'relative',
         width: '100%',
         minWidth: 0,
-        height: branch() ? 46 : 32,
+        height: subtitle() ? 46 : 32,
         flexShrink: 0,
         overflow: 'hidden',
         marginVertical: 1.5,
@@ -620,22 +621,76 @@ export function DesktopUnifiedSessionRow(props: {
                   }}
                 />
               </View>
-              <If when={!!branch()}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
-                  <Icon name="git-branch" size={11} color={p().mutedForeground} />
-                  <Text
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      fontSize: 11,
-                      color: p().mutedForeground,
-                      numberOfLines: 1,
-                      textOverflow: 'ellipsis',
-                    }}
+              <If when={subtitle()}>
+                {sub => (
+                  <If
+                    when={sub().kind === 'worktree'}
+                    else={() => (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                        <Icon name="git-branch" size={11} color={p().mutedForeground} />
+                        <Text
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            fontSize: 11,
+                            color: p().mutedForeground,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {sub().label}
+                        </Text>
+                      </View>
+                    )}
                   >
-                    {branch()}
-                  </Text>
-                </View>
+                    <View
+                      testID={`desktop-session-worktree-subtitle-${sessionId()}`}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}
+                    >
+                      <Icon
+                        name="node-tree"
+                        size={11}
+                        color={isActive() ? desktopColorWithAlpha(p().sidebarInk, 0.72) : p().sidebarMutedForeground}
+                      />
+                      <View
+                        style={{
+                          flexShrink: 0,
+                          height: 14,
+                          paddingHorizontal: 4,
+                          borderRadius: 3.5,
+                          backgroundColor: desktopColorWithAlpha(p().sidebarInk, p().dark ? 0.09 : 0.07),
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 9.5,
+                            lineHeight: 11,
+                            fontWeight: '500',
+                            color: isActive()
+                              ? desktopColorWithAlpha(p().sidebarInk, 0.78)
+                              : p().sidebarMutedForeground,
+                          }}
+                        >
+                          {t('sessions.sidebar.sessionDialogs.worktree.label')}
+                        </Text>
+                      </View>
+                      <Text
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 11,
+                          color: isActive() ? desktopColorWithAlpha(p().sidebarInk, 0.72) : p().mutedForeground,
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {sub().label}
+                      </Text>
+                    </View>
+                  </If>
+                )}
               </If>
             </View>
             <If when={props.env.supportsHoverMask || (!showHoverActions() && slot() === null)}>
@@ -728,7 +783,7 @@ export function DesktopUnifiedTaskCardRow(props: {
   const hasPendingQuestion = () => blocking().hasPendingQuestion;
   const hasPendingPermission = () => blocking().hasPendingPermission;
   const activityAt = computed(() => props.item().activityAt);
-  const branchLabel = computed(() => props.env.resolveTaskBranch(props.item()));
+  const subtitle = computed(() => props.env.resolveTaskSubtitle(props.item()));
   const shortPath = computed(() => formatShortDirectory(props.item().directory));
 
   effect(() => {
@@ -949,24 +1004,74 @@ export function DesktopUnifiedTaskCardRow(props: {
             />
 
             <View style={{ height: 14, width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Icon
-                name={branchLabel() ? 'git-branch' : 'folder-open'}
-                size={10}
-                color={footerMutedColor()}
-              />
-              <Text
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  fontSize: 10,
-                  lineHeight: 14,
-                  color: footerMutedColor(),
-                  numberOfLines: 1,
-                  textOverflow: 'ellipsis',
-                }}
+              <If
+                when={subtitle()?.kind === 'worktree'}
+                else={() => (
+                  <>
+                    <Icon
+                      name={subtitle() ? 'git-branch' : 'folder-open'}
+                      size={10}
+                      color={footerMutedColor()}
+                    />
+                    <Text
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 10,
+                        lineHeight: 14,
+                        color: footerMutedColor(),
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {subtitle()?.label || shortPath()}
+                    </Text>
+                  </>
+                )}
               >
-                {branchLabel() || shortPath()}
-              </Text>
+                <>
+                  <Icon
+                    name="node-tree"
+                    size={10}
+                    color={footerMutedColor()}
+                  />
+                  <View
+                    style={{
+                      flexShrink: 0,
+                      height: 13,
+                      paddingHorizontal: 3.5,
+                      borderRadius: 3,
+                      backgroundColor: desktopColorWithAlpha(p().sidebarInk, p().dark ? 0.09 : 0.07),
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 9,
+                        lineHeight: 11,
+                        fontWeight: '500',
+                        color: footerMutedColor(),
+                      }}
+                    >
+                      {t('sessions.sidebar.sessionDialogs.worktree.label')}
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: 10,
+                      lineHeight: 14,
+                      color: footerMutedColor(),
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {subtitle()?.label ?? ''}
+                  </Text>
+                </>
+              </If>
               <If when={pinned()}>
                 <Icon name="pushpin-2-fill" size={10} color={footerMutedColor()} />
               </If>
@@ -997,13 +1102,14 @@ export function DesktopUnifiedTaskCardRow(props: {
     <DesktopSessionHoverCard
       controller={hoverCard}
       trigger={trigger()}
-      details={() =>
-        props.env.resolveHoverDetails(props.item(), {
+      details={() => {
+        const sub = subtitle();
+        return props.env.resolveHoverDetails(props.item(), {
           projectLabel: projectLabel(),
           time: activityAt() > 0 ? props.env.formatTime(activityAt()) : '',
-          branch: branchLabel() || undefined,
-        })
-      }
+          branch: sub?.kind === 'branch' ? sub.label : undefined,
+        });
+      }}
       projectBadge={details => props.env.renderHoverProjectBadge(props.item, details)}
     />
   );

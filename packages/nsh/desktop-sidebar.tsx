@@ -112,6 +112,7 @@ import {
 import {
   buildMixedProjectOrderSettingsPatch,
   buildUnifiedSidebarRows,
+  formatWorktreeDirectorySubtitle,
   parseUnifiedDragScope,
   resolveUnifiedDragCommit,
   unifiedDragRowIdentity,
@@ -125,6 +126,7 @@ import {
   remoteSessionEntityKey,
   remoteSessionMatchKey,
   stabilizeUnifiedSidebarRows,
+  type DesktopSidebarSessionSubtitle,
   type UnifiedProjectRecord,
   type UnifiedSessionRecord,
   type UnifiedSidebarRow,
@@ -369,43 +371,111 @@ export function orderDesktopProjects(
 }
 
 /**
- * Formats the branch subtitle for a session row in the Projects sidebar, aligned with the
- * Tasks sidebar: linked worktrees render only the branch name (never appending `· <worktree>`
- * or falling back to the worktree directory name), while main repository checkouts stay
- * single-line.
+ * Resolves the subtitle for a session row in the Projects sidebar:
+ * - Main repository checkouts stay single-line (`null`).
+ * - Linked worktrees with a branch render the branch name (`kind: 'branch'`).
+ * - Branchless linked worktrees (e.g. Detached HEAD) render a distinct worktree
+ *   directory subtitle (`kind: 'worktree'`) so they remain easy to identify.
  */
+export function resolveDesktopProjectSessionSubtitle(input: {
+  session: Session;
+  projectPath?: string | null;
+  projectPaths?: readonly string[] | null;
+  projectLabel?: string | null;
+  ownerKind?: 'project' | 'worktree';
+  indexedCheckout?: SessionCheckout;
+  liveBranch?: string | null;
+}): DesktopSidebarSessionSubtitle | null {
+  const { session, projectPath, projectPaths, projectLabel, ownerKind, indexedCheckout, liveBranch } = input;
+  const formatBranch = (value?: string | null) => formatDesktopTaskBranchLabel(value ?? '', projectLabel ?? undefined);
+  const rawDir = session.directory?.trim() || '';
+  const normDir = rawDir ? normalizePath(rawDir) : '';
+  const roots = (projectPaths && projectPaths.length > 0 ? projectPaths : projectPath ? [projectPath] : [])
+    .map(p => p.trim())
+    .filter(Boolean)
+    .map(p => normalizePath(p));
+  const isMemberRoot = (dir: string) => roots.includes(dir);
+  const isWithinAnyRoot = (dir: string) =>
+    roots.some(root => dir === root || dir.startsWith(root === '/' ? '/' : `${root}/`));
+
+  if (indexedCheckout) {
+    if (!indexedCheckout.linked) return null;
+    const branch = formatBranch(indexedCheckout.branch);
+    if (branch) return { kind: 'branch', label: branch };
+    const dirLabel = formatWorktreeDirectorySubtitle(indexedCheckout.path, rawDir);
+    return dirLabel ? { kind: 'worktree', label: dirLabel } : null;
+  }
+
+  const effectiveLiveBranch = formatBranch(liveBranch);
+  const rawWt = readSessionWorktreeMetadata(session);
+  const worktree =
+    rawWt && (!normDir || !rawWt.path || normDir === normalizePath(rawWt.path))
+      ? rawWt
+      : null;
+  if (worktree && (!normDir || !isMemberRoot(normDir))) {
+    const branch = effectiveLiveBranch || formatBranch(worktree.branch ?? readSessionBranch(session));
+    if (branch) return { kind: 'branch', label: branch };
+    const dirLabel = formatWorktreeDirectorySubtitle(
+      worktree.worktreeRoot ?? worktree.path,
+      rawDir || worktree.path,
+      worktree.name,
+    );
+    return dirLabel ? { kind: 'worktree', label: dirLabel } : null;
+  }
+
+  if (normDir && roots.length > 0 && !isMemberRoot(normDir)) {
+    const branch = effectiveLiveBranch || formatBranch(readSessionBranch(session));
+    if (branch) return { kind: 'branch', label: branch };
+    if (ownerKind === 'worktree' || !isWithinAnyRoot(normDir)) {
+      const dirLabel = formatWorktreeDirectorySubtitle(rawDir, rawDir);
+      return dirLabel ? { kind: 'worktree', label: dirLabel } : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the Line 3 subtitle for a session card in the Tasks sidebar:
+ * branches render with `kind: 'branch'`; branchless linked worktrees render with
+ * `kind: 'worktree'` and their directory name instead of truncating the full path;
+ * non-worktree directories without a branch return `null` so the card shows `shortPath`.
+ */
+export function resolveDesktopTaskSessionSubtitle(input: {
+  session: Session;
+  projectPath?: string | null;
+  projectPaths?: readonly string[] | null;
+  projectLabel?: string | null;
+  ownerKind?: 'project' | 'worktree';
+  indexedCheckout?: SessionCheckout;
+  liveBranch?: string | null;
+}): DesktopSidebarSessionSubtitle | null {
+  const { session, projectLabel, indexedCheckout, liveBranch } = input;
+  const formatBranch = (value?: string | null) => formatDesktopTaskBranchLabel(value ?? '', projectLabel ?? undefined);
+  if (indexedCheckout) {
+    const branch = formatBranch(indexedCheckout.branch);
+    if (branch) return { kind: 'branch', label: branch };
+    if (indexedCheckout.linked) {
+      const dirLabel = formatWorktreeDirectorySubtitle(indexedCheckout.path, session.directory);
+      return dirLabel ? { kind: 'worktree', label: dirLabel } : null;
+    }
+    return null;
+  }
+  const branch = formatBranch(readSessionBranch(session) || liveBranch || '');
+  if (branch) return { kind: 'branch', label: branch };
+  const worktreeFallback = resolveDesktopProjectSessionSubtitle(input);
+  return worktreeFallback?.kind === 'worktree' ? worktreeFallback : null;
+}
+
 export function resolveDesktopProjectSessionWorktreeLabel(input: {
   session: Session;
   projectPath?: string | null;
+  projectPaths?: readonly string[] | null;
   projectLabel?: string | null;
+  ownerKind?: 'project' | 'worktree';
   indexedCheckout?: SessionCheckout;
   liveBranch?: string | null;
 }): string {
-  const { session, projectPath, projectLabel, indexedCheckout, liveBranch } = input;
-  const formatBranch = (value?: string | null) => formatDesktopTaskBranchLabel(value ?? '', projectLabel ?? undefined);
-  if (indexedCheckout) {
-    return indexedCheckout.linked ? formatBranch(indexedCheckout.branch) : '';
-  }
-  const effectiveLiveBranch = formatBranch(liveBranch);
-  const rawWt = readSessionWorktreeMetadata(session);
-  const rawDirForWt = session.directory?.trim();
-  const worktree =
-    rawWt && (!rawDirForWt || !rawWt.path || normalizePath(rawDirForWt) === normalizePath(rawWt.path))
-      ? rawWt
-      : null;
-  if (worktree) {
-    return effectiveLiveBranch || formatBranch(worktree.branch ?? readSessionBranch(session));
-  }
-  const rawDir = session.directory?.trim();
-  const rawRoot = projectPath?.trim();
-  if (rawDir && rawRoot) {
-    const dir = normalizePath(rawDir);
-    const root = normalizePath(rawRoot);
-    if (dir !== root) {
-      return effectiveLiveBranch || formatBranch(readSessionBranch(session));
-    }
-  }
-  return '';
+  return resolveDesktopProjectSessionSubtitle(input)?.label ?? '';
 }
 
 export const DESKTOP_SESSION_DOUBLE_CLICK_MS = 400;
@@ -1596,6 +1666,7 @@ export function DesktopSidebar(props: {
   const settledRowNodes = new Map<string, ViewRef>();
   const settledListReady = signal(0);
   let preferredFocusScope: { sessionId: string; scope: DesktopSidebarFocusScope; focusRevision: number } | null = null;
+  let pendingFocusScope: { sessionId: string; scope: DesktopSidebarFocusScope } | null = null;
   let lastFocusView: 'projects' | 'tasks' | null = null;
   let focusViewCycle = 0;
   let expandedAncestorToken: string | null = null;
@@ -1615,6 +1686,7 @@ export function DesktopSidebar(props: {
     canonicalFetchKey = '';
     canonicalFetchInFlight = false;
     preferredFocusScope = null;
+    pendingFocusScope = null;
     expandedAncestorToken = null;
     revealedFocusToken = null;
     focusScrollSeq++;
@@ -2230,6 +2302,7 @@ export function DesktopSidebar(props: {
           alwaysVisibleLocalIds: q ? null : alwaysVisibleProjectSessionIds(),
           activeRemoteSessionMatchKey: q ? null : activeRemoteSessionMatchKey(),
           worktreeBranchForRemote: remoteSidebar.worktreeBranchFor,
+          worktreeLabelForRemote: remoteSidebar.worktreeLabelFor,
         })
       : buildUnifiedSidebarRows({
           view,
@@ -2246,6 +2319,7 @@ export function DesktopSidebar(props: {
           alwaysVisibleLocalIds: null,
           activeRemoteSessionMatchKey: null,
           worktreeBranchForRemote: remoteSidebar.worktreeBranchFor,
+          worktreeLabelForRemote: remoteSidebar.worktreeLabelFor,
         });
     // Structural sharing keeps unchanged row references so mounted `<List>` cells skip re-evaluation.
     const stable = stabilizeUnifiedSidebarRows(prevSidebarItems, prevSidebarItemsByKey, rawRows);
@@ -2576,6 +2650,7 @@ export function DesktopSidebar(props: {
       key: rowKey,
       getRowNode: k => sidebarRowNodes.get(k) ?? null,
       resolveIndex: k => untracked(sidebarListMotion.entries).findIndex(e => !e.exiting && e.key === k),
+      getScrollOffset: () => sidebarDrag.scrollOffset(),
       animated: !rapid && !untracked(reduceMotion),
       isCurrent: () =>
         alive() &&
@@ -2765,6 +2840,18 @@ export function DesktopSidebar(props: {
     if (chat?.kind === 'session' && chat.remote) {
       const requestToken = `${view}:${focusViewCycle}:${focusRev}:remote:${chat.remote.hostId}:${chat.directory}:${chat.id}`;
       if (revealedFocusToken === requestToken) return;
+      const remoteOrderId = locationSessionKey(
+        { hubId: chat.remote.hubId, hostId: chat.remote.hostId, directory: chat.directory },
+        chat.id,
+      );
+      const remoteScope: DesktopSidebarFocusScope | null =
+        pendingFocusScope && pendingFocusScope.sessionId === remoteOrderId
+          ? pendingFocusScope.scope
+          : preferredFocusScope &&
+              preferredFocusScope.sessionId === remoteOrderId &&
+              preferredFocusScope.focusRevision === focusRev
+            ? preferredFocusScope.scope
+            : null;
       untracked(() => {
         const list = sidebarListNode;
         const collapsed = desktopState.collapsedProjects();
@@ -2778,36 +2865,45 @@ export function DesktopSidebar(props: {
             targetKey = candidateKeys.find(k => entries.some(e => !e.exiting && e.key === k)) ?? null;
           }
         } else {
-          for (const remoteItem of remoteSidebar.snapshot().projects) {
-            const ordered = remoteItem.orderedRows;
-            const idx = ordered.findIndex(r =>
-              isRemoteSessionActive(chat, remoteItem.entry.target, r.id, r.directory),
-            );
-            if (idx < 0) continue;
-            const pid = remoteItem.entry.project.id;
-            const row = ordered[idx]!;
-            const rowKey = `remote-ses:${pid}:${row.directory}\0${row.id}`;
-            if (entries.some(e => !e.exiting && e.key === rowKey)) {
-              targetKey = rowKey;
+          const remotePinKey = `pin:${remoteOrderId}`;
+          if (remoteScope === 'pinned' && entries.some(e => !e.exiting && e.key === remotePinKey)) {
+            targetKey = remotePinKey;
+          }
+          if (!targetKey) {
+            for (const remoteItem of remoteSidebar.snapshot().projects) {
+              const ordered = remoteItem.orderedRows;
+              const idx = ordered.findIndex(r =>
+                isRemoteSessionActive(chat, remoteItem.entry.target, r.id, r.directory),
+              );
+              if (idx < 0) continue;
+              const pid = remoteItem.entry.project.id;
+              const row = ordered[idx]!;
+              const rowKey = `remote-ses:${pid}:${row.directory}\0${row.id}`;
+              if (entries.some(e => !e.exiting && e.key === rowKey)) {
+                targetKey = rowKey;
+                break;
+              }
+              const currentLimit = remoteSidebar.visibleLimitFor(pid);
+              if (expandedAncestorToken !== requestToken && (collapsed.has(pid) || idx >= currentLimit)) {
+                expandedAncestorToken = requestToken;
+                sidebarListMotion.suppressNext();
+                if (collapsed.has(pid)) {
+                  const next = new Set(collapsed);
+                  next.delete(pid);
+                  desktopState.collapsedProjects.set(next);
+                  schedulePersistDesktopLayout();
+                  remoteSidebar.saveHubProjectLayoutCollapsed({ [pid]: false });
+                }
+                if (currentLimit < idx + 1) {
+                  remoteSidebar.bumpVisibleLimit(pid, idx + 1);
+                }
+                return;
+              }
               break;
             }
-            const currentLimit = remoteSidebar.visibleLimitFor(pid);
-            if (expandedAncestorToken !== requestToken && (collapsed.has(pid) || idx >= currentLimit)) {
-              expandedAncestorToken = requestToken;
-              sidebarListMotion.suppressNext();
-              if (collapsed.has(pid)) {
-                const next = new Set(collapsed);
-                next.delete(pid);
-                desktopState.collapsedProjects.set(next);
-                schedulePersistDesktopLayout();
-                remoteSidebar.saveHubProjectLayoutCollapsed({ [pid]: false });
-              }
-              if (currentLimit < idx + 1) {
-                remoteSidebar.bumpVisibleLimit(pid, idx + 1);
-              }
-              return;
-            }
-            break;
+          }
+          if (!targetKey && entries.some(e => !e.exiting && e.key === remotePinKey)) {
+            targetKey = remotePinKey;
           }
         }
         if (targetKey && list) {
@@ -2820,6 +2916,7 @@ export function DesktopSidebar(props: {
             getRowNode: k => sidebarRowNodes.get(k) ?? null,
             resolveIndex: k =>
               untracked(sidebarListMotion.entries).findIndex(e => !e.exiting && e.key === k),
+            getScrollOffset: () => sidebarDrag.scrollOffset(),
             animated: animateScroll,
             isCurrent: () =>
               alive() &&
@@ -2841,12 +2938,14 @@ export function DesktopSidebar(props: {
     if (revealedFocusToken === requestToken) return;
 
     const scope: DesktopSidebarFocusScope | null =
-      activeSessionId &&
-      preferredFocusScope &&
-      preferredFocusScope.sessionId === activeSessionId &&
-      preferredFocusScope.focusRevision === focusRev
-        ? preferredFocusScope.scope
-        : null;
+      activeSessionId && pendingFocusScope && pendingFocusScope.sessionId === activeSessionId
+        ? pendingFocusScope.scope
+        : activeSessionId &&
+            preferredFocusScope &&
+            preferredFocusScope.sessionId === activeSessionId &&
+            preferredFocusScope.focusRevision === focusRev
+          ? preferredFocusScope.scope
+          : null;
 
     untracked(() => {
       const collapsed = desktopState.collapsedProjects();
@@ -2896,6 +2995,7 @@ export function DesktopSidebar(props: {
           getRowNode: k => sidebarRowNodes.get(k) ?? null,
           resolveIndex: k =>
             untracked(sidebarListMotion.entries).findIndex(e => !e.exiting && e.key === k),
+          getScrollOffset: () => sidebarDrag.scrollOffset(),
           animated: animateScroll,
           isCurrent: () =>
             alive() &&
@@ -2917,6 +3017,7 @@ export function DesktopSidebar(props: {
           getRowNode: k => settledRowNodes.get(k) ?? null,
           resolveIndex: k =>
             untracked(settledListMotion.entries).findIndex(e => !e.exiting && e.key === k),
+          getScrollOffset: () => settledScrollOffset,
           animated: animateScroll,
           isCurrent: () =>
             alive() &&
@@ -3221,13 +3322,23 @@ export function DesktopSidebar(props: {
       props.onOpenMiniChat(session);
       return;
     }
-    desktopOpenSession(session);
-    if (options?.rowKey) {
-      preferredFocusScope = {
-        sessionId: session.id,
-        scope: options.rowKey.startsWith('pin:') ? 'pinned' : 'project',
-        focusRevision: untracked(desktopState.sidebarFocusRevision),
-      };
+    const clickedScope: DesktopSidebarFocusScope | null = options?.rowKey
+      ? (options.rowKey.startsWith('pin:') ? 'pinned' : 'project')
+      : null;
+    if (clickedScope) {
+      pendingFocusScope = { sessionId: session.id, scope: clickedScope };
+    }
+    try {
+      desktopOpenSession(session);
+      if (clickedScope) {
+        preferredFocusScope = {
+          sessionId: session.id,
+          scope: clickedScope,
+          focusRevision: untracked(desktopState.sidebarFocusRevision),
+        };
+      }
+    } finally {
+      pendingFocusScope = null;
     }
   }
 
@@ -3896,33 +4007,40 @@ export function DesktopSidebar(props: {
     );
   }
 
-  function localTreeBranch(session: Session): string {
+  function localTreeSubtitle(session: Session): DesktopSidebarSessionSubtitle | null {
     const project = resolveProjectForSession(session);
+    const owner = projectOwnership().bySessionId.get(session.id);
     const rawDir = session.directory?.trim();
     const dirKey = rawDir ? normalizePath(rawDir) : '';
-    return resolveDesktopProjectSessionWorktreeLabel({
+    return resolveDesktopProjectSessionSubtitle({
       session,
       projectPath: project?.path,
+      projectPaths: project ? getWorkspacePaths(project) : undefined,
       projectLabel: resolveProjectLabelForSession(session, project),
+      ownerKind: owner?.kind,
       indexedCheckout: dirKey ? sessionIndexCheckouts().get(dirKey) : undefined,
       liveBranch: dirKey ? dirBranches.read(dirKey) : undefined,
     });
   }
 
-  function localTaskBranch(session: Session): string {
-    let resolved = readSessionBranch(session);
-    if (!resolved) {
-      const dir = session.directory?.trim();
-      if (dir) {
-        const key = normalizePath(dir);
-        resolved = sessionIndexCheckouts().get(key)?.branch || dirBranches.read(key) || '';
-      }
-    }
-    return formatDesktopTaskBranchLabel(resolved, resolveProjectLabelForSession(session, resolveProjectForSession(session)));
+  function localTaskSubtitle(session: Session): DesktopSidebarSessionSubtitle | null {
+    const project = resolveProjectForSession(session);
+    const owner = projectOwnership().bySessionId.get(session.id);
+    const rawDir = session.directory?.trim();
+    const dirKey = rawDir ? normalizePath(rawDir) : '';
+    return resolveDesktopTaskSessionSubtitle({
+      session,
+      projectPath: project?.path,
+      projectPaths: project ? getWorkspacePaths(project) : undefined,
+      projectLabel: resolveProjectLabelForSession(session, project),
+      ownerKind: owner?.kind,
+      indexedCheckout: dirKey ? sessionIndexCheckouts().get(dirKey) : undefined,
+      liveBranch: dirKey ? dirBranches.read(dirKey) : undefined,
+    });
   }
 
   function hasLocalBranchLabel(session: Session): boolean {
-    return localTreeBranch(session) !== '';
+    return localTreeSubtitle(session) !== null;
   }
 
   function UnifiedProjectBadge(badgeProps: { project: () => UnifiedProjectRecord; size: number; fallbackSize?: number }) {
@@ -4002,11 +4120,17 @@ export function DesktopSidebar(props: {
       item.origin.kind === 'local'
         ? resolveProjectLabelForSession(item.origin.session, resolveProjectForSession(item.origin.session))
         : (item.projectLabel ?? ''),
-    resolveTaskBranch: item =>
-      item.origin.kind === 'local'
-        ? localTaskBranch(item.origin.session)
-        : formatDesktopTaskBranchLabel(item.branch ?? '', item.projectLabel),
-    resolveTreeBranch: item => (item.origin.kind === 'local' ? localTreeBranch(item.origin.session) : (item.branch ?? '')),
+    resolveTaskSubtitle: item => {
+      if (item.origin.kind === 'local') return localTaskSubtitle(item.origin.session);
+      const branch = formatDesktopTaskBranchLabel(item.branch ?? '', item.projectLabel);
+      if (branch) return { kind: 'branch', label: branch };
+      return item.worktreeLabel ? { kind: 'worktree', label: item.worktreeLabel } : null;
+    },
+    resolveTreeSubtitle: item => {
+      if (item.origin.kind === 'local') return localTreeSubtitle(item.origin.session);
+      if (item.branch) return { kind: 'branch', label: item.branch };
+      return item.worktreeLabel ? { kind: 'worktree', label: item.worktreeLabel } : null;
+    },
     acquireDirBranchProbe: (item, mode) => {
       const origin = item.origin;
       if (origin.kind !== 'local') return undefined;
@@ -4067,7 +4191,24 @@ export function DesktopSidebar(props: {
         return;
       }
       sessionDoubleClick.reset();
-      remoteSidebar.openSession(origin.entry, origin.row, origin.orderedRows);
+      const clickedScope: DesktopSidebarFocusScope | null = options.rowKey
+        ? (options.rowKey.startsWith('pin:') ? 'pinned' : 'project')
+        : null;
+      if (clickedScope) {
+        pendingFocusScope = { sessionId: item.orderId, scope: clickedScope };
+      }
+      try {
+        remoteSidebar.openSession(origin.entry, origin.row, origin.orderedRows);
+        if (clickedScope) {
+          preferredFocusScope = {
+            sessionId: item.orderId,
+            scope: clickedScope,
+            focusRevision: untracked(desktopState.sidebarFocusRevision),
+          };
+        }
+      } finally {
+        pendingFocusScope = null;
+      }
     },
     onPrefetchSession: item => {
       hoverPrefetchTimer.clear();

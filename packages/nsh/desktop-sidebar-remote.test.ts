@@ -15,6 +15,7 @@ import {
   type RemoteProjectSessionTarget,
 } from './projects-remote-catalog';
 import type { RemoteRuntimeTarget } from './runtime-scope';
+import { formatWorktreeDirectorySubtitle } from './desktop-sidebar-model';
 import type {
   RemoteCatalogMeta,
   RemoteHostGroup,
@@ -75,6 +76,7 @@ function extractRemoteHelpers(): {
   vm.runInNewContext(compiled, {
     exports: mod.exports,
     module: mod,
+    formatWorktreeDirectorySubtitle,
     parseHostCatalog,
     remoteProjectDraft,
     nameOf,
@@ -383,12 +385,12 @@ describe('desktop-sidebar-remote grouping, task projection, and search filtering
       searchQuery: '',
     });
 
-    expect(tasks.map(t => [t.session.id, t.hostName, t.branch ?? null, t.running, t.unread])).toEqual([
-      ['s-web', 'Build Box', 'feat/sidebar', false, false],
-      ['s-unread', 'Build Box', null, false, true],
-      ['s-busy', 'Build Box', null, true, false],
-      ['s-ml', 'GPU Rig', null, false, false],
-      ['s-pinned', 'Build Box', null, false, false],
+    expect(tasks.map(t => [t.session.id, t.hostName, t.branch ?? null, t.worktreeLabel ?? null, t.running, t.unread])).toEqual([
+      ['s-web', 'Build Box', 'feat/sidebar', null, false, false],
+      ['s-unread', 'Build Box', null, 'api', false, true],
+      ['s-busy', 'Build Box', null, 'api', true, false],
+      ['s-ml', 'GPU Rig', null, 'ml', false, false],
+      ['s-pinned', 'Build Box', null, 'api', false, false],
     ]);
 
     const filteredByHost = projectRemoteTaskItems({

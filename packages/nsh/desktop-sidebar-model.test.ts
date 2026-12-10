@@ -5,6 +5,7 @@ import {
   buildUnifiedSidebarRows,
   compactRemoteHostName,
   estimateUnifiedRowHeight,
+  formatWorktreeDirectorySubtitle,
   localSessionEntityKey,
   parseUnifiedDragScope,
   projectUnifiedActiveTasks,
@@ -461,6 +462,35 @@ describe('unified rows, structural sharing and drag scopes', () => {
     expect(estimateUnifiedRowHeight({ kind: 'empty-state', key: 'empty-tasks', view: 'tasks' })).toBe(96);
     const local = rows.find(r => r.kind === 'session-row' && r.item.origin.kind === 'local')!;
     expect(estimateUnifiedRowHeight(local, () => true)).toBe(49);
+
+    const rowsWithRemoteWorktree = build({
+      worktreeLabelForRemote: () => 'kf-reports',
+    });
+    const remoteRow = rowsWithRemoteWorktree.find(
+      r => r.kind === 'session-row' && r.depth === 1 && r.item.origin.kind === 'remote',
+    )!;
+    expect(remoteRow.kind === 'session-row' && remoteRow.item.worktreeLabel).toBe('kf-reports');
+    expect(estimateUnifiedRowHeight(remoteRow)).toBe(49);
+
+    const s1 = stabilizeUnifiedSidebarRows([], new Map(), rows);
+    const s2 = stabilizeUnifiedSidebarRows(s1.rows, s1.byKey, rowsWithRemoteWorktree);
+    expect(s2.unchanged).toBe(false);
+  });
+
+  it('formats branchless worktree directory subtitles cleanly', () => {
+    expect(
+      formatWorktreeDirectorySubtitle('/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports'),
+    ).toBe('kf-reports');
+    expect(
+      formatWorktreeDirectorySubtitle(
+        '/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports',
+        '/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports/packages/web',
+      ),
+    ).toBe('kf-reports/packages/web');
+    expect(
+      formatWorktreeDirectorySubtitle('C:\\worktrees\\exp-1', 'C:\\worktrees\\exp-1\\apps\\api'),
+    ).toBe('exp-1/apps/api');
+    expect(formatWorktreeDirectorySubtitle('/worktrees/wt', '/worktrees/wt', 'custom-name')).toBe('custom-name');
   });
 
   describe('drag scopes', () => {

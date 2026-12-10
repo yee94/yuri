@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -42,6 +42,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const runtimeScope = { hostID: 'desktop-fixture', lease: 'desktop-lease' };
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
       const questionAutoDelegate = ${JSON.stringify(options?.questionAutoDelegate === true)};
+      const extraSessionCount = ${JSON.stringify(options?.extraSessionCount ?? 0)};
       let qadRevision = 1;
       let qadPaused = false;
       let qadAutoReplied = false;
@@ -165,6 +166,11 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                   ...createdSessions,
                   { id: 'ses_desk_1', title: 'Desktop smoke session', model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon' }, time: { updated: Date.now() } },
                   { id: 'ses_desk_run', title: 'Live running task', time: { updated: Date.now() - 120_000 } },
+                  ...Array.from({ length: extraSessionCount }, (_, idx) => ({
+                    id: 'ses_scroll_' + (idx + 1),
+                    title: 'Sidebar scroll item ' + (idx + 1),
+                    time: { updated: Date.now() - (idx + 3) * 60_000 },
+                  })),
                   { id: 'ses_desk_settled', title: 'Settled archive task', time: { updated: Date.now() - 3_600_000, settled: Date.now() - 1_800_000 } },
                 ],
               }],
@@ -1714,5 +1720,56 @@ describe('Yuri NSH Desktop PC client', () => {
       const toastText = app.texts().join("\\n");
       expect(toastText).toMatch(/continue|自行决定|Model will decide/i);
     `, { platform: 'macos', questionAutoDelegate: true });
+  }, 60_000);
+
+  test('keeps sidebar scroll position on interior session focus and nudges minimally only near viewport edges', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 620);
+      await app.waitFor("id:desktop-sidebar");
+      await app.press("id:desktop-sidebar-view-tasks");
+      await app.waitFor("id:desktop-sidebar-list");
+      await app.waitFor("id:desktop-session-row-ses_scroll_4");
+
+      const listBox = app.layout("id:desktop-sidebar-list");
+      const listTop = listBox.y;
+      const listBottom = listBox.y + listBox.height;
+
+      // 1. Click an interior row (well away from top/bottom edges): scroll position must NOT move at all.
+      const interiorBefore = app.layout("id:desktop-session-row-ses_scroll_3");
+      expect(interiorBefore.y).toBeGreaterThan(listTop + 40);
+      expect(interiorBefore.y + interiorBefore.height).toBeLessThan(listBottom - 40);
+      await app.press("id:desktop-session-row-ses_scroll_3");
+      await new Promise(resolve => setTimeout(resolve, 180));
+      const interiorAfter = app.layout("id:desktop-session-row-ses_scroll_3");
+      expect(Math.abs(interiorAfter.y - interiorBefore.y)).toBeLessThanOrEqual(1);
+
+      // 2. Find a mounted row near or clipped at the bottom edge, click it, and verify it nudges near
+      //    the bottom edge instead of jumping up toward the center / upper third of the sidebar.
+      let edgeRowId = null;
+      let edgeBefore = null;
+      for (let i = 1; i <= 18; i++) {
+        const id = "id:desktop-session-row-ses_scroll_" + i;
+        try {
+          const box = app.layout(id);
+          if (box && box.height > 0 && box.y < listBottom - 4 && box.y + box.height > listBottom - 24) {
+            edgeRowId = id;
+            edgeBefore = box;
+            break;
+          }
+        } catch {}
+      }
+      expect(edgeRowId).not.toBeNull();
+      await app.press(edgeRowId);
+      await app.waitUntil(() => {
+        const cur = app.layout(edgeRowId);
+        return cur.y + cur.height <= listBottom - 16;
+      }, { timeout: 2000 });
+      await new Promise(resolve => setTimeout(resolve, 250));
+      const edgeAfter = app.layout(edgeRowId);
+      // Nudged minimally into view near bottom edge, NOT jumped up to 1/3 center
+      expect(edgeAfter.y + edgeAfter.height).toBeLessThanOrEqual(listBottom - 16);
+      expect(edgeAfter.y).toBeGreaterThan(listTop + listBox.height * 0.55);
+      expect(Math.abs(edgeAfter.y - edgeBefore.y)).toBeLessThan(100);
+    `, { platform: 'macos', extraSessionCount: 18 });
   }, 60_000);
 });

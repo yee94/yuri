@@ -93,6 +93,50 @@ export type UnifiedSessionOrigin =
  * via O(1) leaf key-sets/maps keyed by `entityKey`, so live status ticks never force
  * structural sidebar row rebuilds.
  */
+export type DesktopSidebarSessionSubtitle = Readonly<
+  | { kind: 'branch'; label: string }
+  | { kind: 'worktree'; label: string }
+>;
+
+function normalizeSidebarDir(value?: string | null): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) return '';
+  return trimmed.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+}
+
+function sidebarDirBasename(value?: string | null): string {
+  const normalized = normalizeSidebarDir(value);
+  if (!normalized || normalized === '/') return '';
+  const segments = normalized.split('/').filter(Boolean);
+  return segments[segments.length - 1] ?? '';
+}
+
+/**
+ * Formats the directory label for a branchless linked worktree (e.g. Detached HEAD):
+ * shows the worktree directory name (plus relative subpath if nested inside a monorepo worktree).
+ */
+export function formatWorktreeDirectorySubtitle(
+  checkoutPath?: string | null,
+  sessionDirectory?: string | null,
+  preferredName?: string | null,
+): string {
+  const normCheckout = normalizeSidebarDir(checkoutPath);
+  const normSession = normalizeSidebarDir(sessionDirectory);
+  const base =
+    preferredName?.trim() ||
+    sidebarDirBasename(normCheckout) ||
+    sidebarDirBasename(normSession);
+  if (!base) return '';
+  if (normCheckout && normSession && normSession !== normCheckout) {
+    const prefix = normCheckout === '/' ? '/' : `${normCheckout}/`;
+    if (normSession.startsWith(prefix)) {
+      const relative = normSession.slice(prefix.length).replace(/^\/+|\/+$/g, '');
+      if (relative) return `${base}/${relative}`;
+    }
+  }
+  return base;
+}
+
 export type UnifiedSessionRecord = Readonly<{
   /** Stable cross-origin key for O(1) leaf reactivity (`local:<id>` or `remote:<identity>`). */
   entityKey: string;
@@ -105,6 +149,8 @@ export type UnifiedSessionRecord = Readonly<{
   createdAt: number;
   metadata?: Row;
   branch?: string;
+  /** Directory label when a remote session lives in a branchless linked worktree (Detached HEAD). */
+  worktreeLabel?: string;
   projectLabel?: string;
   origin: UnifiedSessionOrigin;
 }>;
@@ -151,6 +197,7 @@ export type RemoteTaskSourceInput = Readonly<{
   session: RemoteSidebarSessionRow;
   pinned: boolean;
   branch?: string;
+  worktreeLabel?: string;
 }>;
 
 export type LocalProjectSourceInput = Readonly<{
@@ -180,6 +227,7 @@ export function toRemoteSessionRecord(input: {
   projectLabel: string;
   online: boolean;
   branch?: string;
+  worktreeLabel?: string;
   identity?: string;
   orderedRows?: readonly RemoteSidebarSessionRow[];
 }): UnifiedSessionRecord {
@@ -194,6 +242,7 @@ export function toRemoteSessionRecord(input: {
     createdAt: input.row.created ?? 0,
     metadata: input.row.metadata,
     ...(input.branch ? { branch: input.branch } : {}),
+    ...(!input.branch && input.worktreeLabel ? { worktreeLabel: input.worktreeLabel } : {}),
     projectLabel: input.projectLabel,
     origin: {
       kind: 'remote',
@@ -295,6 +344,7 @@ export function projectUnifiedPinned(input: {
       projectLabel: task.projectLabel,
       online: task.entry.online,
       branch: task.branch,
+      worktreeLabel: task.worktreeLabel,
       identity: task.identity,
     });
     items.push({
@@ -357,6 +407,7 @@ export function projectUnifiedActiveTasks(input: {
       projectLabel: task.projectLabel,
       online: task.entry.online,
       branch: task.branch,
+      worktreeLabel: task.worktreeLabel,
       identity: task.identity,
     });
     combined.push({
@@ -406,6 +457,7 @@ export function buildUnifiedSidebarRows(input: {
   alwaysVisibleLocalIds: ReadonlySet<string> | null;
   activeRemoteSessionMatchKey: string | null;
   worktreeBranchForRemote: (entryKey: string, directory: string) => string;
+  worktreeLabelForRemote?: (entryKey: string, directory: string) => string;
   defaultVisibleLimit?: number;
 }): UnifiedSidebarRow[] {
   const defaultLimit = input.defaultVisibleLimit ?? 5;
@@ -507,6 +559,7 @@ export function buildUnifiedSidebarRows(input: {
       const scopeId = `remote-project:${project.id}`;
       for (const row of visible) {
         const branch = input.worktreeBranchForRemote(remoteSource.entry.key, row.directory);
+        const worktreeLabel = branch ? '' : (input.worktreeLabelForRemote?.(remoteSource.entry.key, row.directory) ?? '');
         rows.push({
           kind: 'session-row',
           key: `remote-ses:${project.id}:${row.directory}\0${row.id}`,
@@ -517,6 +570,7 @@ export function buildUnifiedSidebarRows(input: {
             projectLabel: remoteSource.label,
             online: remoteSource.online,
             branch,
+            worktreeLabel,
             orderedRows,
           }),
           depth: 1,
@@ -596,6 +650,7 @@ function sameUnifiedSessionRecord(a: UnifiedSessionRecord, b: UnifiedSessionReco
     a.title !== b.title ||
     a.activityAt !== b.activityAt ||
     a.branch !== b.branch ||
+    a.worktreeLabel !== b.worktreeLabel ||
     a.projectLabel !== b.projectLabel ||
     a.origin.kind !== b.origin.kind
   ) {
@@ -687,7 +742,7 @@ export function estimateUnifiedRowHeight(
       if (row.item.origin.kind === 'local') {
         return hasLocalBranch?.(row.item.origin.session) ? 49 : 35;
       }
-      return row.item.branch ? 49 : 35;
+      return row.item.branch || row.item.worktreeLabel ? 49 : 35;
     case 'empty-state':
       return 96;
   }

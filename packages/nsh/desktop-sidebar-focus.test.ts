@@ -4,21 +4,23 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   collectDesktopSidebarNavigableSessions,
-  FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
   isRowFullyVisibleInViewport,
   resolveDesktopAdjacentSession,
   resolveDesktopSidebarFocusPlan,
   resolveDesktopSidebarSessionReorderTarget,
   resolveRemoteSidebarFocusPlan,
+  resolveSidebarEdgeMargin,
+  resolveSidebarRowEdgeScroll,
   scrollDesktopSidebarListRowIntoView,
   scrollDesktopSidebarScrollRowIntoView,
+  SIDEBAR_FOCUS_EDGE_MARGIN_PX,
 } from './desktop-sidebar-focus';
 import { PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
-describe('isRowFullyVisibleInViewport', () => {
-  it('matches Electron scrollFocusedSessionRow viewport containment rules', () => {
+describe('isRowFullyVisibleInViewport & resolveSidebarRowEdgeScroll', () => {
+  it('checks viewport containment rules and clamps edge margin for compact viewports', () => {
     const viewport = { top: 100, height: 300 };
     expect(isRowFullyVisibleInViewport(viewport, { top: 100, height: 30 })).toBe(true);
     expect(isRowFullyVisibleInViewport(viewport, { top: 240, height: 30 })).toBe(true);
@@ -29,6 +31,48 @@ describe('isRowFullyVisibleInViewport', () => {
     expect(isRowFullyVisibleInViewport(viewport, { top: 20, height: 30 })).toBe(false);
     expect(isRowFullyVisibleInViewport(viewport, { top: 450, height: 30 })).toBe(false);
     expect(isRowFullyVisibleInViewport({ top: 100, height: 0 }, { top: 100, height: 30 })).toBe(false);
+
+    // Edge margin clamping prevents top/bottom threshold overlap in small viewports
+    expect(resolveSidebarEdgeMargin(300, 32)).toBe(SIDEBAR_FOCUS_EDGE_MARGIN_PX);
+    expect(resolveSidebarEdgeMargin(60, 30)).toBe(15);
+    expect(resolveSidebarEdgeMargin(30, 30)).toBe(0);
+    expect(resolveSidebarEdgeMargin(20, 32)).toBe(0);
+  });
+
+  it('leaves interior rows untouched and nudges only rows approaching or crossing an edge', () => {
+    const viewport = { top: 100, height: 300 }; // [100, 400], safe interior [124, 376]
+    // Comfortably inside viewport -> no scroll
+    expect(resolveSidebarRowEdgeScroll(viewport, { top: 124, height: 32 })).toBeNull();
+    expect(resolveSidebarRowEdgeScroll(viewport, { top: 220, height: 32 })).toBeNull();
+    expect(resolveSidebarRowEdgeScroll(viewport, { top: 344, height: 32 })).toBeNull();
+
+    // Near top edge (within 24px margin) or clipped top -> nudge minimally to top edge + margin
+    expect(resolveSidebarRowEdgeScroll(viewport, { top: 110, height: 32 })).toEqual({
+      edge: 'top',
+      viewPosition: 0,
+      viewOffset: SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+      delta: -14,
+    });
+    expect(resolveSidebarRowEdgeScroll(viewport, { top: 90, height: 32 })).toEqual({
+      edge: 'top',
+      viewPosition: 0,
+      viewOffset: SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+      delta: -34,
+    });
+
+    // Near bottom edge (within 24px margin) or clipped bottom -> nudge minimally to bottom edge - margin
+    expect(resolveSidebarRowEdgeScroll(viewport, { top: 360, height: 32 })).toEqual({
+      edge: 'bottom',
+      viewPosition: 1,
+      viewOffset: -SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+      delta: 16,
+    });
+    expect(resolveSidebarRowEdgeScroll(viewport, { top: 385, height: 32 })).toEqual({
+      edge: 'bottom',
+      viewPosition: 1,
+      viewOffset: -SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+      delta: 41,
+    });
   });
 });
 
@@ -325,7 +369,7 @@ describe('scrollDesktopSidebarListRowIntoView', () => {
     pagePosition: { x: 0, y },
   });
 
-  it('preserves scroll position when the focused row is already fully visible', async () => {
+  it('preserves scroll position when the focused row is comfortably inside the viewport', async () => {
     const scrollToIndex = vi.fn();
     const moved = await scrollDesktopSidebarListRowIntoView({
       list: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollToIndex },
@@ -340,39 +384,105 @@ describe('scrollDesktopSidebarListRowIntoView', () => {
     expect(scrollToIndex).not.toHaveBeenCalled();
   });
 
-  it('smooth-scrolls a clipped or offscreen row to one-third down the viewport and respects reduceMotion', async () => {
+  it('skips redundant top-edge scroll when list is already at the very top and row is unclipped', async () => {
     const scrollToIndex = vi.fn();
-    const movedClipped = await scrollDesktopSidebarListRowIntoView({
+    const moved = await scrollDesktopSidebarListRowIntoView({
       list: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollToIndex },
-      key: 'ses:s8',
-      getRowNode: () => ({ measure: vi.fn().mockResolvedValue(box(385, 32)) }),
-      resolveIndex: () => 8,
+      key: 'task:s1',
+      getRowNode: () => ({ measure: vi.fn().mockResolvedValue(box(100, 56)) }),
+      resolveIndex: () => 0,
+      getScrollOffset: () => 0,
       animated: true,
       isCurrent: () => true,
     });
 
-    expect(movedClipped).toBe(true);
+    expect(moved).toBe(false);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  it('nudges near-edge or clipped rows minimally to the nearer edge instead of jumping to center', async () => {
+    const scrollToIndex = vi.fn();
+    // Near/clipped bottom edge -> align to bottom edge with breathing margin (viewPosition: 1, viewOffset: -24)
+    const movedBottom = await scrollDesktopSidebarListRowIntoView({
+      list: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollToIndex },
+      key: 'ses:s8',
+      getRowNode: () => ({ measure: vi.fn().mockResolvedValue(box(385, 32)) }),
+      resolveIndex: () => 8,
+      getScrollOffset: () => 120,
+      animated: true,
+      isCurrent: () => true,
+    });
+
+    expect(movedBottom).toBe(true);
     expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({
       index: 8,
-      viewPosition: FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
+      viewPosition: 1,
+      viewOffset: -SIDEBAR_FOCUS_EDGE_MARGIN_PX,
       animated: true,
     });
 
     scrollToIndex.mockClear();
-    // Unmounted virtualized row (offscreen) jumps immediately via scrollToIndex
-    const movedVirtual = await scrollDesktopSidebarListRowIntoView({
+    // Near top edge (while scrolled down) -> align to top edge with breathing margin (viewPosition: 0, viewOffset: +24)
+    const movedTop = await scrollDesktopSidebarListRowIntoView({
       list: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollToIndex },
+      key: 'ses:s3',
+      getRowNode: () => ({ measure: vi.fn().mockResolvedValue(box(106, 32)) }),
+      resolveIndex: () => 3,
+      getScrollOffset: () => 120,
+      animated: true,
+      isCurrent: () => true,
+    });
+
+    expect(movedTop).toBe(true);
+    expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 3,
+      viewPosition: 0,
+      viewOffset: SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+      animated: true,
+    });
+
+    scrollToIndex.mockClear();
+    // Unmounted virtualized row below current scroll anchor -> reveal at bottom edge
+    const movedVirtualBelow = await scrollDesktopSidebarListRowIntoView({
+      list: {
+        measure: vi.fn().mockResolvedValue(box(100, 300)),
+        measureScrollPosition: vi.fn().mockResolvedValue({ index: 5, offset: 0 }),
+        scrollToIndex,
+      },
       key: 'ses:s40',
       getRowNode: () => null,
       resolveIndex: () => 40,
       animated: false,
       isCurrent: () => true,
     });
-    expect(movedVirtual).toBe(true);
+    expect(movedVirtualBelow).toBe(true);
     expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({
       index: 40,
-      viewPosition: 1 / 3,
+      viewPosition: 1,
+      viewOffset: -SIDEBAR_FOCUS_EDGE_MARGIN_PX,
       animated: false,
+    });
+
+    scrollToIndex.mockClear();
+    // Unmounted virtualized row above current scroll anchor -> reveal at top edge
+    const movedVirtualAbove = await scrollDesktopSidebarListRowIntoView({
+      list: {
+        measure: vi.fn().mockResolvedValue(box(100, 300)),
+        measureScrollPosition: vi.fn().mockResolvedValue({ index: 20, offset: 0 }),
+        scrollToIndex,
+      },
+      key: 'ses:s2',
+      getRowNode: () => null,
+      resolveIndex: () => 2,
+      animated: true,
+      isCurrent: () => true,
+    });
+    expect(movedVirtualAbove).toBe(true);
+    expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 2,
+      viewPosition: 0,
+      viewOffset: SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+      animated: true,
     });
   });
 
@@ -405,7 +515,7 @@ describe('scrollDesktopSidebarScrollRowIntoView', () => {
     pagePosition: { x: 0, y },
   });
 
-  it('preserves scroll offset when visible and places clipped rows at one-third viewport height', async () => {
+  it('preserves scroll offset for interior rows and nudges near-edge/clipped rows minimally', async () => {
     const scrollTo = vi.fn();
     const visible = await scrollDesktopSidebarScrollRowIntoView({
       scroll: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollTo },
@@ -418,7 +528,8 @@ describe('scrollDesktopSidebarScrollRowIntoView', () => {
     expect(visible).toBe(false);
     expect(scrollTo).not.toHaveBeenCalled();
 
-    const clipped = await scrollDesktopSidebarScrollRowIntoView({
+    // Below bottom edge: viewport [100, 400], bottomThreshold = 376, rowBottom = 480 => delta +104 => 200 + 104 = 304
+    const clippedBottom = await scrollDesktopSidebarScrollRowIntoView({
       scroll: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollTo },
       row: { measure: vi.fn().mockResolvedValue(box(450, 30)) },
       getScrollOffset: () => 200,
@@ -426,9 +537,21 @@ describe('scrollDesktopSidebarScrollRowIntoView', () => {
       animated: true,
       isCurrent: () => true,
     });
-    expect(clipped).toBe(true);
-    // viewport top 100, row top 450 => offsetFromTop 350; target = 300 * 1/3 = 100 => 200 + (350 - 100) = 450
-    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 450, animated: true });
+    expect(clippedBottom).toBe(true);
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 304, animated: true });
+
+    scrollTo.mockClear();
+    // Near top edge: viewport [100, 400], topThreshold = 124, rowTop = 108 => delta -16 => 200 - 16 = 184
+    const nearTop = await scrollDesktopSidebarScrollRowIntoView({
+      scroll: { measure: vi.fn().mockResolvedValue(box(100, 300)), scrollTo },
+      row: { measure: vi.fn().mockResolvedValue(box(108, 30)) },
+      getScrollOffset: () => 200,
+      getScrollMax: () => 700,
+      animated: true,
+      isCurrent: () => true,
+    });
+    expect(nearTop).toBe(true);
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 184, animated: true });
   });
 });
 
@@ -451,6 +574,8 @@ describe('desktop sidebar focus wiring alignment', () => {
     expect(sidebarSource).toContain("from './desktop-sidebar-focus'");
     expect(sidebarSource).toContain('resolveDesktopSidebarFocusPlan(');
     expect(sidebarSource).toContain('scrollDesktopSidebarListRowIntoView(');
+    expect(sidebarSource).toContain('pendingFocusScope = { sessionId: session.id, scope: clickedScope }');
+    expect(sidebarSource).toContain('pendingFocusScope = { sessionId: item.orderId, scope: clickedScope }');
     expect(sidebarSource).toContain('if (chat?.kind === \'session\' && chat.remote)');
     expect(sidebarSource).toContain('remoteSidebar.bumpVisibleLimit(pid, idx + 1)');
   });
