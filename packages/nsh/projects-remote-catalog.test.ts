@@ -293,3 +293,32 @@ test('invalidate() during an in-flight catalog read queues a follow-up read inst
   await first;
   await vi.waitFor(() => expect(readCatalog).toHaveBeenCalledTimes(2));
 });
+
+test('orders and deduplicates remote project sessions by activityUpdatedAt when time.updated does not advance', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const lane = {
+    cacheKey: 'remote-activity-order',
+    current: () => true,
+    readCatalog: async () => payload([host('a')], [project('a', 'solo')]),
+    readPage: async (_target: unknown, path: string) => path.startsWith('/api/git/worktrees') ? [] : page([]),
+    readSummary: async () => ({
+      hubId: 'hub-fixture',
+      hostId: 'a',
+      stale: false,
+      revision: 1,
+      pinnedSessionIds: [],
+      directories: [{
+        directory: '/repo',
+        lastSyncedAt: 1,
+        sessions: [
+          { ...session('older-bumped', '/repo', 100), metadata: { yuri: { titleRefresh: { activityUpdatedAt: 500 } } } },
+          session('newer-idle', '/repo', 200),
+        ],
+      }],
+    }),
+  };
+  catalog.bind(lane);
+  await catalog.refresh(false);
+  const [entry] = catalog.entries();
+  expect(catalog.projectState(entry!.key).rows.map(r => r.id)).toEqual(['older-bumped', 'newer-idle']);
+});

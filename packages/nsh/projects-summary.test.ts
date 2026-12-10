@@ -34,5 +34,7 @@ describe('Projects header uses project ownership, not the main directory or visi
     expect(value.get('windows')).toEqual({ count: 1, latest: 0, partial: true });
     const linked = nativeProjectHomeSummaries([{ id: 'windows', path: 'C:/Project/' }], [{ id: 's', directory: 'c:\\Trees\\Topic\\src', updated: 10 }], { 'c:\\Project': [{ path: 'c:\\Trees\\Topic' }] }, { 'C:/Trees/Topic/': { hasMore: true } });
     expect(linked.get('windows')).toEqual({ count: 1, latest: 10, partial: true });
+    const active = nativeProjectHomeSummaries([{ id: 'a', path: '/a' }], [{ id: 's', directory: '/a', updated: 10, activity: 500 }], {}, {});
+    expect(active.get('a')).toEqual({ count: 1, latest: 500, partial: false });
   });
 });

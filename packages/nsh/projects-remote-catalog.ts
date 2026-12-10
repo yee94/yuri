@@ -101,8 +101,13 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     const scoped = entries.filter(e => e.target && tKey(e.target) === tKey(t)), projects = scoped.map(e => e.project);
     const topology: RemoteWorktreeTopology = { projectDirectories: {}, staleProjectDirectories: [] }, bySession = new Map<string, RemoteSession>();
     for (const r of new Set(scoped.flatMap(roots))) { const w = worktrees.get(dKey(t, r)); if (w) topology.projectDirectories[r] = w.trees.map(i => i.directory); if (w?.failed) topology.staleProjectDirectories.push(r); }
-    for (const row of rows) if (resolveRemoteProjectOwner(projects, t.hubId, t.hostId, row.directory, topology, row.workspaceId) === owner.project && (!bySession.has(row.id) || row.updated > bySession.get(row.id)!.updated)) bySession.set(row.id, row);
-    return [...bySession.values()].sort((a, b) => b.updated - a.updated);
+    const rowRank = (r: RemoteSession) => r.activity || r.updated;
+    for (const row of rows) {
+      if (resolveRemoteProjectOwner(projects, t.hubId, t.hostId, row.directory, topology, row.workspaceId) !== owner.project) continue;
+      const existing = bySession.get(row.id);
+      if (!existing || rowRank(row) > rowRank(existing) || (rowRank(row) === rowRank(existing) && row.updated > existing.updated)) bySession.set(row.id, row);
+    }
+    return [...bySession.values()].sort((a, b) => rowRank(b) - rowRank(a) || b.updated - a.updated);
   }
   async function fetchDirectory(cap: CatalogLane, t: Target, dir: string, more = false) {
     const valid = () => cap === lane && cap.current() && readable(t), key = pKey(t, dir, cap.archived), prev = buckets.get(key);

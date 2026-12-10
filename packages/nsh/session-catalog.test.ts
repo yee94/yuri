@@ -77,6 +77,37 @@ describe('per-directory session-index display adoption', () => {
     expect(value.sessions.map(row => row.id)).toEqual(['keep']);
     expect(value.complete).toBe(false);
   });
+  it('an explained failedDirectories deficit still allows healthy partial:false directories to adopt new sessions', () => {
+    const value = sessionCatalogFrom(
+      {
+        ...snapshot(
+          [
+            { directory: '/repo/wt', partial: false, sessions: [row('pc-new', 40), row('keep', 10)] },
+            { directory: '/broken', partial: true, sessions: [] },
+          ],
+          { active: false, completed: 1, total: 2, completedDirectories: ['/repo'], failedDirectories: ['/broken'] },
+        ),
+        partial: true,
+      },
+      [prior('keep', '/repo/wt', 10), prior('stay-broken', '/broken', 10)],
+    );
+    expect(value.sessions.filter(item => item.directory === '/repo/wt').map(item => item.id)).toEqual(['pc-new', 'keep']);
+    expect(value.sessions.filter(item => item.directory === '/broken').map(item => item.id)).toEqual(['stay-broken']);
+    expect(value.complete).toBe(false);
+  });
+  it('uses activityUpdatedAt for hasMore head/tail boundaries and retains activity-only bumps on incomplete directories', () => {
+    const bumpedHead = { id: 'bumped', title: 'bumped', time: { updated: 5 }, metadata: { yuri: { titleRefresh: { activityUpdatedAt: 50 } } } };
+    const value = sessionCatalogFrom(
+      snapshot([{ directory: '/repo', sessions: [bumpedHead, row('head', 20)], hasMore: true }]),
+      [prior('bumped', '/repo', 5), prior('head', '/repo', 20), prior('tail', '/repo', 10)],
+    );
+    expect(value.sessions.map(r => r.id)).toEqual(['bumped', 'head', 'tail']);
+    const pendingValue = sessionCatalogFrom(
+      snapshot([{ directory: '/repo', sessions: [bumpedHead] }], { active: true, pendingDirectories: ['/repo'] }),
+      [prior('bumped', '/repo', 5)],
+    );
+    expect((pendingValue.sessions[0]?.metadata as { yuri?: { titleRefresh?: { activityUpdatedAt?: number } } })?.yuri?.titleRefresh?.activityUpdatedAt).toBe(50);
+  });
   it('evicts a moved session from stale prior buckets when another directory reports it', () => {
     const value = sessionCatalogFrom(
       snapshot(

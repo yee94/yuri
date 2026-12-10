@@ -240,12 +240,16 @@ const singletonSessionWork = signal(emptySessionWork);
 const singletonSessionIndexCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
 const singletonSessionIndexPins = signal<readonly string[]>([]);
 const singletonSessionIndexSupportsTaskSettle = signal(false);
+export type SessionIndexSnapshotEnvelope = Readonly<{ seq: number; hostID: string; generation: number; payload: unknown }>;
+const singletonSessionIndexSnapshot = signal<SessionIndexSnapshotEnvelope | null>(null);
+let sessionIndexSnapshotSeq = 0;
 const singletonProjectLayoutOrder = signal<readonly string[] | undefined>(undefined);
 const singletonProjectSortOrder = signal<ProjectSortOrder | undefined>(undefined);
 export const sessionWork = routedSignal(singletonSessionWork, rt => rt.sessionWork);
 export const sessionIndexCheckouts = routedSignal(singletonSessionIndexCheckouts, rt => rt.sessionIndexCheckouts);
 export const sessionIndexPins = routedSignal(singletonSessionIndexPins, rt => rt.sessionIndexPins);
 export const sessionIndexSupportsTaskSettle = routedSignal(singletonSessionIndexSupportsTaskSettle, rt => rt.sessionIndexSupportsTaskSettle);
+export const sessionIndexSnapshot = (): SessionIndexSnapshotEnvelope | null => singletonSessionIndexSnapshot();
 export const projectLayoutOrder = routedSignal(singletonProjectLayoutOrder, rt => rt.projectLayoutOrder ?? singletonProjectLayoutOrder);
 export const projectSortOrder = routedSignal(singletonProjectSortOrder, rt => rt.projectSortOrder ?? singletonProjectSortOrder);
 let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0, liveEventsDuringSessionsFetch: RuntimeEvent[] | null = null;
@@ -437,7 +441,7 @@ const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); sin
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire(); generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); clearQueryClient(); }
+    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
@@ -464,6 +468,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       if (changed || authorizationChanged) {
         singletonApp.projects.set([]); singletonApp.activeProjectId.set(null); singletonApp.sessions.set([]); singletonApp.bots.set([]); singletonApp.botsEnabled.set(false); singletonApp.tasks.set([]);
         singletonSessionIndexCheckouts.set(new Map()); singletonSessionIndexPins.set([]); singletonSessionIndexSupportsTaskSettle.set(false);
+        singletonSessionIndexSnapshot.set(null);
         singletonProjectLayoutOrder.set(undefined); singletonProjectSortOrder.set(undefined);
         singletonApp.authExpired.set(false); singletonApp.relayAuthFailed.set(false); singletonApp.everConnectedForHost.set(false);
       }
@@ -572,6 +577,9 @@ export async function refresh() {
         }
         if (finalSessions !== prevSessions) {
           singletonApp.sessions.set(finalSessions);
+        }
+        if (scope) {
+          singletonSessionIndexSnapshot.set({ seq: ++sessionIndexSnapshotSeq, hostID: scope.hostID, generation: started, payload: raw });
         }
       });
       catalogSources.sessions = finalSessions; sessionIssues = value.issues;

@@ -1765,6 +1765,26 @@ describe('native chat authority and lifecycle', () => {
     for (let count = 0; count < 100; count++) emit('yuri:assistants-changed', { revision: count }, 'global');
     await vi.advanceTimersByTimeAsync(120); expect(requests().map(input => input.path)).toEqual(['/api/yuri/assistants/snapshot']);
   });
+  it('publishes authoritative sessionIndexSnapshot on refresh and clears it on Host switch', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const indexPayload = { available: true, pinnedSessionIds: ['s1'], directories: [{ directory: '/repo', sessions: [{ id: 's1', title: 'S1', time: { updated: 100 } }] }] };
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path === '/api/config/settings') return { projects: [] };
+      if (path === '/api/yuri/session-index') return indexPayload;
+      if (path === '/api/yuri/assistants/snapshot') return { assistants: [], enabled: false };
+      if (path === '/api/yuri/scheduled-tasks') return { tasks: [] };
+      return normal(path, method, body);
+    };
+    await state.refresh();
+    expect(state.sessionIndexSnapshot()).toMatchObject({ hostID: 'one', payload: indexPayload });
+    const firstSeq = state.sessionIndexSnapshot()!.seq;
+    await state.refresh();
+    expect(state.sessionIndexSnapshot()!.seq).toBeGreaterThan(firstSeq);
+    harness.call.mockResolvedValueOnce({ connections: [{ id: 'two', url: 'https://other.example' }], selected: 'two' });
+    await state.loadConnections();
+    expect(state.sessionIndexSnapshot()).toBeNull();
+  });
   it('stages local selections without a Host write and retries only the unfinished attachment before sending', async () => {
     const state = await import('./state');
     const { createAttachmentPick } = await import('./attachment-pick');

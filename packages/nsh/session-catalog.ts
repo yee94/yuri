@@ -1,5 +1,5 @@
 import { normalizePath } from '../ui/src/lib/pathNormalization';
-import { record, sessionsFrom, text, type Row, type RuntimeEvent, type Session } from './model';
+import { record, sessionActivityAt, sessionsFrom, text, type Row, type RuntimeEvent, type Session } from './model';
 
 export type SessionCatalogIssues = Readonly<{ failedDirectories: readonly string[]; pendingDirectories: readonly string[] }>;
 
@@ -248,15 +248,17 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
     return v.map(p => normalizePath(p)!);
   };
   const failed = new Set(paths('failedDirectories')), pending = new Set(paths('pendingDirectories')), completed = new Set(paths('completedDirectories'));
-  const syncIncomplete = raw.complete === false || sync.active === true || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
+  const unexplainedDeficit = typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed + failed.size < sync.total;
+  const syncIncomplete = raw.complete === false || sync.active === true || unexplainedDeficit;
   const incomplete = raw.partial === true || syncIncomplete;
+  const sessionRank = (row: Session) => sessionActivityAt(row);
   const grouped = new Map<string, Session[]>();
   for (const row of previous) { const p = normalizePath(row.directory); if (p) (grouped.get(p) ?? grouped.set(p, []).get(p)!).push(row); }
   const seen = new Set<string>();
   const parsedEntries: Array<{ path: string; entry: ReturnType<typeof record>; rows: Session[] }> = [];
   // Track the freshest directory claiming each session ID in this payload so moved sessions
   // are evicted from stale `prior` buckets in other directories (partial/hasMore/omitted).
-  const authoritativeDirById = new Map<string, { path: string; updated: number }>();
+  const authoritativeDirById = new Map<string, { path: string; rank: number; updated: number }>();
   for (const item of raw.directories) {
     const entry = record(item), path = normalizePath(text(entry.directory));
     if (!path || seen.has(path)) throw new Error('Invalid session index directory');
@@ -266,7 +268,10 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
     parsedEntries.push({ path, entry, rows });
     for (const r of rows) {
       const prevOwner = authoritativeDirById.get(r.id);
-      if (!prevOwner || r.updated >= prevOwner.updated) authoritativeDirById.set(r.id, { path, updated: r.updated });
+      const rank = sessionRank(r);
+      if (!prevOwner || rank > prevOwner.rank || (rank === prevOwner.rank && r.updated >= prevOwner.updated)) {
+        authoritativeDirById.set(r.id, { path, rank, updated: r.updated });
+      }
     }
   }
   const ownedElsewhere = (id: string, path: string) => {
@@ -281,11 +286,16 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
     if (!known) {
       // Failed/pending index entries may seed a cold display, never erase a prior successful read.
       const retained = new Map(prior.map(r => [r.id, r]));
-      for (const r of filteredRows) { const old = retained.get(r.id); if (!old || r.updated >= old.updated) retained.set(r.id, r); }
+      for (const r of filteredRows) {
+        const old = retained.get(r.id);
+        if (!old || sessionRank(r) > sessionRank(old) || (sessionRank(r) === sessionRank(old) && r.updated >= old.updated)) {
+          retained.set(r.id, r);
+        }
+      }
       next.set(path, [...retained.values()]);
     } else {
-      const boundary = filteredRows.length ? Math.min(...filteredRows.map(r => r.updated)) : 0, ids = new Set(filteredRows.map(r => r.id));
-      next.set(path, [...filteredRows, ...(entry.hasMore === true ? prior.filter(r => !ids.has(r.id) && (!filteredRows.length || r.updated < boundary)) : [])]);
+      const boundary = filteredRows.length ? Math.min(...filteredRows.map(sessionRank)) : 0, ids = new Set(filteredRows.map(r => r.id));
+      next.set(path, [...filteredRows, ...(entry.hasMore === true ? prior.filter(r => !ids.has(r.id) && (!filteredRows.length || sessionRank(r) < boundary)) : [])]);
     }
   }
   const complete = !incomplete && !failed.size && !pending.size;
@@ -294,5 +304,5 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
       next.set(p, rows.filter(r => !ownedElsewhere(r.id, p)));
     }
   }
-  return { sessions: [...next.values()].flat().sort((a, b) => b.updated - a.updated), complete, issues: complete ? undefined : { failedDirectories: [...failed], pendingDirectories: [...pending] } as SessionCatalogIssues };
+  return { sessions: [...next.values()].flat().sort((a, b) => sessionRank(b) - sessionRank(a) || b.updated - a.updated), complete, issues: complete ? undefined : { failedDirectories: [...failed], pendingDirectories: [...pending] } as SessionCatalogIssues };
 }
