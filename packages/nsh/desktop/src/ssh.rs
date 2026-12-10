@@ -205,7 +205,6 @@ type CredentialsRefreshCallback = Arc<dyn Fn(&SshHostConfig, &str, &str) + Send 
 pub struct SshManager {
     path: PathBuf,
     host_channel: Option<HostChannel>,
-    client_version: Mutex<Option<String>>,
     on_credentials_refreshed: Mutex<Option<CredentialsRefreshCallback>>,
     inner: Mutex<SshInner>,
 }
@@ -942,7 +941,6 @@ pub fn parse_host_update_check(
     health_body: Option<&Value>,
     update_body: Option<&Value>,
     endpoint: Option<&str>,
-    expected_local_version: Option<&str>,
 ) -> ParsedHostUpdateCheck {
     let is_placeholder_version = |v: &str| {
         let trimmed = v.trim().trim_start_matches(['v', 'V']);
@@ -974,7 +972,7 @@ pub fn parse_host_update_check(
         .or_else(|| update_body.and_then(|b| b.get("planId").and_then(Value::as_str)))
         .map(str::to_owned);
 
-    let mut target_version = update_obj
+    let target_version = update_obj
         .and_then(|u| u.get("version").and_then(Value::as_str))
         .or_else(|| {
             update_body.and_then(|b| {
@@ -986,14 +984,6 @@ pub fn parse_host_update_check(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-
-    if target_version.is_none()
-        && let Some(expected) = expected_local_version.map(str::trim).filter(|s| !s.is_empty())
-        && let Some(ref remote) = remote_version
-        && compare_semver(expected, remote) == Some(std::cmp::Ordering::Greater)
-    {
-        target_version = Some(expected.to_owned());
-    }
 
     let channel = update_body
         .and_then(|b| b.get("channel").and_then(Value::as_str))
@@ -1126,6 +1116,105 @@ fn http_get_json(url: &str, token: &str, timeout_secs: u64) -> Result<(u16, Opti
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     let body = serde_json::from_str::<Value>(&text).ok();
     Ok((status, body))
+}
+
+fn latest_host_release<'a>(versions: impl Iterator<Item = &'a str>, channel: &str) -> Option<&'a str> {
+    versions
+        .filter(|v| is_valid_release_version(v) && compare_semver(v, v).is_some())
+        .filter(|v| channel == "beta" || !v.contains('-'))
+        .max_by(|a, b| compare_semver(a, b).expect("validated release versions"))
+}
+
+fn portable_release_version<'a>(release: &'a Value, arch: &str) -> Option<&'a str> {
+    if release.get("draft").and_then(Value::as_bool) != Some(false) {
+        return None;
+    }
+    let version = release.get("tag_name")?.as_str()?.strip_prefix('v')?;
+    let archive = format!("yuri-{version}-linux-{arch}.tar.gz");
+    let checksum = format!("{archive}.sha256");
+    let assets = release.get("assets")?.as_array()?;
+    let uploaded = |name: &str| {
+        assets.iter().any(|asset| {
+            asset.get("name").and_then(Value::as_str) == Some(name)
+                && asset.get("state").and_then(Value::as_str) == Some("uploaded")
+        })
+    };
+    (uploaded(&archive) && uploaded(&checksum)).then_some(version)
+}
+
+fn read_host_release_metadata(url: &str) -> Result<Value, String> {
+    match http_get_json(url, "", 8) {
+        Ok((200, Some(body))) => Ok(body),
+        _ => Err("ssh_host_release_check_failed".to_owned()),
+    }
+}
+
+fn discover_ssh_host_release(
+    config: &SshHostConfig,
+    channel: &str,
+    read_metadata: impl Fn(&str) -> Result<Value, String>,
+) -> Result<(&'static str, Option<String>), String> {
+    let platform = match config.install_method.as_deref() {
+        Some("npm" | "bun") => "npm".to_owned(),
+        _ => run_ssh_exec_script(
+            config,
+            r#"
+if [ -x "$HOME/.local/share/yuri/current/yuri" ]; then
+  printf '%s:%s\n' "$(uname -s)" "$(uname -m)"
+else
+  printf 'npm\n'
+fi
+"#,
+        )?,
+    };
+    if platform == "npm" {
+        let tags = read_metadata("https://registry.npmjs.org/-/package/@yuriai/web/dist-tags")?;
+        let keys: &[&str] = if channel == "beta" {
+            &["latest", "beta"]
+        } else {
+            &["latest"]
+        };
+        let versions = keys.iter().filter_map(|&key| tags.get(key)?.as_str());
+        let version = latest_host_release(versions, channel)
+            .ok_or_else(|| "ssh_host_release_check_failed".to_owned())?;
+        return Ok(("npm", Some(version.to_owned())));
+    }
+    let arch = match platform.as_str() {
+        "Linux:x86_64" => "x64",
+        "Linux:aarch64" | "Linux:arm64" => "arm64",
+        _ => return Err("ssh_host_portable_platform_unsupported".to_owned()),
+    };
+    Ok((
+        "portable",
+        discover_portable_host_release(arch, channel, read_metadata)?,
+    ))
+}
+
+fn discover_portable_host_release(
+    arch: &str,
+    channel: &str,
+    read_metadata: impl Fn(&str) -> Result<Value, String>,
+) -> Result<Option<String>, String> {
+    const PAGE_SIZE: usize = 100;
+    let mut page = 1;
+    loop {
+        let metadata = read_metadata(&format!(
+            "https://api.github.com/repos/yee94/yuri/releases?per_page={PAGE_SIZE}&page={page}"
+        ))?;
+        let releases = metadata
+            .as_array()
+            .ok_or_else(|| "ssh_host_release_check_failed".to_owned())?;
+        let versions = releases
+            .iter()
+            .filter_map(|release| portable_release_version(release, arch));
+        if let Some(version) = latest_host_release(versions, channel) {
+            return Ok(Some(version.to_owned()));
+        }
+        if releases.len() < PAGE_SIZE {
+            return Ok(None);
+        }
+        page += 1;
+    }
 }
 
 fn http_post_json(
@@ -1461,7 +1550,7 @@ install_portable() {{
     else
       bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link
     fi
-    return 0
+    return $?
   fi
   return 1
 }}
@@ -1478,7 +1567,8 @@ install_npm() {{
 
 INSTALLED=0
 if [ "$PREF" = "portable" ] || {{ [ "$PREF" = "auto" ] && [ -x "$PORTABLE_DIR/current/yuri" ]; }}; then
-  if install_portable; then INSTALLED=1; fi
+  install_portable || exit 1
+  INSTALLED=1
 fi
 if [ "$INSTALLED" = "0" ]; then
   if [ "$PREF" = "npm" ]; then
@@ -1581,41 +1671,24 @@ printf 'restarted:%s\n' "$PORT"
 /// Outputs `started:<port>` on stdout without logging or echoing secrets.
 pub fn build_ssh_bootstrap_start_script(
     preferred_port: Option<u16>,
-    target_version: Option<&str>,
     preferred_method: Option<&str>,
-) -> Result<String, String> {
-    let version = match target_version.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(v) => {
-            let clean = v.strip_prefix('v').unwrap_or(v);
-            if !is_valid_release_version(clean) {
-                return Err("invalid_target_version".to_owned());
-            }
-            Some(clean.to_owned())
-        }
-        None => None,
-    };
+) -> String {
     let pref = match preferred_method.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("download_release" | "portable") => "portable",
         Some("bun") => "bun",
         Some("npm") => "npm",
         _ => "auto",
     };
-    let pkg_spec = match version.as_deref() {
-        Some(v) => format!("@yuriai/web@{v}"),
-        None => "@yuriai/web@latest".to_owned(),
-    };
-    let ver_literal = version.as_deref().unwrap_or("");
     let port_literal = preferred_port
         .filter(|&p| p > 0)
         .map(|p| p.to_string())
         .unwrap_or_default();
-    let script = format!(
+    format!(
         r#"set -eu
 IFS= read -r BOOTSTRAP_PASS || true
 {REMOTE_SHELL_PATH_SETUP}
-TARGET_VERSION='{ver_literal}'
 PREF='{pref}'
-PKG_SPEC='{pkg_spec}'
+PKG_SPEC='@yuriai/web@latest'
 PREFERRED_PORT='{port_literal}'
 PORTABLE_DIR="$HOME/.local/share/yuri"
 DATA_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri"
@@ -1662,11 +1735,7 @@ if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
   INSTALLED=0
   if [ "$PREF" = "portable" ] || [ "$PREF" = "auto" ]; then
     if [ -x "$PORTABLE_DIR/current/install.sh" ]; then
-      if [ -n "$TARGET_VERSION" ]; then
-        bash "$PORTABLE_DIR/current/install.sh" --version "$TARGET_VERSION" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
-      else
-        bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
-      fi
+      bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
     fi
   fi
   if [ "$INSTALLED" = "0" ]; then
@@ -1726,8 +1795,7 @@ fi
 "$YURI_BIN" serve --port "$PORT" --host 127.0.0.1 --json >/dev/null
 printf 'started:%s\n' "$PORT"
 "#
-    );
-    Ok(script)
+    )
 }
 
 fn parse_bootstrap_started_port(stdout: &str) -> Option<u16> {
@@ -2045,7 +2113,6 @@ impl SshManager {
         Arc::new(Self {
             path,
             host_channel,
-            client_version: Mutex::new(None),
             on_credentials_refreshed: Mutex::new(None),
             inner: Mutex::new(SshInner {
                 hosts: loaded.hosts,
@@ -2055,22 +2122,6 @@ impl SshManager {
                 upgrade_meta: HashMap::new(),
             }),
         })
-    }
-
-    pub fn set_client_version(&self, version: &str) {
-        let trimmed = version.trim();
-        let clean = trimmed.strip_prefix('v').unwrap_or(trimmed);
-        if is_valid_release_version(clean) && clean != "0.1.0" {
-            let mut guard = self.client_version.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(clean.to_owned());
-        }
-    }
-
-    fn client_version(&self) -> Option<String> {
-        self.client_version
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 
     pub fn set_credentials_refreshed_handler(&self, handler: CredentialsRefreshCallback) {
@@ -2483,19 +2534,10 @@ impl SshManager {
                         id,
                         "No live remote Yuri daemon found; initializing managed Yuri over SSH",
                     );
-                    let target_ver = self.client_version();
-                    let script = match build_ssh_bootstrap_start_script(
+                    let script = build_ssh_bootstrap_start_script(
                         cfg.remote_port,
-                        target_ver.as_deref(),
                         cfg.install_method.as_deref(),
-                    ) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            self.append_log(id, &e);
-                            self.set_error_status(id, &e);
-                            return Err(e);
-                        }
-                    };
+                    );
                     let ephemeral_pass = format!(
                         "{}{}",
                         random_uuid().replace('-', ""),
@@ -2902,6 +2944,17 @@ impl SshManager {
         channel: Option<String>,
         token: String,
     ) -> Result<SshUpdateCheckOutcome, String> {
+        self.check_update_with(id, channel, token, read_host_release_metadata)
+            .await
+    }
+
+    async fn check_update_with(
+        self: &Arc<Self>,
+        id: &str,
+        channel: Option<String>,
+        token: String,
+        read_metadata: impl Fn(&str) -> Result<Value, String> + Send + 'static,
+    ) -> Result<SshUpdateCheckOutcome, String> {
         let (local_url, _, _) = self
             .active_tunnel_info(id)
             .ok_or_else(|| "ssh_not_connected".to_owned())?;
@@ -2926,12 +2979,10 @@ impl SshManager {
         .await
         .map_err(|e| format!("check_update_join: {e}"))??;
 
-        let expected_local = self.client_version();
         let mut parsed = parse_host_update_check(
             health_body.as_ref(),
             update_body.as_ref(),
             endpoint.as_deref(),
-            expected_local.as_deref(),
         );
 
         // When the remote HTTP host-update API is unavailable (e.g. CLI/bun/npm/portable managed
@@ -2942,16 +2993,31 @@ impl SshManager {
             .and_then(|c| c.remote_mode.as_deref())
             == Some("external");
         if !parsed.supported && !is_external {
+            let cfg = cfg.ok_or_else(|| "ssh_host_not_found".to_owned())?;
+            let remote = parsed
+                .remote_version
+                .as_deref()
+                .filter(|version| parse_semver(version).is_some())
+                .ok_or_else(|| "ssh_host_version_unavailable".to_owned())?;
+            let release_channel = match channel.as_deref().or(parsed.channel.as_deref()) {
+                Some("beta") => "beta",
+                _ => "stable",
+            };
+            let (method, latest) = tokio::task::spawn_blocking(move || {
+                discover_ssh_host_release(&cfg, release_channel, read_metadata)
+            })
+            .await
+            .map_err(|e| format!("check_update_join: {e}"))??;
+            parsed.target_version = latest.filter(|version| {
+                compare_semver(version, remote) == Some(std::cmp::Ordering::Greater)
+            });
+            parsed.update_available = parsed.target_version.is_some();
+            parsed.channel = Some(release_channel.to_owned());
             parsed.supported = true;
             parsed.reason = None;
             parsed.endpoint = None;
-            parsed.method = match cfg
-                .as_ref()
-                .and_then(|c| c.install_method.as_deref())
-            {
-                Some("bun" | "npm") => "npm".to_owned(),
-                _ => "portable".to_owned(),
-            };
+            parsed.plan_id = None;
+            parsed.method = method.to_owned();
         }
 
         {
@@ -3232,9 +3298,25 @@ impl SshManager {
                 return;
             }
 
+            if !check.update_available || target_ver != check.target_version {
+                self.set_bg_failed(
+                    &id,
+                    from_ver,
+                    target_ver,
+                    method_opt,
+                    "ssh_host_update_target_changed",
+                );
+                return;
+            }
+
+            let installer = match (check.method.as_str(), cfg.install_method.as_deref()) {
+                ("portable", _) => "portable",
+                (_, Some("npm")) => "npm",
+                _ => "bun",
+            };
             let install_script = match build_ssh_install_script(
                 target_ver.as_deref(),
-                cfg.install_method.as_deref(),
+                Some(installer),
             ) {
                 Ok(s) => s,
                 Err(err) => {
@@ -3351,7 +3433,6 @@ impl SshManager {
                         health_body.as_ref(),
                         update_body.as_ref(),
                         ep.as_deref(),
-                        None,
                     );
                     let current_ver = parsed.remote_version.clone();
                     let reached_target = match (current_ver.as_deref(), target_ver.as_deref()) {
@@ -3694,6 +3775,41 @@ Host devbox
     }
 
     #[test]
+    fn portable_discovery_skips_ota_releases_and_requires_both_assets_for_the_host_architecture() {
+        let release = |version: &str, arch: &str, checksum: bool| {
+            let filename = format!("yuri-{version}-linux-{arch}.tar.gz");
+            let mut assets = vec![json!({ "name": filename, "state": "uploaded" })];
+            if checksum {
+                assets.push(json!({ "name": format!("{filename}.sha256"), "state": "uploaded" }));
+            }
+            json!({ "tag_name": format!("v{version}"), "draft": false, "assets": assets })
+        };
+        let read = |url: &str| {
+            if url.ends_with("&page=1") {
+                return Ok(json!(vec![
+                    json!({ "tag_name": "nsh-ota-1200", "draft": false });
+                    100
+                ]));
+            }
+            assert!(url.ends_with("&page=2"));
+            Ok(json!([
+                release("0.5.0", "x64", true),
+                release("0.4.2", "arm64", false),
+                release("0.4.1-beta.2", "arm64", true),
+                release("0.4.0", "arm64", true),
+            ]))
+        };
+        assert_eq!(
+            discover_portable_host_release("arm64", "beta", read).unwrap().as_deref(),
+            Some("0.4.1-beta.2")
+        );
+        assert_eq!(
+            discover_portable_host_release("arm64", "stable", read).unwrap().as_deref(),
+            Some("0.4.0")
+        );
+    }
+
+    #[test]
     fn parses_portable_container_and_npm_host_update_responses() {
         let health = json!({ "status": "ok", "version": "1.18.0" });
 
@@ -3714,7 +3830,6 @@ Host devbox
             Some(&health),
             Some(&portable_resp),
             Some("/api/yuri/host-update"),
-            None,
         );
         assert_eq!(p.remote_version.as_deref(), Some("1.18.0"));
         assert_eq!(p.target_version.as_deref(), Some("1.19.0"));
@@ -3739,7 +3854,6 @@ Host devbox
             Some(&health),
             Some(&npm_resp),
             Some("/api/system/update"),
-            None,
         );
         assert!(n.update_available);
         assert!(n.supported);
@@ -3753,7 +3867,7 @@ Host devbox
             "method": "portable",
             "update": { "version": "1.19.0" }
         });
-        let u = parse_host_update_check(Some(&health), Some(&up_to_date), None, None);
+        let u = parse_host_update_check(Some(&health), Some(&up_to_date), None);
         assert!(!u.update_available);
         assert!(u.supported);
 
@@ -3769,11 +3883,10 @@ Host devbox
             Some(&health_yuri),
             Some(&placeholder_update),
             Some("/api/system/update"),
-            Some("0.4.0-beta.44"),
         );
         assert_eq!(fb.remote_version.as_deref(), Some("0.4.0-beta.41"));
-        assert_eq!(fb.target_version.as_deref(), Some("0.4.0-beta.44"));
-        assert!(fb.update_available);
+        assert_eq!(fb.target_version, None);
+        assert!(!fb.update_available);
 
         // 4. Operation state mapping (downloading -> running, restarting -> restarting).
         let active_resp = json!({
@@ -3786,7 +3899,7 @@ Host devbox
                 "progress": 42.5
             }
         });
-        let a = parse_host_update_check(Some(&health), Some(&active_resp), None, None);
+        let a = parse_host_update_check(Some(&health), Some(&active_resp), None);
         let op = a.remote_operation.expect("parsed operation");
         assert_eq!(op.state, SshBackgroundUpdateState::Running);
         assert_eq!(op.progress, Some(42.5));
@@ -3913,7 +4026,7 @@ Host devbox
         server.join().expect("server thread");
 
         assert_eq!(ep.as_deref(), Some("/api/system/update"));
-        let parsed = parse_host_update_check(health.as_ref(), update.as_ref(), ep.as_deref(), None);
+        let parsed = parse_host_update_check(health.as_ref(), update.as_ref(), ep.as_deref());
         assert_eq!(parsed.remote_version.as_deref(), Some("1.18.0"));
         assert_eq!(parsed.target_version.as_deref(), Some("1.19.1"));
         assert!(parsed.update_available);
@@ -4214,13 +4327,8 @@ Host devbox
         assert!(restart_script.contains("/codev/opt/nodejs"));
         assert!(restart_script.contains("$HOME/.npm/node_modules/bin"));
 
-        assert_eq!(
-            build_ssh_bootstrap_start_script(None, Some("0.4.0; id"), Some("bun")).unwrap_err(),
-            "invalid_target_version"
-        );
-        let boot_script =
-            build_ssh_bootstrap_start_script(Some(48250), Some("0.4.0-beta.44"), Some("bun"))
-                .expect("valid bootstrap script");
+        let boot_script = build_ssh_bootstrap_start_script(Some(48250), Some("bun"));
+        assert!(boot_script.contains("PKG_SPEC='@yuriai/web@latest'"));
         assert!(boot_script.contains("IFS= read -r BOOTSTRAP_PASS || true"));
         assert!(boot_script.contains("PREFERRED_PORT='48250'"));
         assert!(boot_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
@@ -4355,7 +4463,7 @@ Host devbox
     }
 
     #[test]
-    fn check_update_uses_client_version_and_enables_ssh_fallback_for_managed_hosts() {
+    fn check_update_discovers_a_published_release_only_for_managed_hosts() {
         use std::io::{Read, Write};
 
         let dir = std::env::temp_dir().join(format!("yuri-ssh-check-fallback-{}", random_uuid()));
@@ -4387,7 +4495,7 @@ Host devbox
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            for _ in 0..6 {
+            for _ in 0..9 {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut buf = [0u8; 2048];
                 let n = stream.read(&mut buf).unwrap_or(0);
@@ -4416,8 +4524,6 @@ Host devbox
             ssh_hosts_path,
             std::slice::from_ref(&legacy_settings),
         );
-        mgr.set_client_version("0.4.0-beta.42");
-
         let dummy_child = || {
             #[cfg(target_os = "windows")]
             {
@@ -4450,19 +4556,39 @@ Host devbox
             .build()
             .unwrap();
         let managed = rt
-            .block_on(mgr.check_update("managed-1", None, "tok".to_owned()))
+            .block_on(mgr.check_update_with(
+                "managed-1",
+                None,
+                "tok".to_owned(),
+                |url| {
+                    assert!(url.starts_with("https://registry.npmjs.org/"));
+                    Ok(json!({ "latest": "0.3.11", "beta": "0.4.0-beta.38" }))
+                },
+            ))
             .expect("managed check");
         assert!(managed.check.supported);
         assert!(managed.check.update_available);
-        assert_eq!(managed.check.target_version.as_deref(), Some("0.4.0-beta.42"));
+        assert_eq!(managed.check.target_version.as_deref(), Some("0.4.0-beta.38"));
         assert_eq!(managed.check.method, "npm");
         assert_eq!(managed.check.endpoint, None);
+
+        let stable = rt
+            .block_on(mgr.check_update_with(
+                "managed-1",
+                Some("stable".to_owned()),
+                "tok".to_owned(),
+                |_| Ok(json!({ "latest": "0.3.11", "beta": "0.4.0-beta.38" })),
+            ))
+            .expect("stable check");
+        assert!(!stable.check.update_available);
+        assert_eq!(stable.check.target_version, None);
 
         let external = rt
             .block_on(mgr.check_update("external-1", None, "tok".to_owned()))
             .expect("external check");
         assert!(!external.check.supported);
-        assert!(external.check.update_available);
+        assert!(!external.check.update_available);
+        assert_eq!(external.check.target_version, None);
 
         server.join().expect("server thread");
         let _ = std::fs::remove_dir_all(dir);

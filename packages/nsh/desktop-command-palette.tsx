@@ -8,7 +8,7 @@ import { SETTINGS_ENTRIES } from './settings-entries';
 import { settingsSearchItems } from './settings-search-core';
 import { app, loadConnections, refresh, sessionIndexCheckouts } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
-import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import { list, nameOf, record, text, unwrap, type Project, type Session } from './model';
 import { createProjectDirectoryController, projectDirectoryLocation } from './projects-directory';
 import { createRemoteProjectsList } from './projects-remote-list';
@@ -4313,12 +4313,12 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
         </If>
       </View>
 
-      <If when={!props.modal && app.connections().length > 0}>
+      <If when={!props.modal}>
         <View style={{ gap: 6 }}>
           <Text style={{ fontSize: 11, fontWeight: '600', color: p().mutedForeground }}>
             {t('mobile.connect.saved.title')}
           </Text>
-          <Each of={app.connections()} key={c => c.id}>
+          <Each of={desktopInstanceChoices()} key={c => c.id}>
             {c => {
               const isActive = () => app.connection()?.id === c().id;
               return (
@@ -4342,8 +4342,12 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
                   }}
                 >
                   <View>
-                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>{c().label}</Text>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>{c().url}</Text>
+                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
+                      {c().id === 'local' ? t('desktopHostSwitcher.instance.local') : c().label}
+                    </Text>
+                    <If when={!!c().url}>
+                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>{c().url}</Text>
+                    </If>
                   </View>
                   <Icon name="arrow-right-s" size={16} color={p().mutedForeground} />
                 </Button>

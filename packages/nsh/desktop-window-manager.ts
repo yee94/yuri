@@ -29,6 +29,14 @@ import { connectSshHost, listSshHosts } from './desktop-ssh-core';
 
 const MAIN_WINDOW_ID = 'main';
 
+type DesktopInstanceChoice = Pick<Connection, 'id' | 'label' | 'url' | 'transport' | 'sshHostId'>;
+const LOCAL_INSTANCE_CHOICE: DesktopInstanceChoice = { id: 'local', label: '', url: '' };
+
+export function desktopInstanceChoices(): readonly DesktopInstanceChoice[] {
+  const connections = app.connections();
+  return connections.some(conn => conn.id === 'local') ? connections : [LOCAL_INSTANCE_CHOICE, ...connections];
+}
+
 const secondaryWindowIdsSignal = signal<string[]>([]);
 let nextWindowSequence = 2;
 
@@ -222,7 +230,7 @@ export async function switchDesktopWindowConnection(
   if (id === 'local') {
     await native('desktop.localServer.ensure', {
       select: resolvedWindowId === MAIN_WINDOW_ID,
-    }).catch(() => {});
+    });
   } else if (id.startsWith('ssh:')) {
     const sshHostId = id.slice('ssh:'.length).trim();
     if (sshHostId) {
@@ -255,12 +263,16 @@ export async function switchDesktopWindowConnection(
   if (snapshot) {
     desktopHostPool.syncConnections(snapshot);
   } else {
-    await syncHostPoolFromNative();
+    snapshot = await syncHostPoolFromNative();
+  }
+  if (id === 'local' && !snapshot?.connections.some(conn => conn.id === id)) {
+    throw new Error('local_connection_unavailable');
   }
 
   // Keep global connection list fresh without forcing other windows off their bound hosts.
   await loadConnections().catch(() => {});
 
+  if (getDesktopWindowState(resolvedWindowId) !== winState || untracked(winState.boundConnectionId) !== prevConnId) return;
   if (prevConnId !== id) {
     winState.boundConnectionId.set(id);
   }
@@ -326,15 +338,16 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
       listSshHosts().catch(() => ({ hosts: [], statuses: {} })),
     ]);
 
-    const availableConnectionIds = new Set<string>(
-      (rawSnapshot?.connections ?? untracked(app.connections)).map(c => c.id),
-    );
+    const connections = rawSnapshot?.connections ?? untracked(app.connections);
+    const availableConnectionIds = new Set(connections.map(c => c.id));
     const savedSshHostIds = sshListResult.hosts.map(h => h.id);
 
     // If there is no prior multi-window session yet, preserve legacy single-window startup semantics.
     if (savedEntries.length === 0) {
       const mainWin = createDesktopWindowState(MAIN_WINDOW_ID);
-      const currentConn = untracked(app.connection);
+      const currentConn = rawSnapshot
+        ? connections.find(c => c.id === rawSnapshot.selected)
+        : untracked(app.connection);
       if (currentConn && currentConn.id !== 'local') {
         mainWin.boundConnectionId.set(currentConn.id);
         mainWin.reconcilePersistedWorkspaceConnection(currentConn.id);
@@ -359,7 +372,8 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
     }
 
     const plan = planDesktopWindowRestore(savedEntries, availableConnectionIds, savedSshHostIds);
-    const needsLocal = plan.some(item => item.connectionId === 'local');
+    const main = plan[0]!;
+    const connectRemotePrimary = options.connectRemotePrimary;
     const sshItems = plan.filter(item => item.needsSshConnect && item.sshHostId);
     const uniqueSshHostIds = [...new Set(sshItems.map(item => item.sshHostId!))];
 
@@ -399,12 +413,23 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
 
     // 2. Boot local server (if needed) and rebuild SSH tunnels in parallel without blocking unrelated windows.
     const tasks: Array<Promise<unknown>> = [];
-    if (needsLocal) {
-      const mainIsLocal = plan[0]?.connectionId === 'local';
-      tasks.push(options.ensureLocalReady(mainIsLocal));
+    if (main.connectionId === 'local') {
+      tasks.push(options.ensureLocalReady(true));
+    } else if (connectRemotePrimary && main.sshHostId) {
+      const sshHost = sshListResult.hosts.find(host => host.id === main.sshHostId);
+      const connection = connections.find(c => c.id === main.connectionId) ?? {
+        id: main.connectionId,
+        label: sshHost?.label || sshHost?.host || main.sshHostId,
+        url: '',
+        transport: 'ssh' as const,
+        sshHostId: main.sshHostId,
+        lastUsedAt: 0,
+      };
+      tasks.push(connectRemotePrimary(connection));
     }
 
     for (const sshHostId of uniqueSshHostIds) {
+      if (connectRemotePrimary && sshHostId === main.sshHostId) continue;
       tasks.push(
         connectSshHost(sshHostId, { select: false })
           .then(res => {
@@ -427,14 +452,17 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
       ),
     ];
     for (const connId of directOrRelayIds) {
-      tasks.push(
-        native('connection.activate', { id: connId })
-          .then(res => {
-            const snap = (res as { snapshot?: HostPoolConnectionSnapshot } | null)?.snapshot;
-            if (snap) desktopHostPool.syncConnections(snap);
-          })
-          .catch(() => {}),
-      );
+      let activation = native('connection.activate', { id: connId })
+        .then(res => {
+          const snap = (res as { snapshot?: HostPoolConnectionSnapshot } | null)?.snapshot;
+          if (snap) desktopHostPool.syncConnections(snap);
+        })
+        .catch(() => {});
+      if (connectRemotePrimary && connId === main.connectionId) {
+        const connection = connections.find(c => c.id === connId);
+        if (connection) activation = activation.then(() => connectRemotePrimary(connection));
+      }
+      tasks.push(activation);
     }
 
     await Promise.allSettled(tasks);
@@ -444,6 +472,7 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
     // Trigger initial refresh on all restored bound hosts.
     const uniqueBoundIds = [...new Set(plan.map(item => item.connectionId))];
     for (const connId of uniqueBoundIds) {
+      if (connectRemotePrimary && connId === main.connectionId && connId !== 'local') continue;
       const rt = desktopHostPool.getOrCreate(connId);
       void rt.refresh().catch(() => {});
     }

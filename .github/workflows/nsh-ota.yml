@@ -85,7 +85,7 @@ jobs:
       YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
       YURI_NSH_OTA_SHELL_FINGERPRINT: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_OTA_BETA_EPOCH && vars.YURI_NSH_OTA_BETA_SHELL_FINGERPRINT) || ((inputs.channel != 'beta' || !vars.YURI_NSH_OTA_BETA_EPOCH) && vars.YURI_NSH_OTA_SHELL_FINGERPRINT) || '' }}
       YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH && vars.YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT) || ((inputs.channel != 'beta' || !vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) && vars.YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT) || '' }}
-      YURI_NSH_IOS_INSTALL_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL }}
+      YURI_NSH_IOS_INSTALL_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL || 'https://testflight.apple.com/join/rT1dvHjm' }}
       YURI_NSH_ANDROID_INSTALL_URL: ${{ vars.YURI_NSH_ANDROID_INSTALL_URL }}
       RELEASE_TAG: ${{ inputs.release_tag }}
     steps:

@@ -77,7 +77,7 @@
 
 ## 开始使用
 
-1. 在 macOS、Windows 或 Linux 上[安装 Yuri](https://yuri.xiaobe.top/#downloads)（移动端可加入 iOS TestFlight 或安装 Android APK）。
+1. 在 macOS、Windows 或 Linux 上[安装 Yuri](https://yuri.xiaobe.top/#downloads)。移动端可通过 [TestFlight 安装 Yuri Native](https://testflight.apple.com/join/rT1dvHjm)，或安装 Android APK。
 2. 打开本机或 SSH 远端项目，在设置中连接模型提供商即可开始会话。
 3. 需要在手机上随时接手时，通过局域网扫码或加密中继[配对主机](https://yuri.xiaobe.top/docs/connect-devices/)。
 

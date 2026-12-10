@@ -29,7 +29,7 @@ import {
   DesktopRenameDeviceDialog,
   type DesktopRenameDeviceTarget,
 } from './desktop-device-pairing';
-import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import { extractSshErrorCode, formatSshErrorMessage, resolveSshHostId } from './desktop-ssh-core';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -1903,10 +1903,11 @@ function DesktopHostsSettingsPane(props: {
               overflow: 'hidden',
             }}
           >
-          <Each of={app.connections()} key={c => c.id}>
+          <Each of={desktopInstanceChoices()} key={c => c.id}>
             {(conn, idx) => {
               const isSelected = () => app.connection()?.id === conn().id;
               const isLocal = () => conn().id === 'local';
+              const label = () => isLocal() ? t('desktopHostSwitcher.instance.local') : conn().label;
               const isBusy = () => state.busyId() === conn().id;
               return (
                 <View
@@ -1948,7 +1949,7 @@ function DesktopHostsSettingsPane(props: {
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                       <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                        {isLocal() ? t('desktopHostSwitcher.instance.local') : conn().label}
+                        {label()}
                       </Text>
                       <If when={isSelected()}>
                         <View
@@ -1965,9 +1966,11 @@ function DesktopHostsSettingsPane(props: {
                         </View>
                       </If>
                     </View>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                      {conn().url}
-                    </Text>
+                    <If when={!!conn().url}>
+                      <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                        {conn().url}
+                      </Text>
+                    </If>
                   </View>
 
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1982,6 +1985,7 @@ function DesktopHostsSettingsPane(props: {
                         activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
                         onPress={() => {
                           const target = conn();
+                          const targetLabel = label();
                           const sid = resolveSshHostId(target);
                           setState('busyId', target.id);
                           void switchDesktopWindowConnection(target.id)
@@ -1989,7 +1993,7 @@ function DesktopHostsSettingsPane(props: {
                               desktopShowToast(
                                 sid
                                   ? formatSshErrorMessage(extractSshErrorCode(err))
-                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: target.label }),
+                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
                                 'error',
                               );
                             })

@@ -56,6 +56,7 @@ only for installer-managed layouts (`versions/<release>` plus `current`): the
 host-update helper runs this same `install.sh --no-link` for the exact planned
 release (archive checksum bound at plan time), then restarts through
 `current/yuri`. Manual extractions report unsupported; stop the Host and run the
-installer, or reconnect from the updated desktop to align the SSH Host. There is
+installer. Managed SSH checks for a published Linux archive for the remote
+architecture independently of the desktop client version. There is
 no second download protocol and no automatic rollback of database/state changes.
 Existing global npm updates are unchanged.

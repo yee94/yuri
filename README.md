@@ -77,7 +77,7 @@ Tested on the same **Apple M4 Pro** (12-core, 64 GB RAM, macOS) in a 60-module T
 
 ## Get started
 
-1. [Install Yuri](https://yuri.xiaobe.top/en/#downloads) on macOS, Windows, or Linux (or join iOS TestFlight / install Android APK).
+1. [Install Yuri](https://yuri.xiaobe.top/en/#downloads) on macOS, Windows, or Linux. On mobile, [join Yuri Native on TestFlight](https://testflight.apple.com/join/rT1dvHjm) or install the Android APK.
 2. Open a local or SSH project, connect a provider in Settings, and start a session.
 3. To continue on mobile, [pair with your host](https://yuri.xiaobe.top/en/docs/connect-devices/) via LAN QR code or encrypted Relay.
 

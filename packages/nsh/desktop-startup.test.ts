@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -358,8 +358,10 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(mobileTree, 'desktop-startup-splash')).toBeUndefined();
   });
 
-  test.each(['cold-local', 'remote-failure'])('opens the local workspace in the real NSH engine (%s)', scenario => {
-    const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-startup-'));
+  test.each(['cold-local', 'remote-failure', 'remote-ready', 'local-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
+    const testRoot = path.join(nshRoot, '.nsh', 'test');
+    mkdirSync(testRoot, { recursive: true });
+    const temp = mkdtempSync(path.join(testRoot, 'desktop-startup-'));
     const hostPath = path.join(temp, 'remote-host.js');
     writeFileSync(
       hostPath,
@@ -368,27 +370,47 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
       export function createHost() {
         const remote = { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
         const local = { id: 'local', label: 'Local', url: 'http://127.0.0.1:55432', transport: 'direct', lastUsedAt: 1 };
-        const leases = { 'remote-box': { hostID: 'remote-box', lease: 'remote-lease' }, local: { hostID: 'local', lease: 'local-lease' } };
-        let selected = ${JSON.stringify(scenario)} === 'remote-failure' ? remote.id : null;
+        const scenario = ${JSON.stringify(scenario)};
+        const remoteReady = ['remote-ready', 'local-new-window', 'remote-with-local-window', 'remote-delayed-activation'].includes(scenario);
+        const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
+        const localScope = { hostID: local.id, lease: 'local-lease' };
+        let selected = scenario === 'cold-local' ? null : remote.id;
         let registered = false;
+        let remoteActivated = scenario !== 'remote-delayed-activation';
+        let localStartAttempts = 0;
         const snapshot = () => ({
           selected,
-          runtimeScope: leases[selected] ?? null,
-          leases,
-          connections: registered ? (selected === local.id && ${JSON.stringify(scenario)} === 'cold-local' ? [local] : [remote, local]) : selected ? [remote] : [],
+          runtimeScope: selected === local.id ? localScope : selected === remote.id && remoteActivated ? remoteScope : null,
+          leases: { ...(remoteActivated ? { [remote.id]: remoteScope } : {}), ...(registered ? { [local.id]: localScope } : {}) },
+          connections: registered ? (scenario === 'cold-local' ? [local] : [remote, local]) : selected ? [remote] : [],
         });
         return {
-          call(name, input) {
+          async call(name, input) {
             if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
             if (name === 'authorization.cache.list') return [];
             if (name === 'authorization.cache.retry') return true;
             if (name === 'connection.list') return snapshot();
+            if (name === 'desktop.ssh.list' && scenario === 'ssh-restore-failure') {
+              return { hosts: [{ id: 'devbox', label: 'Dev Box', host: 'devbox.example.test' }] };
+            }
+            if (name === 'desktop.ssh.connect' && scenario === 'ssh-restore-failure') {
+              throw new Error('ssh_connection_refused');
+            }
             if (name === 'connection.activate') {
               const connection = snapshot().connections.find(row => row.id === input.id);
               if (!connection) throw new Error('connection not found');
-              return { connection, runtimeScope: leases[input.id], snapshot: snapshot() };
+              if (input.id === remote.id && !remoteActivated) {
+                await new Promise(resolve => setTimeout(resolve, 750));
+                remoteActivated = true;
+              }
+              return { connection, runtimeScope: snapshot().leases[input.id], snapshot: snapshot() };
             }
             if (name === 'desktop.localServer.ensure') {
+              if (scenario === 'remote-with-local-window' || scenario === 'ssh-restore-failure') {
+                throw new Error('local_connection_unavailable');
+              }
+              if (scenario === 'remote-ready' && ++localStartAttempts === 1) throw new Error('local_server_failed');
+              if (scenario === 'local-new-window' && input.select) throw new Error('local_start_must_preserve_remote_selection');
               registered = true;
               if (input.select) selected = local.id;
               return { status: { openCodeReady: true } };
@@ -401,10 +423,14 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
             if (name !== 'runtime.request') return null;
 
             const p = input.path;
-            if (input.expectedHost?.hostID !== local.id) throw new Error('network_unreachable');
-            if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_local', name: 'Local Workspace Repo', path: '/workspace/local' }] } };
-            if (p === '/api/yuri/session-index') {
-              return { status: 200, body: { available: true, directories: [{ directory: '/workspace/local', sessions: [] }] } };
+            if (input.expectedHost?.hostID === remote.id && remoteReady) {
+              if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_remote', name: 'Remote Workspace Repo', path: '/workspace/remote' }] } };
+              if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/remote', sessions: [] }] } };
+            } else if (input.expectedHost?.hostID === local.id && registered) {
+              if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_local', name: 'Local Workspace Repo', path: '/workspace/local' }] } };
+              if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/local', sessions: [] }] } };
+            } else {
+              throw new Error('network_unreachable');
             }
             if (p === '/api/session-folders/order') {
               return { status: 200, body: { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } };
@@ -421,19 +447,79 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     );
 
     try {
-      const result = spawnSync(
-        cli,
-        ['test', 'desktop-test-app.tsx', '--web-host', hostPath],
-        {
-          cwd: nshRoot,
-          input: `
-            await app.setViewport(1280, 800);
+      const testPath = path.join(temp, 'startup.test.ts');
+      writeFileSync(testPath, `
+          import { expect, open, test } from 'nsh/test';
+          test('startup', async () => {
+            const app = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+              platform: 'macos', width: 1280, height: 800, network: 'live',
+              storage: ${JSON.stringify({
+                'yuri.nsh.desktop.windowSession.v1': JSON.stringify(
+                  scenario === 'remote-with-local-window'
+                    ? [{ windowId: 'main', connectionId: 'remote-box' }, { windowId: 'main-2', connectionId: 'local' }]
+                    : scenario === 'ssh-restore-failure' ? [{ windowId: 'main', connectionId: 'ssh:devbox' }] : [],
+                ),
+              })},
+            });
+            ${scenario === 'remote-with-local-window' ? `
+              await app.waitFor("Remote Workspace Repo");
+              await app.waitFor("id:desktop-app-root >> nth=1 >> id:desktop-onboarding-retry-server");
+              expect(app.count("id:desktop-onboarding-retry-server")).toBe(1);
+            ` : ''}
+            ${scenario === 'ssh-restore-failure' ? `
+              await app.waitFor('text:Instance "Dev Box" is unreachable');
+              await app.waitFor('id:desktop-startup-switch-local');
+            ` : ''}
+            ${scenario === 'remote-delayed-activation' ? `
+              await app.waitFor('text:Connecting to Studio Box…');
+              await app.waitUntil(() => {
+                expect(app.count('id:desktop-startup-splash-actions')).toBe(0);
+                return app.shows('text:Remote Workspace Repo');
+              });
+            ` : ''}
             ${scenario === 'remote-failure' ? `
-              await app.waitFor("id:desktop-startup-switch-local");
+              await app.waitFor("id:desktop-startup-switch-local", { timeout: 15000 });
               await app.press("id:desktop-startup-switch-local");
             ` : ''}
-            await app.waitFor("Local Workspace Repo");
-          `,
+            ${scenario === 'remote-ready' || scenario === 'local-new-window' ? `
+              await app.waitFor("Remote Workspace Repo");
+              await app.press("id:desktop-header-host-button");
+              await app.waitFor("id:desktop-services-open-window-remote-box");
+              await app.waitFor("id:desktop-services-open-window-local");
+            ` : ''}
+            ${scenario === 'remote-ready' ? `
+              await app.press("id:desktop-services-popover >> label:Settings");
+              await app.waitFor("id:desktop-settings-open-window-local");
+              await app.press("id:desktop-settings-close");
+              await app.press("id:desktop-header-host-button");
+              await app.press("id:desktop-services-switch-local");
+              await app.waitFor('text:Instance "Local" is unreachable');
+              await app.waitFor("Remote Workspace Repo");
+              await app.press("id:desktop-header-host-button");
+              await app.press("id:desktop-services-switch-local");
+            ` : ''}
+            ${scenario === 'local-new-window' ? `
+              await app.press("id:desktop-services-open-window-local");
+              await app.waitUntil(() => app.windowIds().includes("main-2"));
+              await app.waitFor("id:desktop-app-root >> nth=1 >> text:Local Workspace Repo");
+              await app.window("main-2").pressClose();
+              await app.waitFor("Remote Workspace Repo");
+            ` : ''}
+            ${scenario === 'cold-local' || scenario === 'remote-failure' || scenario === 'remote-ready' ? `
+              await app.waitFor("Local Workspace Repo");
+            ` : ''}
+            ${scenario === 'remote-ready' ? `
+              await app.press("id:desktop-header-host-button");
+              await app.waitFor("id:desktop-services-open-window-local");
+              expect(app.count("id:desktop-services-open-window-local")).toBe(1);
+            ` : ''}
+          });
+        `);
+      const result = spawnSync(
+        cli,
+        ['test', testPath, '--web-host', hostPath],
+        {
+          cwd: nshRoot,
           encoding: 'utf8',
           timeout: 60_000,
         },

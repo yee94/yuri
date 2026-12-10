@@ -62,6 +62,7 @@ import {
   type SshHostStatus,
 } from './desktop-ssh-core';
 import {
+  desktopInstanceChoices,
   openNewDesktopWindow,
   switchDesktopWindowConnection,
 } from './desktop-window-manager';
@@ -2128,17 +2129,18 @@ function DesktopServicesPopover(props: {
         <View style={{ gap: 6 }}>
           <Scroll style={{ maxHeight: 320 }}>
             <View style={{ gap: 4 }}>
-              <Each of={app.connections()} key={c => c.id}>
+              <Each of={desktopInstanceChoices()} key={c => c.id}>
                 {conn => {
                   const selected = () => app.connection()?.id === conn().id;
+                  const label = () => conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label;
                   const sshHostId = () => conn().sshHostId ?? (conn().id.startsWith('ssh:') ? conn().id.slice(4) : undefined);
                   const sshStatus = () => {
                     const sid = sshHostId();
                     return sid ? sshStatuses.map()[sid] : undefined;
                   };
-                  const sshUpdateSummary = () => {
+                  const connectionDetail = () => {
                     const st = sshStatus();
-                    return st ? formatSshUpdateSummary(st) : '';
+                    return (st ? formatSshUpdateSummary(st) : '') || conn().url;
                   };
                   const connIcon = () =>
                     desktopHostConnectionIcon({
@@ -2160,6 +2162,7 @@ function DesktopServicesPopover(props: {
                       }}
                     >
                       <Button
+                        testID={`desktop-services-switch-${conn().id}`}
                         style={{
                           flex: 1,
                           minWidth: 0,
@@ -2178,6 +2181,7 @@ function DesktopServicesPopover(props: {
                           desktopState.servicesMenuOpen.set(false);
                           if (!selected()) {
                             const target = conn();
+                            const targetLabel = label();
                             const sid = sshHostId();
                             if (sid && !isSshPhaseConnected(sshStatus()?.phase)) {
                               desktopShowToast(
@@ -2189,7 +2193,7 @@ function DesktopServicesPopover(props: {
                               desktopShowToast(
                                 sid
                                   ? formatSshErrorMessage(extractSshErrorCode(err))
-                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: target.label }),
+                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
                                 'error',
                               );
                             });
@@ -2213,11 +2217,13 @@ function DesktopServicesPopover(props: {
                               textOverflow: 'ellipsis',
                             }}
                           >
-                            {conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label}
+                            {label()}
                           </Text>
-                          <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                            {sshUpdateSummary() || conn().url}
-                          </Text>
+                          <If when={!!connectionDetail()}>
+                            <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                              {connectionDetail()}
+                            </Text>
+                          </If>
                         </View>
                         <If when={selected()}>
                           <Icon name="check" size={14} color={p().primary} />

@@ -58,6 +58,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `assistants-workspace.tsx` / `assistants-bubble.tsx` / `assistants-presentation.ts` | Bot 目录/对话的静态线稿壁纸、主题面板、头像名称入口、联系人正文和卡片共用的气泡轮廓及正文时间；不拥有传输、排序或滚动 |
 | `desktop-views.tsx` | 桌面助理目录随桌面入口加载，只有打开助理标签页才挂载。联系人正文与普通对话复用同一个按需加载的聊天组件。 |
 | `desktop/src/store.rs` | 持久化本机连接的身份与选择。每次启动由托管服务就绪后重新注册本机连接并发放租约，窗口恢复可以在注册前保留本机工作区绑定。 |
+| `desktop-window-manager.ts` | 桌面实例选择始终提供 Local，包括直接恢复远程工作区、本机服务尚未注册时。选择 Local 时按需启动托管本机服务，注册成功后才切换当前窗口。启动失败会保留当前工作区，可以重试。打开或恢复本机副窗口时，由该窗口启动并显示本机服务状态。恢复远程绑定时，启动页持续显示目标实例的连接进度，直至该实例就绪、超时或 SSH 连接明确失败。 |
 | `schedules*.ts*` | 计划目录、详情、opaque 游标历史、按项目隔离的写入与部分失败恢复 |
 | `settings*.ts*` | 设置目录及各自拥有的表单/集合；导航由 application 装配 |
 | `settings-basics.tsx` 已保存连接 | 列表沿用移动 WebView 的实例图标和连接状态，地址在编辑页查看。新增区直接提供扫码和连接链接，沿用 Welcome 的扫码和链接浮层。原生选择提交后返回，失败且选择未变时在目标行提示。 |
@@ -418,6 +419,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - 设置中的项目页直接由 `SettingsProjectsPage` 所有唯一 `NavPage` 与 dirty 返回保护，不外套第二个导航页。其它 Settings 收到真实顶层 route active，并传给 Voice 模型 manager；覆盖页/后台停止状态轮询，恢复只重读，不重放已确认的下载或删除。
 - 设置路由携带打开动作捕获的实际目录；Chat、项目、工作树及搜索进入的二、三级设置持续继承同一上下文，不猜首项目或最近目录。搜索中的设置首页使用独立原生导航页且不重复内容标题；全局 Tab 没有上下文时保留全局语义。归档预览携带该条会话自己的目录；恢复走 Host `PUT /api/yuri/sessions/:id/archive`、`archivedAt:0` 并验证返回身份/目录/归档状态。写入确认或结果未知后读取失败只重新读取，不盲目重放恢复。
 - 连接列表的重命名/编辑通过独立原生导航页打开；成功的元数据保存只替换 `app.connections`，不写当前 transport authority，不触发重连。跨 origin/Relay 的改变必须显式重新授权，提交携带原 ID/version；仅原生返回 `runtimeInvalidated:true` 才重建当前 Host。编辑器与重新授权共用系统导航，不保留已失效的旧 version 表单。
+- 客户端 OTA 版本来自签名客户端包。远端 SSH Host 的当前版本来自 Host，升级优先采用 Host 自身的计划。旧版托管 Host 缺少更新接口时，npm/Bun 安装按 `@yuriai/web` 的发布渠道选版本，便携安装按远端架构选择同时具备 Linux 归档和校验文件的 GitHub Release。远端首次启动使用对应安装方式的稳定发行版本。
 - About 与移动 WebView 共用分组顺序。客户端检查与 Feedback 同排。桌面端连接内置本机服务时隐藏 Yuri Service 行并跳过独立的 Host 更新检查。其余连接可从该版本行检查 Host 更新。桌面端手动检查发现客户端更新时直接打开侧栏下载入口共用的弹窗。设备 Beta 偏好选取两条独立更新链路的检查渠道。Host 更新重新读取精确 plan 并显式确认，未知 POST 只通过 GET 核验。客户端使用安装包配置的签名更新源，下载后在下次启动应用。诊断默认关闭，开关为设备偏好。唯一根 runtime sink 保存有界匿名结构事件，JS 与原生宿主校验白名单。用户可通过系统分享导出日志，Host 失效取消并清理分享租约。具体合同见 `tests/settings-about-contract.md`。
 - Sessions 清理设置复用 Web 的候选策略，并由唯一 Host-generation 根持有偏好、候选扫描与恢复记录。当前上游删除会中断运行并递归处理 child，未提供覆盖全部 OpenCode 客户端的原子资格检查或持久操作回执，因此核心阻止自动、手动和失败重试清理，scheduler 不启动 timer；偏好保存、扫描和已确认结果的只读核验仍可用。此安全门不是清理完成，不能以用户确认、Host capability 声称或本地锁解锁。
 - Goal 的唯一 authority 是 `createChat().goal`，UI 只 observe/present，不再创建 controller；typed/armed Goal 先于普通 queue 分流到原生命令，不画普通 authored/inbox 项。命令未知结果保留 journal 且不重播，ACK 后 GET 失败只刷新读取。`chat.tasks()` 在 tool/权威历史边界更新，正文 token 与输入不扫描历史；busy 仅影响 live glyph。Tasks/Changes 展开共用一个 Chat 本地 owner，隐藏关闭两者。

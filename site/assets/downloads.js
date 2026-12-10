@@ -10,7 +10,7 @@ export const snapshot = /* release-snapshot:start */ Object.freeze({
     "linux": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-linux-x86_64.AppImage",
     "linuxArm": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-linux-arm64.AppImage",
     "android": "https://github.com/yee94/yuri/releases/download/v0.3.1/app-release.apk",
-    "ios": "https://testflight.apple.com/join/pN5SSHeg"
+    "ios": "https://testflight.apple.com/join/rT1dvHjm"
   }
 }) /* release-snapshot:end */;
 

@@ -41,7 +41,7 @@ env:
   VITE_YURI_VERCEL_UPDATE_CHECK_URL: ${{ vars.YURI_OTA_BASE_URL }}/v1/update/check
   VITE_YURI_EDGEONE_OTA_CHECK_URL: ${{ vars.YURI_OTA_MIRROR_URL }}/v1/mobile/update/check
   VITE_YURI_VERCEL_OTA_CHECK_URL: ${{ vars.YURI_OTA_BASE_URL }}/v1/mobile/update/check
-  VITE_YURI_IOS_TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_PUBLIC_URL }}
+  VITE_YURI_IOS_TESTFLIGHT_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL || 'https://testflight.apple.com/join/rT1dvHjm' }}
 
 permissions:
   contents: write

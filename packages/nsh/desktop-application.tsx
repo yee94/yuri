@@ -755,6 +755,7 @@ function YuriDesktopShell(props: {
   const isAlive = createActive(() => true, false);
   const localPollTimer = createTimeout();
   const bootTimeoutTimer = createTimeout();
+  const remoteStartupTimer = createTimeout();
   const deferredCommandTimer = createTimeout();
   const deferShortcutCommand = (cmd: Parameters<typeof emitDesktopShortcutCommand>[0]) => {
     deferredCommandTimer.schedule(() => emitDesktopShortcutCommand(cmd), 0);
@@ -826,26 +827,20 @@ function YuriDesktopShell(props: {
     activeHostLane = null;
   });
 
-  const resolveTargetHostRuntime = (preferredConnId?: string | null) => {
-    const id = preferredConnId?.trim() || untracked(winState.boundConnectionId);
-    return (id ? desktopHostPool.get(id) : null) ?? useHostRuntime();
-  };
   const isBootCurrent = (attempt: number) => untracked(isAlive) && attempt === bootAttempt;
-  const isBootConnected = (preferredConnId?: string | null) => {
-    const rt = resolveTargetHostRuntime(preferredConnId);
-    if (rt) {
-      return rt.online() || rt.everConnectedForHost() || rt.authExpired() || rt.relayAuthFailed();
-    }
-    return app.online() || app.everConnectedForHost() || app.authExpired() || app.relayAuthFailed();
+  const isBootConnected = (connectionId: string) => {
+    const current = useHostRuntime();
+    const target = current?.connectionId === connectionId ? current : desktopHostPool.get(connectionId);
+    return target?.connection()?.id === connectionId &&
+      (target.online() || target.everConnectedForHost() || target.authExpired() || target.relayAuthFailed());
   };
 
-  function raceBootTimeout(work: Promise<unknown>, timeoutMs: number, onTimeout?: () => void) {
+  function raceBootTimeout(work: Promise<unknown>, timeoutMs: number) {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       bootTimeoutTimer.schedule(() => {
         if (settled) return;
         settled = true;
-        onTimeout?.();
         resolve();
       }, timeoutMs);
       work.then(
@@ -865,9 +860,10 @@ function YuriDesktopShell(props: {
     });
   }
 
-  async function connectRemoteStartup(conn: Connection) {
+  async function connectRemoteStartup(conn: Pick<Connection, 'id' | 'label' | 'sshHostId'>) {
     if (!untracked(isAlive)) return;
     const attempt = ++bootAttempt;
+    remoteStartupTimer.clear();
     const sshHostId = resolveSshHostId(conn);
     setBoot({
       remoteLabel: conn.label?.trim() || '',
@@ -924,32 +920,16 @@ function YuriDesktopShell(props: {
       }
     }
 
-    const targetRt = resolveTargetHostRuntime(conn.id);
-    let refreshError: unknown = null;
-    let timedOut = false;
-    try {
-      await raceBootTimeout(targetRt ? targetRt.refresh() : refresh(), REMOTE_STARTUP_TIMEOUT_MS, () => {
-        timedOut = true;
-      });
-    } catch (err) {
-      refreshError = err;
-    }
-    if (!isBootCurrent(attempt)) return;
     if (isBootConnected(conn.id)) {
       setBoot({ sshPhase: null, phase: 'ready' });
       return;
     }
-    setBoot({
-      error: timedOut
-        ? ''
-        : refreshError instanceof Error
-          ? refreshError.message
-          : refreshError
-            ? String(refreshError)
-            : '',
-      sshPhase: null,
-      phase: 'remote-error',
-    });
+    // A refresh can finish before the target gets its lease or recovers its transport.
+    remoteStartupTimer.schedule(() => {
+      if (!isBootCurrent(attempt) || untracked(boot.phase) !== 'connecting-remote') return;
+      setBoot({ sshPhase: null, phase: isBootConnected(conn.id) ? 'ready' : 'remote-error' });
+    }, REMOTE_STARTUP_TIMEOUT_MS);
+    void desktopHostPool.get(conn.id)?.refresh().catch(() => {});
   }
 
   async function ensureLocalServerReady(forceSelect = false) {
@@ -958,13 +938,14 @@ function YuriDesktopShell(props: {
     const attempt = ++bootAttempt;
     setBoot({ remoteLabel: '', error: '', phase: 'starting-local' });
     try {
+      const selectInNative = forceSelect && props.isPrimaryWindow;
       const result = (await native('desktop.localServer.ensure', {
-        select: forceSelect,
+        select: selectInNative,
       })) as {
         status?: { openCodeReady?: boolean; openCodeRunning?: boolean; error?: string };
       } | null;
       if (!isBootCurrent(attempt)) return;
-      await loadConnections({ forceReconnect: true });
+      await loadConnections({ forceReconnect: selectInNative });
       const snapshot = await syncHostPoolFromNative();
       if (!isBootCurrent(attempt)) return;
       if (!snapshot?.connections.some(c => c.id === 'local')) {
@@ -1051,6 +1032,10 @@ function YuriDesktopShell(props: {
       ]);
       if (!untracked(isAlive)) return;
       const boundId = untracked(winState.boundConnectionId);
+      if (boundId === 'local' && !untracked(app.connections).some(conn => conn.id === 'local')) {
+        await ensureLocalServerReady();
+        return;
+      }
       if (boundId && boundId !== 'local') {
         let boundConn = untracked(app.connections).find(c => c.id === boundId);
         if (!boundConn && boundId.startsWith('ssh:')) {
@@ -1089,27 +1074,10 @@ function YuriDesktopShell(props: {
     await syncHostPoolFromNative();
     if (!untracked(isAlive)) return;
 
-    const restored = await restoreDesktopWindowSessionOnStartup({
+    await restoreDesktopWindowSessionOnStartup({
       ensureLocalReady: ensureLocalServerReady,
       connectRemotePrimary: connectRemoteStartup,
     });
-    if (!untracked(isAlive)) return;
-
-    const mainPlan = restored.plan[0];
-    if (mainPlan && mainPlan.connectionId !== 'local') {
-      const boundConn = untracked(app.connections).find(c => c.id === mainPlan.connectionId);
-      if (boundConn) {
-        await connectRemoteStartup(boundConn);
-        return;
-      }
-      if (!localServerUnavailable) {
-        await ensureLocalServerReady(true);
-        return;
-      }
-    }
-    if (untracked(boot.phase) !== 'needs-opencode' && untracked(boot.phase) !== 'local-error') {
-      setBoot('phase', 'ready');
-    }
   };
   void run(initializeDesktop, { retry: initializeDesktop, current: () => true });
   effect(() => winState.setState('deepLinkReady', boot.phase() === 'ready'));
@@ -1128,7 +1096,10 @@ function YuriDesktopShell(props: {
   // Transition out of connecting/remote-error state as soon as the window's bound host becomes online
   effect(() => {
     const phase = boot.phase();
-    if ((phase === 'connecting-remote' || phase === 'remote-error') && isBootConnected()) {
+    if (phase !== 'connecting-remote' && phase !== 'remote-error') return;
+    const boundId = winState.boundConnectionId();
+    if (boundId && boundId !== 'local' && isBootConnected(boundId)) {
+      remoteStartupTimer.clear();
       setBoot({ error: '', sshPhase: null, phase: 'ready' });
     }
   });
@@ -1777,6 +1748,8 @@ function YuriDesktopShell(props: {
       localFallbackAttempted = false;
       return;
     }
+    const boundId = winState.boundConnectionId();
+    if (boundId && boundId !== 'local') return;
     if (localServerUnavailable || manualServerPicker || localFallbackAttempted) return;
     localFallbackAttempted = true;
     untracked(() => { void ensureLocalServerReady(true); });
@@ -1870,32 +1843,11 @@ function YuriDesktopShell(props: {
       label: t('desktopHostSwitcher.actions.retry'),
       primary: true,
       onPress: () => {
-        const current = app.connection();
-        if (current && current.id !== 'local') {
-          void connectRemoteStartup(current);
-          return;
-        }
         const boundId = untracked(winState.boundConnectionId);
-        if (boundId && boundId !== 'local') {
-          const matched = untracked(app.connections).find(c => c.id === boundId);
-          if (matched) {
-            void connectRemoteStartup(matched);
-            return;
-          }
-          const sshHostId = resolveSshHostId(boundId);
-          if (sshHostId) {
-            void connectRemoteStartup({
-              id: boundId,
-              label: boot.remoteLabel() || sshHostId,
-              url: '',
-              transport: 'ssh',
-              sshHostId,
-              lastUsedAt: Date.now(),
-            });
-            return;
-          }
-        }
-        void ensureLocalServerReady(true);
+        if (!boundId || boundId === 'local') return;
+        const matched = untracked(app.connections).find(c => c.id === boundId);
+        if (!matched && !resolveSshHostId(boundId)) void syncHostPoolFromNative();
+        void connectRemoteStartup(matched ?? { id: boundId, label: boot.remoteLabel() });
       },
     },
     {

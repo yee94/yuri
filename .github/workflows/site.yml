@@ -77,7 +77,7 @@ jobs:
       - name: Refresh verified installer download snapshot
         env:
           GH_TOKEN: ${{ github.token }}
-          TESTFLIGHT_PUBLIC_URL: ${{ vars.TESTFLIGHT_PUBLIC_URL }}
+          TESTFLIGHT_PUBLIC_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL || 'https://testflight.apple.com/join/rT1dvHjm' }}
         run: node site/sync-downloads.mjs
       - name: Build website and handbook from this repository
         id: build

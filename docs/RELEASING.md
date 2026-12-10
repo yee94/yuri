@@ -111,6 +111,8 @@ VERSION=1.15.8
 
 使用 `nsh-beta/vX.Y.Z-beta.N`（Beta）或 `nsh-stable/vX.Y.Z`（稳定版），先在 `main` 跑 `bun run version:bump -- "$VERSION"` 并补齐 `CHANGELOG.md`，再推送该标签。此入口完全跳过 Rust 宿主、macOS/Windows 安装包、iOS/Android 原生构建和 npm，只调用 `Yuri NSH OTA`（`.github/workflows/nsh-ota.yml`）同时产出并签发**移动端 + PC 桌面端** `.nshpkg` 及 EdgeOne 清单（手动 dispatch 可通过 `targets` 选 `both` / `mobile` / `desktop`）。
 
+纯 OTA 推进客户端版本。Host 检查更新时使用自身的发布渠道和安装产物，npm/Bun 版本随完整 `v*` 发布推进。修改桌面 Host 或 SSH 更新逻辑后，通过完整 `v*` 发布交付新版桌面壳。
+
 - **双端壳指纹门禁**：移动端校验 `node packages/nsh/scripts/ota-shell-fingerprint.mjs`，桌面端校验 `node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop`（覆盖 `packages/nsh/desktop`、`packages/gateway/src`、`packages/gateway-native`）。
 - **原生壳/网关变更**：必须走完整 `v*` 发布，并在推送 `v*` 前升级对应 GitHub Actions 仓库变量：
   - 移动端：Beta 更新 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_BETA_EPOCH`、`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新无 `BETA_` 前缀的同名变量。
@@ -262,7 +264,7 @@ gh run watch <run-id> --repo yee94/yuri
 - `TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 YuriAI 内测组。仅有一个内部组时可省略。
 - `NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 Yuri Native 内测组。
 - `NSH_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID` 指向 Yuri Native 外测组。送审前验证群组属于 Yuri Native 且为外部组。
-- `YURI_NSH_IOS_INSTALL_URL` 用于 Native OTA 的安装入口。启用公开外测时使用 Yuri Native 的公开邀请链接。`TESTFLIGHT_PUBLIC_URL` 继续用于已有的 YuriAI 链接。
+- `YURI_NSH_IOS_INSTALL_URL` 为官网构建、发布流程和 Native OTA 提供 Yuri Native 的公开邀请链接。未配置时使用当前公开邀请地址。
 
 `mobile-release.yml` 在 YuriAI 上传 IPA 后写入内测请求。`nsh-native-beta.yml` 上传 Yuri Native 后验证内测关联，并为稳定版写入外测请求。`testflight-review.yml` 在源 workflow 完成后按 App 读取同仓库请求，校验 run 和 commit，匹配 Bundle ID、marketing version 与 build number。YuriAI 只关联内测组。Yuri Native 稳定版在外测组关联回读成功后提交 Beta App Review，Apple 批准后可供外测安装。
 
@@ -336,7 +338,7 @@ gh release view "v$VERSION" --repo yee94/yuri --json isDraft,isPrerelease,assets
 
 Android 客户端通过 `https://api.github.com/repos/yee94/yuri/releases/latest` 获取最新稳定 Release，并使用第一个 `.apk` asset 的 `browser_download_url` 作为下载地址。
 
-YuriAI 原有公开链接 `https://testflight.apple.com/join/pN5SSHeg` 继续用于已获批的外测版本。新构建从 YuriAI 的 TestFlight 内测组安装。Yuri Native 使用自己的内测组和外测入口。
+公开下载和 iOS 安装入口统一使用 Yuri Native 外测链接 `https://testflight.apple.com/join/rT1dvHjm`。已有 YuriAI 用户通过此链接会安装独立的 Yuri Native App，原有 YuriAI 测试构建仍可通过其 TestFlight 群组访问。
 
 ## 常见恢复路径
 

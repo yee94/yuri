@@ -191,6 +191,28 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     mocks.globalRuntimeScope.set(null);
   });
 
+  test('restores a remote primary window without starting Local from the primary window', async () => {
+    const remote = { id: 'relay-1', label: 'Studio Box', url: 'wss://relay.example', lastUsedAt: 1, transport: 'relay' };
+    const snapshot = { connections: [remote], selected: remote.id };
+    mocks.storageMap.set(DESKTOP_WINDOW_SESSION_STORAGE_KEY, JSON.stringify([
+      { windowId: 'main', connectionId: remote.id },
+      { windowId: 'main-2', connectionId: 'local' },
+    ]));
+    mocks.state.nativeHandler = async name => {
+      if (name === 'connection.list') return snapshot;
+      if (name === 'connection.activate') return { snapshot };
+      return null;
+    };
+    const ensureLocalReady = vi.fn(async () => {});
+    const connectRemotePrimary = vi.fn(async () => {});
+
+    await restoreDesktopWindowSessionOnStartup({ ensureLocalReady, connectRemotePrimary });
+
+    expect(connectRemotePrimary).toHaveBeenCalledExactlyOnceWith(remote);
+    expect(ensureLocalReady).not.toHaveBeenCalled();
+    expect(getDesktopWindowState('main-2')?.boundConnectionId()).toBe('local');
+  });
+
   test('full Quit freezes all 3 windows (local, relay, ssh) and relaunch restores every window + auto-reconnects SSH tunnel', async () => {
     const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 3, transport: 'direct' };
     const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 2, transport: 'relay' };
