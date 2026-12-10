@@ -15,7 +15,7 @@ describe('new-session headless fixture preparation without starting an engine', 
     const temporary = mkdtempSync(path.join(tmpdir(), 'new-session-runner-contract-'));
     try {
       const originalConfig = readFileSync(path.join(directory, 'nsh.json'), 'utf8');
-      const steps = [...newSessionUIScenarios.modelAgentVariant, ...newSessionUIScenarios.unknownCreateRecovery];
+      const steps = [...newSessionUIScenarios.modelAgentVariant, ...newSessionUIScenarios.unknownCreateRollback];
       const prepared = prepareNewSessionNativeFixture(directory, temporary, entry, steps, platform);
       const appDir = path.dirname(prepared.test);
       const sourceConfig = JSON.parse(originalConfig);

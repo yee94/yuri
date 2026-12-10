@@ -58,4 +58,9 @@ final class ResourceMediaPolicy {
         String ext = extension(path);
         return ext.equals("html") || ext.equals("htm");
     }
+
+    static int readLimit(String filePath, String kind) {
+        if ("text".equals(kind) && filePath != null && isHtmlPath(filePath)) return ResourceWebPreviewScope.RESPONSE_LIMIT;
+        return "text".equals(kind) || "svg".equals(kind) ? TEXT_LIMIT : BINARY_LIMIT;
+    }
 }

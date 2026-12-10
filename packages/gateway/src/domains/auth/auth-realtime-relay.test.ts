@@ -200,6 +200,20 @@ describe('ui auth', () => {
     expect(appended.at(-1)).toBe(429);
   });
 
+  it('includes the mint time when a Relay client requests a URL token through the in-process router', async () => {
+    const h = await harness({ config: { uiPassword: 'pw' } });
+    const client = await h.auth.clients.createClient({ authMethod: 'pairing', pairingId: 'gui-preview', usesRelay: true });
+    const response = await h.call('/auth/url-token', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${client.token}`, 'x-yuri-relay-connection': 'fixture' },
+    });
+    expect(response.status).toBe(200);
+    const { expiresAt } = await response.json() as { expiresAt: number };
+    const date = response.headers.get('date');
+    expect(date).toBe(new Date(expiresAt - 60_000).toUTCString());
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('limits URL tokens to allowlisted upgrades, event streams and preview paths, once', async () => {
     const h = await harness({ config: { uiPassword: 'pw' } });
     const issue = () => h.auth.issueUrlToken('session').token;

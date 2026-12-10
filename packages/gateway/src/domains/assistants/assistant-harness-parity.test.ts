@@ -1264,7 +1264,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     expect(titleCall).toBeDefined();
   });
 
-  it('P0-1 full-stack: listening gateway injects bound projects.mjs helper into assistant system prompt and serves /api/yuri/session-skills/projects', async () => {
+  it('P0-1 full-stack: assistant loads the shared Yuri skill and executes the bound project helper from its tool result', async () => {
     const { exec } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const execAsync = promisify(exec);
@@ -1273,7 +1273,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     const e2eWorkspace = path.join(e2eRoot, 'workspace');
     fs.mkdirSync(e2eWorkspace, { recursive: true });
 
-    let capturedSystemPrompt = '';
+    let skillOutput = '';
     const gw = await startGatewayServer({
       listen: true,
       port: 0,
@@ -1298,8 +1298,15 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
           choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
         }),
         createChatCompletion: async (input) => {
-          const sys = input.messages.find((m) => m.role === 'system');
-          capturedSystemPrompt = typeof sys?.content === 'string' ? sys.content : '';
+          const loaded = input.messages.find((m) => m.role === 'tool' && m.name === 'skill');
+          if (!loaded) {
+            expect(input.tools?.find((tool) => (tool.function as { name: string }).name === 'skill')).toBeDefined();
+            expect(String(input.messages.find((m) => m.role === 'system')?.content)).not.toContain('projects.mjs');
+            return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+              { id: 'call_yuri_skill', type: 'function', function: { name: 'skill', arguments: '{"id":"yuri-customization"}' } },
+            ] } }] };
+          }
+          skillOutput = (JSON.parse(String(loaded.content)) as { content: string }).content;
           return {
             choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'bound-ok' } }],
           };
@@ -1330,12 +1337,12 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
       expect(sendRes.status).toBe(202);
 
       await vi.waitFor(() => {
-        expect(capturedSystemPrompt).toContain('projects.mjs');
+        expect(skillOutput).toContain('<skill_content name="yuri-customization">');
       }, { timeout: 5_000 });
 
-      expect(capturedSystemPrompt).not.toContain('This contact has no bound project helper');
-      // Extract the exact bound describe command injected into the assistant's system prompt
-      const match = capturedSystemPrompt.match(/ELECTRON_RUN_AS_NODE=1 [^\n]+projects\.mjs' '[^']+' 'describe'/);
+      expect(skillOutput).toContain('references/scheduled-tasks.md');
+      // Extract the exact bound describe command returned by the skill tool.
+      const match = skillOutput.match(/ELECTRON_RUN_AS_NODE=1 [^\n]+projects\.mjs' '[^']+' 'describe'/);
       expect(match?.[0]).toBeTruthy();
 
       const { stdout } = await execAsync(match![0], { timeout: 10_000 });

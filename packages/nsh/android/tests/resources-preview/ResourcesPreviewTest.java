@@ -325,6 +325,10 @@ public final class ResourcesPreviewTest {
         check("null byte", ResourceMediaPolicy.kind("/a/b.txt", "", false, true).equals("binary"));
         check("trailing dot extension", ResourceMediaPolicy.kind("/a/dir.v2/file", "", false, false).equals("text"));
         check("html path", ResourceMediaPolicy.isHtmlPath("/a/b.HTM"));
+        check("HTML file reads use the native preview limit", ResourceMediaPolicy.readLimit("/a/b.HTM", "text") == ResourceWebPreviewScope.RESPONSE_LIMIT);
+        check("text and SVG keep their source limit", ResourceMediaPolicy.readLimit("/a/b.txt", "text") == ResourceMediaPolicy.TEXT_LIMIT
+                && ResourceMediaPolicy.readLimit("/a/b.svg", "svg") == ResourceMediaPolicy.TEXT_LIMIT);
+        check("attachment text does not receive the HTML file limit", ResourceMediaPolicy.readLimit(null, "text") == ResourceMediaPolicy.TEXT_LIMIT);
         check("null scan", ResourceMediaPolicy.containsNull(new byte[] {1, 0, 2}));
     }
 

@@ -356,7 +356,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
 
   const blockingReadError = () => !!state.error() && !state.busy() && !state.content();
   const status = () => <View>{state.error() && !blockingReadError() ? sheetClose ? <ActionBtn label={t('contextPanel.preview.actions.retry')} icon="refresh" onPress={() => void load()} /> : <Text class="text-destructive">{state.error()}</Text> : null}{usesGuiPreview() && state.guiState().failed && (!sheetClose || !state.content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}</View>;
-  const renderSource = () => state.content()?.kind === 'text' ? <If when={rich()} else={<ResourceSourceEditor value={state.content()?.text ?? ''} name={name()} targetLine={targetLine()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4" ref={speechFollow ? v => setState('speechScroll', v) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause} onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
+  const renderSource = () => {
+    const content = state.content();
+    if (content?.kind !== 'text') return null;
+    if (content.text === undefined) return <NativeFilePreviewUnavailable testID="resource-source-unavailable" message={t('mobile.files.error.readUnavailable')} />;
+    return <If when={rich()} else={<ResourceSourceEditor value={state.content()?.text ?? ''} name={name()} targetLine={targetLine()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4" ref={speechFollow ? v => setState('speechScroll', v) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause} onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
     <NativeMessageText selectable links="report" current={active} styles={{ ...nativeCodeTextViewStyles(), ...nativeMarkdownTableStyles() }} markdown={markdownBody()} speech={speech} speechMessageID={viewerOwner} speechFollow={speechFollow}
       renderImage={img => {
         const file = fs();
@@ -372,7 +376,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         if (link?.kind === 'file' && ['audio', 'video'].includes(resourceKind(link.path)) && resourceWithin(link.path, resourcePath(file.directory))) { if (file.onOpen) file.onOpen(link.path); else if (!remote) void openMarkdownMedia({ path: link.path }); return; }
         const p = resolveResourceLink(file.path, e.url, file.directory);
         if (p) file.onOpen?.(p); else if (resourceWebPreviewIntent({ directory: file.directory, href: e.url }).supported) previewHTML(e.url);
-      }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4">{speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}</View></If></View></If> : null;
+      }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4">{speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}</View></If></View></If>;
+  };
 
   const previewUnavailable = () => { const v = state.content(); return !!v && contentSource === sourceKey() && !state.guiState().matched && !['text', 'svg', 'image'].includes(v.kind) && (v.kind === 'binary' || v.preview === 'unsupported'); };
   const rasterRenderer = computed(() => { const v = state.content(); return v?.kind === 'image' ? (fullscreen: boolean) => fullscreen ? <ResourceRasterPresentation config={{ lease: v.lease, expectedHost, active: active() && state.content()?.lease === v.lease }} /> : <Image class="w-full h-full" style={{ objectFit: 'contain' }} src={v.thumbnail} /> : undefined; });
@@ -383,7 +388,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       <NativeToast testID="resource-speech-toast" active={active()} message={state.speechNotice()} />
       <If when={sheetAnchored()}>{() => sheet.Anchor()}</If>
       <If when={!html()}>{previewHeader(actions())}{status()}{renderSource()}</If>
-      <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} identifyMount={id} onBack={() => { void back(); }} controllerReady={v => { htmlController = v; }} renderInlineHeader={previewHeader} closePreview={async owner => { if (!webPreview) throw new Error('resource_web_scope_required'); await webPreview.closeOwner(owner); }} renderSource={renderSource} renderStatus={status} renderActions={actions}
+      <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} sourceAvailable={state.content()?.text !== undefined} identifyMount={id} onBack={() => { void back(); }} controllerReady={v => { htmlController = v; }} renderInlineHeader={previewHeader} closePreview={async owner => { if (!webPreview) throw new Error('resource_web_scope_required'); await webPreview.closeOwner(owner); }} renderSource={renderSource} renderStatus={status} renderActions={actions}
         presentationAnchor={(owner, lc) => { const key = presentationKey(owner)!; return <ResourceHTMLPresentationAnchor config={{ owner: key, expectedHost }} closing={lc.closing} closeAttempt={lc.closeAttempt} style={{ position: 'absolute', width: 0, height: 0 }} accessible={false} onReady={e => { if (e.owner === key && htmlController?.state().dialog?.generation === owner.generation) setState('presenterReady', key); }} onOpened={e => { if (e.owner === key) lc.opened(); }} onClosed={e => { if (e.owner === key) lc.closed(); }} onCloseFailed={e => { if (e.owner === key) lc.failed(e.attempt); }} onFailed={() => setState('error', t('mobile.files.error.readUnavailable'))} />; }}
         renderPreview={mount => {
           const file = fs(), original = untracked(state.content);

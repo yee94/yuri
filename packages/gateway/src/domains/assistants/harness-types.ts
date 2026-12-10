@@ -2,6 +2,7 @@
  * Shared TypeScript contracts across the parallel assistant harness & clean LLM gateway streams.
  * Read-only contract during parallel stream execution; owned by coordinator.
  */
+import type { CustomizationSkill } from '../gui-customization/session-skill.ts';
 
 export interface ContactToolResult {
   readonly content: ReadonlyArray<{ readonly type: 'text'; readonly text: string }>;
@@ -147,14 +148,7 @@ export interface RunContactTurnInput {
   readonly language?: string;
   readonly signal?: AbortSignal | null;
   readonly readOnly?: boolean;
-  readonly customizationSkill?:
-    | string
-    | {
-        readonly file?: string | null;
-        readonly projectsCommand?: string | null;
-        readonly remoteCommand?: string | null;
-      }
-    | null;
+  readonly customizationSkill?: CustomizationSkill | string | null;
   readonly allowWatchSession?: boolean;
   readonly projectReview?: boolean;
   readonly allowProjectAssignment?: boolean;

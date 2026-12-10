@@ -12,7 +12,7 @@
 
 source 独立比较最初的 Host id/origin/authorizationID；实际变化永久退休，包括 A→B→A。跨前后台只退休 operation，不退休 source。旧 action 捕获原 operation 对象、原 generation、原 scope 和原 sender；恢复不会将旧 continuation 转发给 latest sender。即使 lease 字符串重复，旧 token 和 readiness-gap token 仍失效。
 
-receipt v1 向后兼容新增 `configuration.{model,agent}` 和 `admission`，值为 `unknown` / `acknowledged`。每次配置和首次 admission 在 dispatch 前先持久化 unknown，ACK 后再持久化 acknowledged。已有 unknown/ACK 项不重播。新的恢复 operation 对已知 target 只做 GET 核验；没有 dispatch 过 create、仍处于 draft 的首次显式提交可以完成首次 create/configure。创建已经发出而没有返回 ID 时，保留 creating/inputID，拒绝第二次 create；只允许用户选择具体 ID，再验证同目录、空历史、空 inbox、idle，不选择 latest 或自动认领 catalog 第一项。
+receipt v1 向后兼容新增 `configuration.{model,agent}` 和 `admission`，值为 `unknown` / `acknowledged`。每次配置和首次 admission 在 dispatch 前先持久化 unknown，ACK 后再持久化 acknowledged。已有 unknown/ACK 项不重播。新的恢复 operation 对已知 target 只做 GET 核验；草稿的显式提交可以完成首次 create/configure。创建失败或未返回 ID 时清理创建回执和首发快照，回到可编辑草稿。后续点击发送是独立提交。服务器如果已完成先前的创建，可能留下一条空会话。
 
 admission 保留 sending/unconfirmed/ACK 及 source 清理进度。先等待旧 flight 结束，再用本次捕获的新 token 运行 `reconcile()`；等待期间再换 token，则该次 reconcile 不会借更新权限。GET 查不到、请求失败或命令无法证明完成时继续保留 installed source，不清理未知输入。Goal/command/shell 的 unknown 不以普通 inbox 命中冒充完成。ACK 后本地清理失败只重试清理；本地清理成功会先记录 sourceCleared，再检查旧 operation，因此 Storage 返回与前后台切换交错也可继续 release。
 
@@ -57,11 +57,11 @@ AX 差异已只读核对真实 Web `packages/ui/src/components/model-picker/Mobi
 
 | 文件 | 职责 |
 | --- | --- |
-| `new-session.ts` | Host/目录本地分区、创建 receipt、配置冻结、完整 sidecar/附件 handoff、显式 ownership 转移/释放、未知创建重新绑定 |
+| `new-session.ts` | Host/目录本地分区、创建 receipt、未确认创建清理、配置冻结、完整 sidecar/附件 handoff、显式 ownership 转移/释放 |
 | `new-session-page.tsx` | 系统 NavPage header/Back、欢迎态与六个 magic starter、项目/目录 Sheet、glass composer、附件、引用、听写、发送与恢复反馈 |
 | `new-session-models.tsx` | 创建前的本地 model/Agent/variant 选择 Sheet，不给 synthetic draft 调真实 session API |
 | `new-session-selection.ts` | 仅 present picker 持有的 GET catalog；保留旧快照、失败可重试、inactive/dispose fence |
-| `new-session-copy.ts` | 新恢复文案的完整十语表及临时局部取词函数；待 main 合并到正式 locales |
+| `new-session-copy.ts` | 从正式词典读取操作失败和交接状态文案 |
 | `new-session-fixture.tsx` / `tests/new-session-host.js` | 独立 NavStack 和 fake native bridge；创建、配置、首发、故障恢复与 owner 转移测试载体 |
 | `new-session-ui-steps.ts` | 交 main 串行跑的 native UI steps；本任务未执行 |
 | `new-session*.test.ts` | 真实核心/Chat 发送、catalog、生产 TSX 回调、十语完整性纯测试 |
@@ -137,17 +137,14 @@ await handoff.release()
 - `draft → creating → created → installed` 持久化。创建开始后选择冻结，源文本仍可编辑，首发只用原始快照。Admission 只清捕获文本/附件，保留用户后续编辑。
 - Source 沿用 `nsh:chat-draft:v1` 的本地 synthetic id `new-session-draft`；selection/receipt 使用独立 `nsh:new-session:v1:[Host,directory]`。保存 URI 元数据，不存文件正文、Host 凭据或编译器状态。输入 300ms 合并保存，send/close 显式 flush，receipt 有串行 lane/revision CAS。
 - 损坏/失败存储不伪装空成功；输入保留，页面显示本地化错误和 `new-session-storage-retry`。Catalog 失败保留上次有效内容，在原生 Sheet 内重试。
-- 创建结果未知会显示专门恢复区，而非只禁用 send：原因说明、稳定 inputID、候选会话刷新、手填 session ID、显式选择已有会话。不会提供危险的“再创建一次”。
-- `recoverCreatedSession(id)` GET 验证 session ID/实际 location directory，并核对 message、inbox、active 权威结果：只接受 **同目录、空历史、空 inbox、idle** 的用户选择。失败不改旧 receipt；成功只绑定 target，用户再按 send 才继续配置/handoff，不重复 create。
-- 已知创建响应后 receipt 写盘失败，当前 owner 保留内存 target，重试只补写。若进程在 target 写盘前终止则按未知创建恢复。Host 切换旧响应不得配置/发送到新 Host。
+- 创建失败或未得到目标 ID 时撤下预览，只显示普通失败提示。清理只丢弃首发快照和创建回执，保留当前草稿的文本、引用、附件和模型选择。旧版遗留的 `creating` 和明确拒绝的回执在打开草稿时执行同样的本地清理。下次点击发送重新捕获当前输入。
+- 已知创建响应后 receipt 写盘失败，当前 owner 保留内存 target，重试只补写。若进程在 target 写盘前终止，重开草稿时清理未完成的创建回执。Host 切换旧响应不得配置/发送到新 Host。
 - Destination 已写入但 installed receipt 失败，可核对同 ID/相同快照后完成 receipt；不覆盖不相符的持久草稿。Main 仍须串行 staging → mount Chat，不支持其他 Chat owner 同时竞争这个新 target。
 - 照片/文件按钮走现有 `runtime.pickAttachment`，等待 actionSheet/picker 后复核 current；引用复用 `NativeReferencePicker` + 原生 reference keyboard + 原有 compiler；听写结果只进入草稿，覆盖/后台/unmount abort。
 
-## 新增 locale：完整十语表
+## 本地化
 
-十二个同构 key 已迁入十份正式词典的 `chat.newSessionDraft.<key>`，参数 `{id}` 全语一致。`new-session-copy.ts` 保留 `newSessionText` 调用接口，内部委托现有 `t`，不再持有平行翻译表。迁移定向测试35项、共享词典7项通过，不等于页面引擎或 UIKit 证据。
-
-Keys：`unknownTitle`、`unknownBody`、`recoveryID`、`recoveryChoose`、`recoveryNotEmpty`、`recoveryMismatch`、`storageFailed`、`operationFailed`、`handedOff`、`reviewSessions`、`selectedSession`、`capturedInput`。全部使用正式 language/system-locale 规则；非英语字典没有英语占位。其余按钮/提示复用已有正式 t keys。
+`operationFailed` 和 `handedOff` 使用十份正式词典的 `chat.newSessionDraft` 命名空间。`new-session-copy.ts` 委托现有 `t` 获取文案。
 
 ## C / F / H / S / D 与未完成项
 
@@ -160,7 +157,7 @@ C=生产接线，F=fixture/回归，H=真实 Host，S=模拟器，D=真机。构
 | 本地 model/Agent/variant、搜索、默认、favorite/recent 展示 | 原生 Sheet 实现，零 session selection 写入 | catalog/failure/fence 纯测、fixture build | 未做 | 未做 | 未做 |
 | 附件、五域引用/键盘、听写、Shell/命令/magic | 复用现有 controls/compiler/bridge | 核心快照/发送纯测；原生交互未执行 | 未做 | 未做 | 未做 |
 | 首发 create、稳定 ID、配置冻结、转移 owner、失败/冷启动恢复 | 核心+页面实现；main Chat 负责消费/释放 | 真实 core/state 链路 + 生产 TSX 回调 | 未做 | 未做 | 未做 |
-| 创建未知恢复 UI/权威空闲空会话重新绑定 | 已实现；不重复 create | 匹配/拒绝/Host fence 纯测、UI steps 待 main | 未做 | 未做 | 未做 |
+| 创建失败返回草稿并可再次发送 | 已实现 | 覆盖旧回执清理、Host 切换、回复丢失后重发和附件保留 | 未做 | 未做 | 未做 |
 
 仍在完整 scope 的缺口（不能按 MVP 删掉）：
 
@@ -168,7 +165,7 @@ C=生产接线，F=fixture/回归，H=真实 Host，S=模拟器，D=真机。构
 2. 手填目录不等于原生目录浏览器/worktree 拓扑；切换目录恢复独立分区，不迁移 unbound/其他目录已有草稿。未选择模型/Agent 时沿用服务端默认，未显示默认解析后的完整名称。
 3. Favorite/recent 列表可读和选择，但本页面没有增删/重排收藏、选中后回写 Host recent 的动作；Agent 长按/短按循环及未知自定义头像全量 parity 未覆盖。
 4. Shell 草稿的文本可持久化，首次发送 inputMode 快照可持久化，但未提交前的 normal/shell UI 模式还未单独持久化。动态 starter 管理、完整 slash 特殊命令菜单行为仍未全量迁移。
-5. 恢复的 GET 空闲/空历史核验不是服务端 compare-and-bind 事务；另一个客户端在核验后同时修改该 session 的竞态尚无额外原子协议。创建错误也保守按未知处理，未细分所有确定拒绝错误。
+5. 创建回包丢失时，服务端可能已创建一条空会话。客户端清理本地尝试，下一次提交由用户发起。
 6. 原生附件 picker、Reference overlay/caret/IME/外接键盘、听写权限与后台中断、长文本、键盘避让、Liquid Glass、Back/swipe、Sheet 转场尚无运行证据；不能以 build 宣称完成。
 7. Main 需把模块所有权登记到 `DOCUMENTATION.md`、完成真实路由/Chat 错误反馈接线及正式 locales 合并；本任务未改这些其他归属文件。
 
@@ -190,7 +187,7 @@ bunx vitest run --config packages/nsh/vitest.config.ts \
 - `node --check packages/nsh/tests/new-session-host.js` 通过；`bun run dead-code` 非阻断完成，已检查本轮命中为 fixture/待执行 steps，另有仓库既有 unused/duplicate 与 entry 配置提示，没有删除其他模块。
 - 未运行 NSH test/任何 UI engine、浏览器、设备、模拟器、生产/HTTP Host、Git/GitHub、付费服务或新增依赖。只运行编译，不干扰 main 的 UIKit 窗口。
 
-Main 窗口可用后：`new-session-ui-steps.ts` 的三个场景分别提供草稿重开、model/Agent/variant 首发、未知创建恢复步骤；入口 `new-session-fixture.tsx`，fake bridge `tests/new-session-host.js`。请独立隔离 fixture 状态并串行跑，再补 C/F/H/S/D 的真实证据。P95/input-to-paint、IME 和关闭 picker 后输入仍未测。
+`new-session-ui-steps.ts` 覆盖草稿重开、Model/Agent/Variant 首发、创建回包丢失后重新发送及附件回滚。入口为 `new-session-fixture.tsx`，合成 Host 为 `tests/new-session-host.js`。P95/input-to-paint、IME 和关闭 picker 后输入仍未测。
 
 ## Main 生产接线追记
 

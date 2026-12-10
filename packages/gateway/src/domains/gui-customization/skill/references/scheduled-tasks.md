@@ -1,5 +1,12 @@
 # Yuri 内置定时任务
 
+## 选择当前会话的操作入口
+
+- 助理会话使用已获授权的任务工具。先用 `list_scheduled_tasks` 定位任务和项目。创建或修改时通过 `load_tools({"domain":"yuri.tasks"})` 获取 `schedule_task` 或 `update_scheduled_task`。暂停和恢复通过 `update_scheduled_task` 的 `enabled` 字段执行。查询运行历史时按 `list_scheduled_tasks` 的工具参数操作。使用工具提供的字段和权限范围。
+- OpenCode 会话运行上下文里的 `Bound scheduled-task helper` 命令，读取 `describe` 返回的项目与可用命令。按以下步骤使用这些命令。
+
+## OpenCode 会话
+
 可以管理当前 Host 所有已配置项目的任务；“全局”是这些项目的汇总视图。当前会话是默认优先级，不是权限边界。
 
 ## 定位与管理现有任务

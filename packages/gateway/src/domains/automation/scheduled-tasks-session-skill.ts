@@ -19,7 +19,7 @@ import {
   type SkillAuthOptions,
   type SkillSessionClient,
 } from '../gui-customization/skill-caller.ts';
-import type { CustomizationSkillInstaller, SkillBinding } from '../gui-customization/session-skill.ts';
+import { readScheduledTaskSkillReference, YURI_SKILL_ID, type CustomizationSkillInstaller, type SkillBinding } from '../gui-customization/session-skill.ts';
 import type { RunQuery, ScheduledTasksServiceShape } from './scheduled-tasks.ts';
 
 const execFileAsync = promisify(execFile);
@@ -57,7 +57,7 @@ export interface ScheduledTaskProjectInfo {
 
 export interface ScheduledTaskSessionSkillOptions {
   readonly yuriDataDir: string;
-  /** Optional explicit directory containing `scheduled-task-client.mjs` and `SESSION_SKILL.md`. */
+  /** Optional explicit directory containing `scheduled-task-client.mjs`. */
   readonly sourceDir?: string;
   /** Override node/bun executable path used when formatting helper commands. */
   readonly executable?: string;
@@ -183,7 +183,7 @@ function mapServiceErrorStatus(error: unknown): { status: number; message: strin
 }
 
 /**
- * Stages `scheduled-task-client.mjs` + `SESSION_SKILL.md` into `yuriDataDir/session-skills/<hash>/`,
+ * Stages `scheduled-task-client.mjs` into `yuriDataDir/session-skills/<hash>/`,
  * provides `attachToSession(...)` for `POST /api/session` admission, and registers the
  * authenticated bridge routes on `GatewayRouter`.
  */
@@ -197,7 +197,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
     resourcesPromise ??= (async () => {
       const [client, skill] = await Promise.all([
         readFile(resolveAutomationAsset('scheduled-task-client.mjs', sourceDir), 'utf8'),
-        readFile(resolveAutomationAsset('SESSION_SKILL.md', sourceDir), 'utf8'),
+        readScheduledTaskSkillReference(),
       ]);
       const hash = createHash('sha256').update(client).update(skill).digest('hex').slice(0, 16);
       const directory = path.join(yuriDataDir, 'session-skills', hash);
@@ -283,7 +283,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
     await put({
       sessionID,
       key: SCHEDULED_TASK_SKILL_KEY,
-      value: `Yuri built-in skill: scheduled tasks. When the user asks to create, find, edit, pause, resume, run or delete scheduled tasks (including other projects, global tasks and run history), load the skill by running:\n${describeCommand}\nThe result supplies the workflow and authenticated task-management commands. Prefer this session's tasks when the target is unspecified. Do not ask for credentials or project IDs.`,
+      value: `For scheduled tasks, load skill({"id":"${YURI_SKILL_ID}"}) and read its scheduled-task reference.\nBound scheduled-task helper: ${describeCommand}`,
     });
 
     if (attachOptions.customizationSkill) {

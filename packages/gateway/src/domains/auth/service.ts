@@ -539,7 +539,10 @@ export function registerAuthRoutes(
   router.post('/auth/url-token', route(async ({ request }) => {
     const auth = await service.authenticate(request, { allowUrlToken: false });
     if (!auth) return Response.json({ error: 'UI authentication required', locked: true }, { status: 401 });
-    return Response.json(service.issueUrlToken(auth.sessionToken ?? 'local', auth.clientId), { headers: NO_STORE });
+    const receipt = service.issueUrlToken(auth.sessionToken ?? 'local', auth.clientId);
+    // Relay invokes the router in-process, where the HTTP listener cannot supply Date.
+    const date = new Date(receipt.expiresAt - URL_TOKEN_TTL_MS).toUTCString();
+    return Response.json(receipt, { headers: { ...NO_STORE, Date: date } });
   }), tier);
 
   const passkeys = () => {

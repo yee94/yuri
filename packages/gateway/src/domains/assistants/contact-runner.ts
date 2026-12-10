@@ -2426,7 +2426,7 @@ export function executeHarnessContactTurn(
             '[assistants] resolveCustomizationSkill failed; degrading gracefully:',
             errorMessage(error),
           );
-          return deps.ports.customizationSkill ?? null;
+          return deps.ports.customizationSkill ?? {};
         }),
       ),
     );

@@ -109,12 +109,13 @@ describe('retained new-session production owners with dependency-tracked lifecyc
     expect(root.requests.filter(item => item.method === 'POST').map(item => item.path)).toEqual(['/api/session', '/api/session/created/agent?directory=%2Frepo']);
   });
 
-  it('an interrupted create keeps its frozen input and never guesses a latest session or creates twice', async () => {
+  it('an interrupted create clears the attempt without sending on the replacement operation', async () => {
     const owner = await open(); owner.setDraftText('frozen'); owner.setAttachments([file]);
     const gate = deferred<unknown>(); root.respond.mockImplementation((path: string) => path === '/api/session' ? gate.promise : []);
-    const flight = owner.submit(); await flush(); const inputID = owner.inputID(); fresh(); gate.resolve({ id: 'created' });
-    await expect(flight).rejects.toThrow('scope-changed'); await expect(owner.submit()).rejects.toThrow('create-outcome-unknown');
-    expect(owner.inputID()).toBe(inputID); expect(owner.durable.pendingSend()?.files).toEqual([file]); expect(owner.durable.draft()).toBe('frozen');
+    const flight = owner.submit(); await flush(); fresh(); gate.resolve({ id: 'created' });
+    await expect(flight).rejects.toThrow('scope-changed');
+    expect(owner.phase()).toBe('draft'); expect(owner.durable.pendingSend()).toBeNull();
+    expect(owner.durable.attachments()).toEqual([file]); expect(owner.durable.draft()).toBe('frozen');
     expect(root.requests.map(item => [item.path, item.method, item.generation])).toEqual([['/api/session', 'POST', 1]]);
   });
 

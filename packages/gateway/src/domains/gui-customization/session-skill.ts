@@ -1,10 +1,10 @@
 import fsSync from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RouteTier, type GatewayRouter } from '../../core/router.ts';
-import type { CustomizationSkill } from '../assistants/builtin-skills.ts';
+import { parseSkillMarkdown } from '../../core/skill-markdown.ts';
 import { route } from '../assistants/support.ts';
 import {
   formatSessionSkillCommand,
@@ -13,6 +13,8 @@ import {
 } from './skill-caller.ts';
 
 export const CUSTOMIZATION_SKILL_KEY = 'yuri.customization';
+export const YURI_SKILL_ID = 'yuri-customization';
+export const SCHEDULED_TASK_SKILL_REFERENCE = 'references/scheduled-tasks.md';
 
 const SCRIPTS: Record<string, string> = {
   'remote-connections.mjs': 'remote-connections-client.mjs',
@@ -20,7 +22,7 @@ const SCRIPTS: Record<string, string> = {
   'session-skill-command.mjs': 'session-skill-command.mjs',
 };
 
-const SKILL_FILES = [
+const SKILL_DOCUMENTS = [
   'SKILL.md',
   'references/projects.md',
   'references/history-import.md',
@@ -36,8 +38,16 @@ const SKILL_FILES = [
   'references/preview-exports.md',
   'references/remote-connections.md',
   'references/deep-links.md',
-  ...Object.keys(SCRIPTS),
+  SCHEDULED_TASK_SKILL_REFERENCE,
 ] as const;
+
+const MANAGED_SKILL_MARKER = '.yuri-managed';
+
+export interface CustomizationSkill {
+  readonly file?: string | null;
+  readonly projectsCommand?: string | null;
+  readonly remoteCommand?: string | null;
+}
 
 export interface SkillBinding {
   readonly hostOrigin: string;
@@ -108,6 +118,29 @@ function resolveAssetPath(stagedName: string, customSourceDir?: string): string 
   throw new Error(`Shipped customization skill asset not found: ${stagedName}`);
 }
 
+export function readScheduledTaskSkillReference(): Promise<string> {
+  return readFile(resolveAssetPath(SCHEDULED_TASK_SKILL_REFERENCE), 'utf8');
+}
+
+let shippedDefinition: ReturnType<typeof loadYuriSkillDefinition> | undefined;
+
+export function readYuriSkillDefinition() {
+  shippedDefinition ??= loadYuriSkillDefinition().catch((error) => {
+    shippedDefinition = undefined;
+    throw error;
+  });
+  return shippedDefinition;
+}
+
+async function loadYuriSkillDefinition() {
+  const file = resolveAssetPath('SKILL.md');
+  const { metadata, content } = parseSkillMarkdown(await readFile(file, 'utf8'));
+  if (metadata.name !== YURI_SKILL_ID || typeof metadata.description !== 'string' || !metadata.description.trim() || !content) {
+    throw new Error('Invalid shipped Yuri skill definition');
+  }
+  return { id: YURI_SKILL_ID, name: metadata.name, description: metadata.description, content, path: file };
+}
+
 async function writeAtomicFile(target: string, content: string, mode = 0o600): Promise<void> {
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
@@ -116,6 +149,54 @@ async function writeAtomicFile(target: string, content: string, mode = 0o600): P
   } finally {
     await rm(temporary, { force: true });
   }
+}
+
+/** Install the public Markdown and references in OpenCode's standard skill directory. */
+export async function installYuriOpenCodeSkill(skillsRoot: string): Promise<void> {
+  const directory = path.join(skillsRoot, YURI_SKILL_ID);
+  const documents = await Promise.all(SKILL_DOCUMENTS.map(async (name) => ({
+    name,
+    content: await readFile(resolveAssetPath(name), 'utf8'),
+  })));
+  const installDocuments = async (target: string) => {
+    await mkdir(path.join(target, 'references'), { recursive: true, mode: 0o700 });
+    const [entry, ...references] = documents;
+    await Promise.all(references.map(publish));
+    await publish(entry!);
+
+    async function publish({ name, content }: (typeof documents)[number]) {
+      const file = path.join(target, name);
+      if (await readFile(file, 'utf8').catch(() => null) !== content) await writeAtomicFile(file, content);
+    }
+  };
+
+  await mkdir(skillsRoot, { recursive: true });
+  const current = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!current) {
+    const staging = await mkdtemp(path.join(skillsRoot, '.yuri-skill-'));
+    try {
+      await installDocuments(staging);
+      await writeFile(path.join(staging, MANAGED_SKILL_MARKER), `${YURI_SKILL_ID}\n`, { mode: 0o600 });
+      try {
+        await rename(staging, directory);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'EEXIST' && code !== 'ENOTEMPTY' && code !== 'EPERM') throw error;
+      }
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  }
+
+  if (!(await lstat(directory)).isDirectory() ||
+      await readFile(path.join(directory, MANAGED_SKILL_MARKER), 'utf8').catch(() => null) !== `${YURI_SKILL_ID}\n`) {
+    throw new Error(`OpenCode skill ${YURI_SKILL_ID} is already installed outside Yuri`);
+  }
+  await installDocuments(directory);
 }
 
 export interface CustomizationSkillInstaller {
@@ -150,7 +231,7 @@ export function createCustomizationSkillInstaller({
       resources.set(
         key,
         (async () => {
-          const stagedFiles = SKILL_FILES.filter(
+          const stagedFiles = [...SKILL_DOCUMENTS, ...Object.keys(SCRIPTS)].filter(
             (name) =>
               (name !== 'remote-connections.mjs' || withRemote)
               && (name !== 'projects.mjs' || withProjects)
@@ -241,7 +322,7 @@ export function createCustomizationSkillInstaller({
     options = {},
   ) => {
     const skill = await resolve({ sessionID }, options);
-    const { file, projectsCommand, remoteCommand } = skill;
+    const { projectsCommand, remoteCommand } = skill;
     const projects = projectsCommand
       ? `\nBound project helper: ${projectsCommand}\n`
       : ' No bound project helper is provided.';
@@ -255,7 +336,7 @@ export function createCustomizationSkillInstaller({
     await put({
       sessionID,
       key: CUSTOMIZATION_SKILL_KEY,
-      value: `Yuri customization covers project management (including workspace directories), task and session lifecycle (archive, settled; local and remote sessions), session import, remote hosts and sessions, resource identity and yuri:// deep links, SSH, configuration sync, Relay pairing and GUI customization. For these capabilities, read ${JSON.stringify(file)} first, then load only the matching reference.${projects}${remote}`,
+      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) before using these session-bound helpers.${projects}${remote}`,
     });
     return skill;
   };

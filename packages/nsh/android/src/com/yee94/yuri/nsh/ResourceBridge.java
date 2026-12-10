@@ -1754,7 +1754,7 @@ public final class ResourceBridge {
         if (lease == null || !"text".equals(lease.kind) || !path.equals(lease.sourcePath)
                 || !lease.expectedHost.equals(expectedHost) || !lease.current()
                 || !ResourceMediaPolicy.isHtmlPath(lease.file.getName())) throw ResourceFailure.invalid();
-        byte[] data = readBounded(lease.file, ResourceMediaPolicy.TEXT_LIMIT);
+        byte[] data = readBounded(lease.file, ResourceWebPreviewScope.RESPONSE_LIMIT);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("mime", lease.mime);
         result.put("data", data);
@@ -1982,8 +1982,7 @@ public final class ResourceBridge {
                 }
             }
         }
-        int limit = initialKind.equals("text") || initialKind.equals("svg")
-                ? ResourceMediaPolicy.TEXT_LIMIT : ResourceMediaPolicy.BINARY_LIMIT;
+        int limit = ResourceMediaPolicy.readLimit(request.path, initialKind);
         Double declaredSize = ResourceJson.number(metadata.get("size"));
         if (request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
                 && (remote != null || declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT)) {
@@ -1992,7 +1991,7 @@ public final class ResourceBridge {
                 remote != null ? remote::range : transport::readMediaRange, remote != null);
         }
         if (declaredSize != null && declaredSize > limit) {
-            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件");
+            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未下载文件");
         }
         String route = request.contact != null ? request.contact.route
                 : "/api/fs/raw?path=" + encodedPath;
@@ -2019,7 +2018,7 @@ public final class ResourceBridge {
             throw new ResourceFailure("response", "文件读取失败 (HTTP " + response.status + ")；原有预览保留，可重试");
         }
         if (response.data.length > limit) {
-            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未保存不完整文件");
+            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未保存不完整文件");
         }
         if (response.mime.toLowerCase(java.util.Locale.ROOT).startsWith("text/html") && !ResourceMediaPolicy.isHtmlPath(path)) {
             throw new ResourceFailure("response", "Host 返回了 HTML 而非所需文件");
@@ -2060,7 +2059,7 @@ public final class ResourceBridge {
                 else result.put("previewError", "此媒体编码或容器无法由系统原生播放；可保存或分享原文件");
             }
             result.put("preview", preview);
-            if (kind.equals("text")) {
+            if (kind.equals("text") && response.data.length <= ResourceMediaPolicy.TEXT_LIMIT) {
                 String text = utf8(response.data);
                 if (text == null) throw new ResourceFailure("invalid", "文件不是有效的 UTF-8 文本，可按二进制文件导出");
                 result.put("text", text);

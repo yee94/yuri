@@ -15,6 +15,7 @@ type ResourceHtmlViewerProps = {
   input: ResourceHtmlInput; title: string;
   /** Keep the lifecycle root while a changed path falls back to a non-HTML body. */
   inlineVisible?: boolean; identifyMount(): string; closePreview(owner: string): Promise<void>;
+  sourceAvailable?: boolean;
   renderPreview(mountIdentity: ResourceHtmlMount): JSX.Element; renderSource(): JSX.Element; renderStatus(): JSX.Element;
   renderActions(presentationOwner?: ResourceHtmlDialog): JSX.Element; renderInlineHeader?(actions: JSX.Element): JSX.Element;
   /** Native phase: register this exact dialog controller through responder ancestry. */
@@ -37,7 +38,7 @@ export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
   const inlineIconAction = () => navigationIconActionClass('sheet');
   const actions = () => <View testID="resource-html-actions" class={compact() ? 'flex-row shrink-0 items-center gap-2' : 'w-full min-w-0 gap-2'}>
     <If when={state().eligible}><View class={props.renderInlineHeader ? 'flex-row shrink-0 items-center gap-2' : 'flex-row flex-wrap items-center gap-2'}>
-      <Button testID="resource-html-mode" class={inlineIconAction()} disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button>
+      <If when={props.sourceAvailable !== false || state().mode === 'source'}><Button testID="resource-html-mode" class={inlineIconAction()} disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button></If>
       <Button testID="resource-html-fullscreen" class={inlineIconAction()} disabled={state().transitioning || !!state().error} onPress={() => { void controller.setFullscreen(true); }} accessibilityLabel={t('mobile.files.html.fullscreenAria')}><Icon name="fullscreen" size={18} /></Button>
     </View></If>
     <View class={compact() ? 'shrink-0' : 'w-full min-w-0'} style={{ pointerEvents: state().transitioning ? 'none' : 'auto' }}>{props.renderActions()}</View>

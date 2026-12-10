@@ -24,7 +24,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createStore, createTimeout } from './kit';
-import { messageFrom, nameOf, record, rowsFrom, sessionsFrom, text, type ChatTarget, type Message, type Project, type Row, type Session } from './model';
+import { messageFrom, nameOf, record, rowsFrom, text, type ChatTarget, type Message, type Project, type Row } from './model';
 import { ModelPickerFooter } from './model-picker-footer';
 import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -171,24 +171,24 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   });
   const keyboard = createNativeReferenceKeyboard({ active: () => current() && !state.panel() && state.mode() === 'normal' && !state.recording(), scope: () => owner.durable.scope, text: owner.durable.draft, references: owner.durable.references, insert: owner.insertReference, editAttachmentCitations: owner.durable.editAttachmentCitations, chooseCommand: commandRouter.choose, commandActions: () => ['new', 'model', 'compact'], commandOwner: owner.operation });
   const hasContent = () => !!owner.durable.draft().trim() || owner.durable.attachments().length > 0;
-  const sendDisabled = () => !current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || state.pending() || state.attaching() || state.recording() || keyboard.composing() || !owner.directory || (!hasContent() && owner.phase() === 'draft') || owner.creationUnknown();
+  const storageFailed = () => owner.durable.status() === 'error' || owner.error() === 'new-session-restore-failed';
+  const sendDisabled = () => !current() || owner.status() === 'loading' || owner.durable.status() === 'loading' || storageFailed() || state.pending() || state.attaching() || state.recording() || keyboard.composing() || !owner.directory || (!hasContent() && owner.phase() === 'draft');
   const voice = createNewSessionVoice({
     current, enabled: () => state.mode() === 'normal', canHold: () => owner.durable.draft() === '' && !keyboard.composing() && keyboardFrame().height === 0,
-    canStart: () => state.mode() === 'normal' && !state.panel() && !state.addingProject() && !state.preview() && !state.pending() && !state.attaching() && !state.branchBusy() && !ownership.transferred() && owner.status() === 'ready' && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && !owner.creationUnknown(),
+    canStart: () => state.mode() === 'normal' && !state.panel() && !state.addingProject() && !state.preview() && !state.pending() && !state.attaching() && !state.branchBusy() && !ownership.transferred() && owner.status() === 'ready' && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit(),
     recording: () => state.recording(), setRecording: value => setState('recording', value), draft: owner.durable.draft, draftRevision: owner.durable.draftRevision, attachments: owner.durable.attachments,
     setDraft: owner.setDraftText, send: () => { if (!sendDisabled()) void submit(); }, focus: () => keyboard.focus(), failed: () => showError(t('chat.dictation.failed')),
   });
   const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.dictation.inputPlaceholder');
   effect(() => { owner.operation(); untracked(attachmentPicker.sync); if (current()) return; restoreModelKeyboard = false; setState('panel', null); keyboard.dismiss(); voice.cancel(); void owner.durable.flush().catch(() => {}); });
   cleanup(() => { attachmentPicker.dispose(); catalog.dispose(); });
-  const storageFailed = () => owner.durable.status() === 'error' || owner.error() === 'new-session-restore-failed';
   effect(() => { const op = owner.operation(); if (storageFailed() && current() && op?.current()) untracked(() => reportOwnedError(undefined, { scope: op.scope, current: () => current() && owner.operation() === op && op.current(), retry: owner.retryStorage })); });
 
   async function perform(work: () => Promise<unknown>) {
     if (!current() || state.pending()) return;
     setState({ pending: true, notice: null });
     try { await work(); }
-    catch (failure) { if (current() && !storageFailed()) showError(failure instanceof Error && failure.message === 'new-session-recovery-not-empty' ? newSessionText('recoveryNotEmpty') : failure instanceof Error && failure.message === 'new-session-recovery-directory-mismatch' ? newSessionText('recoveryMismatch') : newSessionText('operationFailed')); }
+    catch { if (current() && !storageFailed()) showError(newSessionText('operationFailed')); }
     finally { if (alive()) setState('pending', false); }
   }
   async function submit(presetText?: string, starter?: ViewRef | null) {
@@ -268,9 +268,6 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
               void submit(undefined, source);
             }} /></If>
           </View>
-          <If when={owner.creationUnknown() && !owner.submitting()}><NewSessionRecovery owner={owner} current={current} pending={state.pending} perform={perform} /></If>
-          <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
-          <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
         </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal, paddingTop: (props.transparentHeader ? previewMode.headerPaddingTop() : headerInset()) + nativeDensity().chat.transcript.paddingTop + 8 }}>
           {/* Same row geometry as Chat: bubble, its provisional footer once landed (server actions disabled, copy enabled), then the 28pt user-row gap before the reply. */}
           <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <View style={{ flexShrink: 0 }}><NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} /><NativeProvisionalUserActions message={() => row().head} concealed={previewFlight.hidden(row().head.id)} /></View>} />
@@ -507,10 +504,4 @@ function NewSessionProjects(props: { owner: Ownership['owner']; sheet: ModelPick
       <Button testID="new-session-add-project" class="min-h-11 px-2 flex-row items-center gap-2 rounded-xl active:bg-accent disabled:opacity-40" disabled={!props.current() || state.pending()} onPress={props.onAddProject}><Icon name="folder-add" size={16} /><Text class="text-sm text-foreground">{t('chat.chatInput.draftPicker.newProject')}</Text></Button>
     </View>}</ModelPickerFooter>
   </View>;
-}
-
-function NewSessionRecovery(props: { owner: Ownership['owner']; current: () => boolean; pending: () => boolean; perform: (work: () => Promise<unknown>) => Promise<void> }) {
-  const [state, setState] = createStore({ sessionID: '', candidates: [] as Session[], loading: false });
-  const load = () => props.perform(async () => { const cap = props.owner.captureOperation(); setState('loading', true); try { const sessions = sessionsFrom(await cap.request('/api/yuri/session-index')); if (props.current() && cap.current()) setState('candidates', sessions.filter(s => s.directory === props.owner.directory).slice(0, 20)); } finally { setState('loading', false); } });
-  return <View testID="new-session-create-unknown" class="rounded-2xl bg-card p-4 gap-3"><Text role="alert" class="text-base font-semibold text-foreground">{newSessionText('unknownTitle')}</Text><Text class="text-sm text-muted-foreground">{newSessionText('unknownBody')}</Text><Text testID="new-session-stable-id" class="text-xs text-muted-foreground">{props.owner.inputID()}</Text><Button testID="new-session-recovery-refresh" class={action} disabled={!props.current() || props.pending() || state.loading()} onPress={() => { void load(); }}><Text class="text-foreground">{newSessionText('reviewSessions')}</Text></Button><Each of={state.candidates()}>{session => <Button testID={`new-session-recovery-candidate-${session().id}`} class={action + ' items-start'} disabled={props.pending()} selected={state.sessionID() === session().id} onPress={() => setState('sessionID', session().id)}><Text class="text-foreground">{session().title}</Text><Text class="text-xs text-muted-foreground">{session().id}</Text></Button>}</Each><Input testID="new-session-recovery-id" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground android:placeholder:text-foreground/70" value={state.sessionID()} onChange={event => setState('sessionID', event.value)} autoCapitalize="none" autoCorrect={false} placeholder={newSessionText('recoveryID')} accessibilityLabel={newSessionText('recoveryID')} /><Button testID="new-session-recovery-use" class={action} disabled={!props.current() || props.pending() || !state.sessionID().trim()} onPress={() => { void props.perform(() => props.owner.recoverCreatedSession(state.sessionID())); }}><Text class="text-foreground">{newSessionText('recoveryChoose')}</Text></Button></View>;
 }

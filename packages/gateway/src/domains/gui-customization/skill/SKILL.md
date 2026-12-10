@@ -1,6 +1,6 @@
 ---
 name: yuri-customization
-description: Yuri project registration, workspace directory editing and removal, task and session lifecycle (archive / settled), session import, remote hosts and sessions, resource identity and deep links, connection and configuration management, and GUI customization.
+description: Operate Yuri projects and workspaces, sessions and archives, scheduled tasks and run history, session import and deep links, remote hosts, SSH and configuration sync, Relay pairing, and GUI customization.
 ---
 
 # Yuri customization
@@ -9,6 +9,7 @@ Load only the matching reference. Bound helpers expose the operations available
 to the current caller through `describe`; the references do not grant access.
 
 - [Projects](references/projects.md): register or remove projects, edit an existing workspace's directories, manage task and session lifecycle (task-view 「归档」 / "settled", local and Remote Project sessions), and find remote hosts and sessions.
+- [Scheduled tasks](references/scheduled-tasks.md): create and manage schedules, run tasks, and inspect run history with the current caller's task tools.
 - [Session import](references/history-import.md): importing normalized historical conversations into the bound Host.
 - [Resource identity and scope](references/projects.md#resource-identity-and-scope) and [deep links](references/deep-links.md).
 - [Remote connections](references/remote-connections.md): SSH, configuration sync and Relay pairing.

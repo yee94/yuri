@@ -246,6 +246,17 @@ test('production GUI retirement admits inline HTML once; source watcher adoption
   expect(f.native.mock.calls.filter(([name]) => name === 'resources.web.present')).toHaveLength(0);
 });
 
+test('previews and saves a large native HTML lease without trying to show its source', async () => {
+  const f = production({ guiWhitelist: [], content: { size: 1_100_000, text: undefined } });
+  await flush();
+  expect(f.find('HTMLNative').props.config).toMatchObject({ lease: 'original-1', path: '/fixture/page.html' });
+  expect(f.nodes().some(node => node.props.testID === 'resource-html-mode')).toBe(false);
+  expect(f.nodes().some(node => node.props.testID === 'resource-html-fullscreen')).toBe(true);
+  f.press(f.button('sessions.scheduledTasks.editor.actions.save'));
+  await flush();
+  expect(f.native).toHaveBeenCalledWith('resources.present', { lease: 'original-1', action: 'save' });
+});
+
 test('session HTML falls back to its inline renderer after a failed GUI preview retires', async () => {
   const f = production({ sheet: true });
   await flush();

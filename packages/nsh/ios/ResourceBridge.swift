@@ -183,6 +183,7 @@ struct LinkedMedia {
 enum ResourceMediaPolicy {
     static let binaryLimit = ResourceTransport.binaryLimit
     static let textLimit = 1_000_000
+    static let htmlLimit = 8 * 1024 * 1024
     private static let imageTypes: Set<String> = [
         "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
         "image/heic", "image/heif", "image/bmp", "image/tiff",
@@ -202,6 +203,10 @@ enum ResourceMediaPolicy {
     }
     static func prefersPhotoLibrarySave(kind: String) -> Bool {
         kind == "image" || kind == "video"
+    }
+    static func readLimit(filePath: String?, kind: String) -> Int {
+        if kind == "text", let filePath, ["html", "htm"].contains((filePath as NSString).pathExtension.lowercased()) { return htmlLimit }
+        return kind == "text" || kind == "svg" ? textLimit : binaryLimit
     }
     static func preferredPhotoFilename(name: String, mime: String, isVideo: Bool) -> String {
         let cleaned = name.isEmpty ? (isVideo ? "video" : "image") : name
@@ -434,8 +439,8 @@ import NativeShell
         guard let lease = leases[key], lease.kind == "text", lease.sourcePath == path,
               lease.expectedHost == expectedHost, lease.current(), ["html", "htm"].contains(lease.url.pathExtension.lowercased()) else { throw RuntimeHostScopeFailure.invalid }
         let file = try FileHandle(forReadingFrom: lease.url); defer { try? file.close() }
-        let data = try file.read(upToCount: ResourceMediaPolicy.textLimit + 1) ?? Data()
-        guard data.count <= ResourceMediaPolicy.textLimit else { throw RuntimeHostScopeFailure.invalid }
+        let data = try file.read(upToCount: ResourceMediaPolicy.htmlLimit + 1) ?? Data()
+        guard data.count <= ResourceMediaPolicy.htmlLimit else { throw RuntimeHostScopeFailure.invalid }
         return (lease.mime, data)
     }
     func registerPresenter(_ owner: String, registration: UUID, expectedHost: RuntimeHostScope, controller: UIViewController) throws {
@@ -675,8 +680,8 @@ import NativeShell
             }
             return result
         }
-        let limit = ["text", "svg"].contains(initialKind) ? ResourceMediaPolicy.textLimit : ResourceMediaPolicy.binaryLimit
-        if let size = metadata["size"] as? Int, size > limit { throw failure("文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件") }
+        let limit = ResourceMediaPolicy.readLimit(filePath: request.path, kind: initialKind)
+        if let size = metadata["size"] as? Int, size > limit { throw failure("文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未下载文件") }
         let route = request.contact?.route ?? ("/api/fs/raw?path=" + path.addingPercentEncoding(withAllowedCharacters: allowed)!)
         let response: (status: Int, mime: String, data: Data)
         if let contact = request.contact { response = try await contact.readVerified(limit: limit, current: transport.isCurrent, read: transport.read) }
@@ -688,7 +693,7 @@ import NativeShell
         try Task.checkCancellation()
         guard scope == generation, transport.isCurrent() else { throw CancellationError() }
         guard response.status == 200 else { throw failure("文件读取失败 (HTTP \(response.status))；原有预览保留，可重试") }
-        guard response.data.count <= limit else { throw failure("文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未保存不完整文件") }
+        guard response.data.count <= limit else { throw failure("文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未保存不完整文件") }
         guard !response.mime.lowercased().hasPrefix("text/html") || ["html", "htm"].contains(ext) else { throw failure("Host 返回了 HTML 而非所需文件") }
         let kind = ResourceMediaPolicy.kind(path: path, mime: response.mime, binary: metadata["isBinary"] as? Bool == true, containsNull: response.data.contains(0))
         let key = UUID().uuidString
@@ -717,7 +722,7 @@ import NativeShell
                 if preview == "unsupported" { result["previewError"] = "此媒体编码或容器无法由系统原生播放；可保存或分享原文件" }
             }
             result["preview"] = preview
-            if kind == "text" {
+            if kind == "text", response.data.count <= ResourceMediaPolicy.textLimit {
                 guard let text = String(data: response.data, encoding: .utf8) else { throw failure("文件不是有效的 UTF-8 文本，可按二进制文件导出") }
                 result["text"] = text
             }

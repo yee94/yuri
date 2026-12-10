@@ -8,7 +8,7 @@ import { access, appendFile, lstat, mkdir, readdir, readFile, realpath, writeFil
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse as parseYaml } from 'yaml';
+import { parseSkillMarkdown } from '../../core/skill-markdown.ts';
 import type { ContactAssistantSnapshot, ContactToolDefinition, ContactToolResult } from './harness-types.ts';
 import { CONTACT_TOOL_TIMEOUT_MS } from './tool-execution.ts';
 
@@ -129,9 +129,7 @@ const resolveKind = async (target: string): Promise<'file' | 'directory' | undef
 
 const loadSkillFromFile = async (filePath: string, parentDirName: string): Promise<AssistantSkill | null> => {
   try {
-    const normalized = (await readFile(filePath, 'utf8')).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    const end = normalized.startsWith('---') ? normalized.indexOf('\n---', 3) : -1;
-    const frontmatter = (end === -1 ? {} : parseYaml(normalized.slice(4, end)) ?? {}) as Record<string, unknown>;
+    const { metadata: frontmatter } = parseSkillMarkdown(await readFile(filePath, 'utf8'));
     const description = typeof frontmatter.description === 'string' ? frontmatter.description : '';
     if (!description.trim()) return null;
     return {
@@ -692,10 +690,10 @@ export function formatPiCodingPrompt({ cwd, skillsPrompt = '' }: { cwd?: string 
     `Working directory: ${cwd}`,
     'You have application-owned pi coding tools in this directory: read, write, edit, bash.',
     'Use this directory as the starting point for workspace discovery and small, bounded tasks. Substantial implementation belongs in a worker session via assign_session; keep this contact focused on conversation, coordination, and reporting results.',
-    'For Yuri operations, use the mounted operation tools and load_tools first. Do not reverse-engineer internal HTTP routes or read application databases/configuration to bypass an unavailable operation. If the supported tools cannot perform the requested change, report that precise limitation instead of searching for a hidden API.',
+    'For Yuri operations, load the applicable skill when advertised, then use the mounted operation tools and load_tools. Do not reverse-engineer internal HTTP routes or read application databases/configuration to bypass an unavailable operation. If the supported tools cannot perform the requested change, report that precise limitation instead of searching for a hidden API.',
     'Keep file discovery bounded: choose one relevant project and a narrow subdirectory before searching. Never recursively grep the home directory, all of ~/Code, application data/config directories, or dependency trees. Exclude node_modules, .git, build output and caches in the search command itself; piping through grep -v or head does not bound the scan. Set an explicit short bash timeout (normally 10–20 seconds) for every lookup. If it times out or fails, narrow the scope or ask for the missing target; do not repeat or expand a stalled scan.',
     'When a message references an attachment as an absolute file path, that file is user-provided input stored on this machine: read or process that exact path with read/bash (for example unzip -l, pdftotext, file, head). The application-data restriction above does not apply to attachment paths the user sent you.',
-    'These are not OpenCode native tools and not MCP. Skill directory entries below are instructions only — load a matching skill by calling read on its path; never invent skill or MCP tool names (no context7, gh_grep, webfetch, etc.).',
+    'These workspace tools are application-owned. Use read on the path of a matching workspace skill listed below. For skills advertised by the skill tool, load them by ID. Use only granted tools.',
     'This is your working directory. Ignore any other cwd from the environment, including temporary generator workspaces under /var/folders or os.tmpdir.',
     'When the user asks pwd, the current directory, or to look at files, call bash/read yourself. Never say you have no terminal or cannot read or write files.',
     'Skills are merged from ~/.claude/skills, ~/.agents/skills, and this project\'s .claude/skills plus .agents/skills (project wins on name). Read a skill file when the task matches its description.',

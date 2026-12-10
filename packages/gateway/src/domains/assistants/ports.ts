@@ -1,6 +1,6 @@
 import { Context } from 'effect';
 import type { ExecutionTarget } from '../../core/types.ts';
-import type { CustomizationSkill } from './builtin-skills.ts';
+import type { CustomizationSkill } from '../gui-customization/session-skill.ts';
 import type { CreateChatCompletionFn } from './harness-types.ts';
 import type { ContactTool } from './progressive-tools.ts';
 

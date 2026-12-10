@@ -69,7 +69,7 @@ if (fs.existsSync(skillSrcDir)) {
   fs.cpSync(skillSrcDir, path.join(outDir, 'skill'), { recursive: true });
 }
 
-// Copy session-skill helper scripts and scheduled-task skill docs into dist-gateway/session-skills/.
+// Copy session-skill helper scripts into dist-gateway/session-skills/.
 const sessionSkillsOutDir = path.join(outDir, 'session-skills');
 fs.mkdirSync(sessionSkillsOutDir, { recursive: true });
 const sessionSkillAssets = [
@@ -77,7 +77,6 @@ const sessionSkillAssets = [
   path.join(gatewayDir, 'src/domains/gui-customization/projects-client.mjs'),
   path.join(gatewayDir, 'src/domains/gui-customization/remote-connections-client.mjs'),
   path.join(gatewayDir, 'src/domains/automation/scheduled-task-client.mjs'),
-  path.join(gatewayDir, 'src/domains/automation/SESSION_SKILL.md'),
 ];
 for (const assetPath of sessionSkillAssets) {
   if (!fs.existsSync(assetPath)) {

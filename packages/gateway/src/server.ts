@@ -67,6 +67,7 @@ import {
   type CustomizationSkillInstaller,
   type SkillSessionClient,
 } from './domains/gui-customization/index.ts';
+import { installYuriOpenCodeSkill } from './domains/gui-customization/session-skill.ts';
 import { httpError } from './domains/auth/http.ts';
 import { isNetworkExposedBindHost } from './domains/auth/security.ts';
 import {
@@ -124,6 +125,8 @@ import {
   type YuriPluginHostOptions,
   type YuriPluginHostService,
 } from './plugins/plugin-host.ts';
+import { defaultConfigLocations } from './plugins/config-files.ts';
+import { isLoopbackHostname } from './runtime/drivers/opencode-shared-service.ts';
 import {
   makeRuntimeSupervisorLive,
   registerRuntimeRoutes,
@@ -1074,6 +1077,14 @@ export async function startGatewayServer(
     console.warn('[gateway] legacy migration skipped due to error:', errorMessage(err));
   });
 
+  const openCodeEndpoint = options.runtimeOptions?.sharedService?.endpointUrl ?? config.opencodeUrl;
+  if (config.runtime !== 'test' && process.env.VITEST !== 'true' && !config.devMode &&
+      (!openCodeEndpoint || URL.canParse(openCodeEndpoint) && isLoopbackHostname(new URL(openCodeEndpoint).hostname))) {
+    await installYuriOpenCodeSkill(path.join(defaultConfigLocations().configDir, 'skills')).catch((error) => {
+      console.warn('[gateway] could not install the Yuri skill for OpenCode:', errorMessage(error));
+    });
+  }
+
   // Hoisted mutable refs to avoid any TDZ or startup ordering hazards
   let activeListener: ActiveListener | null = null;
   let runtimeSupervisorRef: RuntimeSupervisorService | null = null;
@@ -1404,7 +1415,7 @@ export async function startGatewayServer(
       return {
         ...(options.assistantExecutor ? { executor: options.assistantExecutor } : {}),
         resolveCustomizationSkill: async (assistantID) => {
-          if (!customizationInstallerRef) return null;
+          if (!customizationInstallerRef) return {};
           const hostOrigin = getLocalHostOrigin();
           return customizationInstallerRef.resolveForAssistant(assistantID, {
             hostOrigin,

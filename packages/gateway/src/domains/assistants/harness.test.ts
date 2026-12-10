@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateToolArguments } from './agent-loop.ts';
 import { splitContactBubbles } from './bubbles.ts';
-import { formatAssistantBuiltinSkillsPrompt } from './builtin-skills.ts';
+import { createAssistantYuriSkillTool, formatAssistantBuiltinSkillsPrompt } from './builtin-skills.ts';
 import {
   collectAssistantSkillDirectories,
   createPiCodingRuntime,
@@ -202,13 +202,19 @@ describe('contact protocol', () => {
     expect(formatRegisteredProjectsPrompt([])).toContain('Registered projects: none.');
   });
 
-  it('advertises built-in skills only to contacts that can read them', () => {
+  it('advertises Yuri through the skill tool and returns only the current caller’s bindings', async () => {
     expect(formatAssistantBuiltinSkillsPrompt([])).toBe('');
-    const bound = formatAssistantBuiltinSkillsPrompt([{ name: 'read' }, { name: 'bash' }], { customizationSkill: { file: '/s/SKILL.md', projectsCommand: 'run projects' } });
-    expect(bound).toContain('read({"path":"/s/SKILL.md"})');
-    expect(bound).toContain('run projects');
-    expect(bound).toContain('no bound local desktop helper');
-    expect(formatAssistantBuiltinSkillsPrompt([{ name: 'read' }], { customizationSkill: '/s/SKILL.md' })).toContain('no bound project helper');
+    const binding = { file: '/s/SKILL.md', projectsCommand: 'run projects' };
+    const skill = await createAssistantYuriSkillTool(binding, true);
+    expect(formatAssistantBuiltinSkillsPrompt([skill])).toContain('load it by ID');
+    expect(skill.description).toContain('yuri-customization');
+    expect(skill.description).not.toContain('run projects');
+    const result = await skill.execute('call_skill', { id: 'yuri-customization' });
+    expect(result.content.map(({ text }) => text).join('\n')).toContain('run projects');
+    expect(result.content[0]?.text).toContain('Base directory: "/s"');
+    const unbound = await createAssistantYuriSkillTool(binding, false);
+    expect((await unbound.execute('call_skill', { id: 'yuri-customization' })).content[0]?.text).not.toContain('run projects');
+    expect((await skill.execute('call_skill', { id: '/s/SKILL.md' })).isError).toBe(true);
   });
 
   it('whitelists the interface language', () => {

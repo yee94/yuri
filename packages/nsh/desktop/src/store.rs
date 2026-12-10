@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::os::{app_data_dir, random_uuid, write_atomic_private};
+use crate::ssh::legacy_settings_paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -149,6 +150,59 @@ struct StoreFile {
     pending_retirements: Vec<AuthorizationRetirement>,
     #[serde(default)]
     transport_ids: HashMap<String, String>,
+    #[serde(default)]
+    legacy_hosts_imported: bool,
+}
+
+/// Maps an Electron `desktopHosts` entry to a Relay or direct connection.
+/// Loopback URLs without a Relay descriptor are dead local forwards, not machines.
+fn parse_legacy_host(entry: &Value) -> Option<SavedConnection> {
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let token = text("clientToken").unwrap_or_default().to_owned();
+    let relay = entry
+        .get("relay")
+        .and_then(|raw| serde_json::from_value::<RelayConfiguration>(raw.clone()).ok())
+        .and_then(|mut relay| {
+            relay.relay_url = RelayConfiguration::canonical_address(&relay.relay_url).ok()?;
+            Some(relay)
+        });
+    let url = match &relay {
+        Some(_) if token.is_empty() => return None,
+        Some(_) => "https://relay.invalid".to_owned(),
+        None => {
+            let parsed = Url::parse(text("apiUrl").or_else(|| text("url"))?).ok()?;
+            let loopback = matches!(
+                parsed.host_str()?,
+                "localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0"
+            );
+            if loopback || !matches!(parsed.scheme(), "http" | "https") {
+                return None;
+            }
+            parsed.origin().ascii_serialization()
+        }
+    };
+    let label = text("label")
+        .map(str::to_owned)
+        .or_else(|| relay.as_ref().map(|r| r.server_id.clone()))
+        .unwrap_or_else(|| url.clone());
+    Some(SavedConnection {
+        id: random_uuid(),
+        label,
+        url,
+        token,
+        last_used_at: 0.0,
+        relay,
+        ssh_host_id: None,
+        editor_version: Some(random_uuid()),
+        authorization_id: Some(random_uuid()),
+        transport_id: None,
+    })
 }
 
 pub struct ConnectionStore {
@@ -169,7 +223,72 @@ fn now_millis() -> f64 {
 
 impl ConnectionStore {
     pub fn load() -> Self {
-        Self::load_from_path(app_data_dir().join("connections.json"))
+        let data_dir = app_data_dir();
+        let mut store = Self::load_from_path(data_dir.join("connections.json"));
+        if let Err(error) = store.import_legacy_hosts(&legacy_settings_paths(&data_dir)) {
+            eprintln!("[connections] legacy host import failed: {error}");
+        }
+        store
+    }
+
+    /// One-time additive import of Electron's non-SSH remote machines. SSH hosts
+    /// belong to `SshManager`, and existing connections are never overwritten.
+    pub fn import_legacy_hosts(&mut self, sources: &[PathBuf]) -> Result<(), String> {
+        if self.state.legacy_hosts_imported {
+            return Ok(());
+        }
+        let mut documents: Vec<(SystemTime, Value)> = sources
+            .iter()
+            .filter_map(|path| {
+                let raw = std::fs::read_to_string(path).ok()?;
+                let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+                Some((modified, serde_json::from_str(&raw).ok()?))
+            })
+            .collect();
+        if documents.is_empty() {
+            return Ok(());
+        }
+        documents.sort_by_key(|doc| std::cmp::Reverse(doc.0));
+        let entries = |key: &'static str| {
+            documents
+                .iter()
+                .filter_map(move |(_, doc)| doc.get(key).and_then(Value::as_array))
+                .flatten()
+        };
+        let id_of = |entry: &Value| entry.get("id").and_then(Value::as_str).map(str::to_owned);
+
+        let mut seen: HashSet<String> = entries("desktopSshInstances").filter_map(id_of).collect();
+        for entry in entries("desktopHosts") {
+            let Some(legacy_id) = id_of(entry) else {
+                continue;
+            };
+            if seen.contains(&legacy_id) {
+                continue;
+            }
+            let Some(mut connection) = parse_legacy_host(entry) else {
+                continue;
+            };
+            seen.insert(legacy_id);
+            let key = connection.transport_key();
+            if self
+                .state
+                .connections
+                .iter()
+                .any(|c| c.transport_key() == key)
+            {
+                continue;
+            }
+            connection.transport_id = Some(
+                self.state
+                    .transport_ids
+                    .entry(key)
+                    .or_insert_with(random_uuid)
+                    .clone(),
+            );
+            self.state.connections.push(connection);
+        }
+        self.state.legacy_hosts_imported = true;
+        self.persist()
     }
 
     pub fn load_from_path(path: PathBuf) -> Self {
@@ -963,6 +1082,56 @@ mod tests {
             server_id: "srv-1".to_owned(),
             host_enc_pub_jwk: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn legacy_import_keeps_relay_and_direct_machines_once() {
+        let (mut store, dir) = temp_store();
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        let relay = json!({
+            "relayUrl": "wss://relay.example.com/ws",
+            "serverId": "srv-1",
+            "hostEncPubJwk": { "kty": "EC", "crv": "P-256", "x": "x", "y": "y" }
+        });
+        std::fs::write(
+            &settings,
+            json!({
+                "desktopSshInstances": [{ "id": "ssh-1" }],
+                "desktopHosts": [
+                    { "id": "ssh-1", "label": "SSH", "url": "http://127.0.0.1:5000", "relay": relay },
+                    { "id": "relay-1", "label": "Relay", "clientToken": "relay-token", "relay": relay },
+                    { "id": "lan-1", "label": "LAN", "url": "http://192.0.2.10:3000/app", "clientToken": "lan-token" },
+                    { "id": "dead-1", "label": "Forward", "url": "http://127.0.0.1:6000" }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        store
+            .import_legacy_hosts(std::slice::from_ref(&settings))
+            .unwrap();
+        let labels = |store: &ConnectionStore| {
+            store
+                .state
+                .connections
+                .iter()
+                .map(|c| c.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&store), ["Relay", "LAN"]);
+        assert_eq!(store.state.connections[0].token, "relay-token");
+        assert_eq!(store.state.connections[1].url, "http://192.0.2.10:3000");
+        assert!(store.selected().is_none());
+
+        let removed = store.state.connections[0].id.clone();
+        store.state.connections.retain(|c| c.id != removed);
+        store.persist().unwrap();
+        let mut restarted = ConnectionStore::load_from_path(dir.join("connections.json"));
+        restarted.import_legacy_hosts(&[settings]).unwrap();
+        assert_eq!(labels(&restarted), ["LAN"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

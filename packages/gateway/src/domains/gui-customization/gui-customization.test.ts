@@ -28,6 +28,7 @@ import {
   type RemoteHostGatewayLike,
   type SkillSessionClient,
 } from './index.ts';
+import { installYuriOpenCodeSkill, readScheduledTaskSkillReference, readYuriSkillDefinition, YURI_SKILL_ID } from './session-skill.ts';
 
 function runCommand(command: string, input?: unknown): Promise<{ code: number | null; stdout: string; stderr: string; value: any }> {
   return new Promise((resolve, reject) => {
@@ -450,9 +451,28 @@ describe('gui-customization session-skills', () => {
       projectBinding: { hostOrigin: httpServer!.origin, upstreamOrigin, registrationFile },
     });
     const entry = instructions.get('ses_bound:yuri.customization');
+    expect(entry).toContain('skill({"id":"yuri-customization"})');
+    expect(entry).not.toContain('SKILL.md');
     expect(entry).toContain('Bound project helper:');
     expect(entry).toContain('No bound SSH/Relay command is provided.');
     expect(entry).not.toContain(password);
+  });
+
+  it('installs the shared skill in native OpenCode layout and preserves a user-owned definition', async () => {
+    const skillsRoot = path.join(root, 'opencode', 'skills');
+    await Promise.all([installYuriOpenCodeSkill(skillsRoot), installYuriOpenCodeSkill(skillsRoot)]);
+    const nativeDirectory = path.join(skillsRoot, YURI_SKILL_ID);
+    const definition = await readYuriSkillDefinition();
+    expect(await fs.readFile(path.join(nativeDirectory, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(definition.path, 'utf8'));
+    expect(await fs.readFile(path.join(nativeDirectory, 'references', 'scheduled-tasks.md'), 'utf8')).toBe(await readScheduledTaskSkillReference());
+    expect(await fs.readdir(skillsRoot)).toEqual([YURI_SKILL_ID]);
+
+    const userRoot = path.join(root, 'user-skills');
+    const userSkill = path.join(userRoot, YURI_SKILL_ID, 'SKILL.md');
+    await fs.mkdir(path.dirname(userSkill), { recursive: true });
+    await fs.writeFile(userSkill, '# User-maintained instructions\n');
+    await expect(installYuriOpenCodeSkill(userRoot)).rejects.toThrow('already installed outside Yuri');
+    expect(await fs.readFile(userSkill, 'utf8')).toBe('# User-maintained instructions\n');
   });
 
   it('executes staged projects.mjs end-to-end across local, workspace, lifecycle, import, and remote operations', async () => {

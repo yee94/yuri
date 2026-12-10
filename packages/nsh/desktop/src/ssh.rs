@@ -1806,7 +1806,7 @@ fn parse_bootstrap_started_port(stdout: &str) -> Option<u16> {
     })
 }
 
-fn legacy_settings_paths(app_data: &std::path::Path) -> Vec<PathBuf> {
+pub(crate) fn legacy_settings_paths(app_data: &std::path::Path) -> Vec<PathBuf> {
     let mut paths = vec![
         app_data.join("yuri").join("settings.json"),
         app_data.join("settings.json"),
