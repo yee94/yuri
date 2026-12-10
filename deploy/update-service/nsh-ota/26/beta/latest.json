@@ -1,17 +1,18 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.58",
+  "notes": "## [0.4.0-beta.59] - 2026-12-10\n\n- ✨ **`/btw` 回车直接打开侧聊**：桌面端选中 `/btw` 后回车即进入侧聊界面；移动端输入 `/btw` 或 `/btw 问题` 时键盘回车直接提交。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.58"
     }
   },
   "package": {
-    "version": "0.4.0-beta.58",
-    "build": 1167,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/26/bundles/yuri-nsh-beta-1167.nshpkg",
-    "sha256": "f63b5daab191d69da57f03bad37d4d17fb47a967687ef48fdee2a12672525112",
-    "size": 22732903,
+    "version": "0.4.0-beta.59",
+    "build": 1168,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/26/bundles/yuri-nsh-beta-1168.nshpkg",
+    "sha256": "4d78ec084ce79e47d2881511285be79daa6e7aed83c3f790940084829a226947",
+    "size": 22733269,
     "minRuntime": "0.9.0"
   }
 }
