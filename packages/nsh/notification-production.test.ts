@@ -113,12 +113,12 @@ it('mounts a single root in the production app and resolves real catalog identit
   expect(app.match(/notifications\.onEvent\(event, scope\)/g)).toHaveLength(1);
   expect(read('notification-root.tsx')).not.toContain('notification-root-feedback');
   expect(app).toContain('sessions: () => app.sessions()');
-  expect(app).toContain("text(record(item.task).id) === identity.id");
+  expect(app).toContain("text(record(i.task).id) === id.id");
   expect(app).toContain('assistantChatTarget(bot)');
   expect(app).toContain('createNotificationOnboarding({');
-  expect(app).toContain('createNotificationOnboardingEnable({');
+  expect(app).toContain('nativeNotificationSettings.onConfirmed(');
   expect(app).toContain("host.on('notification.status'");
-  expect(app).toContain("homeSurface().phase === 'connected' && lifecycle() === 'active'");
+  expect(app).toContain("lifecycle() === 'active' && homeSurface().phase === 'connected'");
   expect(app).not.toMatch(/host\.on\(['"]notification\.route|host\.on\(['"]runtime\.event/);
 });
 it('grounds prompt/Goal/contact adapters and scheduler exclusions in current Server contracts, not guessed event names', () => {

@@ -274,7 +274,7 @@ function DesktopSettingsWindowBody(props: {
     const q = ui.search().trim();
     if (!q) return [];
     const local = app.connection()?.id === 'local';
-    return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE)
+    return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE, { desktop: true })
       .filter(item => !local || item.id !== 'about.host-update')
       .slice(0, 16);
   });

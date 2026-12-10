@@ -117,7 +117,11 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
   const NativeSearch = nativeComponent<{ initialValue?: string; active: boolean; dark: boolean; hint: string; label: string; cancelLabel: string }, { ready: object; change: { value: string }; editing: { focused: boolean }; composition: { composing: boolean }; submit: object }>('yuri.settings.search', { props: ['initialValue', 'active', 'dark', 'hint', 'label', 'cancelLabel'], events: ['ready', 'change', 'editing', 'composition', 'submit'] });
   const [s, setS] = createStore({ search: '', focused: false, composing: false, selected: 0, nativeReady: false });
   const hasQuery = computed(() => s.search().trim().length > 0);
-  const groups = computed(() => groupSettingsSearchResults(searchSettingsFields(s.search(), t, pageTitle)));
+  const groups = computed(() =>
+    groupSettingsSearchResults(
+      searchSettingsFields(s.search(), t, pageTitle, { desktop: platform?.desktop === true }),
+    ),
+  );
   const results = computed(() => groups().flatMap(g => g.rows));
   const selectedResult = () => results()[s.selected()] ?? results()[0];
   const active = () => props.active !== false && lifecycle() === 'active', showTitle = () => props.showTitle !== false;

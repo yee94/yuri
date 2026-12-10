@@ -180,7 +180,7 @@ const makeNotifications = (
       native.publish(payload);
       const settings = await auth.settings.read();
       let desktopNotificationDelivered = false;
-      if (config.onDesktopNotification && settings.nativeNotificationsEnabled === true) {
+      if (config.onDesktopNotification && (settings.nativeNotificationsEnabled === undefined || settings.nativeNotificationsEnabled === true)) {
         try {
           config.onDesktopNotification({ ...payload });
           desktopNotificationDelivered = true;

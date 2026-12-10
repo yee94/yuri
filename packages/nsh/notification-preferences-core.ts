@@ -26,7 +26,7 @@ export function notificationPreferences(value: unknown): NotificationPreferences
   return Object.freeze(result);
 }
 export const notificationPreferenceValue = (snapshot: NotificationPreferences, key: NotificationPreferenceKey) =>
-  snapshot[key] ?? (key !== 'nativeNotificationsEnabled' && key !== 'notifyOnSubtasks');
+  snapshot[key] ?? (key !== 'notifyOnSubtasks');
 const patch = (value: NotificationPreferences) => {
   if (Object.keys(value).some(k => !keys.includes(k as NotificationPreferenceKey))) throw new Error('notification_invalid_patch');
   return notificationPreferences(value);

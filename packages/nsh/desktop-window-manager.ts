@@ -144,21 +144,8 @@ export type OpenDesktopWindowOptions = {
 };
 
 export function openNewDesktopWindow(options: OpenDesktopWindowOptions = {}): string {
-  const currentWin = (() => {
-    try {
-      return useDesktopWindowState();
-    } catch {
-      return getDesktopWindowState(getFocusedDesktopWindowId() ?? MAIN_WINDOW_ID);
-    }
-  })();
-
   const windowId = options.windowId?.trim() || allocateDesktopWindowId();
-  const fallbackConnId =
-    (currentWin ? untracked(currentWin.boundConnectionId) : null) ||
-    untracked(app.connection)?.id ||
-    'local';
-  const targetConnectionId =
-    options.connectionId !== undefined ? options.connectionId : fallbackConnId;
+  const { connectionId: targetConnectionId = 'local' } = options;
 
   const winState = createDesktopWindowState(windowId, {
     initialConnectionId: targetConnectionId,

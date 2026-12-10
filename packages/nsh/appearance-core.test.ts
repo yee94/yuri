@@ -223,6 +223,9 @@ describe('one root appearance synchronization lane', () => {
     const h = harness(); h.sync.setScope(one);
     expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
     await h.sync.refresh();
+    expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
+    h.readSettings.mockResolvedValueOnce({ ...settings, showReasoningTraces: true });
+    await h.sync.refresh();
     expect(h.reasoningChanged).toHaveBeenLastCalledWith(true);
     h.readSettings.mockResolvedValueOnce({ ...settings, showReasoningTraces: false });
     await h.sync.refresh();
@@ -329,7 +332,7 @@ describe('one root appearance synchronization lane', () => {
     const h = harness(); h.reset.mockRejectedValueOnce(new Error('reset failed'));
     h.sync.setScope(one); await h.sync.refresh();
     expect(h.error()).toBe('reset failed'); expect(h.current()).toBeNull();
-    expect(h.readSettings).toHaveBeenCalledOnce(); expect(h.reasoningChanged).toHaveBeenLastCalledWith(true);
+    expect(h.readSettings).toHaveBeenCalledOnce(); expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
     h.apply.mockRejectedValueOnce(new Error('native rejected')); await h.sync.refresh();
     expect(h.error()).toBe('native rejected'); expect(h.current()).toBeNull();
     await h.sync.refresh(); expect(h.current()).not.toBeNull(); expect(h.error()).toBe('');

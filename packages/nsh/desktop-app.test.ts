@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -39,7 +39,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const savedDownloads = [];
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
-      const runtimeScope = { hostID: 'desktop-fixture', lease: 'desktop-lease' };
+      const connectionId = ${JSON.stringify(options?.localConnection ? 'local' : 'desktop-fixture')};
+      const runtimeScope = { hostID: connectionId, lease: 'desktop-lease' };
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
       const questionAutoDelegate = ${JSON.stringify(options?.questionAutoDelegate === true)};
       const extraSessionCount = ${JSON.stringify(options?.extraSessionCount ?? 0)};
@@ -108,11 +109,14 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
           if (name === 'authorization.cache.list') return [];
           if (name === 'authorization.cache.retry') return true;
+          if (name === 'desktop.localServer.ensure' && connectionId === 'local') {
+            return { status: { openCodeReady: true } };
+          }
           if (name === 'connection.list') {
             return {
-              selected: 'desktop-fixture',
+              selected: connectionId,
               runtimeScope,
-              connections: [{ id: 'desktop-fixture', transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1 }],
+              connections: [{ id: connectionId, transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1 }],
             };
           }
           if (name === 'runtime.stream' || name === 'runtime.stop') return true;
@@ -779,7 +783,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.window("main-2").pressClose();
       await app.waitFor(source + transcript);
       expect(app.layout(opened)).toBeNull();
-    `, { platform: 'macos' });
+    `, { platform: 'macos', localConnection: true });
   }, 65_000);
 
   test('opens an external deep link at startup and another in the running workspace', () => {
@@ -1192,7 +1196,7 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos' });
   }, 60_000);
 
-  test('renders Electron-aligned SVG Yuri brand in sidebar topbar, opens Appearance on click, and updates live from settings', () => {
+  test('renders Electron-aligned SVG Yuri brand in sidebar topbar, opens General settings on click, and updates live from settings', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
       await app.waitFor("id:desktop-sidebar");
@@ -1201,7 +1205,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-sidebar-brand-wordmark");
       expect(app.texts()).not.toContain("Yuri");
 
-      // Clicking the brand opens Settings -> Appearance focused on sidebar-brand
+      // Clicking the brand opens Settings -> General focused on sidebar-brand
       await app.press("id:desktop-sidebar-brand-button");
       await app.waitFor("id:desktop-settings-window");
       await app.waitFor("id:settings-target-appearance.sidebar-brand");
@@ -1210,7 +1214,7 @@ describe('Yuri NSH Desktop PC client', () => {
       // Custom name without Yuri hides both portrait mark and SVG wordmark
       await app.clear("id:settings-basics-sidebarBrandName");
       await app.type("id:settings-basics-sidebarBrandName", "My Studio");
-      await app.press("id:settings-preferences-save");
+      await app.press("id:settings-general-save");
       await app.waitFor("My");
       await app.waitFor("Studio");
       await app.waitFor("id:desktop-sidebar-brand-mark", { state: "gone" });
@@ -1219,7 +1223,7 @@ describe('Yuri NSH Desktop PC client', () => {
       // Mixed name containing standalone Yuri restores portrait + SVG wordmark beside custom word
       await app.clear("id:settings-basics-sidebarBrandName");
       await app.type("id:settings-basics-sidebarBrandName", "Yee Yuri");
-      await app.press("id:settings-preferences-save");
+      await app.press("id:settings-general-save");
       await app.waitFor("Yee");
       await app.waitFor("id:desktop-sidebar-brand-mark");
       await app.waitFor("id:desktop-sidebar-brand-wordmark");
@@ -1227,8 +1231,15 @@ describe('Yuri NSH Desktop PC client', () => {
       // Whitespace-only brand hides the sidebar brand slot completely (no fallback to Yuri)
       await app.clear("id:settings-basics-sidebarBrandName");
       await app.type("id:settings-basics-sidebarBrandName", "   ");
-      await app.press("id:settings-preferences-save");
+      await app.press("id:settings-general-save");
       await app.waitFor("id:desktop-sidebar-brand-button", { state: "gone" });
+
+      // Reset restores the default Yuri brand even after hiding the sidebar brand slot
+      await app.press("id:settings-reset-sidebarBrandName");
+      await app.press("id:settings-general-save");
+      await app.waitFor("id:desktop-sidebar-brand-button");
+      await app.waitFor("id:desktop-sidebar-brand-mark");
+      await app.waitFor("id:desktop-sidebar-brand-wordmark");
       await app.press("id:desktop-settings-close");
     `, { platform: 'macos' });
   }, 60_000);

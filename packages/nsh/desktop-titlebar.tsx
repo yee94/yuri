@@ -638,7 +638,7 @@ export function DesktopSidebarTopBar() {
             }}
             hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
             activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
-            onPress={() => desktopOpenSettings({ page: 'appearance', target: 'appearance.sidebar-brand' })}
+            onPress={() => desktopOpenSettings({ page: 'general', target: 'appearance.sidebar-brand' })}
           >
             <If when={brand().showPortrait}>
               <YuriMark pixelSize={15} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />

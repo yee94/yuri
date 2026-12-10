@@ -276,9 +276,9 @@ function runInFocusedDesktopWindow(work: () => void) {
   runWithDesktopWindowState(targetId, () => runWithHostRuntime(hostRuntime, work));
 }
 
-const openNewWindowFromMenu = () => runInFocusedDesktopWindow(() => {
+const openNewWindowFromMenu = () => {
   openNewDesktopWindow();
-});
+};
 
 const openNewSessionFromMenu = () => runInFocusedDesktopWindow(() => {
   if (!app.connection() || desktopHasOpenModal()) return;
@@ -606,7 +606,6 @@ function DesktopZoomViewport(props: {
 function YuriDesktopShell(props: {
   windowId: string;
   isPrimaryWindow: boolean;
-  onOpenNewWindow: () => void;
 }) {
   const p = () => desktopPalette();
   const winState = useDesktopWindowState();
@@ -1430,7 +1429,7 @@ function YuriDesktopShell(props: {
     });
     bindAction('new_window', () => {
       clearDesktopModHints();
-      props.onOpenNewWindow();
+      openNewDesktopWindow();
     });
     bindConnected('open_new_terminal', () => emitDesktopShortcutCommand('open-new-terminal', props.windowId));
     bindConnected('new_chat', () => desktopOpenNewSession());
@@ -2474,9 +2473,6 @@ function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }
         <YuriDesktopShell
           windowId={props.windowId}
           isPrimaryWindow={props.isPrimaryWindow}
-          onOpenNewWindow={() => {
-            openNewDesktopWindow({ connectionId: untracked(boundConnectionId) });
-          }}
         />
       </HostRuntimeProvider>
     </DesktopWindowStateProvider>

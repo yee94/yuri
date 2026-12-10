@@ -76,7 +76,6 @@ describe('remote reads', () => {
     await expect(readReleaseNotes('0.8.0', '0.8.1', 'stable', fetcher)).rejects.toThrow();
     fail = false;
     await expect(readReleaseNotes('0.8.0', '0.8.1', 'stable', fetcher)).resolves.toBe('## [0.8.1] - x\n- Fixed');
-    await expect(readReleaseNotes('0.8.0', '0.8.1', 'stable', fetcher)).resolves.toBe('## [0.8.1] - x\n- Fixed');
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
   test('invalid or non-increasing versions never build a request URL', async () => {

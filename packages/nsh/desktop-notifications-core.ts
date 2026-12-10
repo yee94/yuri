@@ -40,6 +40,7 @@ export interface DesktopNotificationControllerDeps {
   findOwnerWindow: (connectionId: string, options: { localOnly: boolean }) => string | null;
   show: (options: DesktopNotificationShowOptions) => Promise<boolean>;
   openTarget: (route: DesktopNotificationRoute) => void;
+  onEnabled?: () => void;
   setBadge?: (count: number) => Promise<void> | void;
   now?: () => number;
 }
@@ -217,6 +218,7 @@ export function createDesktopNotificationController(deps: DesktopNotificationCon
   return {
     setHostSettings(connectionId: string, next: DesktopHostNotificationSettings) {
       hostSettings.set(connectionId, { enabled: next.enabled, mode: next.mode });
+      if (next.enabled) deps.onEnabled?.();
     },
     getHostSettings(connectionId: string): DesktopHostNotificationSettings | undefined {
       return hostSettings.get(connectionId);

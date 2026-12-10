@@ -358,7 +358,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(mobileTree, 'desktop-startup-splash')).toBeUndefined();
   });
 
-  test.each(['cold-local', 'remote-failure', 'remote-ready', 'local-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
+  test.each(['cold-local', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
     const testRoot = path.join(nshRoot, '.nsh', 'test');
     mkdirSync(testRoot, { recursive: true });
     const temp = mkdtempSync(path.join(testRoot, 'desktop-startup-'));
@@ -371,7 +371,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
         const remote = { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
         const local = { id: 'local', label: 'Local', url: 'http://127.0.0.1:55432', transport: 'direct', lastUsedAt: 1 };
         const scenario = ${JSON.stringify(scenario)};
-        const remoteReady = ['remote-ready', 'local-new-window', 'remote-with-local-window', 'remote-delayed-activation'].includes(scenario);
+        const remoteReady = ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation'].includes(scenario);
         const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
         const localScope = { hostID: local.id, lease: 'local-lease' };
         let selected = scenario === 'cold-local' ? null : remote.id;
@@ -410,7 +410,9 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
                 throw new Error('local_connection_unavailable');
               }
               if (scenario === 'remote-ready' && ++localStartAttempts === 1) throw new Error('local_server_failed');
-              if (scenario === 'local-new-window' && input.select) throw new Error('local_start_must_preserve_remote_selection');
+              if ((scenario === 'local-new-window' || scenario === 'default-new-window') && input.select) {
+                throw new Error('local_start_must_preserve_remote_selection');
+              }
               registered = true;
               if (input.select) selected = local.id;
               return { status: { openCodeReady: true } };
@@ -504,6 +506,18 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.waitFor("id:desktop-app-root >> nth=1 >> text:Local Workspace Repo");
               await app.window("main-2").pressClose();
               await app.waitFor("Remote Workspace Repo");
+            ` : ''}
+            ${scenario === 'default-new-window' ? `
+              const primary = "id:desktop-app-root >> nth=0";
+              const secondary = "id:desktop-app-root >> nth=1";
+              await app.waitFor(primary + " >> text:Remote Workspace Repo");
+              await app.keyboard.press("mod+shift+n");
+              await app.waitFor(secondary + " >> text:Local Workspace Repo");
+              await app.waitFor(primary + " >> text:Remote Workspace Repo");
+              await app.window("main-2").pressClose();
+              await app.host.send("desktop.dockMenu", { id: "new-window" });
+              await app.waitFor(secondary + " >> text:Local Workspace Repo");
+              await app.waitFor(primary + " >> text:Remote Workspace Repo");
             ` : ''}
             ${scenario === 'cold-local' || scenario === 'remote-failure' || scenario === 'remote-ready' ? `
               await app.waitFor("Local Workspace Repo");

@@ -30,7 +30,8 @@ import { NativeTabBar } from './native-tab-bar';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeNewSessionPage } from './new-session-page';
-import { createNotificationOnboarding, createNotificationOnboardingEnable } from './notification-core';
+import { createNotificationOnboarding } from './notification-core';
+import { notificationPreferenceValue } from './notification-preferences-core';
 import { createNativeNotificationRoot, nativeNotificationScope } from './notification-root';
 import { nativeNotificationAuthorization, nativeNotificationSettings } from './notification-runtime';
 import { ProjectDetail, ProjectsHome } from './projects';
@@ -191,12 +192,17 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   effect(() => { if (lifecycle() === 'active' && app.notificationCatalog().complete) untracked(() => { void notifications.recover(); }); });
 
   const connectedActive = () => lifecycle() === 'active' && homeSurface().phase === 'connected';
-  const notificationOnboardingEnable = createNotificationOnboardingEnable({ read: nativeNotificationSettings.read, write: nativeNotificationSettings.write, refresh: notifications.refresh, scope: nativeNotificationScope, active: connectedActive });
-  const requestNotificationOnboarding = createNotificationOnboarding({ os: platform.os, call: native, storage: Storage, active: connectedActive, onAuthorized: () => { const hostID = app.connection()?.id; if (hostID) notificationOnboardingEnable.arm(hostID); void notificationOnboardingEnable.run(); } });
-  effect(() => { const scope = nativeNotificationScope(); if (connectedActive()) untracked(() => { void requestNotificationOnboarding(); if (scope) void notificationOnboardingEnable.run(); }); });
+  const requestNotificationOnboarding = createNotificationOnboarding({
+    os: platform.os, call: native, storage: Storage,
+    active: () => {
+      const confirmed = nativeNotificationSettings.confirmed();
+      return connectedActive() && !!confirmed && notificationPreferenceValue(confirmed.preferences, 'nativeNotificationsEnabled');
+    },
+  });
+  cleanup(nativeNotificationSettings.onConfirmed(() => { void requestNotificationOnboarding(); }));
+  effect(() => { if (connectedActive()) untracked(() => { void requestNotificationOnboarding(); }); });
   // Cold launch can settle before UIApplication.didBecomeActive; retry onboarding once OS reports active status.
-  cleanup(host.on('notification.status', () => { if (connectedActive()) { void requestNotificationOnboarding(); void notificationOnboardingEnable.run(); } }));
-  cleanup(() => notificationOnboardingEnable.clear());
+  cleanup(host.on('notification.status', () => { void requestNotificationOnboarding(); }));
 
   const iosLiveActivity = installIosLiveActivity(target => {
     if (target.kind === 'session') openChat({ ...target.session, kind: 'session' });

@@ -18,6 +18,7 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(ids.has('appearance.light-theme')).toBe(true);
     expect(ids.has('appearance.dark-theme')).toBe(true);
     expect(ids.has('appearance.language')).toBe(true);
+    expect(ids.has('appearance.sidebar-brand')).toBe(true);
     expect(ids.has('appearance.code-font')).toBe(true);
     expect(ids.has('appearance.font-size')).toBe(true);
     expect(ids.has('appearance.code-font-size')).toBe(true);
@@ -41,7 +42,6 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     // Ghost / removed fields must not be indexed
     expect(ids.has('appearance.pwa-install-name')).toBe(false);
     expect(ids.has('appearance.pwa-orientation')).toBe(false);
-    expect(ids.has('appearance.sidebar-brand')).toBe(false);
     expect(ids.has('appearance.terminal-font-size')).toBe(false);
     expect(ids.has('sessions.opencode-binary')).toBe(false);
     expect(ids.has('sessions.passkeys')).toBe(false);
@@ -57,6 +57,8 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(searchSettingsFields('AGENTS.md', t).map(item => item.page)).toContain('behavior');
     expect(searchSettingsFields('clear cache', t).map(item => item.page)).toContain('about');
     expect(searchSettingsFields('theme', t).map(item => item.page)).toContain('general');
+    expect(searchSettingsFields('logo', t, undefined, { desktop: true }).map(item => item.id)).toContain('appearance.sidebar-brand');
+    expect(searchSettingsFields('logo', t, undefined, { desktop: false }).map(item => item.id)).not.toContain('appearance.sidebar-brand');
     expect(searchSettingsFields('volcengine', t).map(item => item.page)).toContain('voice');
     expect(searchSettingsFields('approval', t).map(item => item.page)).toContain('notifications');
   });

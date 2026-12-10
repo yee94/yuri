@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, test, vi } from 'vitest';
 import type { ToastMessage } from './error-notice';
+import * as releaseMetadata from './settings-about-release';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const ticks = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
@@ -68,6 +69,7 @@ function loadReactiveClientUpdate(options: {
   updaterChannels?: Record<string, string>;
   checkForPackage?: () => Promise<unknown>;
   discoverPublicRelease?: (current: string, channel: string) => Promise<{ version: string; notes: string | null } | null>;
+  releaseFetch?: releaseMetadata.ReleaseFetch;
   download?: (onProgress?: (p: { received: number; total?: number }) => void) => Promise<void>;
   downloadUpdate?: (onProgress?: (p: { received: number; total?: number }) => void) => Promise<void>;
   reload?: () => Promise<unknown>;
@@ -148,7 +150,13 @@ function loadReactiveClientUpdate(options: {
       t: (key: string, params?: Record<string, string>) => params ? `${key}:${JSON.stringify(params)}` : key,
     },
     './runtime': { native: nativeCall },
-    './settings-about-release': { discoverPublicRelease, readReleaseNotes: async () => null },
+    './settings-about-release': {
+      discoverPublicRelease,
+      readReleaseNotes: (from: string, to: string, channel: releaseMetadata.ReleaseChannel) =>
+        options.releaseFetch ? releaseMetadata.readReleaseNotes(from, to, channel, options.releaseFetch) : Promise.resolve(null),
+      readPackageReleaseNotes: (from: string, to: string, channel: releaseMetadata.ReleaseChannel) =>
+        options.releaseFetch ? releaseMetadata.readPackageReleaseNotes(from, to, channel, options.releaseFetch) : Promise.resolve(null),
+    },
     './settings-about-update-view': {
       AboutUpdateSheet: (props: Record<string, () => unknown>) => {
         sheetPropReader = () => Object.fromEntries(Object.entries(props).map(([k, v]) => [k, typeof v === 'function' && k !== 'onClose' ? v() : v]));
@@ -222,6 +230,45 @@ function loadReactiveClientUpdate(options: {
 }
 
 describe('settings-client-update restart & notification flow', () => {
+  test('mobile OTA shows both skipped and target changelogs during download even when the signed feed has notes', async () => {
+    const target = '## [0.4.0-beta.60] - 2026-12-10\n\n- 修复桌面新窗口画面重叠';
+    const skipped = '## [0.4.0-beta.59] - 2026-12-10\n\n- /btw 回车直接打开侧聊';
+    const installed = '## [0.4.0-beta.58] - 2026-12-10\n\n- 已安装';
+    const url = 'https://raw.githubusercontent.com/yee94/yuri/refs/tags/nsh-beta/v0.4.0-beta.60/CHANGELOG.md';
+    let resolveNotes!: (res: Awaited<ReturnType<releaseMetadata.ReleaseFetch>>) => void;
+    let finishDownload!: () => void;
+    const releaseFetch = vi.fn<releaseMetadata.ReleaseFetch>(async request => {
+      if (request === 'https://raw.githubusercontent.com/yee94/yuri/v0.4.0-beta.60/CHANGELOG.md') {
+        return { ok: false, json: async () => ({}), text: async () => '' };
+      }
+      if (request !== url) throw new Error('unexpected changelog URL');
+      return new Promise(resolve => { resolveNotes = resolve; });
+    });
+    const env = loadReactiveClientUpdate({
+      shellVersion: '0.4.0-beta.58',
+      checkForPackage: async () => ({ version: '0.4.0-beta.60', build: 60, notes: target }),
+      releaseFetch,
+      download: () => new Promise<void>(resolve => { finishDownload = resolve; }),
+    });
+    env.mod.NativeClientUpdateNotice({ active: () => true, ready: () => true });
+    await ticks();
+    expect(releaseFetch).not.toHaveBeenCalled();
+
+    env.getToast()!.action!.onPress();
+    await ticks();
+    expect(env.getSheet()?.busy).toBe(true);
+    expect(env.getSheet()?.notes).toBe(target);
+    expect(releaseFetch).toHaveBeenCalledWith(url, expect.anything());
+    resolveNotes({ ok: true, json: async () => ({}), text: async () => [target, skipped, installed].join('\n\n') });
+    await ticks();
+
+    expect(env.getSheet()?.busy).toBe(true);
+    expect(env.getSheet()?.notes).toBe(`${target}\n\n${skipped}`);
+    finishDownload();
+    await ticks();
+    env.reactive.dispose();
+  });
+
   test('finishing download while the half-sheet stays open suppresses toast and shows restart button in the sheet', async () => {
     let finishDownload!: () => void;
     const env = loadReactiveClientUpdate({

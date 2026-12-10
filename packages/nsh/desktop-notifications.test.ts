@@ -93,10 +93,13 @@ vi.mock('nsh', () => ({
   effect: hoisted.effect,
   signal: hoisted.signal,
   untracked: hoisted.untracked,
+  lifecycle: () => 'active',
+  platform: { os: 'macos' },
+  Storage: { getItem: async () => null, setItem: async () => {} },
   host: { on: () => () => {} },
   Notifications: {
-    permission: async () => 'granted',
-    requestPermission: async () => 'granted',
+    permission: vi.fn(async () => 'default'),
+    requestPermission: vi.fn(async () => 'granted'),
     show: async () => true,
     setBadge: (count: number) => {
       hoisted.badges.push(count);
@@ -136,15 +139,41 @@ vi.mock('./runtime', () => ({
   native: async () => ({}),
 }));
 
+import { Notifications } from 'nsh';
 import { installDesktopNotifications, observeDesktopNotificationHost } from './desktop-notifications';
 
 describe('desktop-notifications unread badge scope key', () => {
   beforeEach(() => {
     hoisted.reset();
+    vi.clearAllMocks();
   });
 
   afterEach(() => {
     hoisted.reset();
+  });
+
+  it('requests OS authorization when the Host uses the notification default, and honors explicit opt-out', async () => {
+    let settings: object = { nativeNotificationsEnabled: false };
+    const epoch = hoisted.signal(1);
+    const readSettings = vi.fn(async () => settings);
+    const runtime = {
+      connectionId: 'local', connection: hoisted.signal({ id: 'local' }), epoch, online: hoisted.signal(true),
+      attention: createProjectsAttention(), subscribeEvents: () => () => {}, captureHostRequest: () => readSettings,
+    } as unknown as HostRuntimeInstance;
+
+    installDesktopNotifications();
+    const stopHost = observeDesktopNotificationHost(runtime);
+    await Promise.resolve();
+    expect(readSettings).toHaveBeenCalled();
+    expect(Notifications.permission).not.toHaveBeenCalled();
+
+    settings = {};
+    epoch.set(2);
+    await vi.waitFor(() => expect(Notifications.requestPermission).toHaveBeenCalledOnce());
+    epoch.set(3);
+    await Promise.resolve();
+    expect(Notifications.requestPermission).toHaveBeenCalledOnce();
+    stopHost();
   });
 
   it('observes runtime.attention using JSON.stringify([epoch, connectionId]) and updates badge across epoch rotation', () => {

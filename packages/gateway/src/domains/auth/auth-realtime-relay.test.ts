@@ -587,7 +587,6 @@ describe('notifications', () => {
 
   it('suppresses child completion and holds the root until its family is idle', async () => {
     const dataDir = tempDir();
-    settings(dataDir);
     const delivered: any[] = [];
     const h = await harness({
       config: { dataDir, onDesktopNotification: (payload) => delivered.push(payload) },

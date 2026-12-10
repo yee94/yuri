@@ -3,7 +3,7 @@ import { showNativeConfirm } from './confirm-dialog';
 import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
 import { native } from './runtime';
-import { discoverPublicRelease, readReleaseNotes } from './settings-about-release';
+import { discoverPublicRelease, readPackageReleaseNotes, readReleaseNotes } from './settings-about-release';
 import { AboutUpdateSheet } from './settings-about-update-view';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { createKeySet, createStore } from './kit';
@@ -17,7 +17,7 @@ const canAutoDownload = (offer: Offer) => offer.kind === 'package' || offer.upda
 
 /** Pending version for the root ready toast when download finishes outside the update sheet. */
 /** Tracks currently visible update sheets across root notice and About page instances. */
-/** Display-only CHANGELOG fallback for signed manifests published without notes. */
+/** Display-only CHANGELOG range for the running and offered versions. */
 const [shared, setShared] = createStore({ channel: null as Channel | null, phase: 'idle' as Phase, offer: null as Offer | null, progress: undefined as number | undefined, reloadFailed: false, readyNoticeVersion: null as string | null, releaseNotes: null as { key: string; notes: string | null } | null });
 const visibleSheets = createKeySet<string>(), sheetVisible = () => visibleSheets.size() > 0;
 let reading: Promise<Channel> | undefined, sheetSerial = 0, launchChecked = false;
@@ -45,13 +45,19 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   const readChannel = (): Promise<Channel> => shared.channel() ? Promise.resolve(shared.channel()!) : (reading ??= Storage.getItem(prefKey).then(v => { const s: Channel = v === 'beta' || v == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable'; setShared('channel', s); return s; }).finally(() => { reading = undefined; }));
   effect(() => { if (active()) untracked(() => { void readChannel().catch(() => { if (!busy()) setShared('phase', 'checkFailed'); }); }); });
 
-  const notesQuery = () => { const f = shared.offer(), c = shared.channel(), from = runningVersion(); return local.open() && active() && f && !f.update.notes && c && from ? { key: JSON.stringify([from, f.update.version, c]), from, to: f.update.version, channel: c } : null; };
+  const notesQuery = () => {
+    const offer = shared.offer(), channel = shared.channel(), from = runningVersion();
+    if (!local.open() || !active() || !offer || !channel || !from) return null;
+    const to = offer.update.version;
+    return { key: JSON.stringify([from, to, channel, offer.kind]), from, to, channel, packageUpdate: offer.kind === 'package' };
+  };
   effect(() => {
     const q = notesQuery();
     if (q) untracked(() => {
       if (shared.releaseNotes()?.key === q.key) return;
       setShared('releaseNotes', { key: q.key, notes: null });
-      void readReleaseNotes(q.from, q.to, q.channel).then(notes => { if (shared.releaseNotes()?.key === q.key) setShared('releaseNotes', { key: q.key, notes }); }, () => { if (shared.releaseNotes()?.key === q.key) setShared('releaseNotes', null); });
+      const loadNotes = q.packageUpdate ? readPackageReleaseNotes : readReleaseNotes;
+      void loadNotes(q.from, q.to, q.channel).then(notes => { if (shared.releaseNotes()?.key === q.key) setShared('releaseNotes', { key: q.key, notes }); }, () => { if (shared.releaseNotes()?.key === q.key) setShared('releaseNotes', null); });
     });
   });
 
@@ -178,8 +184,8 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     return sel && p !== 'downloading' ? { label: t(sel.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : platform?.desktop === true ? 'updateDialog.actions.downloadUpdate' : 'settings.yuri.about.actions.update'), testID: 'about-client-confirm', press: () => { void apply(sel); } } : undefined;
   };
   const dialog = () => {
-    const sel = () => shared.offer(), fallbackNotes = () => { const q = notesQuery(), v = shared.releaseNotes(); return q && v?.key === q.key ? v.notes : null; };
-    return <AboutUpdateSheet open={local.open() && active()} onClose={() => setOpen(false)} title={t('updateDialog.header.updateAvailable')} currentVersion={runningVersion()} version={sel()?.update.version} notes={sel()?.update.notes || fallbackNotes()} busy={shared.phase() === 'downloading'} status={shared.phase() === 'downloadFailed' ? undefined : status()} progress={shared.progress()} progressID="about-client-progress" error={shared.phase() === 'downloadFailed' ? status() : undefined} action={dialogAction()} />;
+    const sel = () => shared.offer(), rangeNotes = () => { const q = notesQuery(), v = shared.releaseNotes(); return q && v?.key === q.key ? v.notes : null; };
+    return <AboutUpdateSheet open={local.open() && active()} onClose={() => setOpen(false)} title={t('updateDialog.header.updateAvailable')} currentVersion={runningVersion()} version={sel()?.update.version} notes={rangeNotes() || sel()?.update.notes} busy={shared.phase() === 'downloading'} status={shared.phase() === 'downloadFailed' ? undefined : status()} progress={shared.progress()} progressID="about-client-progress" error={shared.phase() === 'downloadFailed' ? status() : undefined} action={dialogAction()} />;
   };
 
   return {

@@ -11,7 +11,7 @@ type ReleaseResponse = { ok: boolean; json(): Promise<unknown>; text(): Promise<
 export type ReleaseFetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<ReleaseResponse>;
 
 const DIST_TAGS_URL = 'https://registry.npmjs.org/-/package/@yuriai/web/dist-tags';
-const changelogUrl = (v: string) => `https://raw.githubusercontent.com/yee94/yuri/v${v}/CHANGELOG.md`;
+const changelogUrl = (tag: string) => `https://raw.githubusercontent.com/yee94/yuri/${tag}/CHANGELOG.md`;
 const RELEASE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/;
 const HEADING = /^## \[([^\]\n]+)\][^\n]*$/gm;
 const MAX_NOTES = 16_384, REQUEST_TIMEOUT = 8_000, CHANGELOG_CACHE = 2;
@@ -59,19 +59,35 @@ const request = async (url: string, accept: string, fetcher: ReleaseFetch) => {
 
 /** Tag-pinned CHANGELOG text is immutable; keep a small single-flight cache and drop failed reads. */
 const changelogs = new Map<string, Promise<string>>();
-function readChangelog(version: string, fetcher: ReleaseFetch) {
-  const cached = changelogs.get(version);
+function readChangelog(tag: string, fetcher: ReleaseFetch) {
+  const cached = changelogs.get(tag);
   if (cached) return cached;
-  const pending = request(changelogUrl(version), 'text/markdown, text/plain', fetcher).then(r => r.text());
-  changelogs.set(version, pending);
-  pending.catch(() => { if (changelogs.get(version) === pending) changelogs.delete(version); });
+  const pending = request(changelogUrl(tag), 'text/markdown, text/plain', fetcher).then(r => r.text());
+  changelogs.set(tag, pending);
+  pending.catch(() => { if (changelogs.get(tag) === pending) changelogs.delete(tag); });
   while (changelogs.size > CHANGELOG_CACHE) changelogs.delete(changelogs.keys().next().value!);
   return pending;
 }
 
-export async function readReleaseNotes(from: string, to: string, channel: ReleaseChannel, fetcher: ReleaseFetch = fetch): Promise<string | null> {
+async function readReleaseNotesRange(from: string, to: string, channel: ReleaseChannel, fetcher: ReleaseFetch, packageUpdate: boolean): Promise<string | null> {
   const current = releaseVersion(from), target = releaseVersion(to);
-  return !current || !target || compareRelease(target, current) <= 0 ? null : changelogBetween(await readChangelog(target, fetcher), current, target, channel);
+  if (!current || !target || compareRelease(target, current) <= 0) return null;
+
+  const fullTag = `v${target}`;
+  const markdown = await readChangelog(fullTag, fetcher).catch(error => {
+    if (!packageUpdate) throw error;
+    const targetChannel = target.includes('-beta.') ? 'beta' : 'stable';
+    return readChangelog(`refs/tags/nsh-${targetChannel}/${fullTag}`, fetcher);
+  });
+  return changelogBetween(markdown, current, target, channel);
+}
+
+export function readReleaseNotes(from: string, to: string, channel: ReleaseChannel, fetcher: ReleaseFetch = fetch): Promise<string | null> {
+  return readReleaseNotesRange(from, to, channel, fetcher, false);
+}
+
+export function readPackageReleaseNotes(from: string, to: string, channel: ReleaseChannel, fetcher: ReleaseFetch = fetch): Promise<string | null> {
+  return readReleaseNotesRange(from, to, channel, fetcher, true);
 }
 
 /** Registry failure rejects; notes stay optional, as in the Host's own release discovery. */

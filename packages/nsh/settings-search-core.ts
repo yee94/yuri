@@ -23,16 +23,18 @@ export type SettingsSearchItem = {
   title: I18nKey;
   description?: I18nKey;
   keywords: string;
+  desktopOnly?: boolean;
 };
 
-type SearchRow = readonly [SearchPage, string, I18nKey, string, I18nKey?];
+type SearchRow = readonly [SearchPage, string, I18nKey, string, I18nKey?, { desktopOnly?: boolean }?];
 const toItems = (rows: readonly SearchRow[]): SettingsSearchItem[] =>
-  rows.map(([page, id, title, keywords, description]) => ({
+  rows.map(([page, id, title, keywords, description, options]) => ({
     page,
     id,
     title,
     keywords,
     ...(description ? { description } : {}),
+    ...(options?.desktopOnly ? { desktopOnly: true } : {}),
   }));
 
 const collectionSearchItems: readonly SettingsSearchItem[] = toItems([
@@ -62,6 +64,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['general', 'appearance.light-theme', 'settings.yuri.visual.field.lightTheme', 'light theme color palette 浅色 主题 配色'],
     ['general', 'appearance.dark-theme', 'settings.yuri.visual.field.darkTheme', 'dark theme color palette 深色 主题 配色'],
     ['general', 'appearance.language', 'settings.appearance.language.label', 'locale language 语言 語言', 'settings.appearance.language.description'],
+    ['general', 'appearance.sidebar-brand', 'settings.yuri.visual.field.sidebarBrand', 'sidebar brand logo name title wordmark 侧边栏 品牌 标志 名称 标题', 'settings.yuri.visual.field.sidebarBrandHint', { desktopOnly: true }],
     ['general', 'appearance.code-font', 'settings.yuri.visual.field.codeFont', 'mono code font family 代码 字体'],
     ['general', 'appearance.font-size', 'settings.yuri.visual.field.interfaceFontSize', 'font size scale 界面 字号 字体 大小'],
     ['general', 'appearance.code-font-size', 'settings.yuri.visual.field.codeFontSize', 'code font size 代码 字号 字体'],
@@ -113,10 +116,17 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
   ]),
 ];
 
-export function searchSettingsFields(query: string, translate: (key: I18nKey) => string, pageTitle?: (page: SearchPage) => string): SettingsSearchItem[] {
+export function searchSettingsFields(
+  query: string,
+  translate: (key: I18nKey) => string,
+  pageTitle?: (page: SearchPage) => string,
+  options?: { desktop?: boolean },
+): SettingsSearchItem[] {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
+  const includeDesktopOnly = options?.desktop !== false;
   return settingsSearchItems.filter(item => {
+    if (item.desktopOnly && !includeDesktopOnly) return false;
     const searchable = `${translate(item.title)} ${item.description ? translate(item.description) : ''} ${pageTitle?.(item.page) ?? ''} ${item.keywords}`.toLocaleLowerCase();
     return terms.every(term => searchable.includes(term));
   });

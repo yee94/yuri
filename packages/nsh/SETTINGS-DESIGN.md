@@ -58,7 +58,7 @@ iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 �
 ## 桌面设置作用域与精简导航
 
 - NSH 设置导航收拢为 **3 分组、单层平铺（Desktop 13 页 / Mobile 12 个目的地，0 个二级子配置页）**：
-  - **通用**（`general`）：`通用`（`settings-general.tsx`，包含外观与语言、独立的字体与间距区、对话交互 4 项核心开关，移除 Web/PWA 幽灵项）、`快捷键`（仅桌面）、`通知`（完整保留，含系统权限与 8 类独立事件开关）、`语音`（完整保留，支持火山引擎 / 本地模型 / 云端 TTS & STT 与测试台）、`用量显示`（双栏）、`插件`（双栏，Yuri 插件固定全局作用域）、`连接与设备`（移动端由顶部实例头卡承载）。
+  - **通用**（`general`）：`通用`（`settings-general.tsx`，包含外观、语言与桌面端侧边栏品牌 Logo、独立的字体与间距区、对话交互 4 项核心开关，移除 Web/PWA 幽灵项）、`快捷键`（仅桌面）、`通知`（完整保留，含系统权限与 8 类独立事件开关）、`语音`（完整保留，支持火山引擎 / 本地模型 / 云端 TTS & STT 与测试台）、`用量显示`（双栏）、`插件`（双栏，Yuri 插件固定全局作用域）、`连接与设备`（移动端由顶部实例头卡承载）。
   - **AI 与模型**（`ai`）：`提供商`（双栏）、`默认与摘要`（`settings-defaults.tsx` 合并全局默认模型/思考/智能体与智能摘要）、`行为与提示词`（回复风格 + 全局 `AGENTS.md` + 底部内置任务提示词入口）、`智能体`（双栏）。
   - **引擎与系统**（`engine`）：`OpenCode`（`settings-opencode.tsx`，引擎专属特性单页：接入 `/api/config/global/opencode` 的 `opencode.json(c)` 编辑器 + MCP 状态与启停/添加）、`关于`（版本更新、Beta 通道、诊断日志与本地缓存清理）。
 - 项目设置不再占用全局 Settings 导航，统一通过侧栏项目右键菜单（桌面端弹出聚焦单栏液态玻璃窗口，不展示全局设置导航与全项目列表）及移动端项目卡片菜单直达对应项目的 `projects` 编辑器；旧路由（`appearance` / `chat` / `sessions` / `mcp` / `global-config`）由 `normalizeSettingsPage` 与 `deepLinkSettingsPage` 兼容映射到对应新页；`archived-sessions` / `assistants` / `usage-insights` / `magic-prompts` 保留二级直达渲染而不占用设置导航。

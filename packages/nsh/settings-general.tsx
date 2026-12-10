@@ -1,4 +1,4 @@
-import { effect, lifecycle, platform, Scroll, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { CODE_FONT_OPTIONS, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { themes } from '../ui/src/lib/theme/themes';
@@ -11,6 +11,8 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
 import { ensureLocaleLoaded, language, t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { localCompatibilityPreferences } from './local-compatibility-preferences';
+import type { LocalPreferenceOwner, SidebarBrandPreference } from './local-compatibility-preferences-core';
 import { text, type Row } from './model';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
@@ -25,6 +27,7 @@ import {
   SettingsSheetLoading,
   SettingsTextInput,
   SettingsToggleRow,
+  SettingsValue,
   settingsPageContent,
   settingsPageLifetime,
   settingsPullToRefresh,
@@ -35,6 +38,7 @@ import { SettingsPreferenceSegments } from './settings-preferences-fields';
 import { settingsObject, settingsRows } from './settings-protocol';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { SettingsTarget } from './settings-target';
+import { app } from './state';
 
 const LANGUAGE_LABELS = {
   system: 'settings.yuri.visual.option.themeMode.system',
@@ -63,6 +67,8 @@ const TYPOGRAPHY_DEFAULTS = {
   editorFontSize: 13,
   padding: 100,
 } as const;
+
+const DEFAULT_SIDEBAR_BRAND_NAME = 'Yuri';
 
 function numberOrDefault(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : fallback;
@@ -103,6 +109,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     } as TypographyDraft,
   });
   let scroll!: ScrollRef;
+  let pageAlive = true;
   const navigation = createSettingsTargetNavigation(
     () => scroll,
     state.current,
@@ -112,6 +119,63 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
 
   const showSaved = () => setS('toast', { kind: 'success', title: t('filesView.editor.saved') });
   const showError = (title: string) => setS('toast', { kind: 'error', title });
+
+  const brandValue = signal<SidebarBrandPreference | null>(null);
+  const brandReadBusy = signal(false);
+  const brandDraft = signal<string | null>(null);
+  let brandOwner: LocalPreferenceOwner<SidebarBrandPreference> | null = null;
+  let brandTransportID: string | null = null;
+  let brandDraftRevision = 0;
+
+  async function reloadBrand() {
+    const current = brandOwner;
+    if (!current || brandReadBusy() || !state.current()) return;
+    brandReadBusy.set(true);
+    try {
+      await current.load();
+    } catch {
+      if (brandOwner === current && state.current()) {
+        showError(t('chat.chatInput.toast.reloadFailed'));
+      }
+    } finally {
+      if (brandOwner === current) brandReadBusy.set(false);
+    }
+  }
+
+  effect(() => {
+    const op = state.operation();
+    const active = pageCurrent();
+    const transportID = app.connection()?.transportID ?? null;
+    untracked(() => {
+      brandOwner?.dispose();
+      brandOwner = null;
+      brandTransportID = null;
+      brandValue.set(null);
+      brandDraft.set(null);
+      brandReadBusy.set(false);
+      if (!isDesktop() || !active || !op?.current() || !op.scope || !transportID) return;
+      brandTransportID = transportID;
+      brandOwner = localCompatibilityPreferences.openSidebarBrand(
+        {
+          transportID,
+          expectedHost: op.scope,
+          current: () => pageAlive && op.current(),
+          currentHost: app.runtimeScope,
+          currentTransportID: () => app.connection()?.transportID ?? null,
+        },
+        next => {
+          brandValue.set(next);
+        },
+      );
+      void reloadBrand();
+    });
+  });
+
+  cleanup(() => {
+    pageAlive = false;
+    brandOwner?.dispose();
+    brandOwner = null;
+  });
 
   const initialTypography = (settings: Row = s.settings()): TypographyDraft => {
     const dev = deviceAppearance();
@@ -265,6 +329,14 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     }
   }
 
+  const brandDirty = () => {
+    const confirmed = brandValue();
+    const draft = brandDraft();
+    return confirmed !== null && draft !== null && draft !== confirmed.sidebarBrandName;
+  };
+  const brandInputValue = () => brandDraft() ?? brandValue()?.sidebarBrandName ?? '';
+  const brandDisabled = () => s.saving() || !brandValue() || brandReadBusy() || !state.current();
+
   const typoDirty = () => {
     const base = initialTypography();
     const draft = s.typo();
@@ -276,53 +348,97 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     );
   };
 
-  async function saveTypography() {
+  const hasUnsavedChanges = () => typoDirty() || brandDirty();
+  const saveDisabled = () =>
+    s.saving() ||
+    !hasUnsavedChanges() ||
+    (typoDirty() && (state.busy() || !state.ready())) ||
+    (brandDirty() && (!brandOwner?.snapshot() || brandReadBusy()));
+
+  async function saveChanges() {
     const op = state.operation();
-    if (!op?.current() || s.saving() || !typoDirty()) return;
+    if (!op?.current() || saveDisabled()) return;
+
+    const saveBrand = brandDirty();
+    const saveTypo = typoDirty();
     const base = initialTypography();
     const draft = s.typo();
-    const fontSize = parseBoundedInt(draft.fontSize, 50, 200);
-    if (fontSize === null) {
-      showError(`${t('settings.yuri.visual.field.interfaceFontSize')}: 50–200`);
-      return;
+
+    let fontSize: number = TYPOGRAPHY_DEFAULTS.fontSize;
+    let codeFontSize: number = TYPOGRAPHY_DEFAULTS.codeFontSize;
+    let editorFontSize: number = TYPOGRAPHY_DEFAULTS.editorFontSize;
+    let padding: number = TYPOGRAPHY_DEFAULTS.padding;
+
+    if (saveTypo) {
+      const parsedFontSize = parseBoundedInt(draft.fontSize, 50, 200);
+      if (parsedFontSize === null) {
+        showError(`${t('settings.yuri.visual.field.interfaceFontSize')}: 50–200`);
+        return;
+      }
+      const parsedCodeFontSize = parseBoundedInt(draft.codeFontSize, 50, 200);
+      if (parsedCodeFontSize === null) {
+        showError(`${t('settings.yuri.visual.field.codeFontSize')}: 50–200`);
+        return;
+      }
+      const parsedEditorFontSize = parseBoundedInt(draft.editorFontSize, 9, 32);
+      if (parsedEditorFontSize === null) {
+        showError(`${t('settings.yuri.visual.field.editorFontSize')}: 9–32`);
+        return;
+      }
+      const parsedPadding = parseBoundedInt(draft.padding, 50, 200);
+      if (parsedPadding === null) {
+        showError(`${t('settings.yuri.visual.field.spacingDensity')}: 50–200`);
+        return;
+      }
+      fontSize = parsedFontSize;
+      codeFontSize = parsedCodeFontSize;
+      editorFontSize = parsedEditorFontSize;
+      padding = parsedPadding;
     }
-    const codeFontSize = parseBoundedInt(draft.codeFontSize, 50, 200);
-    if (codeFontSize === null) {
-      showError(`${t('settings.yuri.visual.field.codeFontSize')}: 50–200`);
-      return;
-    }
-    const editorFontSize = parseBoundedInt(draft.editorFontSize, 9, 32);
-    if (editorFontSize === null) {
-      showError(`${t('settings.yuri.visual.field.editorFontSize')}: 9–32`);
-      return;
-    }
-    const padding = parseBoundedInt(draft.padding, 50, 200);
-    if (padding === null) {
-      showError(`${t('settings.yuri.visual.field.spacingDensity')}: 50–200`);
+
+    const capturedBrandOwner = brandOwner;
+    const capturedTransportID = brandTransportID;
+    const submittedBrand = brandDraft();
+    const submittedBrandRev = brandDraftRevision;
+    if (saveBrand && (!capturedBrandOwner?.snapshot() || typeof submittedBrand !== 'string')) {
+      showError(t('filesView.toast.saveFailed'));
       return;
     }
 
     setS({ saving: true, toast: null });
     try {
-      if (draft.codeFontSize !== base.codeFontSize) {
-        await saveDeviceCodeFontSize(codeFontSize);
+      if (saveBrand && capturedBrandOwner && typeof submittedBrand === 'string') {
+        await capturedBrandOwner.save({ sidebarBrandName: submittedBrand });
+        if (!pageAlive || !op.current() || brandOwner !== capturedBrandOwner || app.connection()?.transportID !== capturedTransportID) {
+          return;
+        }
+        if (brandDraftRevision === submittedBrandRev) {
+          brandDraft.set(null);
+        }
       }
-      if (draft.editorFontSize !== base.editorFontSize) {
-        await saveDeviceEditorFontSize(editorFontSize);
-      }
-      const hostPatch: Row = {};
-      if (draft.fontSize !== base.fontSize) hostPatch.fontSize = fontSize;
-      if (draft.padding !== base.padding) hostPatch.padding = padding;
-      if (Object.keys(hostPatch).length) {
-        await op.transaction('/api/config/settings', 'PUT', hostPatch);
-        if (!op.current()) return;
-        const confirmed = settingsObject(await op.request('/api/config/settings'));
-        if (!op.current()) return;
-        setS('settings', confirmed);
-        await refreshNativeAppearance();
+      if (saveTypo) {
+        if (draft.codeFontSize !== base.codeFontSize) {
+          await saveDeviceCodeFontSize(codeFontSize);
+        }
+        if (draft.editorFontSize !== base.editorFontSize) {
+          await saveDeviceEditorFontSize(editorFontSize);
+        }
+        const hostPatch: Row = {};
+        if (draft.fontSize !== base.fontSize) hostPatch.fontSize = fontSize;
+        if (draft.padding !== base.padding) hostPatch.padding = padding;
+        if (Object.keys(hostPatch).length) {
+          await op.transaction('/api/config/settings', 'PUT', hostPatch);
+          if (!op.current()) return;
+          const confirmed = settingsObject(await op.request('/api/config/settings'));
+          if (!op.current()) return;
+          setS('settings', confirmed);
+          await refreshNativeAppearance();
+        }
+        if (op.current()) {
+          setS('typo', initialTypography());
+        }
       }
       if (op.current()) {
-        setS('typo', initialTypography());
         showSaved();
       }
     } catch {
@@ -336,7 +452,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
   const themeMode = () => nativeAppearanceModeFromSettings(s.settings()) ?? nativeAppearance.current()?.mode ?? 'system';
   const monoFont = () => text(s.settings().monoFont) || DEFAULT_MONO_FONT;
   const followUp = () => (text(s.settings().followUpBehavior) === 'steer' ? 'steer' : 'queue');
-  const showReasoning = () => s.settings().showReasoningTraces !== false;
+  const showReasoning = () => s.settings().showReasoningTraces === true;
   const allowSubagentPrompt = () => deviceChatPreferences()?.allowPromptingSubagentSessions === true;
   const questionAutoDelegate = () => s.settings().questionAutoDelegateEnabled !== false;
 
@@ -361,15 +477,18 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
         onScroll={navigation.onScroll}
         class="flex-1"
         contentStyle={settingsPageContent()}
-        onScrollDragEnd={settingsPullToRefresh(() => { void load(); })}
+        onScrollDragEnd={settingsPullToRefresh(() => {
+          void load();
+          if (isDesktop() && !brandValue()) void reloadBrand();
+        })}
       >
         <SettingsPageActions register={props.registerHeader}>
           <SettingsConfirmButton
             inNavigationBar={!!props.registerHeader}
-            testID="settings-general-typography-save"
+            testID="settings-general-save"
             label={t('settings.common.actions.saveChanges')}
-            disabled={busy() || !typoDirty()}
-            onPress={() => { void saveTypography(); }}
+            disabled={saveDisabled()}
+            onPress={() => { void saveChanges(); }}
           />
         </SettingsPageActions>
 
@@ -444,6 +563,52 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
               />
             </SettingsRow>
           </SettingsTarget>
+
+          <If when={isDesktop()}>
+            <SettingsTarget id="appearance.sidebar-brand" target={props.target} onReveal={navigation.reveal}>
+              <SettingsRow
+                separated
+                label={t('settings.yuri.visual.field.sidebarBrand')}
+                description={t('settings.yuri.visual.field.sidebarBrandHint')}
+              >
+                <If
+                  when={!!brandValue()}
+                  else={<If when={!brandReadBusy()}><SettingsValue>—</SettingsValue></If>}
+                >
+                  <View class="flex-row items-center gap-1">
+                    <SettingsTextInput
+                      testID="settings-basics-sidebarBrandName"
+                      accessibilityLabel={t('settings.yuri.visual.field.sidebarBrandAria')}
+                      bordered
+                      inputStyle={{ width: 160 }}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      maxLength={64}
+                      value={brandInputValue()}
+                      disabled={brandDisabled()}
+                      onChange={next => {
+                        brandDraftRevision += 1;
+                        brandDraft.set(next);
+                      }}
+                      onSubmit={() => { void saveChanges(); }}
+                    />
+                    <Button
+                      testID="settings-reset-sidebarBrandName"
+                      accessibilityLabel={t('settings.common.actions.reset')}
+                      class={resetBtnClass()}
+                      disabled={brandDisabled() || brandInputValue() === DEFAULT_SIDEBAR_BRAND_NAME}
+                      onPress={() => {
+                        brandDraftRevision += 1;
+                        brandDraft.set(DEFAULT_SIDEBAR_BRAND_NAME);
+                      }}
+                    >
+                      <Icon name="restart" size={13} />
+                    </Button>
+                  </View>
+                </If>
+              </SettingsRow>
+            </SettingsTarget>
+          </If>
         </SettingsGroup>
 
         {/* 2. Typography & Spacing (dedicated section for font & size controls) */}

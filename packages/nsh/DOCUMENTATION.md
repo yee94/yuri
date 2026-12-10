@@ -58,7 +58,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `assistants-workspace.tsx` / `assistants-bubble.tsx` / `assistants-presentation.ts` | Bot 目录/对话的静态线稿壁纸、主题面板、头像名称入口、联系人正文和卡片共用的气泡轮廓及正文时间；不拥有传输、排序或滚动 |
 | `desktop-views.tsx` | 桌面助理目录随桌面入口加载，只有打开助理标签页才挂载。联系人正文与普通对话复用同一个按需加载的聊天组件。 |
 | `desktop/src/store.rs` | 持久化本机连接的身份与选择。每次启动由托管服务就绪后重新注册本机连接并发放租约，窗口恢复可以在注册前保留本机工作区绑定。 |
-| `desktop-window-manager.ts` | 桌面实例选择始终提供 Local，包括直接恢复远程工作区、本机服务尚未注册时。选择 Local 时按需启动托管本机服务，注册成功后才切换当前窗口。启动失败会保留当前工作区，可以重试。打开或恢复本机副窗口时，由该窗口启动并显示本机服务状态。恢复远程绑定时，启动页持续显示目标实例的连接进度，直至该实例就绪、超时或 SSH 连接明确失败。 |
+| `desktop-window-manager.ts` | 桌面实例选择始终提供 Local，包括直接恢复远程工作区、本机服务尚未注册时。选择 Local 时按需启动托管本机服务，注册成功后才切换当前窗口。启动失败会保留当前工作区，可以重试。普通新建窗口默认连接 Local；从实例条目打开新窗口时连接所选实例。打开或恢复本机副窗口时，由该窗口启动并显示本机服务状态。恢复远程绑定时，启动页持续显示目标实例的连接进度，直至该实例就绪、超时或 SSH 连接明确失败。 |
 | `schedules*.ts*` | 计划目录、详情、opaque 游标历史、按项目隔离的写入与部分失败恢复 |
 | `settings*.ts*` | 设置目录及各自拥有的表单/集合；导航由 application 装配 |
 | `settings-basics.tsx` 已保存连接 | 列表沿用移动 WebView 的实例图标和连接状态，地址在编辑页查看。新增区直接提供扫码和连接链接，沿用 Welcome 的扫码和链接浮层。原生选择提交后返回，失败且选择未变时在目标行提示。 |
@@ -75,6 +75,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件、Tab 和展开的选择面板使用主题纯色与细描边。四 Tab 使用悬浮胶囊与共享 SVG 图标，iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
 | `state.ts` | 按 Host 与页面生命周期隔离的服务端快照、聊天同步、发送与重试 |
 | `notification-root-core.ts` / `notification-global-admission.ts` | 保留 APNs 原控制器的设置、live admission 与 launch 恢复；失败分别按 settings、live eventID、launch receipt 所有，成功只清自身失败。后台配置和投递失败留在控制器状态内，通知设置中的主动操作使用 Toast |
+| `notification-core.ts` | Host 未保存 `nativeNotificationsEnabled` 时默认开启。应用在前台收到已连接 Host 的开启配置后，若系统尚未询问，会自动发起系统授权。已有开关值、系统授权决定和各事件的通知配置继续生效。 |
 | `model.ts` | OpenCode projection / contact / inbox / event 的纯数据适配 |
 | `runtime.ts` | NSH 到 Swift Host 的窄请求边界 |
 | `drafts.ts` / `draft-storage.ts` | Host/草稿范围的文本、附件、引用与未知发送快照持久化及恢复 CAS（含 `flushAllDrafts` 供桌面退出/关窗/失焦立即刷盘）。安装原生草稿桥的 iOS、Android 与 Desktop（`DraftFileStore` + `StagedAttachmentStore`）将草稿、本地暂存附件索引和首次发送回执写入应用私有文件，使用原子替换。读取旧 NSH Storage 记录时先确认文件写入，再移除旧记录。草稿存储失败通过现有通知反馈。 |
@@ -310,7 +311,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - process/Skill 合并直接复用共享 helpers，Skill 名称优先级、最多三个名称与溢出计数相同。sorted 跨 display-adjacent assistant 合并，live 保留每条消息自己的工具组边界。Thought 的清理、纯文本摘要、自动展开与用户选择使用共享 `reasoningPresentation.ts`；历史默认收起，live 可自动展开，settle 不撤销已有展开，用户选择不被后续 streaming 覆盖；非 streaming 展开正文使用最多 320pt 的局部 Scroll。
 - 普通会话按移动 WebView 的排版显示。用户消息行与回复模型头之间保留 28pt（24pt 操作行紧贴气泡下方 0pt，对齐 Web 移动端 `h-9` + `pt-4`，气泡底到模型头共 52pt）；已结算回复到下一条用户消息之间行距 32pt（叠加 `pb-2` 与用户 `pt-2` 共 48pt，对齐 Web `mb-2` + `pb-8` + `pt-2`）。同一轮次内被重启提示（「重启后继续」/ `Continuing after restart`）或自动压缩检查点拆分的相邻行之间由 `nativeSessionRowGap` 保持 0pt 行距，不插入 `pt-2` 或轮次间隔；与 Web `MessageList` 一致，一旦源码顺序中出现后续 assistant 确认恢复执行，`nativeBodyRows` 会通过共享 `retireSupersededRestartNotices` 退场先前的重启提示（仅保留尚未恢复的尾部重启提示），历史重载同步生效；重启提示行对齐 Web `ChatMessage` + `ResponseStatusRow`（`py-1.5`、`h-5` 14pt `muted-foreground` 图标、`gap-1.5`、20pt 行高，整行高 32pt），与相邻 `py-1` 活动行（24pt 工具芯片或中间说明正文）留 10pt、与相邻末段 Markdown 正文留 6pt。`NativeTurnHeader` 自带与 Web `MessageHeader` 一致的 `mb-1.5`（6pt）：模型头到首个工具/process/Skill/Thought 标题外层留 6pt（到 24pt 标题行 10pt、到 20pt 文字行框 12pt），模型头到首段 Markdown 再叠加 `pt-1.5` 共留 12pt。工具、process/Skill 和 Thought 标题使用 20pt 行框、上下各 2pt 内边距，外层上下各留 4pt，连续标题间距为 8pt。展开后的工具子行也保持 8pt 间距。多行工具按内容增高。
 - 会话触感使用 `nsh/mobile` 的单次 selection 脉冲。发送、停止、顶栏菜单、模型选择、工具与 Thought 等在启用按钮完成点击时触发。当前会话的实时流就绪后，首段非空 Thought 和新工具各触发一次，正文流式更新最多每 750ms 触发一次，自动反馈与前次脉冲至少相隔 60ms。回放、历史读取、后台和被半浮层覆盖的会话保持静默。触感消费已有事件与按钮回调，无额外订阅、计时器或输入处理。
-- Host 的 `chatRenderMode`、`activityRenderMode`、`showReasoningTraces` 随根 appearance 快照下发，不逐行读取、不回写默认值。首个成功空配置的默认值分别为 sorted、collapsed、true。`NativeComposerSelection.onSelection` 只发布它已经读取的 selection authority，供标题 fallback 使用，不新增每行或输入时请求。
+- Host 的 `chatRenderMode`、`activityRenderMode`、`showReasoningTraces` 随根 appearance 快照下发，不逐行读取、不回写默认值。首个成功空配置的默认值分别为 sorted、collapsed、false。`NativeComposerSelection.onSelection` 只发布它已经读取的 selection authority，供标题 fallback 使用，不新增每行或输入时请求。
 - 正文与工具输入输出使用 appearance role/code 样式。正文 `TextView` 保留 selectable、links 和 code-copy。Shell 折叠行显示命令、耗时和展开箭头，命令首行去掉尾随续行符 `\`。展开或检视时复用 `shellOutputModel.ts` 解析输出，保留左轴竖线和原生文字选择。短单行命令只在行首显示，正文最多预览 4 行，扁平 JSON 使用语义色呈现 `key=value`。非零退出码、非扁平输出摘要和行数提示位于展开区，完整内容从同一区域打开 `NativeSheet` 检视面板。命令块、预览和事件行用主题底色区分，状态色和语法色取自当前外观。Web 和 NSH 共用 JSONL 事件摘要逻辑，匹配事件名的嵌套载荷可显示状态和工具名等字段。检视面板在页面失活时关闭，关闭时不渲染输出正文，支持 JSON 字段、树、原文、事件流、实时搜索及日志错误筛选。原始正文完整保留。尚未验证跨不同 content part 连选。
 - Shell 检视面板的操作集中在一个固定顶栏。复制输出可直接点按，复制命令只在命令块右侧提供，视图切换、错误筛选和清除搜索从顶栏菜单进入。搜索和命令、输出一起滚动，字段值用原生文字选择复制。日志和原文按面板宽度自动折行。原文用 `TextView` 以代码块呈现，JSON 自带语法着色，复制输出使用清理退出码尾标后的原始正文。
 - 点击 `Load Skill` 组里的单条已完成调用时，优先用该次工具输出打开只读 Markdown 半浮层，支持只有 `id` 的调用。预览剥掉外层 `skill_content` 标签，保留当次正文。有文件路径但无正文时沿用原文件预览。

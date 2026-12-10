@@ -1,4 +1,4 @@
-import { cleanup, effect, host, Notifications, signal, untracked } from 'nsh';
+import { cleanup, effect, host, lifecycle, Notifications, platform, signal, Storage, untracked } from 'nsh';
 import { focusedWindow, isAvailable as isDesktopAvailable } from 'nsh/desktop';
 import {
   createDesktopNotificationController,
@@ -17,7 +17,7 @@ import {
 } from './desktop-state';
 import { getDesktopWindowRef } from './desktop-window-manager';
 import { record, text, type RuntimeEvent } from './model';
-import { notificationLanguage, type NotificationCall } from './notification-core';
+import { createNotificationOnboarding, notificationLanguage, notificationObject, type NotificationCall } from './notification-core';
 import { registerNotificationCallOverride } from './notification-runtime';
 import { native } from './runtime';
 
@@ -132,18 +132,22 @@ function ensureAttentionSubscription(entry: ObservedHostEntry): void {
 
 function notifyDesktopHostSettingsLoaded(connectionId: string, rawSettings: unknown): void {
   if (!activeDesktopController) return;
-  const data = record(rawSettings);
+  const data = notificationObject(rawSettings);
+  if (!data || data.ok === false || data.success === false) return;
   activeDesktopController.setHostSettings(connectionId, {
-    enabled: data.nativeNotificationsEnabled === true,
+    enabled: data.nativeNotificationsEnabled === undefined || data.nativeNotificationsEnabled === true,
     mode: data.notificationMode === 'always' ? 'always' : 'hidden-only',
   });
 }
 
 async function syncDesktopHostNotificationSettings(runtime: HostRuntimeInstance): Promise<void> {
-  if (!activeDesktopController) return;
+  const controller = activeDesktopController;
+  if (!controller) return;
+  const epoch = untracked(runtime.epoch);
   try {
     const req = runtime.captureHostRequest();
     const res = await req('/api/config/settings');
+    if (activeDesktopController !== controller || observedHosts.get(runtime.connectionId)?.runtime !== runtime || untracked(runtime.epoch) !== epoch) return;
     notifyDesktopHostSettingsLoaded(runtime.connectionId, res);
   } catch {
     // Keep prior confirmed settings on transient failure.
@@ -256,16 +260,24 @@ export function observeDesktopNotificationHost(runtime: HostRuntimeInstance): ()
  * and aligns deduplication, focus suppression, window-scoped click routing, and badge sync with Electron.
  */
 export function installDesktopNotifications(): () => void {
+  const call = createDesktopNotificationAdapter();
+  const requestPermission = createNotificationOnboarding({
+    os: platform.os, call, storage: Storage,
+    active: (): boolean => activeDesktopController === controller && lifecycle() === 'active' &&
+      [...observedHosts.values()].some(({ runtime }) => untracked(runtime.online) && controller.getHostSettings(runtime.connectionId)?.enabled),
+  });
   const controller = createDesktopNotificationController({
     isAnyWindowFocused: isAnyDesktopWindowFocused,
     findOwnerWindow: findDesktopOwnerWindow,
     show: options => Notifications.show(options),
     openTarget: openDesktopNotificationRoute,
+    onEnabled: () => { void requestPermission(); },
     setBadge: count => Notifications.setBadge(count),
   });
 
   activeDesktopController = controller;
-  registerNotificationCallOverride(createDesktopNotificationAdapter());
+  registerNotificationCallOverride(call);
+  effect(() => { if (lifecycle() === 'active') untracked(() => { void requestPermission(); }); });
 
   let offPress: (() => void) | null = null;
   try {

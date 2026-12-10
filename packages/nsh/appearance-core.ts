@@ -313,7 +313,7 @@ export function createNativeAppearanceSync(deps: {
         if (!current()) return;
         const settings = settingsObject(await selectedReaders.readSettings());
         if (!current()) return;
-        deps.reasoningChanged?.(settings.showReasoningTraces === undefined || settings.showReasoningTraces === true);
+        deps.reasoningChanged?.(settings.showReasoningTraces === true);
         const nativeRev = await reset; if (!current()) return;
         const appearance = await appearanceFromSettings(settings, selectedReaders.readThemes); if (!current()) return;
         const next = JSON.stringify(appearance);
