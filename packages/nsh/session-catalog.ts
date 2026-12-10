@@ -3,6 +3,80 @@ import { record, sessionActivityAt, sessionsFrom, text, type Row, type RuntimeEv
 
 export type SessionCatalogIssues = Readonly<{ failedDirectories: readonly string[]; pendingDirectories: readonly string[] }>;
 
+export type SessionIndexDirectoryPagination = Readonly<{
+  hasMore: boolean;
+  nextCursor: string | null;
+}>;
+
+/**
+ * Extracts per-directory pagination metadata (`hasMore`, `nextCursor`) from `/api/yuri/session-index`
+ * with structural sharing so unchanged maps keep the exact previous reference.
+ */
+export function indexSessionDirectoryPagination(
+  entries: readonly { directory: string; hasMore?: unknown; nextCursor?: unknown }[],
+  previous?: ReadonlyMap<string, SessionIndexDirectoryPagination>,
+): ReadonlyMap<string, SessionIndexDirectoryPagination> {
+  const next = new Map<string, SessionIndexDirectoryPagination>();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const key = normalizePath(entry.directory);
+    if (!key) continue;
+    const hasMore = entry.hasMore === true;
+    const rawCursor = typeof entry.nextCursor === 'string' ? entry.nextCursor.trim() : '';
+    const nextCursor = hasMore && rawCursor ? rawCursor : null;
+    const prev = previous?.get(key);
+    next.set(
+      key,
+      prev && prev.hasMore === hasMore && prev.nextCursor === nextCursor
+        ? prev
+        : { hasMore, nextCursor },
+    );
+  }
+  if (previous && previous.size === next.size) {
+    let same = true;
+    for (const [k, v] of next) {
+      if (previous.get(k) !== v) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return previous;
+  }
+  return next;
+}
+
+/**
+ * Merges on-demand paginated directory sessions into the existing catalog while preserving
+ * object references for untouched rows and keeping newest activity first.
+ */
+export function mergeDirectoryPagedSessions(
+  existing: readonly Session[],
+  incoming: readonly Session[],
+): readonly Session[] {
+  if (!incoming.length) return existing;
+  const byId = new Map<string, Session>();
+  for (let i = 0; i < existing.length; i += 1) {
+    const item = existing[i]!;
+    byId.set(item.id, item);
+  }
+  let changed = false;
+  for (let i = 0; i < incoming.length; i += 1) {
+    const candidate = incoming[i]!;
+    if (!candidate.id) continue;
+    const prev = byId.get(candidate.id);
+    if (!prev) {
+      byId.set(candidate.id, candidate);
+      changed = true;
+    } else if (!sameSessionSummary(prev, candidate) && sessionActivityAt(candidate) >= sessionActivityAt(prev)) {
+      byId.set(candidate.id, candidate);
+      changed = true;
+    }
+  }
+  if (!changed) return existing;
+  return [...byId.values()].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a) || b.updated - a.updated);
+}
+
 const isPlainObject = (value: unknown): value is Row =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -295,7 +369,7 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
       next.set(path, [...retained.values()]);
     } else {
       const boundary = filteredRows.length ? Math.min(...filteredRows.map(sessionRank)) : 0, ids = new Set(filteredRows.map(r => r.id));
-      next.set(path, [...filteredRows, ...(entry.hasMore === true ? prior.filter(r => !ids.has(r.id) && (!filteredRows.length || sessionRank(r) < boundary)) : [])]);
+      next.set(path, [...filteredRows, ...(entry.hasMore === true ? prior.filter(r => !ids.has(r.id) && (!filteredRows.length || sessionRank(r) <= boundary)) : [])]);
     }
   }
   const complete = !incomplete && !failed.size && !pending.size;

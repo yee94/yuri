@@ -235,7 +235,7 @@ test('Bot chat grows its composer and preserves the draft through attachment and
     'await app.waitUntil(() => app.layout("id:composer").height === input.height);',
     'await app.keyboard.press("x");',
     'expect(app.value("id:composer")).toBe("x");',
-  ]);
+  ], {}, { platform: 'android', width: 402, height: 874 });
   try {
     const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();

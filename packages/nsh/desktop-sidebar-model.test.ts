@@ -15,6 +15,7 @@ import {
   remoteSessionLocationIdentity,
   remoteSessionMatchKey,
   resolveUnifiedDragCommit,
+  selectLocalDirectoriesToPaginate,
   stabilizeUnifiedSidebarRows,
   unifiedDragRowIdentity,
   unifiedOrderableItems,
@@ -475,6 +476,128 @@ describe('unified rows, structural sharing and drag scopes', () => {
     const s1 = stabilizeUnifiedSidebarRows([], new Map(), rows);
     const s2 = stabilizeUnifiedSidebarRows(s1.rows, s1.byKey, rowsWithRemoteWorktree);
     expect(s2.unchanged).toBe(false);
+  });
+
+  it('shows local show-more footer when server hasMore is true even after all loaded rows are visible', () => {
+    const rows = build({
+      localVisibleLimits: { 'proj-a': 20 },
+      localHasMoreByProjectId: new Map([['proj-a', true]]),
+    });
+    expect(rows.some(r => r.kind === 'project-footer' && r.key === 'more:proj-a' && r.mode === 'show-more')).toBe(true);
+    const exhausted = build({
+      localVisibleLimits: { 'proj-a': 20 },
+      localHasMoreByProjectId: new Map([['proj-a', false]]),
+    });
+    expect(exhausted.some(r => r.kind === 'project-footer' && r.key === 'more:proj-a')).toBe(false);
+  });
+
+  it('emits show-fewer alongside or instead of show-more for expanded local and remote projects', () => {
+    const manyLocal = Array.from({ length: 12 }, (_, i) => makeLocalSession(`l${i}`, `Local ${i}`, 2000 - i));
+    const manyRemote = Array.from({ length: 12 }, (_, i) => remoteRow(`r${i}`, 2000 - i, '/data/workspace/agent'));
+    const remote = remoteSource(agentEntry, manyRemote);
+    const projects = projectUnifiedProjects({
+      localGroups: [{ project: projectA, sessions: manyLocal, allSessions: manyLocal }],
+      remoteProjects: [remote],
+    });
+    const baseInput = {
+      view: 'projects' as const,
+      pinnedLabel: 'Pinned',
+      searchQuery: '',
+      pinned: [],
+      activeTasks: [],
+      projects,
+      localSessionsByProjectId: new Map([['proj-a', manyLocal]]),
+      remoteSourceByProjectId: new Map([['remote-agent', remote]]),
+      collapsedProjects: new Set<string>(),
+      alwaysVisibleLocalIds: null,
+      activeRemoteSessionMatchKey: null,
+      worktreeBranchForRemote: () => '',
+    };
+    const footers = (rows: UnifiedSidebarRow[], projectId: string) =>
+      rows.filter(row => row.kind === 'project-footer' && row.projectId === projectId);
+
+    // Default limit (5): only show-more, never show-fewer.
+    const initial = buildUnifiedSidebarRows({
+      ...baseInput,
+      localVisibleLimits: {},
+      remoteVisibleLimitFor: () => 5,
+    });
+    for (const id of ['proj-a', 'remote-agent']) {
+      expect(footers(initial, id)).toMatchObject([{ mode: 'show-more', remaining: 7 }]);
+    }
+
+    // Partially expanded (limit 8 < 12): both show-more and show-fewer.
+    const partial = buildUnifiedSidebarRows({
+      ...baseInput,
+      localVisibleLimits: { 'proj-a': 8 },
+      remoteVisibleLimitFor: () => 8,
+    });
+    for (const id of ['proj-a', 'remote-agent']) {
+      expect(footers(partial, id)).toMatchObject([{ mode: 'show-more', remaining: 4 }, { mode: 'show-fewer' }]);
+    }
+
+    // Fully expanded (limit 15 >= 12, no hasMore): only show-fewer.
+    const full = buildUnifiedSidebarRows({
+      ...baseInput,
+      localVisibleLimits: { 'proj-a': 15 },
+      remoteVisibleLimitFor: () => 15,
+    });
+    const localFooters = footers(full, 'proj-a');
+    expect(localFooters).toMatchObject([{ key: 'fewer:proj-a', mode: 'show-fewer' }]);
+    const localFullFooter = localFooters[0]!;
+    expect(estimateUnifiedRowHeight(localFullFooter)).toBe(28);
+    expect(footers(full, 'remote-agent')).toMatchObject([{ key: 'remote-fewer:remote-agent', mode: 'show-fewer' }]);
+
+    // Structural sharing swaps the More row reference when its remaining count changes.
+    const s1 = stabilizeUnifiedSidebarRows([], new Map(), initial);
+    const s2 = stabilizeUnifiedSidebarRows(s1.rows, s1.byKey, partial);
+    expect(s2.unchanged).toBe(false);
+    expect(s2.byKey.get('more:proj-a')).not.toBe(s1.byKey.get('more:proj-a'));
+    expect(s2.byKey.get('remote-more:remote-agent')).not.toBe(s1.byKey.get('remote-more:remote-agent'));
+
+    // Search query hides both show-more and show-fewer.
+    const searched = buildUnifiedSidebarRows({
+      ...baseInput,
+      searchQuery: 'Local',
+      localVisibleLimits: { 'proj-a': 15 },
+      remoteVisibleLimitFor: () => 15,
+    });
+    expect(searched.some(r => r.kind === 'project-footer')).toBe(false);
+  });
+
+  it('selects local directories to paginate in K-way merge boundary order and skips unnecessary fetches', () => {
+    const loaded = [
+      makeLocalSession('s1', 'New', 1000),
+      makeLocalSession('s2', 'Mid', 800),
+      makeLocalSession('s3', 'Old', 400),
+    ];
+    // Enough loaded sessions and every hasMore directory is already below the 2nd item boundary (800): no fetch needed.
+    expect(
+      selectLocalDirectoriesToPaginate({
+        candidates: [
+          { directory: '/wt-a', hasMore: true, loading: false, oldestLoadedAt: 500 },
+          { directory: '/wt-b', hasMore: true, loading: false, oldestLoadedAt: 300 },
+        ],
+        loadedSessions: loaded,
+        nextVisibleLimit: 2,
+      }),
+    ).toEqual([]);
+
+    // Directory /wt-hot still has unpaged sessions newer than the 3rd visible item (400): pick freshest tail first, capped at 2.
+    expect(
+      selectLocalDirectoriesToPaginate({
+        candidates: [
+          { directory: '/wt-old', hasMore: true, loading: false, oldestLoadedAt: 450 },
+          { directory: '/wt-hot', hasMore: true, loading: false, oldestLoadedAt: 900 },
+          { directory: '/wt-mid', hasMore: true, loading: false, oldestLoadedAt: 700 },
+          { directory: '/wt-busy', hasMore: true, loading: true, oldestLoadedAt: 950 },
+          { directory: '/wt-done', hasMore: false, loading: false, oldestLoadedAt: 990 },
+        ],
+        loadedSessions: loaded,
+        nextVisibleLimit: 3,
+        maxDirectories: 2,
+      }),
+    ).toEqual(['/wt-hot', '/wt-mid']);
   });
 
   it('formats branchless worktree directory subtitles cleanly', () => {

@@ -167,6 +167,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 3. `desktop-sidebar-rows.tsx`：`DesktopUnifiedProjectHeaderRow` / `DesktopUnifiedSessionRow` / `DesktopUnifiedTaskCardRow` / `DesktopUnifiedProjectFooterRow`，本地与远程共用同一套行组件；通过 `entityKey` 在行内按 O(1) 叶子 signal 读取易变字段（运行/未读/标题生成中等），父列表不因单行状态变化重算。
 4. `desktop-sidebar.tsx`：只做装配，组合上面三层、`createDesktopSidebarDrag`、聚焦滚动与 `<List>` 渲染。
 
+桌面项目列表将「更多」和「更少」分别放在独立的等宽操作行，分页读完后保留「更少」。点「更少」或折叠项目会恢复默认 5 条的显示上限，继续沿用进行中和当前会话的可见规则。
+
 远程新会话草稿：`desktopOpenNewSession(project?, directory?, initialPrompt?, remoteProject?)` 传入 `remoteProject` 时写入 `draftRemoteProject`、`draftProject`、`draftDirectory`（显式目录优先于 `remoteProject.directory`），并在存在 `hubProjectId` 时聚焦该 Hub 项目。无参调用（`Cmd+N`）且当前是远程会话时，沿用该会话的 `remoteProject` 与当前目录；传入本地项目或仅传目录则把 `draftRemoteProject` 清回 `null`。远程会话创建/发送后调用 `desktopBumpRemoteCatalogSync()` 递增 `remoteCatalogSyncRevision`，侧栏控制器据此立即重拉目录。覆盖测试：`desktop-sidebar-model.test.ts`、`desktop-state-remote-draft.test.ts`。
 
 ## Native design
@@ -320,7 +322,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - Mermaid 围栏由 NSH `TextView` 扩展渲染。Web 和 NSH 复用 Pele 的布局和主题映射，NSH 将主题色写入 SVG 后交给原生 `Image`，点击走原生全屏、缩放和平移。无效围栏保留可选中、复制的源码。相同主题、日期和源码复用有界布局结果，普通 Markdown 不执行 Mermaid 布局。
 - `resources.read` 的 raster 可选尺寸 metadata 只用于预布局；全屏原件通过 `ResourceRasterImage` 在原生层读取，单边4096px、总像素800万的预算随 EXIF 方向采样，旧 decode completion、后台/Host 切换和原 lease 退休都不能继续绘制。公开组件合同与平台证据见 `RESOURCE-RASTER-CONTRACT.md`。
 - 工具 artwork/13–14pt 尺寸复用共享 `toolIconModel.ts`；16pt leading slot 内的 active 状态使用 12pt 九点波纹（与 Web 相同的 2400ms/delay），后台/失效/减弱动画停止原生 motion。只有 active Shell 维护耗时计时器，其它工具不显示计时器或重复 Running/Completed 标签。工具 title/description/icon 色由根 appearance 快照按 Web `cssGenerator` 的颜色混合规则解析，保存在 JS-only `toolTokens`，不扩张 Swift cssVars 白名单。单文件工具行仍是一行截断的相对路径和右侧合计。多文件 apply_patch 与 Web 一样可换行显示每个 basename 及其自身增减，同路径合并计数；不拼接完整路径，也不另显示合计。该行没有现成文件类型图标组件，不自建扩展名映射。导航仍使用完整历史路径。
-- `text-motion.tsx` 统一拥有原生文字动效：扫光以 `ShaderEffect` 读取原 Text 的 glyph alpha，对齐 Web 的 220% 渐变宽度、38%/50%/62% 高光位置和 1700ms linear 周期，不再用整段 opacity 呼吸替代。只在 active/current/前台且非 reduceMotion 时绑定 shader source，文字/主题更新不重启动画；NSH 0.4 无 GPU 的平台回退仍为原 Text，不宣称该设备有扫光。该版本 shader 有离屏绘制和帧回读成本，多 active 标签的帧耗时/耗电仍需设备测量。
+- `text-motion.tsx` 统一拥有原生文字动效：四端（iOS / Android / macOS / Windows）均实现对齐 Web `.animate-text-shimmer` 的 1700ms 线性从左到右扫光高光效果。采用结构挂载（`mounted`：`active && current && !reduceMotion`）与播放门控（`running`：`isVisible && !androidMotionInFlight`）双层分离：静默态及由活跃转为静默的历史行立即卸载全部包装节点、`AnimatedValue` 与事件/滚动订阅，退回单个纯 `Text`；前后台切换与 Android 滚动/切页仅暂停动画（并卸载 Android/macOS 遮罩层以避开滚动期 `saveLayer`），不拆建视图树或重复触发 `onLayout`。iOS（Metal）与 Windows（D3D12/D3D11 共享纹理）使用 `ShaderEffect` 读取原 Text 的 glyph alpha（220% 渐变宽度、38%/50%/62% 高光位置，静止文案仅缓存一次子纹理）；macOS 与 Android 使用 `maskImage` 线性渐变遮罩叠加反向平移高光层（`SweepShimmerTextActive`，光带宽度上限 220dp 且小幅布局抖动不重启关键帧），避免离屏 shader 回读并确保文字本体常驻主布局流；类名拆分结果有界缓存且保留原始 `props` 引用，文字/主题更新不重启动画。
 - Shell 耗时直接以带 `tabular-nums`、`flexShrink: 0` 的静态 `Text` 渲染（无滚动/位移动效），不改变 `nativeToolDuration` 的格式和原有唯一计时器。
 - 工具组摘要使用 `NativeFlipUpText`：播放期间固定两层文字，至多保留一个最新待播值，结束后继续；不因高频更新反复打断。active/current/生命周期或 reduceMotion 关闭时，即使文字相同也撤销旧完成回调并立即落定。`text-motion-model.test.ts` 和生产 `text-motion-native.test.ts` 覆盖时长常量、高频合并与中途关闭；后者默认为 headless，`NSH_TEXT_MOTION_IOS=1` 启用 UIKit 截帧，不能以 headless 通过宣称 GPU 或真机帧率已验收。
 - 本轮动效证据：72 项聚焦回归与 `nsh:check` 通过，Android 三 ABI APK 构建成功；UIKit 生产组件 fixture 已验证浅/深色显示、扫光分时像素变化、9.9s→10.0s 的翻动中间态、跨分钟、缩位及高频最终值。分时截图位于 `.nsh/text-motion-*.png`，测例用延迟更新绕开原生测试 `press` 默认等待有限动画结束的行为。未连接 Android 设备，未验证其 GPU 实际扫光及帧率；未做多标签并发功耗/性能测量。`dead-code` 已检查，新 fixture 是 CLI 字符串入口，静态分析仍将其列为 unused。

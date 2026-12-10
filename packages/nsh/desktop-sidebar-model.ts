@@ -169,7 +169,7 @@ export type UnifiedSidebarRow =
       kind: 'project-footer';
       key: string;
       projectId: string;
-      mode: 'show-more' | 'notice';
+      mode: 'show-more' | 'show-fewer' | 'notice';
       remaining: number;
       project: UnifiedProjectRecord;
     }>
@@ -438,6 +438,47 @@ function selectVisibleSlice<T>(
   return visible;
 }
 
+export type LocalDirectoryPaginationCandidate = Readonly<{
+  directory: string;
+  hasMore: boolean;
+  loading: boolean;
+  oldestLoadedAt: number | null;
+}>;
+
+/**
+ * Selects up to `maxDirectories` local directories to fetch the next cursor page for when
+ * expanding a local project in the sidebar. Prioritizes the directory with the freshest
+ * loaded tail boundary (K-way merge order) so newer unpaged sessions appear before older ones.
+ */
+export function selectLocalDirectoriesToPaginate(input: {
+  candidates: readonly LocalDirectoryPaginationCandidate[];
+  loadedSessions: readonly Session[];
+  nextVisibleLimit: number;
+  maxDirectories?: number;
+}): string[] {
+  const maxDirs = Math.max(1, input.maxDirectories ?? 2);
+  const eligible = input.candidates.filter(c => c.hasMore && !c.loading);
+  if (eligible.length === 0) return [];
+  const needByCount = input.loadedSessions.length < input.nextVisibleLimit;
+  const boundarySession =
+    !needByCount && input.nextVisibleLimit > 0
+      ? input.loadedSessions[input.nextVisibleLimit - 1]
+      : undefined;
+  const boundaryAt = boundarySession ? sessionActivityAt(boundarySession) : null;
+  const needed = needByCount
+    ? eligible
+    : eligible.filter(c => c.oldestLoadedAt === null || (boundaryAt !== null && c.oldestLoadedAt >= boundaryAt));
+  if (needed.length === 0) return [];
+  const sorted = [...needed].sort((a, b) => {
+    const aKnown = a.oldestLoadedAt !== null;
+    const bKnown = b.oldestLoadedAt !== null;
+    if (aKnown && bKnown) return b.oldestLoadedAt! - a.oldestLoadedAt!;
+    if (aKnown !== bKnown) return aKnown ? -1 : 1;
+    return 0;
+  });
+  return sorted.slice(0, maxDirs).map(c => c.directory);
+}
+
 /**
  * Pure projection from unified projects/pinned/tasks into the flat 6-kind row list
  * rendered by DesktopSidebar's single virtualized `<List>`.
@@ -450,6 +491,7 @@ export function buildUnifiedSidebarRows(input: {
   activeTasks: readonly UnifiedSessionRecord[];
   projects: readonly UnifiedProjectRecord[];
   localSessionsByProjectId: ReadonlyMap<string, readonly Session[]>;
+  localHasMoreByProjectId?: ReadonlyMap<string, boolean>;
   remoteSourceByProjectId: ReadonlyMap<string, RemoteProjectSourceInput>;
   collapsedProjects: ReadonlySet<string>;
   localVisibleLimits: Readonly<Record<string, number>>;
@@ -512,11 +554,12 @@ export function buildUnifiedSidebarRows(input: {
 
     if (project.origin.kind === 'local') {
       const sessions = input.localSessionsByProjectId.get(project.id) ?? [];
+      const limit = input.localVisibleLimits[project.id] ?? defaultLimit;
       const visible = q
         ? sessions
         : selectVisibleSlice(
             sessions,
-            input.localVisibleLimits[project.id] ?? defaultLimit,
+            limit,
             s => Boolean(input.alwaysVisibleLocalIds?.has(s.id)),
           );
       const scopeId = `project:${project.id}`;
@@ -530,7 +573,10 @@ export function buildUnifiedSidebarRows(input: {
         });
       }
       const remaining = q ? 0 : sessions.length - visible.length;
-      if (remaining > 0) {
+      const hasMore = !q && Boolean(input.localHasMoreByProjectId?.get(project.id));
+      const canShowMore = !q && (remaining > 0 || hasMore);
+      const canShowFewer = !q && limit > defaultLimit && sessions.length > defaultLimit;
+      if (canShowMore) {
         rows.push({
           kind: 'project-footer',
           key: `more:${project.id}`,
@@ -540,16 +586,27 @@ export function buildUnifiedSidebarRows(input: {
           project,
         });
       }
+      if (canShowFewer) {
+        rows.push({
+          kind: 'project-footer',
+          key: `fewer:${project.id}`,
+          projectId: project.id,
+          mode: 'show-fewer',
+          remaining: 0,
+          project,
+        });
+      }
     } else {
       const remoteSource = input.remoteSourceByProjectId.get(project.id);
       if (!remoteSource) continue;
       const orderedRows = remoteSource.orderedRows;
       const target = remoteSource.entry.target;
+      const limit = input.remoteVisibleLimitFor(project.id);
       const visible = q
         ? orderedRows
         : selectVisibleSlice(
             orderedRows,
-            input.remoteVisibleLimitFor(project.id),
+            limit,
             row =>
               remoteSource.runningSessionIds.has(row.id) ||
               (input.activeRemoteSessionMatchKey !== null &&
@@ -577,15 +634,30 @@ export function buildUnifiedSidebarRows(input: {
           dragScope: scopeId,
         });
       }
-      if (!q && remoteSource.online && (visible.length < orderedRows.length || remoteSource.hasMore)) {
-        rows.push({
-          kind: 'project-footer',
-          key: `remote-more:${project.id}`,
-          projectId: project.id,
-          mode: 'show-more',
-          remaining: Math.max(0, orderedRows.length - visible.length),
-          project,
-        });
+      const remaining = q ? 0 : Math.max(0, orderedRows.length - visible.length);
+      const canShowMore = !q && remoteSource.online && (remaining > 0 || remoteSource.hasMore);
+      const canShowFewer = !q && remoteSource.online && limit > defaultLimit && orderedRows.length > defaultLimit;
+      if (canShowMore || canShowFewer) {
+        if (canShowMore) {
+          rows.push({
+            kind: 'project-footer',
+            key: `remote-more:${project.id}`,
+            projectId: project.id,
+            mode: 'show-more',
+            remaining,
+            project,
+          });
+        }
+        if (canShowFewer) {
+          rows.push({
+            kind: 'project-footer',
+            key: `remote-fewer:${project.id}`,
+            projectId: project.id,
+            mode: 'show-fewer',
+            remaining: 0,
+            project,
+          });
+        }
       } else if (visible.length === 0 && (!remoteSource.online || remoteSource.loading || remoteSource.complete)) {
         rows.push({
           kind: 'project-footer',

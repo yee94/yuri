@@ -489,7 +489,8 @@ export function createProjectsController(active: () => boolean = () => true, tra
       }
       const boundary = filteredHead.length ? Math.min(...filteredHead.map(projectSessionActivity)) : 0;
       const tail = old?.loaded && dir.hasMore === true ? (oldSessions ?? []).filter(r => projectSessionActivity(r) <= boundary) : [];
-      next[path] = { sessions: old?.loaded ? merge(tail, filteredHead) : filteredHead, ...(indexed ? { indexed, indexedRunStarts } : {}), cursor: dir.hasMore === true ? old?.cursor ?? null : null, loaded: old?.loaded ?? false, hasMore: old?.loaded && dir.hasMore === true ? old.hasMore : dir.hasMore === true };
+      const indexCursor = typeof dir.nextCursor === 'string' && dir.nextCursor.trim() ? dir.nextCursor.trim() : null;
+      next[path] = { sessions: old?.loaded ? merge(tail, filteredHead) : filteredHead, ...(indexed ? { indexed, indexedRunStarts } : {}), cursor: dir.hasMore === true ? (old?.loaded ? old.cursor ?? null : old?.cursor ?? indexCursor) : null, loaded: old?.loaded ?? false, hasMore: old?.loaded && dir.hasMore === true ? old.hasMore : dir.hasMore === true };
     }
     for (const [p, b] of Object.entries(next)) {
       const key = normalizePath(p);
@@ -558,10 +559,23 @@ export function createProjectsController(active: () => boolean = () => true, tra
     return dedupeFlight(flights, directory, async () => {
       const valid = () => alive && lane.current(), rev = catalogRev; pendingSet.add(directory);
       try {
-        const cursor = reset ? null : old?.cursor, page = projectsSessionPage(await lane.request(`/api/session?${query(directory)}&parentID=null&limit=20&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`), directory);
+        const initialCursor = reset ? null : old?.cursor;
+        let cursor = initialCursor;
+        let page = projectsSessionPage(await lane.request(`/api/session?${query(directory)}&parentID=null&limit=20&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`), directory);
         if (!valid() || rev !== catalogRev) return;
         if (page.cursor && page.cursor === cursor) throw new Error('Session cursor did not advance');
-        const rows = page.sessions.filter(r => r.directory === directory && !r.archived);
+        let rows = page.sessions.filter(r => r.directory === directory && !r.archived);
+        if (!reset && !initialCursor && page.cursor && old?.sessions.length) {
+          const knownIds = new Set(old.sessions.map(r => r.id));
+          if (rows.every(r => knownIds.has(r.id))) {
+            cursor = page.cursor;
+            const nextPage = projectsSessionPage(await lane.request(`/api/session?${query(directory)}&parentID=null&limit=20&order=desc&cursor=${encodeURIComponent(cursor)}`), directory);
+            if (!valid() || rev !== catalogRev) return;
+            if (nextPage.cursor && nextPage.cursor === cursor) throw new Error('Session cursor did not advance');
+            rows = merge(rows, nextPage.sessions.filter(r => r.directory === directory && !r.archived));
+            page = nextPage;
+          }
+        }
         buckets.set({ ...buckets(), [directory]: { ...buckets()[directory], sessions: reset ? rows : merge(buckets()[directory]?.sessions ?? [], rows), loaded: true, cursor: page.cursor, hasMore: !!page.cursor } });
       } catch (f) { if (valid()) fail(f); } finally { if (valid()) pendingSet.delete(directory); }
     });

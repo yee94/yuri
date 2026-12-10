@@ -8,18 +8,21 @@ import { newSessionUIEntry, newSessionUIScenarios } from './new-session-ui-steps
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 describe('new-session headless fixture preparation without starting an engine', () => {
-  it.each([newSessionUIEntry, 'new-session-production.fixture.tsx'])('stages %s with exact capabilities, absolute theme, isolated Storage and explicit non-iOS Sheet runtime', entry => {
+  it.each([
+    { entry: newSessionUIEntry, platform: 'android' as const },
+    { entry: 'new-session-production.fixture.tsx', platform: 'macos' as const },
+  ])('stages $entry with exact capabilities, absolute theme and isolated $platform Storage', ({ entry, platform }) => {
     const temporary = mkdtempSync(path.join(tmpdir(), 'new-session-runner-contract-'));
     try {
       const originalConfig = readFileSync(path.join(directory, 'nsh.json'), 'utf8');
       const steps = [...newSessionUIScenarios.modelAgentVariant, ...newSessionUIScenarios.unknownCreateRecovery];
-      const prepared = prepareNewSessionNativeFixture(directory, temporary, entry, steps);
+      const prepared = prepareNewSessionNativeFixture(directory, temporary, entry, steps, platform);
       const appDir = path.dirname(prepared.test);
       const sourceConfig = JSON.parse(originalConfig);
       expect(JSON.parse(readFileSync(path.join(appDir, 'nsh.json'), 'utf8'))).toEqual({ ...sourceConfig, theme: path.join(appDir, sourceConfig.theme) });
       expect(readFileSync(path.join(appDir, 'App.tsx'), 'utf8')).toBe(`import ${JSON.stringify(`./${entry}`)};\n`);
       const script = readFileSync(prepared.test, 'utf8');
-      expect(script).toContain("platform: 'macos', storage: {}, network: {}");
+      expect(script).toContain(`platform: ${JSON.stringify(platform)}, storage: {}, network: {}`);
       expect(script).toContain(steps.join('\n'));
       expect(script).toContain('finally { app.dispose(); }');
       expect(prepared.host).toBe(path.join(temporary, 'host.js'));

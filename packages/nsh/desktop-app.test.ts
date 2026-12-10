@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -43,6 +43,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
       const questionAutoDelegate = ${JSON.stringify(options?.questionAutoDelegate === true)};
       const extraSessionCount = ${JSON.stringify(options?.extraSessionCount ?? 0)};
+      const pagedSessions = ${JSON.stringify(options?.pagedSessions === true)};
       let qadRevision = 1;
       let qadPaused = false;
       let qadAutoReplied = false;
@@ -142,10 +143,12 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           let body = {};
           if (p === '/api/config/settings') {
             body = { projects: [{ id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' }] };
-          } else if (p === '/api/command') {
-            body = { data: [{ name: 'global-command', template: 'echo global' }] };
-          } else if (p === '/api/command?location%5Bdirectory%5D=%2Fworkspace%2Fyuri') {
-            body = { data: [{ name: 'project-command', template: 'echo project' }] };
+          } else if (p === '/api/agent' || p === '/api/agent?location%5Bdirectory%5D=%2Fworkspace%2Fyuri') {
+            body = { data: [{ name: p === '/api/agent' ? 'global-agent' : 'project-agent', mode: 'primary' }] };
+          } else if (p.startsWith('/api/config/agents/metadata')) {
+            body = { agents: { 'global-agent': { scope: 'user' }, 'project-agent': { scope: 'project' } } };
+          } else if (p.startsWith('/api/config/agents/project-agent/config')) {
+            body = { scope: 'project', source: 'json', config: {} };
           } else if (p === '/api/config/plugins') {
             body = { entries: [{ id: 'fixture-plugin', spec: 'fixture-plugin', scope: 'user', options: { enabled: true } }], files: [] };
           } else if (p === '/api/config/plugins/entry/fixture-plugin' && input.method === 'PATCH') {
@@ -162,6 +165,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               available: true,
               directories: [{
                 directory: '/workspace/yuri',
+                ...(pagedSessions ? { hasMore: true, nextCursor: 'cur_page_2' } : {}),
                 sessions: [
                   ...createdSessions,
                   { id: 'ses_desk_1', title: 'Desktop smoke session', model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon' }, time: { updated: Date.now() } },
@@ -335,6 +339,20 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               };
             }
             body = { ok: true, model: sessionModel };
+          } else if (p.startsWith('/api/session/wt_archived_early/message')) {
+            body = {
+              data: [
+                { id: 'arch_msg_1', role: 'user', time: { created: Date.now() - 260_000 }, content: [{ type: 'text', text: 'Archived preview prompt' }] },
+                { id: 'arch_msg_2', role: 'assistant', time: { created: Date.now() - 255_000 }, content: [{ type: 'text', text: 'Archived preview reply' }] },
+              ],
+            };
+          } else if (p === '/api/session/wt_archived_early' || p.startsWith('/api/session/wt_archived_early?')) {
+            body = {
+              id: 'wt_archived_early',
+              title: 'Early archived session',
+              location: { directory: '/workspace/yuri' },
+              time: { updated: Date.now() - 300_000, archived: Date.now() - 250_000 },
+            };
           } else if (p === '/api/session/ses_desk_1' || p.startsWith('/api/session/ses_desk_1?')) {
             body = { data: { id: 'ses_desk_1', title: 'Desktop smoke session', location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
           } else if (p.startsWith('/api/config/catalog/providers')) {
@@ -381,11 +399,67 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             const found = createdSessions.find(s => s.id === sid);
             body = { data: { id: sid, title: found?.title || sid, execution: { type: 'idle' }, model: sessionModel, agent: 'build' } };
           } else if (p.startsWith('/api/session?')) {
-            body = {
-              data: p.includes('search=vps')
-                ? [{ id: 'ses_desk_1', title: 'Desktop smoke session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() } }]
-                : [],
-            };
+            if (pagedSessions && p.includes('directory=%2Fworkspace%2Fyuri') && p.includes('cursor=cur_page_2') && !p.includes('search=')) {
+              body = {
+                data: [
+                  { id: 'ses_older_21', title: 'Older worktree session 21', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 86_400_000 } },
+                ],
+                cursor: {},
+              };
+            } else if (pagedSessions && p.includes('search=early')) {
+              if (p.includes('directory=%2Fworkspace%2Fyuri') && p.includes('cursor=wt_p2')) {
+                body = {
+                  data: [
+                    { id: 'wt_early_page2', title: 'Early worktree page 2 session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 400_000 } },
+                  ],
+                  cursor: {},
+                };
+              } else if (p.includes('directory=%2Fworkspace%2Fyuri')) {
+                body = {
+                  data: [
+                    { id: 'wt_archived_early', title: 'Early archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 300_000, archived: Date.now() - 250_000 } },
+                    ...Array.from({ length: 29 }, (_, idx) => ({
+                      id: 'wt_early_' + idx,
+                      title: 'Early worktree filler ' + idx,
+                      location: { directory: '/workspace/yuri' },
+                      time: { updated: Date.now() - (idx + 10) * 1000 },
+                    })),
+                  ],
+                  cursor: { next: 'wt_p2' },
+                };
+              } else if (p.includes('cursor=global_p2')) {
+                body = {
+                  data: [
+                    { id: 'global_early_page2', title: 'Early global page 2 session', location: { directory: '/other/repo' }, time: { updated: Date.now() - 500_000 } },
+                  ],
+                  cursor: {},
+                };
+              } else {
+                body = {
+                  data: Array.from({ length: 30 }, (_, idx) => ({
+                    id: 'global_early_' + idx,
+                    title: 'Early other repo ' + idx,
+                    location: { directory: '/other/repo' },
+                    time: { updated: Date.now() - idx * 1000 },
+                  })),
+                  cursor: { next: 'global_p2' },
+                };
+              }
+            } else if (p.includes('archived=true')) {
+              body = {
+                data: [
+                  { id: 'wt_archived_early', title: 'Early archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 300_000, archived: Date.now() - 250_000 } },
+                  { id: 'wt_archived_second', title: 'Second archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 900_000, archived: Date.now() - 800_000 } },
+                ],
+                cursor: {},
+              };
+            } else {
+              body = {
+                data: p.includes('search=vps')
+                  ? [{ id: 'ses_desk_1', title: 'Desktop smoke session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() } }]
+                  : [],
+              };
+            }
           } else if (p.startsWith('/api/yuri/content-search')) {
             body = {
               hits: p.includes('q=vps')
@@ -735,31 +809,31 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.setViewport(1280, 800);
       await app.waitFor("Yuri Workspace");
       await app.press("id:desktop-footer-settings");
-      await app.press("id:desktop-settings-nav-commands");
-      await app.waitFor("global-command");
+      await app.press("id:desktop-settings-nav-agents");
+      await app.waitFor("global-agent");
       const scope = "id:desktop-settings-project-scope";
       const close = "id:desktop-settings-close";
       const checkPlacement = () => expect(app.layout(scope).x + app.layout(scope).width <= app.layout(close).x).toBe(true);
       checkPlacement();
       await app.press(scope);
       await app.press("Yuri Workspace");
-      await app.waitFor("project-command");
-      await app.press("id:desktop-settings-master-list >> text:project-command >> nth=0");
-      await app.waitFor("id:settings-template");
+      await app.waitFor("project-agent");
+      await app.press("id:desktop-settings-master-list >> text:project-agent >> nth=0");
+      await app.waitFor("id:settings-description");
       checkPlacement();
-      await app.type("id:settings-template", "Unsaved draft");
+      await app.type("id:settings-description", "Unsaved draft");
       await app.waitUntil(() => app.enabled(scope));
       const dialogsBefore = app.dialogs().length;
       app.onDialog(() => "Cancel");
       await app.press(scope);
       await app.press("Global");
       expect(app.dialogs().length).toBe(dialogsBefore + 1);
-      expect(app.value("id:settings-template")).toContain("Unsaved draft");
+      expect(app.value("id:settings-description")).toContain("Unsaved draft");
       app.onDialog(() => "Discard");
       await app.press(scope);
       await app.press("Global");
       expect(app.dialogs().length).toBe(dialogsBefore + 2);
-      await app.waitFor("global-command");
+      await app.waitFor("global-agent");
       await app.waitFor("id:desktop-settings-master-detail-empty");
       await app.press("id:desktop-settings-nav-plugins");
       await app.waitFor("fixture-plugin");
@@ -887,6 +961,44 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-command-palette", { state: "gone" });
       await app.waitFor("id:desktop-chat-transcript");
     `);
+  }, 60_000);
+
+  test('opens the archived sessions page from the command palette', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("id:desktop-sidebar");
+      await app.press("id:desktop-global-search-button");
+      await app.waitFor("id:desktop-command-palette");
+      await app.type("id:desktop-command-palette-input", "查看已归档");
+      await app.press("id:desktop-palette-item-cmd:open-archived-sessions");
+      await app.waitFor("id:desktop-command-palette", { state: "gone" });
+      await app.waitFor("id:desktop-settings-window");
+      await app.waitFor("Archived sessions");
+      await app.press("label:yuri");
+      await app.waitFor("Early archived session");
+      await app.waitFor("Second archived session");
+      // Project path appears only once in the project header, not repeated on each session row.
+      expect(app.texts().filter(item => item === "/workspace/yuri").length).toBe(1);
+      // Session row keeps preview and restore actions inline on the right without stacking.
+      const previewBox = app.layout("id:archived-session-preview-wt_archived_early");
+      const restoreBox = app.layout("id:archived-session-restore-wt_archived_early");
+      expect(previewBox && restoreBox && Math.abs(previewBox.y - restoreBox.y) <= 2 && restoreBox.x > previewBox.x).toBe(true);
+      // Search filters sessions inside the project cleanly.
+      await app.type("id:archived-sessions-search-input", "Second");
+      await app.waitFor("Early archived session", { state: "gone" });
+      await app.waitFor("Second archived session");
+      await app.press("id:archived-sessions-search-clear");
+      await app.waitFor("Early archived session");
+      // Clicking preview opens the archived transcript with localized roles and restore button.
+      await app.press("id:archived-session-preview-wt_archived_early");
+      await app.waitFor("Archived preview prompt");
+      await app.waitFor("Archived preview reply");
+      await app.waitFor("id:archived-session-restore");
+      // Going back from preview returns directly to the same project's archived list.
+      await app.press("id:desktop-settings-back");
+      await app.waitFor("Early archived session");
+      await app.waitFor("Second archived session");
+    `, { platform: 'macos' });
   }, 60_000);
 
   test('collapses and reopens sidebar and bottom terminal smoothly without layout conflict', () => {
@@ -1657,6 +1769,35 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos' });
   }, 60_000);
 
+  test('paginates older local project sessions via sidebar show-more and recalls archived/paginated hits in command palette', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("Desktop smoke session");
+
+      // Local project exposes Show more when server reports hasMore even if all 3 cached rows fit in view
+      await app.waitFor("id:desktop-project-show-more-proj_1");
+      await app.press("id:desktop-project-show-more-proj_1");
+      await app.waitFor("Older worktree session 21");
+
+      // Open session so focus directory is /workspace/yuri, then open Command Palette
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.press("id:desktop-global-search-button");
+      await app.waitFor("id:desktop-command-palette");
+      await app.press("id:desktop-palette-tab-sessions");
+      await app.type("id:desktop-command-palette-input", "early");
+
+      // Truncated global top-30 triggers focused directory recall including archived sessions
+      await app.waitFor("Early archived session");
+      await app.waitFor("id:desktop-palette-item-more:sessions-server");
+
+      // Clicking load more fetches the next cursor page without closing the palette
+      await app.press("id:desktop-palette-item-more:sessions-server");
+      await app.waitFor("Early worktree page 2 session");
+    `, { platform: 'macos', pagedSessions: true });
+  }, 60_000);
+
   test('restores opened right sidebar document tabs and files/git rail content after app restart', () => {
     const entryPath = path.join(nshRoot, 'desktop-test-app.tsx');
     runDesktopSmoke(`
@@ -1815,6 +1956,58 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(edgeAfter.y + edgeAfter.height).toBeLessThanOrEqual(listBottom - 16);
       expect(edgeAfter.y).toBeGreaterThan(listTop + listBox.height * 0.55);
       expect(Math.abs(edgeAfter.y - edgeBefore.y)).toBeLessThan(100);
+    `, { platform: 'macos', extraSessionCount: 18 });
+  }, 60_000);
+
+  test('supports sidebar show-more/show-fewer and resets expanded project slice after collapse and reopen', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 900);
+      await app.waitFor("Yuri Workspace");
+      await app.waitFor("Desktop smoke session");
+
+      // Default slice shows 5 sessions: ses_desk_1, ses_desk_run, ses_scroll_1..3.
+      await app.waitFor("id:desktop-session-row-ses_scroll_3");
+      await app.waitFor("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-project-show-fewer-proj_1", { state: "gone" });
+      await app.waitFor("id:desktop-session-row-ses_scroll_4", { state: "gone" });
+
+      // 1. Expand once (+10 -> 15 visible out of 20): More and Fewer occupy two full-width rows.
+      await app.press("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_scroll_10");
+      await app.waitFor("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-project-show-fewer-proj_1");
+      const moreBox = app.layout("id:desktop-project-show-more-proj_1");
+      const fewerBox = app.layout("id:desktop-project-show-fewer-proj_1");
+      expect(fewerBox.y - moreBox.y).toBeGreaterThanOrEqual(moreBox.height - 1);
+      expect(fewerBox.x).toBe(moreBox.x);
+      expect(fewerBox.width).toBe(moreBox.width);
+
+      // 2. Click Fewer: collapses back to default 5 sessions, hiding Fewer and keeping More.
+      await app.press("id:desktop-project-show-fewer-proj_1");
+      await app.waitFor("id:desktop-project-show-fewer-proj_1", { state: "gone" });
+      await app.waitFor("id:desktop-session-row-ses_scroll_4", { state: "gone" });
+      await app.waitFor("id:desktop-session-row-ses_scroll_3");
+      await app.waitFor("id:desktop-project-show-more-proj_1");
+
+      // 3. Expand twice to exhaust all 20 sessions: More disappears, only Fewer remains.
+      await app.press("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_scroll_10");
+      await app.press("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_scroll_18");
+      await app.waitFor("id:desktop-project-show-more-proj_1", { state: "gone" });
+      await app.waitFor("id:desktop-project-show-fewer-proj_1");
+
+      // 4. Collapse project and expand again: restores default 5 sessions (not the expanded 20).
+      await app.press("id:desktop-project-row-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_desk_1", { state: "gone" });
+      await app.waitFor("id:desktop-project-show-fewer-proj_1", { state: "gone" });
+
+      await app.press("id:desktop-project-row-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("id:desktop-session-row-ses_scroll_3");
+      await app.waitFor("id:desktop-session-row-ses_scroll_4", { state: "gone" });
+      await app.waitFor("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-project-show-fewer-proj_1", { state: "gone" });
     `, { platform: 'macos', extraSessionCount: 18 });
   }, 60_000);
 });

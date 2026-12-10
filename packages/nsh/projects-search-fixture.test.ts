@@ -40,7 +40,7 @@ function controllerFor(host: Host, focus: () => string | undefined) {
   const imports: Record<string, unknown> = {
     nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
     './state': scope.state, './page-operations': scope.operations,
-    '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
+    '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata: () => null }, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
     './navigation-page': {}, './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {},
   };
   const exports: Record<string, unknown> = {};

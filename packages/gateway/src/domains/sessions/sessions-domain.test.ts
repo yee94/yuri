@@ -258,6 +258,89 @@ describe('session index', () => {
     expect(restarted.findBySessionId('ses_wt_offline')?.title).toBe('Worktree Offline');
     await restarted.stop();
   });
+
+  it('persists nextCursor for exact 20-row pages and flips hasMore while clearing stale nextCursor on trim', async () => {
+    const dirExact = tempDir();
+    const dirTruncated = tempDir();
+    const base = 1_750_000_000_000;
+    const makeSession = (prefix: string, directory: string, idx: number): Json => ({
+      id: `${prefix}_${idx}`,
+      title: `Chat ${idx}`,
+      location: { directory },
+      time: { created: base + idx * 1_000, updated: base + idx * 1_000 },
+    });
+    const exactPage = Array.from({ length: 20 }, (_, i) => makeSession('ses_exact', dirExact, 20 - i));
+    const truncatedPage1 = [
+      ...Array.from({ length: 19 }, (_, i) => makeSession('ses_trunc', dirTruncated, 30 - i)),
+      { id: 'ses_child_skip', parentID: 'ses_trunc_30', title: 'Subagent', location: { directory: dirTruncated }, time: { created: base, updated: base } },
+    ];
+    const truncatedPage2 = Array.from({ length: 5 }, (_, i) => makeSession('ses_trunc', dirTruncated, 10 - i));
+
+    const index = createSessionIndex({
+      db: await memoryDb(),
+      upstream: upstreamOf((url) => {
+        if (url.pathname !== '/api/session') return new Response('not found', { status: 404 });
+        const dir = url.searchParams.get('directory');
+        const cursor = url.searchParams.get('cursor');
+        if (dir === dirExact) {
+          return Response.json({ data: exactPage, cursor: { next: 'cur_page_2' } });
+        }
+        if (dir === dirTruncated) {
+          if (!cursor) return Response.json({ data: truncatedPage1, cursor: { next: 'cur_trunc_2' } });
+          return Response.json({ data: truncatedPage2, cursor: { next: 'cur_trunc_3' } });
+        }
+        return Response.json({ data: [], cursor: {} });
+      }),
+    });
+
+    index.enqueue([dirExact, dirTruncated]);
+    await index.whenIdle();
+    const dirs = index.snapshot().directories as Json[];
+    const exactEntry = dirs.find((d) => d.directory === dirExact);
+    const truncEntry = dirs.find((d) => d.directory === dirTruncated);
+    expect(exactEntry).toMatchObject({ hasMore: true, nextCursor: 'cur_page_2' });
+    expect(exactEntry!.sessions).toHaveLength(20);
+    // Page 2 yielded 24 active roots total so 4 were trimmed; nextCursor stays null to avoid skipping them.
+    expect(truncEntry).toMatchObject({ hasMore: true, nextCursor: null });
+    expect(truncEntry!.sessions).toHaveLength(20);
+
+    // Upserting a 21st session triggers trim, flipping hasMore=true and clearing stale nextCursor.
+    expect(index.upsert(makeSession('ses_exact', dirExact, 99))).toBe(true);
+    const afterTrim = (index.snapshot().directories as Json[]).find((d) => d.directory === dirExact);
+    expect(afterTrim).toMatchObject({ hasMore: true, nextCursor: null });
+    expect(afterTrim!.sessions).toHaveLength(20);
+    await index.stop();
+  });
+
+  it('marks hasMore=true when live upsert trims an initially complete 20-session directory', async () => {
+    const dir = tempDir();
+    const base = 1_750_000_000_000;
+    const makeSession = (idx: number): Json => ({
+      id: `ses_full_${idx}`,
+      title: `Full ${idx}`,
+      location: { directory: dir },
+      time: { created: base + idx * 1_000, updated: base + idx * 1_000 },
+    });
+    const initial20 = Array.from({ length: 20 }, (_, i) => makeSession(20 - i));
+    const index = createSessionIndex({
+      db: await memoryDb(),
+      upstream: upstreamOf((url) => {
+        if (url.pathname === '/api/session') return Response.json({ data: initial20, cursor: {} });
+        return new Response('not found', { status: 404 });
+      }),
+    });
+
+    index.enqueue([dir]);
+    await index.whenIdle();
+    const before = (index.snapshot().directories as Json[]).find((d) => d.directory === dir);
+    expect(before).toMatchObject({ hasMore: false, nextCursor: null });
+
+    expect(index.upsert(makeSession(21))).toBe(true);
+    const after = (index.snapshot().directories as Json[]).find((d) => d.directory === dir);
+    expect(after).toMatchObject({ hasMore: true, nextCursor: null });
+    expect(after!.sessions).toHaveLength(20);
+    await index.stop();
+  });
 });
 
 describe('session index recovery', () => {

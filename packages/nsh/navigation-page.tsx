@@ -36,14 +36,14 @@ export function DesktopNavPageProvider(props: DesktopNavPageContextValue & { chi
   return (
     <Provider
       value={{
-        suppressBack: props.suppressBack,
-        suppressHeader: props.suppressHeader,
-        showTitle: props.showTitle,
-        headerHeight: props.headerHeight,
-        titleOverride: props.titleOverride,
-        trailingAction: props.trailingAction,
-        onPop: props.onPop,
-        backTestID: props.backTestID,
+        get suppressBack() { return props.suppressBack; },
+        get suppressHeader() { return props.suppressHeader; },
+        get showTitle() { return props.showTitle; },
+        get headerHeight() { return props.headerHeight; },
+        get titleOverride() { return props.titleOverride; },
+        get trailingAction() { return props.trailingAction; },
+        get onPop() { return props.onPop; },
+        get backTestID() { return props.backTestID; },
       }}
     >
       {props.children}

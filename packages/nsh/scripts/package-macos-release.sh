@@ -104,16 +104,19 @@ COPYFILE_DISABLE=1 tar -czf "$OUT_DIR/Yuri-${VERSION}-mac-${ARCH}.tar.gz" \
 
 echo "Creating DMG installer: $DMG_PATH"
 DMG_STAGE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/yuri-dmg-stage.XXXXXX")"
-trap 'rm -rf "$DMG_STAGE"' EXIT
+DMG_WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/yuri-dmg-work.XXXXXX")"
+trap 'rm -rf "$DMG_STAGE" "$DMG_WORK"' EXIT
 ditto "$APP_BUNDLE" "$DMG_STAGE/$(basename "$APP_BUNDLE")"
 ln -s /Applications "$DMG_STAGE/Applications"
 
+# Compressing directly from -srcfolder leaves unreferenced data in the image, so convert in a second pass.
 hdiutil create \
   -volname "Yuri" \
   -srcfolder "$DMG_STAGE" \
   -ov \
-  -format UDZO \
-  "$DMG_PATH"
+  -format UDRO \
+  "$DMG_WORK/raw.dmg"
+hdiutil convert "$DMG_WORK/raw.dmg" -format ULMO -o "$DMG_PATH"
 
 codesign --force --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$DMG_PATH"
 

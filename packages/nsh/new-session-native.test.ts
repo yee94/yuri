@@ -12,12 +12,12 @@ const directory = path.dirname(fileURLToPath(import.meta.url));
 const holdAgent = 'await app.drag("id:new-session-agent", { x: 0, y: 0 }, { hold: 650 });';
 
 /** NSH keys headless Storage by web-host path: never reuse a bundle between scenarios. */
-function run(entry: string, hostSource: string, steps: readonly string[]) {
+function run(entry: string, hostSource: string, steps: readonly string[], platform: 'macos' | 'android' = 'macos') {
   const parent = process.env.OPENCODE_TMP_DIR || path.join(tmpdir(), 'opencode');
   mkdirSync(parent, { recursive: true });
   const temporary = mkdtempSync(path.join(parent, 'nsh-new-session-'));
   try {
-    const { host, test: engineTest } = prepareNewSessionNativeFixture(directory, temporary, entry, steps);
+    const { host, test: engineTest } = prepareNewSessionNativeFixture(directory, temporary, entry, steps, platform);
     const build = spawnSync('bun', ['build', hostSource, '--target=browser', '--outfile', host], { cwd: directory, encoding: 'utf8', timeout: 30_000 });
     expect(build.error, build.stdout + build.stderr).toBeUndefined();
     expect(build.status, build.stdout + build.stderr).toBe(0);
@@ -32,7 +32,7 @@ function run(entry: string, hostSource: string, steps: readonly string[]) {
 for (const [name, steps] of Object.entries(newSessionUIScenarios)) {
   test(`native new-session page: ${name} (isolated fake Host and Storage)`, () => {
     run(newSessionUIEntry, newSessionUIHost, ['await app.waitFor("id:new-session-fixture-open");',
-      ...steps.map(step => step === 'await app.longPress("id:new-session-agent");' ? holdAgent : step)]);
+      ...steps.map(step => step === 'await app.longPress("id:new-session-agent");' ? holdAgent : step)], name === 'modelAgentVariant' ? 'android' : 'macos');
   }, 95_000);
 }
 

@@ -5,10 +5,11 @@ import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFad
 /** Motions only while the app is visible on screen and the user allows motion.
  * On desktop (macOS/Windows), an unfocused but visible window (`inactive`) still animates
  * like Electron; only `background` pauses motion. */
-const active = () =>
-  (platform.os === 'macos' || platform.os === 'windows'
+const isVisible = () =>
+  platform.os === 'macos' || platform.os === 'windows'
     ? lifecycle() !== 'background'
-    : lifecycle() === 'active') && !reduceMotion();
+    : lifecycle() === 'active';
+const active = () => isVisible() && !reduceMotion();
 const isLive = (current?: () => boolean) => active() && (current?.() ?? true);
 const fadeInKeyframes = [{ offset: 0, opacity: 0 }, { offset: 1, opacity: 1 }];
 /** Web's mobile flip viewport is exactly one `leading-5`/`h-5` line (20px). */
@@ -37,23 +38,86 @@ type NativeShimmerTextProps = {
   current?: () => boolean;
 };
 
-function MacShimmerTextActive(props: NativeShimmerTextProps & { on: () => boolean }) {
+const FLEX_ITEM_CLASS_RE = /^(?:flex-(?:1|auto|initial|none)|grow(?:-0)?|shrink(?:-0)?|min-w-0)$/;
+const SHIMMER_BAND_MIN = 44;
+const SHIMMER_BAND_MAX = 220;
+const shimmerBandWidth = (width: number) =>
+  Math.min(SHIMMER_BAND_MAX, Math.max(SHIMMER_BAND_MIN, Math.round(width * 0.56)));
+
+type SplitShimmerClass = {
+  innerClass: string | undefined;
+  flex1: boolean;
+  shrink0: boolean;
+  minW0: boolean;
+};
+
+const EMPTY_SPLIT_CLASS: SplitShimmerClass = {
+  innerClass: undefined,
+  flex1: false,
+  shrink0: false,
+  minW0: false,
+};
+
+const splitShimmerClassCache = new Map<string, SplitShimmerClass>();
+
+function splitShimmerClass(className: string | undefined): SplitShimmerClass {
+  if (!className) return EMPTY_SPLIT_CLASS;
+  const cached = splitShimmerClassCache.get(className);
+  if (cached) return cached;
+  const tokens = className.trim().split(/\s+/);
+  let flex1 = false;
+  let shrink0 = false;
+  let minW0 = false;
+  const kept: string[] = [];
+  for (const item of tokens) {
+    if (!item) continue;
+    if (item === 'flex-1') flex1 = true;
+    else if (item === 'shrink-0') shrink0 = true;
+    else if (item === 'min-w-0') minW0 = true;
+    if (!FLEX_ITEM_CLASS_RE.test(item)) kept.push(item);
+  }
+  const result: SplitShimmerClass = {
+    innerClass: kept.length > 0 ? kept.join(' ') : undefined,
+    flex1,
+    shrink0,
+    minW0,
+  };
+  if (splitShimmerClassCache.size >= 64) splitShimmerClassCache.clear();
+  splitShimmerClassCache.set(className, result);
+  return result;
+}
+
+function shimmerContainerStyle(s: TextStyle | undefined, cls: SplitShimmerClass, sweep: boolean) {
+  return {
+    ...(sweep ? { position: 'relative' as const, overflow: 'hidden' as const } : {}),
+    ...(s?.flex !== undefined ? { flex: s.flex } : cls.flex1 ? { flex: 1 } : {}),
+    ...(s?.flexGrow !== undefined ? { flexGrow: s.flexGrow } : {}),
+    ...(s?.width !== undefined ? { width: s.width } : {}),
+    ...(s?.height !== undefined ? { height: s.height, justifyContent: 'center' as const } : {}),
+    ...(s?.minWidth !== undefined ? { minWidth: s.minWidth } : cls.minW0 ? { minWidth: 0 } : {}),
+    ...(s?.maxWidth !== undefined ? { maxWidth: s.maxWidth } : {}),
+    flexShrink: s?.flexShrink ?? (cls.shrink0 ? 0 : 1),
+  };
+}
+
+function SweepShimmerTextActive(p: { source: NativeShimmerTextProps; running: () => boolean }) {
   // True left-to-right sweeping highlight band matching Electron `.animate-text-shimmer` (1.7s linear)
-  // using a GPU-composited CAGradientLayer `maskImage` + counter-translated highlight copy.
-  // Layer 1 stays in normal flow so glyphs are never hidden by AppKit ShaderEffect readback.
+  // using a GPU-composited `maskImage` + counter-translated highlight copy on macOS and Android.
+  // Layer 1 stays in normal flow so glyphs are never hidden by ShaderEffect frame readback.
+  const props = p.source;
   const measuredWidth = signal(0);
+  const sweepWidth = signal(0);
   const sweepX = createAnimatedValue(0);
   const counterX = createAnimatedValue(0);
-  const bandWidth = () => Math.max(44, Math.round(measuredWidth() * 0.56));
   effect(() => {
-    const running = props.on();
-    const width = measuredWidth();
+    const running = p.running();
+    const width = sweepWidth();
     if (!running || width <= 0) {
       sweepX.set(0);
       counterX.set(0);
       return;
     }
-    const band = Math.max(44, Math.round(width * 0.56));
+    const band = shimmerBandWidth(width);
     sweepX.set(-band);
     counterX.set(band);
     void sweepX.keyframes([-band, width], {
@@ -71,30 +135,11 @@ function MacShimmerTextActive(props: NativeShimmerTextProps & { on: () => boolea
       void counterX.stop();
     };
   });
-  cleanup(() => {
-    void sweepX.stop();
-    void counterX.stop();
-  });
-
-  const outerStyle = () => {
-    const s = props.style;
-    const hasMinW0 = typeof props.class === 'string' && props.class.includes('min-w-0');
-    return {
-      position: 'relative' as const,
-      overflow: 'hidden' as const,
-      ...(s?.flex !== undefined ? { flex: s.flex } : {}),
-      ...(s?.flexGrow !== undefined ? { flexGrow: s.flexGrow } : {}),
-      ...(s?.width !== undefined ? { width: s.width } : {}),
-      ...(s?.height !== undefined ? { height: s.height, justifyContent: 'center' as const } : {}),
-      ...(s?.minWidth !== undefined ? { minWidth: s.minWidth } : hasMinW0 ? { minWidth: 0 } : {}),
-      ...(s?.maxWidth !== undefined ? { maxWidth: s.maxWidth } : {}),
-      flexShrink: s?.flexShrink ?? 1,
-    };
-  };
 
   const innerTextStyle = (overrideColor?: TextStyle['color']): TextStyle => {
     const s = props.style;
-    const fillsWidth = s?.flex !== undefined || s?.width !== undefined;
+    const cls = splitShimmerClass(props.class);
+    const fillsWidth = s?.flex !== undefined || s?.width !== undefined || cls.flex1;
     const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, height: _h, ...rest } = s ?? {};
     return {
       ...rest,
@@ -105,22 +150,27 @@ function MacShimmerTextActive(props: NativeShimmerTextProps & { on: () => boolea
 
   return (
     <View
-      style={outerStyle()}
+      style={shimmerContainerStyle(props.style, splitShimmerClass(props.class), true)}
       onLayout={event => {
         const w = Math.ceil(event.bounds.size.width);
-        if (w > 0 && Math.abs(w - untracked(measuredWidth)) >= 1) {
+        if (w <= 0) return;
+        if (Math.abs(w - untracked(measuredWidth)) >= 1) {
           measuredWidth.set(w);
+        }
+        const prevSweep = untracked(sweepWidth);
+        if (prevSweep <= 0 || (w > prevSweep ? w - prevSweep >= 8 : prevSweep - w >= 16)) {
+          sweepWidth.set(w);
         }
       }}
     >
       <Text
         testID={props.testID}
-        class={props.class}
-        style={innerTextStyle(props.on() ? props.shimmerBaseColor : undefined)}
+        class={splitShimmerClass(props.class).innerClass}
+        style={innerTextStyle(p.running() ? props.shimmerBaseColor : undefined)}
       >
         {props.text}
       </Text>
-      <If when={props.on() && measuredWidth() > 0}>
+      <If when={p.running() && sweepWidth() > 0}>
         <View
           accessible={false}
           accessibilityElementsHidden
@@ -129,9 +179,10 @@ function MacShimmerTextActive(props: NativeShimmerTextProps & { on: () => boolea
             top: 0,
             left: 0,
             bottom: 0,
-            width: bandWidth(),
+            width: shimmerBandWidth(sweepWidth()),
             overflow: 'hidden',
             pointerEvents: 'none',
+            ...(props.style?.height !== undefined ? { justifyContent: 'center' as const } : {}),
             maskImage: 'linear-gradient(to right, #00000000 0%, #000000ff 50%, #00000000 100%)',
             transform: [{ translateX: sweepX }],
           }}
@@ -143,7 +194,7 @@ function MacShimmerTextActive(props: NativeShimmerTextProps & { on: () => boolea
             }}
           >
             <Text
-              class={props.class}
+              class={splitShimmerClass(props.class).innerClass}
               style={innerTextStyle(props.highlightColor ?? token('foreground'))}
             >
               {props.text}
@@ -155,58 +206,79 @@ function MacShimmerTextActive(props: NativeShimmerTextProps & { on: () => boolea
   );
 }
 
-export function NativeShimmerText(props: NativeShimmerTextProps) {
-  const on = () => props.active && isLive(props.current) && !androidMotionInFlight();
-  if (platform.os === 'macos') {
-    // Settled labels (99%+ of sidebar and historical transcript rows) skip creating
-    // AnimatedValues, wrapper Views, and onLayout listeners entirely.
-    if (untracked(on)) return MacShimmerTextActive({ ...props, on });
-    return (
-      <If
-        when={on()}
-        else={() => (
-          <Text testID={props.testID} class={props.class} style={props.style}>
-            {props.text}
-          </Text>
-        )}
-      >
-        {() => <MacShimmerTextActive {...props} on={on} />}
-      </If>
-    );
-  }
-  const renderPulseFallback = () => {
-    // A native opacity pulse keeps live labels crisp and legible without per-frame shader readback.
-    const opacity = createAnimatedValue(1);
-    effect(() => {
-      if (!on()) { opacity.set(1); return; }
-      const base = typeof props.style?.opacity === 'number' ? props.style.opacity : 1;
-      void opacity.keyframes([base, base * .54, base], { duration: SHIMMER_DURATION, easing: 'easeInOut', iterations: 'infinite' });
-      return () => { void opacity.stop(); };
-    });
-    cleanup(() => { void opacity.stop(); });
-    return <Text testID={props.testID} class={props.class} style={{ flexShrink: 1, ...props.style, ...(on() && props.shimmerBaseColor ? { color: props.shimmerBaseColor } : {}), ...(on() ? { opacity } : {}) }}>{props.text}</Text>;
-  };
-  if (platform.os === 'android') {
-    return renderPulseFallback();
-  }
-  if (platform.os === 'windows') {
-    return renderPulseFallback();
-  }
+function ShaderShimmerTextActive(p: { source: NativeShimmerTextProps; running: () => boolean }) {
+  const props = p.source;
   const progress = createAnimatedValue(0);
   effect(() => {
-    if (!on()) { progress.set(0); return; }
+    if (!p.running()) { progress.set(0); return; }
     void progress.keyframes([0, 1], { duration: SHIMMER_DURATION, easing: 'linear', iterations: 'infinite' });
     return () => { void progress.stop(); };
   });
-  cleanup(() => { void progress.stop(); });
   const glyphStyle = () => {
-    if (!on() || typeof props.style?.color !== 'string') return props.style;
-    const opaque = opaqueGlyphColor(props.style.color);
-    return opaque === props.style.color ? props.style : { ...props.style, color: opaque };
+    const s = props.style;
+    if (!s) return s;
+    const cls = splitShimmerClass(props.class);
+    const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, height: _h, ...rest } = s;
+    const fillsWidth = s.flex !== undefined || s.width !== undefined || cls.flex1;
+    const base: TextStyle = {
+      ...rest,
+      ...(fillsWidth ? { width: '100%' } : {}),
+    };
+    if (!p.running() || typeof base.color !== 'string') return base;
+    const opaque = opaqueGlyphColor(base.color);
+    return opaque === base.color ? base : { ...base, color: opaque };
   };
-  return <ShaderEffect source={on() ? SHIMMER_SOURCE : undefined} progress={progress} uniforms={{ base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'), highlight: props.highlightColor ?? token('foreground') }} style={{ minWidth: props.style?.minWidth, maxWidth: props.style?.maxWidth, ...(props.style?.height !== undefined ? { height: props.style.height } : {}), flexShrink: props.style?.flexShrink ?? 1 }}>
-    <Text testID={props.testID} class={props.class} style={glyphStyle()}>{props.text}</Text>
-  </ShaderEffect>;
+  return (
+    <ShaderEffect
+      source={p.running() ? SHIMMER_SOURCE : undefined}
+      progress={progress}
+      uniforms={{
+        base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'),
+        highlight: props.highlightColor ?? token('foreground'),
+      }}
+      style={shimmerContainerStyle(props.style, splitShimmerClass(props.class), false)}
+    >
+      <Text testID={props.testID} class={splitShimmerClass(props.class).innerClass} style={glyphStyle()}>
+        {props.text}
+      </Text>
+    </ShaderEffect>
+  );
+}
+
+export function NativeShimmerText(props: NativeShimmerTextProps) {
+  // Structural mount gate: settled rows (`active === false`), retired rows, and reduced-motion
+  // render a single bare Text with zero AnimatedValues, wrappers, onLayout listeners, or
+  // lifecycle/scroll subscriptions — including rows that mounted active and later settled.
+  const mounted = () => props.active && (props.current?.() ?? true) && !reduceMotion();
+  // Runtime playback gate: pauses animation on background or Android scroll/navigation without
+  // tearing down and remounting the native view subtree.
+  const running = () => mounted() && isVisible() && !androidMotionInFlight();
+  const settled = () => (
+    <Text testID={props.testID} class={props.class} style={props.style}>
+      {props.text}
+    </Text>
+  );
+  if (platform.os === 'android') {
+    return (
+      <If when={mounted()} else={settled()}>
+        <SweepShimmerTextActive source={props} running={running} />
+      </If>
+    );
+  }
+  if (platform.os === 'macos') {
+    return (
+      <If when={mounted()} else={settled()}>
+        <SweepShimmerTextActive source={props} running={running} />
+      </If>
+    );
+  }
+  // iOS (Metal) and Windows (Direct3D 12/11 shared texture) render the sweeping highlight via ShaderEffect;
+  // settled labels skip creating AnimatedValues and ShaderEffect wrappers until active.
+  return (
+    <If when={mounted()} else={settled()}>
+      <ShaderShimmerTextActive source={props} running={running} />
+    </If>
+  );
 }
 
 /**

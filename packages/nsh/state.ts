@@ -33,7 +33,7 @@ import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
 import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
-import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
 import type { NativeHistoryPresentation } from './history-presentation';
 import { hasEnoughInitialContext, isAuthoredUser } from './history-context';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
@@ -128,6 +128,7 @@ export type ActiveHostRuntime = Readonly<{
   tasks: Accessor<Row[]>;
   sessionWork: Accessor<SessionWorkSnapshot>;
   sessionIndexCheckouts: Accessor<ReadonlyMap<string, SessionCheckout>>;
+  sessionIndexDirectories?: Accessor<ReadonlyMap<string, SessionIndexDirectoryPagination>>;
   sessionIndexPins: Accessor<readonly string[]>;
   sessionIndexSupportsTaskSettle: Accessor<boolean>;
   notificationCatalog: Accessor<NotificationCatalogState>;
@@ -238,6 +239,7 @@ const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>(
 const runtimeReady = signal(false);
 const singletonSessionWork = signal(emptySessionWork);
 const singletonSessionIndexCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+const singletonSessionIndexDirectories = signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>(new Map());
 const singletonSessionIndexPins = signal<readonly string[]>([]);
 const singletonSessionIndexSupportsTaskSettle = signal(false);
 export type SessionIndexSnapshotEnvelope = Readonly<{ seq: number; hostID: string; generation: number; payload: unknown }>;
@@ -247,6 +249,7 @@ const singletonProjectLayoutOrder = signal<readonly string[] | undefined>(undefi
 const singletonProjectSortOrder = signal<ProjectSortOrder | undefined>(undefined);
 export const sessionWork = routedSignal(singletonSessionWork, rt => rt.sessionWork);
 export const sessionIndexCheckouts = routedSignal(singletonSessionIndexCheckouts, rt => rt.sessionIndexCheckouts);
+export const sessionIndexDirectories = routedSignal(singletonSessionIndexDirectories, rt => rt.sessionIndexDirectories ?? singletonSessionIndexDirectories);
 export const sessionIndexPins = routedSignal(singletonSessionIndexPins, rt => rt.sessionIndexPins);
 export const sessionIndexSupportsTaskSettle = routedSignal(singletonSessionIndexSupportsTaskSettle, rt => rt.sessionIndexSupportsTaskSettle);
 export const sessionIndexSnapshot = (): SessionIndexSnapshotEnvelope | null => singletonSessionIndexSnapshot();
@@ -467,7 +470,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
       if (changed || authorizationChanged) {
         singletonApp.projects.set([]); singletonApp.activeProjectId.set(null); singletonApp.sessions.set([]); singletonApp.bots.set([]); singletonApp.botsEnabled.set(false); singletonApp.tasks.set([]);
-        singletonSessionIndexCheckouts.set(new Map()); singletonSessionIndexPins.set([]); singletonSessionIndexSupportsTaskSettle.set(false);
+        singletonSessionIndexCheckouts.set(new Map()); singletonSessionIndexDirectories.set(new Map()); singletonSessionIndexPins.set([]); singletonSessionIndexSupportsTaskSettle.set(false);
         singletonSessionIndexSnapshot.set(null);
         singletonProjectLayoutOrder.set(undefined); singletonProjectSortOrder.set(undefined);
         singletonApp.authExpired.set(false); singletonApp.relayAuthFailed.set(false); singletonApp.everConnectedForHost.set(false);
@@ -558,12 +561,21 @@ export async function refresh() {
       const indexRecord = record(raw);
       batch(() => {
         const prevCheckouts = untracked(singletonSessionIndexCheckouts);
+        const dirEntries = list(indexRecord.directories);
         const nextCheckouts = indexSessionCheckouts(
-          list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
+          dirEntries.map(e => ({ directory: text(e.directory), checkout: e.checkout })),
           prevCheckouts,
         );
         if (nextCheckouts !== prevCheckouts) {
           singletonSessionIndexCheckouts.set(nextCheckouts);
+        }
+        const prevDirectories = untracked(singletonSessionIndexDirectories);
+        const nextDirectories = indexSessionDirectoryPagination(
+          dirEntries.map(e => ({ directory: text(e.directory), hasMore: e.hasMore, nextCursor: e.nextCursor })),
+          prevDirectories,
+        );
+        if (nextDirectories !== prevDirectories) {
+          singletonSessionIndexDirectories.set(nextDirectories);
         }
         if (Array.isArray(indexRecord.pinnedSessionIds)) {
           const nextPins = indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string');

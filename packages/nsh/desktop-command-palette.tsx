@@ -14,9 +14,11 @@ import { createProjectDirectoryController, projectDirectoryLocation } from './pr
 import { createRemoteProjectsList } from './projects-remote-list';
 import {
   mergeSearchConversations,
+  mergeUniqueSearchMessages,
+  mergeUniqueSearchSessions,
   searchFilesFrom,
   searchMessagesFrom,
-  searchSessionsFrom,
+  searchSessionsPageFrom,
   type SearchFile,
   type SearchMessage,
   type SearchSession,
@@ -460,6 +462,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
   const remotePending = signal(false);
   const domainErrors = signal<Partial<Record<SearchDomain, string>>>({});
   const expandedGroups = signal<PaletteGroup[]>([]);
+  const globalSessionsCursor = signal<string | null>(null);
+  const focusSessionsCursor = signal<string | null>(null);
+  const focusSessionsDir = signal<string | null>(null);
+  const loadingMoreSessions = signal(false);
   const canonicalRoots = signal<ReadonlyMap<string, string>>(new Map());
   let canonicalFetched = false;
   let canonicalInFlight = false;
@@ -499,6 +505,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     remotePending.set(false);
     domainErrors.set({});
     expandedGroups.set([]);
+    globalSessionsCursor.set(null);
+    focusSessionsCursor.set(null);
+    focusSessionsDir.set(null);
+    loadingMoreSessions.set(false);
   }
 
   async function runBackendSearch(rawQuery: string) {
@@ -515,6 +525,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       pendingDomains.set([]);
       remotePending.set(false);
       domainErrors.set({});
+      globalSessionsCursor.set(null);
+      focusSessionsCursor.set(null);
+      focusSessionsDir.set(null);
+      loadingMoreSessions.set(false);
       return;
     }
     const op = lane.capture();
@@ -527,6 +541,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       fileHits.set([]);
       remoteHits.set([]);
     }
+    globalSessionsCursor.set(null);
+    focusSessionsCursor.set(null);
+    focusSessionsDir.set(dir ?? null);
+    loadingMoreSessions.set(false);
     settledTerm.set(query);
     domainErrors.set({});
     const domains: SearchDomain[] = dir ? ['sessions', 'messages', 'files'] : ['sessions', 'messages'];
@@ -564,16 +582,57 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
 
     await Promise.all([
       settleDomain('sessions', async () => {
-        const res = searchSessionsFrom(
+        // Global title search intentionally includes archived sessions (only excludes system/scheduled tasks).
+        const page = searchSessionsPageFrom(
           await op.request(`/api/session?parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}`),
+          30,
         );
-        if (isValid()) serverSessions.set(res);
+        if (!isValid()) return;
+        let combined = page.sessions;
+        let nextFocusCursor: string | null = null;
+        // Only issue a focused directory lookup when the global top-30 was truncated so older
+        // sessions in the active worktree cannot be crowded out by newer global matches.
+        if (dir && page.hasMore) {
+          try {
+            const focusPage = searchSessionsPageFrom(
+              await op.request(
+                `/api/session?directory=${encodeURIComponent(dir)}&parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}`,
+              ),
+              30,
+            );
+            if (!isValid()) return;
+            combined = mergeUniqueSearchSessions(combined, focusPage.sessions);
+            nextFocusCursor = focusPage.nextCursor;
+          } catch {
+            // Preserve authoritative global results if the focused supplement fails.
+          }
+        }
+        if (isValid()) {
+          serverSessions.set(combined);
+          globalSessionsCursor.set(page.nextCursor);
+          focusSessionsCursor.set(nextFocusCursor);
+        }
       }),
       settleDomain('messages', async () => {
-        const res = searchMessagesFrom(
+        const hits = searchMessagesFrom(
           await op.request(`/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30`),
         );
-        if (isValid()) contentMessages.set(res);
+        if (!isValid()) return;
+        let combined = hits;
+        if (dir && hits.length >= 30) {
+          try {
+            const focusHits = searchMessagesFrom(
+              await op.request(
+                `/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30&directory=${encodeURIComponent(dir)}`,
+              ),
+            );
+            if (!isValid()) return;
+            combined = mergeUniqueSearchMessages(combined, focusHits);
+          } catch {
+            // Preserve authoritative global hits if the focused supplement fails.
+          }
+        }
+        if (isValid()) contentMessages.set(combined);
       }),
       dir
         ? settleDomain('files', async () => {
@@ -588,6 +647,37 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         : Promise.resolve(),
       remoteTask,
     ]);
+  }
+
+  async function loadMoreServerSessions() {
+    if (untracked(loadingMoreSessions)) return;
+    const query = untracked(settledTerm);
+    if (!query || !desktopState.commandPaletteOpen() || !lane.current()) return;
+    const focusCur = untracked(focusSessionsCursor);
+    const globalCur = untracked(globalSessionsCursor);
+    const dir = untracked(focusSessionsDir);
+    if (!focusCur && !globalCur) return;
+    const op = lane.capture();
+    const seq = searchRev;
+    const isValid = () => desktopState.commandPaletteOpen() && op.current() && seq === searchRev;
+    loadingMoreSessions.set(true);
+    try {
+      const useFocus = Boolean(focusCur && dir);
+      const cursor = useFocus ? focusCur! : globalCur!;
+      const path = useFocus
+        ? `/api/session?directory=${encodeURIComponent(dir!)}&parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`
+        : `/api/session?parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`;
+      const page = searchSessionsPageFrom(await op.request(path), 30);
+      if (!isValid()) return;
+      const nextCursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      serverSessions.set(mergeUniqueSearchSessions(untracked(serverSessions), page.sessions));
+      if (useFocus) focusSessionsCursor.set(nextCursor);
+      else globalSessionsCursor.set(nextCursor);
+    } catch {
+      // Keep existing results and cursors intact so the user can retry.
+    } finally {
+      if (seq === searchRev) loadingMoreSessions.set(false);
+    }
   }
 
   function scheduleBackendSearch(value: string) {
@@ -788,6 +878,15 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         shortcut: shortcutLabelFor('open_usage'),
         icon: 'bar-chart-2',
         run: () => desktopOpenMainTab('usage'),
+      },
+      {
+        id: 'cmd:open-archived-sessions',
+        category: 'commands',
+        title: t('settings.yuri.archivedSessions.actions.view'),
+        subtitle: t('settings.page.commands.title'),
+        keywords: 'archived archive sessions history restore unarchive 查看已归档 归档 已归档会话 历史 恢复 取消归档',
+        icon: 'archive',
+        run: () => desktopOpenSettings({ page: 'archived-sessions' }),
       },
       {
         id: 'cmd:toggle-theme',
@@ -1180,6 +1279,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       result.push(item);
     }
 
+    const hasMoreServerSessions =
+      settledTerm() === palette.queryText().trim() &&
+      Boolean(focusSessionsCursor() || globalSessionsCursor());
+
     if (cat === 'all') {
       const labels = categoryLabels();
       for (const [group, total] of totalByGroup.entries()) {
@@ -1200,8 +1303,34 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
               }
             },
           });
+        } else if (group === 'sessions' && hasMoreServerSessions) {
+          result.push({
+            id: 'more:sessions-server',
+            category: 'sessions',
+            title: loadingMoreSessions() ? t('common.loading') : t('sessions.sidebar.group.showMore'),
+            subtitle: labels.sessions,
+            icon: 'arrow-down',
+            isMore: true,
+            keepOpen: true,
+            run: () => {
+              void loadMoreServerSessions();
+            },
+          });
         }
       }
+    } else if (cat === 'sessions' && hasMoreServerSessions) {
+      result.push({
+        id: 'more:sessions-server',
+        category: 'sessions',
+        title: loadingMoreSessions() ? t('common.loading') : t('sessions.sidebar.group.showMore'),
+        subtitle: categoryLabels().sessions,
+        icon: 'arrow-down',
+        isMore: true,
+        keepOpen: true,
+        run: () => {
+          void loadMoreServerSessions();
+        },
+      });
     }
     return result;
   });

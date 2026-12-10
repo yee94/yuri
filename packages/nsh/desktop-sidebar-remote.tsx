@@ -725,7 +725,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       .filter(([, isCollapsed]) => isCollapsed === true)
       .map(([id]) => id);
     if (collapsedIds.length > 0) {
-      untracked(() => options.onHydrateCollapsed?.(collapsedIds));
+      untracked(() => {
+        for (const id of collapsedIds) resetVisibleLimit(id);
+        options.onHydrateCollapsed?.(collapsedIds);
+      });
     }
   });
 
@@ -936,6 +939,19 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     setUi('visibleLimits', prev => ({ ...prev, [projectId]: minCount }));
   }
 
+  function resetVisibleLimit(projectId: string) {
+    const prev = untracked(ui.visibleLimits);
+    if (prev[projectId] === undefined) return;
+    const next = { ...prev };
+    delete next[projectId];
+    setUi('visibleLimits', next);
+  }
+
+  function resetAllVisibleLimits() {
+    if (Object.keys(untracked(ui.visibleLimits)).length === 0) return;
+    setUi('visibleLimits', {});
+  }
+
   function handleShowMore(projectId: string) {
     const source = untracked(snapshot).projectById.get(projectId);
     if (!source) return;
@@ -945,6 +961,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     if (source.orderedRows.length < nextLimit && source.hasMore && !source.loading) {
       void catalog.more(source.entry.key).catch(() => {});
     }
+  }
+
+  function handleShowFewer(projectId: string) {
+    resetVisibleLimit(projectId);
   }
 
   function worktreeBranchFor(entryKey: string, directory: string): string {
@@ -1371,7 +1391,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     },
     visibleLimitFor,
     bumpVisibleLimit,
+    resetVisibleLimit,
+    resetAllVisibleLimits,
     handleShowMore,
+    handleShowFewer,
     worktreeBranchFor,
     worktreeLabelFor,
     openSession: handleOpenSession,

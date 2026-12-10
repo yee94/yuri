@@ -30,7 +30,9 @@ import {
   type ScopeLane,
   type ScopeLaneController,
 } from './kit';
-import { id as randomId, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, text, unwrap, type ChatTarget, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
+import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
+import { id as randomId, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionsFrom, text, unwrap, type ChatTarget, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
+import { mergeDirectoryPagedSessions } from './session-catalog';
 import { resolveActiveProjectsAttention } from './desktop-host-pool';
 import {
   createDesktopDoubleClickDetector,
@@ -42,7 +44,7 @@ import { configuredProjectIcon } from './projects-presentation';
 import { resolveProjectAccentColor } from './settings-projects-core';
 import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, native, query, sessionPath } from './runtime';
-import { app, epoch, invalidateSessionHistoryCache, prefetchSessionHistory, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
+import { app, epoch, invalidateSessionHistoryCache, prefetchSessionHistory, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexDirectories, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
 import {
   desktopBumpSessionSync,
   desktopOpenAddProject,
@@ -133,8 +135,10 @@ import {
   projectUnifiedProjects,
   remoteSessionEntityKey,
   remoteSessionMatchKey,
+  selectLocalDirectoriesToPaginate,
   stabilizeUnifiedSidebarRows,
   type DesktopSidebarSessionSubtitle,
+  type LocalDirectoryPaginationCandidate,
   type UnifiedProjectRecord,
   type UnifiedSessionRecord,
   type UnifiedSidebarRow,
@@ -1492,6 +1496,14 @@ export function DesktopSidebar(props: {
   const hostLane = createDesktopHostLane(alive);
   const syncingSessionIds = createKeySet<string>();
   const syncingProjectIds = createKeySet<string>();
+  const loadingMoreProjectIds = createKeySet<string>();
+  const localDirPageState = new Map<string, { cursor: string | null; exhausted: boolean }>();
+  const localDirPageFlights = new Map<string, Promise<void>>();
+  const localDirLoadingKeys = new Set<string>();
+  const localPaginationVersion = signal(0);
+  const sidebarSearchHits = signal<readonly Session[]>([]);
+  let sidebarSearchTimer: ReturnType<typeof setTimeout> | undefined;
+  let sidebarSearchSeq = 0;
 
   const [sidebar, setSidebar] = createStore({
     projectVisibleLimits: {} as Record<string, number>,
@@ -1626,9 +1638,20 @@ export function DesktopSidebar(props: {
     debouncedSessionOrderWrites.clear();
     latestSessionOrderWriteSeqByScope.clear();
     projectOrderWriteSeq++;
+    localDirPageState.clear();
+    localDirPageFlights.clear();
+    localDirLoadingKeys.clear();
+    sidebarSearchSeq++;
+    if (sidebarSearchTimer !== undefined) {
+      clearTimeout(sidebarSearchTimer);
+      sidebarSearchTimer = undefined;
+    }
     untracked(() => {
       runStartTimes.clear();
       dirBranches.clear();
+      loadingMoreProjectIds.clear();
+      localPaginationVersion.update(v => v + 1);
+      sidebarSearchHits.set([]);
       setSidebar({
         canonicalRoots: new Map(),
         blockingByDirectory: {},
@@ -1824,6 +1847,7 @@ export function DesktopSidebar(props: {
       for (const id of ids) {
         if (!next.has(id)) {
           next.add(id);
+          resetLocalProjectVisibleLimit(id);
           changed = true;
         }
       }
@@ -1898,6 +1922,83 @@ export function DesktopSidebar(props: {
     app.bots().some(bot => bot.working === true || !!bot.activeContactTurn),
   );
 
+  const parseLocalSessionPage = (raw: unknown, fallbackDirectory?: string) => {
+    const rec = record(raw);
+    const rawData = Array.isArray(rec.data) ? rec.data : [];
+    const visibleRaw = rawData.filter(item => {
+      const row = record(item);
+      if (text(row.parentID)) return false;
+      const archived = Number(record(row.time).archived);
+      if (Number.isFinite(archived) && archived > 0) return false;
+      return isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata: record(row.metadata) });
+    });
+    const parsed: Session[] = [];
+    for (const item of visibleRaw) {
+      const row = record(item);
+      const dir = text(record(row.location).directory) || text(row.directory) || fallbackDirectory || '';
+      if (!dir) continue;
+      const rows = sessionsFrom({ available: true, directories: [{ directory: dir, sessions: [row] }] });
+      if (rows[0]) parsed.push(rows[0]);
+    }
+    const rawNext = text(record(rec.cursor).next).trim();
+    const nextCursor = rawNext || null;
+    return {
+      sessions: parsed,
+      rawCount: rawData.length,
+      nextCursor,
+      hasMore: rawData.length >= 20 && nextCursor !== null,
+    };
+  };
+
+  effect(() => {
+    const dirs = sessionIndexDirectories();
+    let changed = false;
+    for (const [normDir] of localDirPageState) {
+      const serverMeta = dirs.get(normDir);
+      if (serverMeta && !serverMeta.hasMore) {
+        localDirPageState.delete(normDir);
+        changed = true;
+      }
+    }
+    if (changed) localPaginationVersion.update(v => v + 1);
+  });
+
+  cleanup(() => {
+    sidebarSearchSeq++;
+    if (sidebarSearchTimer !== undefined) {
+      clearTimeout(sidebarSearchTimer);
+      sidebarSearchTimer = undefined;
+    }
+  });
+
+  effect(() => {
+    const q = searchQuery();
+    const lane = hostLane.lane();
+    if (sidebarSearchTimer !== undefined) {
+      clearTimeout(sidebarSearchTimer);
+      sidebarSearchTimer = undefined;
+    }
+    const seq = ++sidebarSearchSeq;
+    if (!q || !lane?.current()) {
+      sidebarSearchHits.set([]);
+      return;
+    }
+    const op = hostLane.capture();
+    sidebarSearchTimer = setTimeout(() => {
+      sidebarSearchTimer = undefined;
+      if (!alive() || !op.current() || seq !== sidebarSearchSeq) return;
+      void op
+        .request(`/api/session?parentID=null&limit=30&order=desc&search=${encodeURIComponent(q)}`)
+        .then(raw => {
+          if (!alive() || !op.current() || seq !== sidebarSearchSeq) return;
+          sidebarSearchHits.set(parseLocalSessionPage(raw).sessions);
+        })
+        .catch(() => {
+          // Best-effort server supplement; keep instant local filtering intact.
+        });
+    }, 200);
+  });
+
   // Sort once on app.sessions() change using activityUpdatedAt (matching Electron `sessionActivity.ts`).
   const allSortedSessions = computed(() => {
     const deleted = desktopPendingDeletedSessionIds();
@@ -1906,12 +2007,30 @@ export function DesktopSidebar(props: {
       .sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
   });
 
+  const displaySessions = computed(() => {
+    const base = allSortedSessions();
+    if (!searchQuery()) return base;
+    const extra = sidebarSearchHits();
+    if (!extra.length) return base;
+    const deleted = desktopPendingDeletedSessionIds();
+    const seen = new Set(base.map(s => s.id));
+    const added: Session[] = [];
+    for (const session of extra) {
+      if (!seen.has(session.id) && !deleted.has(session.id)) {
+        seen.add(session.id);
+        added.push(session);
+      }
+    }
+    if (!added.length) return base;
+    return [...base, ...added].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
+  });
+
   const sortedSessions = computed(() => {
     const q = searchQuery();
-    const sessions = allSortedSessions();
-    return q
-      ? sessions.filter(s => s.title.toLowerCase().includes(q) || s.directory.toLowerCase().includes(q))
-      : sessions;
+    const sessions = displaySessions();
+    if (!q) return sessions;
+    const serverIds = new Set(sidebarSearchHits().map(s => s.id));
+    return sessions.filter(s => serverIds.has(s.id) || s.title.toLowerCase().includes(q) || s.directory.toLowerCase().includes(q));
   });
 
   let prevPendingRequestSet = new Set<string>();
@@ -2021,7 +2140,7 @@ export function DesktopSidebar(props: {
     const byRootId = new Map(reg.map(p => [normalizePath(p.normalizedPath), p.id]));
     const known = new Map<string, Array<{ path: string }>>(reg.map(p => [p.id, []]));
     const seenByProject = new Map<string, Set<string>>(reg.map(p => [p.id, new Set()]));
-    for (const session of allSortedSessions()) {
+    for (const session of displaySessions()) {
       const wt = readSessionWorktreeMetadata(session);
       if (!wt || normalizePath(session.directory) !== normalizePath(wt.path)) continue;
       const pid = (wt.projectId && known.has(wt.projectId) ? wt.projectId : undefined) ?? byRootId.get(normalizePath(wt.projectDirectory));
@@ -2047,7 +2166,7 @@ export function DesktopSidebar(props: {
   });
 
   const baseOwnership = computed(() =>
-    createSessionOwnershipIndex(allSortedSessions(), projectRegistry(), projectTrees(), false),
+    createSessionOwnershipIndex(displaySessions(), projectRegistry(), projectTrees(), false),
   );
   const unresolvedOpenCodeProjectIdsKey = computed(() =>
     baseOwnership().unresolvedOpenCodeProjectIds.join('\n'),
@@ -2091,7 +2210,7 @@ export function DesktopSidebar(props: {
     const base = baseOwnership();
     const roots = sidebar.canonicalRoots();
     return base.unresolvedOpenCodeProjectIds.some(id => roots.has(id))
-      ? createSessionOwnershipIndex(allSortedSessions(), projectRegistry(), projectTrees(), false, [], roots)
+      ? createSessionOwnershipIndex(displaySessions(), projectRegistry(), projectTrees(), false, [], roots)
       : base;
   });
 
@@ -2179,6 +2298,161 @@ export function DesktopSidebar(props: {
     () => new Map<string, readonly Session[]>(localProjectGroups().map(group => [group.project.id, group.sessions])),
   );
 
+  const collectLocalProjectDirectories = (project: Project, ownedSessions: readonly Session[]): string[] => {
+    const byNorm = new Map<string, string>();
+    const add = (dir: string | undefined) => {
+      if (!dir) return;
+      const norm = normalizePath(dir);
+      if (norm && !byNorm.has(norm)) byNorm.set(norm, dir);
+    };
+    for (const p of getWorkspacePaths(project)) add(p);
+    for (const tree of projectTrees().get(project.path) ?? []) add(tree.path);
+    for (const session of ownedSessions) add(session.directory);
+    return [...byNorm.values()];
+  };
+
+  const localDirectoryHasMore = (normDir: string): boolean => {
+    const serverMeta = sessionIndexDirectories().get(normDir);
+    if (serverMeta && !serverMeta.hasMore) return false;
+    const localState = localDirPageState.get(normDir);
+    if (localState) return !localState.exhausted;
+    return serverMeta?.hasMore === true;
+  };
+
+  const localHasMoreByProjectId = computed(() => {
+    localPaginationVersion();
+    const dirsMap = sessionIndexDirectories();
+    const out = new Map<string, boolean>();
+    if (dirsMap.size === 0 && localDirPageState.size === 0) return out;
+    for (const group of localProjectGroups()) {
+      const dirs = collectLocalProjectDirectories(group.project, group.allSessions);
+      const hasMore = dirs.some(dir => {
+        const norm = normalizePath(dir);
+        return Boolean(norm && localDirectoryHasMore(norm));
+      });
+      if (hasMore) out.set(group.project.id, true);
+    }
+    return out;
+  });
+
+  const loadLocalDirectoryPage = (projectId: string, directory: string): Promise<void> => {
+    const normDir = normalizePath(directory);
+    if (!normDir) return Promise.resolve();
+    const existingFlight = localDirPageFlights.get(normDir);
+    if (existingFlight) return existingFlight;
+    const op = hostLane.capture();
+    if (!op.current()) return Promise.resolve();
+    let promise!: Promise<void>;
+    promise = (async () => {
+      localDirLoadingKeys.add(normDir);
+      loadingMoreProjectIds.add(projectId);
+      try {
+        const existingState = localDirPageState.get(normDir);
+        const serverCursor = untracked(sessionIndexDirectories).get(normDir)?.nextCursor ?? null;
+        const initialCursor = existingState ? existingState.cursor : serverCursor;
+        const fetchPage = async (cursor: string | null) => {
+          const raw = await op.request(
+            `/api/session?${query(directory)}&parentID=null&limit=20&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+          );
+          return parseLocalSessionPage(raw, directory);
+        };
+        let usedCursor = initialCursor;
+        let page = await fetchPage(usedCursor);
+        if (!alive() || !op.current()) return;
+        let collected = page.sessions;
+        // When no index cursor was persisted (e.g. after live trim or on an older host), the first
+        // unpaginated call repeats the head 20 rows; follow one page immediately so a single click
+        // reveals older sessions without requiring a second click.
+        if (!initialCursor && page.hasMore && page.nextCursor) {
+          const knownIds = new Set(untracked(app.sessions).map(s => s.id));
+          if (collected.every(s => knownIds.has(s.id))) {
+            usedCursor = page.nextCursor;
+            const nextPage = await fetchPage(usedCursor);
+            if (!alive() || !op.current()) return;
+            collected = [...collected, ...nextPage.sessions];
+            page = nextPage;
+          }
+        }
+        const prevSessions = untracked(app.sessions);
+        const merged = mergeDirectoryPagedSessions(prevSessions, collected);
+        if (merged !== prevSessions) {
+          app.sessions.set([...merged]);
+        }
+        const nextCursor = page.nextCursor && page.nextCursor !== usedCursor ? page.nextCursor : null;
+        localDirPageState.set(normDir, {
+          cursor: nextCursor,
+          exhausted: !page.hasMore || nextCursor === null,
+        });
+        localPaginationVersion.update(v => v + 1);
+      } catch {
+        // Preserve existing sessions and pagination state so the user can retry cleanly.
+      } finally {
+        localDirLoadingKeys.delete(normDir);
+        if (localDirPageFlights.get(normDir) === promise) localDirPageFlights.delete(normDir);
+        const stillLoadingForProject = [...localDirLoadingKeys].some(k => {
+          const group = untracked(localProjectGroups).find(g => g.project.id === projectId);
+          return group ? collectLocalProjectDirectories(group.project, group.allSessions).some(d => normalizePath(d) === k) : false;
+        });
+        if (!stillLoadingForProject) loadingMoreProjectIds.delete(projectId);
+      }
+    })();
+    localDirPageFlights.set(normDir, promise);
+    return promise;
+  };
+
+  function resetLocalProjectVisibleLimit(projectId: string) {
+    const prev = untracked(sidebar.projectVisibleLimits);
+    if (prev[projectId] === undefined) return;
+    const next = { ...prev };
+    delete next[projectId];
+    setSidebar('projectVisibleLimits', next);
+  }
+
+  function resetAllLocalProjectVisibleLimits() {
+    if (Object.keys(untracked(sidebar.projectVisibleLimits)).length === 0) return;
+    setSidebar('projectVisibleLimits', {});
+  }
+
+  const handleShowFewerLocalProject = (project: Project) => {
+    resetLocalProjectVisibleLimit(project.id);
+  };
+
+  const handleShowMoreLocalProject = (project: Project) => {
+    const prevLimit = untracked(() => sidebar.projectVisibleLimits()[project.id] ?? 5);
+    const nextLimit = prevLimit + 10;
+    setSidebar('projectVisibleLimits', prev => ({ ...prev, [project.id]: nextLimit }));
+    const group = untracked(localProjectGroups).find(g => g.project.id === project.id);
+    if (!group) return;
+    const dirs = collectLocalProjectDirectories(project, group.allSessions);
+    const oldestByDir = new Map<string, number>();
+    for (const s of group.allSessions) {
+      const norm = normalizePath(s.directory);
+      if (!norm) continue;
+      const at = sessionActivityAt(s);
+      const prev = oldestByDir.get(norm);
+      if (prev === undefined || at < prev) oldestByDir.set(norm, at);
+    }
+    const candidates: LocalDirectoryPaginationCandidate[] = dirs.flatMap(directory => {
+      const norm = normalizePath(directory);
+      if (!norm) return [];
+      return [{
+        directory,
+        hasMore: localDirectoryHasMore(norm),
+        loading: localDirLoadingKeys.has(norm),
+        oldestLoadedAt: oldestByDir.get(norm) ?? null,
+      }];
+    });
+    const targets = selectLocalDirectoriesToPaginate({
+      candidates,
+      loadedSessions: group.sessions,
+      nextVisibleLimit: nextLimit,
+      maxDirectories: 2,
+    });
+    for (const dir of targets) {
+      void loadLocalDirectoryPage(project.id, dir);
+    }
+  };
+
   const canDragProjects = computed(() => {
     const sort = effectiveSortOrder();
     return (!sort || sort === 'manual') && !searchQuery() && unifiedProjects().length > 1;
@@ -2222,6 +2496,7 @@ export function DesktopSidebar(props: {
           activeTasks: EMPTY_UNIFIED_SESSIONS,
           projects: unifiedProjects(),
           localSessionsByProjectId: localSessionsByProjectId(),
+          localHasMoreByProjectId: localHasMoreByProjectId(),
           remoteSourceByProjectId: remoteSidebar.snapshot().projectById,
           collapsedProjects: desktopState.collapsedProjects(),
           localVisibleLimits: sidebar.projectVisibleLimits(),
@@ -3507,7 +3782,13 @@ export function DesktopSidebar(props: {
     const willCollapse = !next.has(projectId);
     if (willCollapse) next.add(projectId);
     else next.delete(projectId);
-    setCollapsedProjects(next);
+    batch(() => {
+      if (willCollapse) {
+        resetLocalProjectVisibleLimit(projectId);
+        remoteSidebar.resetVisibleLimit(projectId);
+      }
+      setCollapsedProjects(next);
+    });
     remoteSidebar.saveHubProjectLayoutCollapsed({ [projectId]: willCollapse });
   }
 
@@ -3516,7 +3797,11 @@ export function DesktopSidebar(props: {
       ...app.projects().map(item => item.id),
       ...remoteSidebar.snapshot().projects.map(item => item.entry.project.id),
     ];
-    setCollapsedProjects(new Set(allIds));
+    batch(() => {
+      resetAllLocalProjectVisibleLimits();
+      remoteSidebar.resetAllVisibleLimits();
+      setCollapsedProjects(new Set(allIds));
+    });
     if (allIds.length > 0) {
       remoteSidebar.saveHubProjectLayoutCollapsed(Object.fromEntries(allIds.map(id => [id, true])));
     }
@@ -4025,6 +4310,7 @@ export function DesktopSidebar(props: {
     supportsHoverMask: desktopSupportsHoverActionMask(),
     canDragProjects: () => canDragProjects(),
     isProjectCollapsed: projectId => collapsedProjectFlags.has(projectId),
+    isLocalProjectLoadingMore: projectId => loadingMoreProjectIds.has(projectId),
     isActive: entityKey => activeEntityFlags.has(entityKey),
     isBusy: entityKey => busyEntityFlags.has(entityKey),
     isUnread: entityKey => unreadEntityFlags.has(entityKey),
@@ -4107,7 +4393,14 @@ export function DesktopSidebar(props: {
         remoteSidebar.handleShowMore(project.id);
         return;
       }
-      setSidebar('projectVisibleLimits', prev => ({ ...prev, [project.id]: (prev[project.id] ?? 5) + 10 }));
+      handleShowMoreLocalProject(project.origin.project);
+    },
+    onShowFewerProject: project => {
+      if (project.origin.kind === 'remote') {
+        remoteSidebar.handleShowFewer(project.id);
+        return;
+      }
+      handleShowFewerLocalProject(project.origin.project);
     },
     onOpenSession: (item, event, options) => {
       hoverPrefetchTimer.clear();

@@ -25,7 +25,7 @@ import { createProjectsAttention, createProjectsAttentionSource, isProjectsAtten
 import { onQuestionDelegateEvent } from './question-delegate-store';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -507,6 +507,7 @@ function createDesktopHostPool() {
     const tasksSig = signal<Row[]>([]);
     const sessionWorkSig = signal<SessionWorkSnapshot>(emptySessionWork);
     const sessionIndexCheckoutsSig = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+    const sessionIndexDirectoriesSig = signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>(new Map());
     const sessionIndexPinsSig = signal<readonly string[]>([]);
     const sessionIndexSupportsTaskSettleSig = signal(false);
     const notificationCatalogAuthority = signal<NotificationCatalogState>({
@@ -736,12 +737,21 @@ function createDesktopHostPool() {
           const indexRecord = record(raw);
           batch(() => {
             const prevCheckouts = untracked(sessionIndexCheckoutsSig);
+            const dirEntries = list(indexRecord.directories);
             const nextCheckouts = indexSessionCheckouts(
-              list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
+              dirEntries.map(e => ({ directory: text(e.directory), checkout: e.checkout })),
               prevCheckouts,
             );
             if (nextCheckouts !== prevCheckouts) {
               sessionIndexCheckoutsSig.set(nextCheckouts);
+            }
+            const prevDirectories = untracked(sessionIndexDirectoriesSig);
+            const nextDirectories = indexSessionDirectoryPagination(
+              dirEntries.map(e => ({ directory: text(e.directory), hasMore: e.hasMore, nextCursor: e.nextCursor })),
+              prevDirectories,
+            );
+            if (nextDirectories !== prevDirectories) {
+              sessionIndexDirectoriesSig.set(nextDirectories);
             }
             if (Array.isArray(indexRecord.pinnedSessionIds)) {
               const nextPins = indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string');
@@ -1037,6 +1047,7 @@ function createDesktopHostPool() {
           tasksSig.set([]);
           sessionWorkSig.set(emptySessionWork);
           sessionIndexCheckoutsSig.set(new Map());
+          sessionIndexDirectoriesSig.set(new Map());
           sessionIndexPinsSig.set([]);
           sessionIndexSupportsTaskSettleSig.set(false);
           authExpiredSig.set(false);
@@ -1092,6 +1103,7 @@ function createDesktopHostPool() {
           tasksSig.set([]);
           sessionWorkSig.set(emptySessionWork);
           sessionIndexCheckoutsSig.set(new Map());
+          sessionIndexDirectoriesSig.set(new Map());
           sessionIndexPinsSig.set([]);
           sessionIndexSupportsTaskSettleSig.set(false);
           authExpiredSig.set(false);
@@ -1305,6 +1317,7 @@ function createDesktopHostPool() {
       tasks: tasksSig as Signal<Row[]>,
       sessionWork: sessionWorkSig as Signal<SessionWorkSnapshot>,
       sessionIndexCheckouts: sessionIndexCheckoutsSig as Signal<ReadonlyMap<string, SessionCheckout>>,
+      sessionIndexDirectories: sessionIndexDirectoriesSig as Signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>,
       sessionIndexPins: sessionIndexPinsSig as Signal<readonly string[]>,
       sessionIndexSupportsTaskSettle: sessionIndexSupportsTaskSettleSig as Signal<boolean>,
       notificationCatalog,

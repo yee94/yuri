@@ -323,6 +323,35 @@ describe('native projects authority', () => {
     app.connection.set({ id: 'another-host' }); advanceGeneration(); controller.showMore('/repo'); controller.showFewer('/repo');
     expect(controller.visibleCount('/repo')).toBe(10);
   });
+  it('reuses persisted session-index nextCursor on first loadDirectory and auto-advances once when index cursor is absent', async () => {
+    const controller = module.createProjectsController();
+    const base = handle;
+    handle = path => path === '/api/yuri/session-index'
+      ? { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true, nextCursor: 'cur_page_2' }] }
+      : path.startsWith('/api/session?')
+        ? { data: [row('older-from-page-2')], cursor: {} }
+        : base(path);
+    await controller.refresh();
+    expect(controller.buckets()['/repo']?.cursor).toBe('cur_page_2');
+    await controller.loadDirectory('/repo');
+    const sessionCalls = request.mock.calls.map(([p]) => String(p)).filter(p => p.startsWith('/api/session?'));
+    expect(sessionCalls).toEqual(['/api/session?directory=%2Frepo&parentID=null&limit=20&order=desc&cursor=cur_page_2']);
+    expect(controller.sessions().map(r => r.id)).toEqual(['head', 'older-from-page-2']);
+
+    // Without nextCursor, first loadDirectory that repeats known rows follows one page automatically.
+    const fallback = module.createProjectsController();
+    request.mockClear();
+    handle = path => path === '/api/yuri/session-index'
+      ? { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true, nextCursor: null }] }
+      : path.startsWith('/api/session?') && !path.includes('cursor=')
+        ? { data: [row('head')], cursor: { next: 'cur_auto_2' } }
+        : path.startsWith('/api/session?') && path.includes('cursor=cur_auto_2')
+          ? { data: [row('auto-older')], cursor: {} }
+          : base(path);
+    await fallback.refresh();
+    await fallback.loadDirectory('/repo');
+    expect(fallback.sessions().map(r => r.id)).toEqual(['head', 'auto-older']);
+  });
   it('enumerates the complete subtree, masks every surface without DELETE, and restores after snapshot eviction on Undo', async () => {
     vi.useFakeTimers();
     const controller = module.createProjectsController(); await controller.refresh(); const root = controller.sessions()[0]!;

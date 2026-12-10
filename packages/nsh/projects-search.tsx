@@ -15,7 +15,7 @@ import { createPageOperations } from './page-operations';
 import { NativeProjectIcon } from './projects-icon';
 import { projectHomeControl } from './projects-presentation';
 import { createRemoteProjectsList } from './projects-remote-list';
-import { previewSearchGroup, projectSearchGroups, searchFilesFrom, searchMessagesFrom, searchSessionsFrom, type ProjectSearchCommand, type SearchFile, type SearchGroup, type SearchMessage, type SearchSession } from './projects-search-core';
+import { mergeUniqueSearchMessages, mergeUniqueSearchSessions, previewSearchGroup, projectSearchGroups, searchFilesFrom, searchMessagesFrom, searchSessionsPageFrom, type ProjectSearchCommand, type SearchFile, type SearchGroup, type SearchMessage, type SearchSession } from './projects-search-core';
 
 export type { ProjectSearchCommand } from './projects-search-core';
 type Domain = 'sessions' | 'messages' | 'files';
@@ -36,27 +36,77 @@ function searchTimeFormatter(tag: string) {
 /** Each authority settles independently: one failed domain must not erase successful results. */
 export function createProjectsSearchController(focusDirectory: () => string | undefined) {
   const ops = createPageOperations(), term = signal(''), sessions = signal<SearchSession[]>([]), messages = signal<SearchMessage[]>([]), files = signal<SearchFile[]>([]), pending = signal<Domain[]>([]), errors = signal<Partial<Record<Domain, string>>>({});
-  let rev = 0, alive = true, fileDir: string | undefined;
+  const globalCursor = signal<string | null>(null), focusCursor = signal<string | null>(null), loadingMore = signal(false);
+  let rev = 0, alive = true, fileDir: string | undefined, activeFocusDir: string | undefined;
   const current = () => alive && ops.current();
-  ops.onRetire(() => { rev++; pending.set([]); });
+  const hasMoreSessions = () => Boolean(focusCursor() || globalCursor());
+  ops.onRetire(() => { rev++; pending.set([]); globalCursor.set(null); focusCursor.set(null); loadingMore.set(false); });
   async function search(value: string) {
     if (!current()) return;
     const lane = ops.capture(), req = lane.request, query = value.trim(), seq = ++rev, dir = focusDirectory()?.trim(), valid = () => alive && lane.current() && seq === rev;
     if (query !== term()) { sessions.set([]); messages.set([]); files.set([]); }
     if (dir !== fileDir) files.set([]);
-    fileDir = dir; term.set(query); errors.set({});
+    fileDir = dir; activeFocusDir = dir; term.set(query); errors.set({});
+    globalCursor.set(null); focusCursor.set(null); loadingMore.set(false);
     pending.set(query ? dir ? ['sessions', 'messages', 'files'] : ['sessions', 'messages'] : ['sessions']);
     if (!query) { messages.set([]); files.set([]); } else if (!dir) files.set([]);
     const settle = async (d: Domain, work: () => Promise<void>) => { try { await work(); } catch (f) { if (valid()) errors.set({ ...errors(), [d]: String(f) }); } finally { if (valid()) pending.set(pending().filter(i => i !== d)); } };
     await Promise.all([
-      settle('sessions', async () => { const h = searchSessionsFrom(await req(`/api/session?parentID=null&limit=30&order=desc${query ? `&search=${encodeURIComponent(query)}` : ''}`)); if (valid()) sessions.set(h); }),
-      query ? settle('messages', async () => { const h = searchMessagesFrom(await req(`/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30`)); if (valid()) messages.set(h); }) : Promise.resolve(),
+      settle('sessions', async () => {
+        // Global session search includes archived sessions; only system/scheduled tasks are excluded.
+        const page = searchSessionsPageFrom(await req(`/api/session?parentID=null&limit=30&order=desc${query ? `&search=${encodeURIComponent(query)}` : ''}`), 30);
+        if (!valid()) return;
+        let combined = page.sessions;
+        let nextFocus: string | null = null;
+        if (query && dir && page.hasMore) {
+          try {
+            const focusPage = searchSessionsPageFrom(await req(`/api/session?directory=${encodeURIComponent(dir)}&parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}`), 30);
+            if (!valid()) return;
+            combined = mergeUniqueSearchSessions(combined, focusPage.sessions);
+            nextFocus = focusPage.nextCursor;
+          } catch { /* Preserve global hits if focused supplement fails. */ }
+        }
+        if (valid()) { sessions.set(combined); globalCursor.set(page.nextCursor); focusCursor.set(nextFocus); }
+      }),
+      query ? settle('messages', async () => {
+        const hits = searchMessagesFrom(await req(`/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30`));
+        if (!valid()) return;
+        let combined = hits;
+        if (dir && hits.length >= 30) {
+          try {
+            const focusHits = searchMessagesFrom(await req(`/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30&directory=${encodeURIComponent(dir)}`));
+            if (!valid()) return;
+            combined = mergeUniqueSearchMessages(combined, focusHits);
+          } catch { /* Preserve global hits if focused supplement fails. */ }
+        }
+        if (valid()) messages.set(combined);
+      }) : Promise.resolve(),
       query && dir ? settle('files', async () => { const h = searchFilesFrom(await req(`/api/fs/find?location%5Bdirectory%5D=${encodeURIComponent(dir)}&query=${encodeURIComponent(query)}&limit=40&type=file`), dir); if (valid() && focusDirectory()?.trim() === dir) files.set(h); }) : Promise.resolve(),
     ]);
   }
-  const cancel = () => { rev++; pending.set([]); }, dispose = () => { alive = false; cancel(); };
+  async function loadMoreSessions() {
+    if (!current() || loadingMore()) return;
+    const focusCur = focusCursor(), globalCur = globalCursor(), dir = activeFocusDir, query = term();
+    if (!focusCur && !globalCur) return;
+    const lane = ops.capture(), seq = rev, valid = () => alive && lane.current() && seq === rev;
+    loadingMore.set(true);
+    try {
+      const useFocus = Boolean(focusCur && dir && query);
+      const cursor = useFocus ? focusCur! : globalCur!;
+      const path = useFocus
+        ? `/api/session?directory=${encodeURIComponent(dir!)}&parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`
+        : `/api/session?parentID=null&limit=30&order=desc${query ? `&search=${encodeURIComponent(query)}` : ''}&cursor=${encodeURIComponent(cursor)}`;
+      const page = searchSessionsPageFrom(await lane.request(path), 30);
+      if (!valid()) return;
+      const next = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      sessions.set(mergeUniqueSearchSessions(sessions(), page.sessions));
+      if (useFocus) focusCursor.set(next); else globalCursor.set(next);
+    } catch { /* Preserve loaded hits and cursor for retry. */ }
+    finally { if (seq === rev) loadingMore.set(false); }
+  }
+  const cancel = () => { rev++; pending.set([]); loadingMore.set(false); }, dispose = () => { alive = false; cancel(); };
   cleanup(dispose);
-  return { term, sessions, messages, files, pending, errors, current, search, cancel, dispose };
+  return { term, sessions, messages, files, pending, errors, hasMoreSessions, loadingMoreSessions: loadingMore, current, search, loadMoreSessions, cancel, dispose };
 }
 
 export interface ProjectsSearchProps { commands: ProjectSearchCommand[]; focusDirectory?: string; projects?: Project[]; onOpenProject?: (project: Project) => void; remoteProjects?: boolean; active?: boolean; onOpenChat: (target: ChatTarget, options?: { messageID?: string }) => void; onOpenFile: (directory: string, path: string) => void; onBack: () => void }
@@ -142,9 +192,11 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
     const sel = category(), src = ranked().rows, byGroup = new Map<SearchGroup, SearchRow[]>();
     for (const r of src) if (sel === 'all' || r.group === sel) (byGroup.get(r.group) ?? byGroup.set(r.group, []).get(r.group)!).push(r);
     const visible = new Set<SearchRow>(), footers: SearchRow[] = [];
+    const canLoadMoreServerSessions = controller.current() && input().trim() === controller.term() && controller.hasMoreSessions();
     for (const [group, entries] of byGroup) {
       const preview = previewSearchGroup(entries, input(), expanded().includes(group)); preview.visible.forEach(r => visible.add(r));
       if (preview.remaining) footers.push({ group, key: `more:${group}`, title: t('commandPalette.group.showMore', { count: preview.remaining }), detail: labels()[group], select: () => expanded.set([...expanded(), group]) });
+      else if (group === 'sessions' && canLoadMoreServerSessions) footers.push({ group: 'sessions', key: 'more:sessions-server', title: controller.loadingMoreSessions() ? t('common.loading') : t('sessions.sidebar.group.showMore'), detail: labels().sessions, select: () => { void controller.loadMoreSessions(); } });
     }
     return [...src.filter(r => visible.has(r)), ...footers];
   });

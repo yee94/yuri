@@ -18,8 +18,8 @@ const preferenceAudit = ['await app.waitFor("id:settings-preferences-feedback", 
 
 test('project settings has a real list/editor, retains a failed draft and round-trips only its metadata', () => {
   nativeTest([
-    'await app.waitFor("text:Projects");',
-    'await app.press("text:Projects");',
+    'await app.waitUntil(() => app.enabled("id:settings-project-fixture-open"));',
+    'await app.press("id:settings-project-fixture-open");',
     'await app.waitFor("text:Native workspace");',
     'await app.press("text:Native workspace");',
     'await app.waitFor("id:settings-project-label");',
@@ -29,8 +29,8 @@ test('project settings has a real list/editor, retains a failed draft and round-
     'await app.waitFor("text:HTTP 409: Fixture project conflict");',
     'expect(app.value("id:settings-project-label")).toBe(draft);',
     'await app.press("id:settings-project-save");',
-    'await app.waitFor("id:settings-project-done");',
-    'await app.press("id:settings-project-done");',
+    'await app.waitFor("text:Saved");',
+    'await app.back();',
     'await app.waitFor("text:" + draft);',
     'await app.press("text:" + draft);',
     'await app.waitFor("id:settings-project-label");',

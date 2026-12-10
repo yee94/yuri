@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySessionLiveEvent, applySessionMove, sameJsonValue, sessionCatalogFrom, stabilizeSessions } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, mergeDirectoryPagedSessions, sameJsonValue, sessionCatalogFrom, stabilizeSessions } from './session-catalog';
 import type { RuntimeEvent, Session } from './model';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
 import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
@@ -44,9 +44,29 @@ describe('per-directory session-index display adoption', () => {
     expect(value.complete).toBe(false);
   });
   it('a bounded complete head retains only known older tail and replaces entries within its boundary', () => {
-    const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [row('new', 30), row('head', 20)], hasMore: true }]), [prior('head', '/repo', 25), prior('removed-within-head', '/repo', 22), prior('tail', '/repo', 5)]);
-    expect(value.sessions.map(row => row.id)).toEqual(['new', 'head', 'tail']);
+    const value = sessionCatalogFrom(snapshot([{ directory: '/repo', sessions: [row('new', 30), row('head', 20)], hasMore: true }]), [prior('head', '/repo', 25), prior('removed-within-head', '/repo', 22), prior('equal-boundary-tail', '/repo', 20), prior('tail', '/repo', 5)]);
+    expect(value.sessions.map(row => row.id)).toEqual(['new', 'head', 'equal-boundary-tail', 'tail']);
     expect(value.complete).toBe(true);
+  });
+
+  it('indexes directory pagination metadata with structural sharing and merges paged directory sessions without losing references', () => {
+    const first = indexSessionDirectoryPagination([
+      { directory: '/repo/', hasMore: true, nextCursor: 'cur_2' },
+      { directory: '/empty', hasMore: false, nextCursor: 'ignored' },
+    ]);
+    expect(first.get('/repo')).toEqual({ hasMore: true, nextCursor: 'cur_2' });
+    expect(first.get('/empty')).toEqual({ hasMore: false, nextCursor: null });
+    expect(indexSessionDirectoryPagination([
+      { directory: '/repo', hasMore: true, nextCursor: 'cur_2' },
+      { directory: '/empty', hasMore: false, nextCursor: null },
+    ], first)).toBe(first);
+
+    const existing = [prior('s2', '/repo', 200), prior('s1', '/repo', 100)];
+    expect(mergeDirectoryPagedSessions(existing, [prior('s1', '/repo', 100)])).toBe(existing);
+    const merged = mergeDirectoryPagedSessions(existing, [prior('s0', '/repo', 50)]);
+    expect(merged.map(s => s.id)).toEqual(['s2', 's1', 's0']);
+    expect(merged[0]).toBe(existing[0]);
+    expect(merged[1]).toBe(existing[1]);
   });
   it('normalizes failed/pending path identity and rejects ambiguous or unscopable wire', () => {
     const value = sessionCatalogFrom(snapshot([{ directory: 'c:\\Repo', sessions: [] }], { failedDirectories: ['C:/Repo/'] }), [prior('keep', 'C:/Repo')]);

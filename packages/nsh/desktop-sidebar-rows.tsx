@@ -65,6 +65,7 @@ export type DesktopSidebarRowEnv = Readonly<{
   supportsHoverMask: boolean;
   canDragProjects: () => boolean;
   isProjectCollapsed: (projectId: string) => boolean;
+  isLocalProjectLoadingMore?: (projectId: string) => boolean;
   isActive: (entityKey: string) => boolean;
   isBusy: (entityKey: string) => boolean;
   isUnread: (entityKey: string) => boolean;
@@ -95,6 +96,7 @@ export type DesktopSidebarRowEnv = Readonly<{
   onReconnectProject: (project: UnifiedProjectRecord) => void;
   onShowProjectMenu: (project: UnifiedProjectRecord, at?: Point) => void;
   onShowMoreProject: (project: UnifiedProjectRecord) => void;
+  onShowFewerProject: (project: UnifiedProjectRecord) => void;
   onOpenSession: (item: UnifiedSessionRecord, event: PressEvent, options: { rowKey: string; allowDoubleClick?: boolean }) => void;
   onPrefetchSession?: (item: UnifiedSessionRecord | null) => void;
   onToggleSessionPin: (item: UnifiedSessionRecord, pinned: boolean) => void;
@@ -1121,7 +1123,7 @@ export function DesktopUnifiedTaskCardRow(props: {
  */
 export function DesktopUnifiedProjectFooterRow(props: {
   project: () => UnifiedProjectRecord;
-  mode: () => 'show-more' | 'notice';
+  mode: () => 'show-more' | 'show-fewer' | 'notice';
   env: DesktopSidebarRowEnv;
 }) {
   const p = () => desktopPalette();
@@ -1131,10 +1133,11 @@ export function DesktopUnifiedProjectFooterRow(props: {
     return origin.kind === 'remote' ? origin : null;
   };
   const isRemote = () => remoteOrigin() !== null;
+  const isShowFewer = () => props.mode() === 'show-fewer';
 
   return (
     <If
-      when={props.mode() === 'show-more'}
+      when={props.mode() !== 'notice'}
       else={() => (
         <If when={remoteOrigin()}>
           {remote => (
@@ -1189,8 +1192,15 @@ export function DesktopUnifiedProjectFooterRow(props: {
       )}
     >
       <Button
-        testID={isRemote() ? `desktop-remote-project-more-${projectId()}` : `desktop-project-show-more-${projectId()}`}
-        disabled={Boolean(remoteOrigin()?.loading)}
+        testID={
+          isShowFewer()
+            ? (isRemote() ? `desktop-remote-project-fewer-${projectId()}` : `desktop-project-show-fewer-${projectId()}`)
+            : (isRemote() ? `desktop-remote-project-more-${projectId()}` : `desktop-project-show-more-${projectId()}`)
+        }
+        disabled={
+          !isShowFewer() &&
+          Boolean(remoteOrigin()?.loading || (!isRemote() && props.env.isLocalProjectLoadingMore?.(projectId())))
+        }
         style={{
           width: '100%',
           height: 28,
@@ -1202,10 +1212,17 @@ export function DesktopUnifiedProjectFooterRow(props: {
           alignItems: 'center',
         }}
         hoverStyle={{ backgroundColor: p().hover }}
-        onPress={() => props.env.onShowMoreProject(props.project())}
+        onPress={() => {
+          if (isShowFewer()) props.env.onShowFewerProject(props.project());
+          else props.env.onShowMoreProject(props.project());
+        }}
       >
         <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-          {t(isRemote() ? 'remoteProjects.showMore' : 'sessions.sidebar.group.showMore')}
+          {t(
+            isShowFewer()
+              ? 'sessions.sidebar.group.showFewer'
+              : (isRemote() ? 'remoteProjects.showMore' : 'sessions.sidebar.group.showMore'),
+          )}
         </Text>
       </Button>
     </If>
