@@ -1,17 +1,18 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.48",
+  "notes": "## [0.4.0-beta.49] - 2026-12-10\n\n- 🔧 **修复移动端 `!` Shell 模式前缀残留与视觉/交互问题**：输入 `!` 进入 Shell 模式后同步清空原生输入框内的前导 `!` 字符（避免执行时拼接成 `!cmd` 报错），补齐 iOS 26+ 液态玻璃输入框激活态 24pt 圆角边框，展开态与折叠态激活图标统一为实心发光小图标，并支持外接键盘按 `Esc` 退出 Shell 模式。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.48"
     }
   },
   "package": {
-    "version": "0.4.0-beta.48",
-    "build": 1157,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/24/bundles/yuri-nsh-beta-1157.nshpkg",
-    "sha256": "e01d4c7a35a41a088fd9939ae75ff3f26d8c965b77a873d74d6141665ff777b7",
-    "size": 22657338,
+    "version": "0.4.0-beta.49",
+    "build": 1158,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/24/bundles/yuri-nsh-beta-1158.nshpkg",
+    "sha256": "07c624905b4ba6e9271e26f7f575efb46e5b1577d0304623889f2857ec5843d7",
+    "size": 22660453,
     "minRuntime": "0.9.0"
   }
 }
