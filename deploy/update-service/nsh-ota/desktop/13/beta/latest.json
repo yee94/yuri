@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.54",
+  "notes": "## [0.4.0-beta.55] - 2026-12-10\n\n- 🔧 **修复项目会话列表刷新与排序**：本机和远程项目按最近活动排序，重连后同步会话归属与最近活动。会话移到其他目录后，原目录的旧条目会清除。\n",
   "platforms": {
     "macos-aarch64": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.54/Yuri-0.4.0-beta.54-mac-arm64.tar.gz",
@@ -14,11 +15,11 @@
     }
   },
   "package": {
-    "version": "0.4.0-beta.54",
-    "build": 1163,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/13/bundles/yuri-nsh-desktop-beta-1163.nshpkg",
-    "sha256": "49475c2d3c9ea34c9a41b9a8f194444975e9b5b10da44341eb07a4683881cf71",
-    "size": 22754557,
+    "version": "0.4.0-beta.55",
+    "build": 1164,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/13/bundles/yuri-nsh-desktop-beta-1164.nshpkg",
+    "sha256": "fdf33092d608441b7689c1e49d652ebbdf99c939cd9901b46507c73c0c5fac38",
+    "size": 22755475,
     "minRuntime": "0.9.0"
   }
 }
