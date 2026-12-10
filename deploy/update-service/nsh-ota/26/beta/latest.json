@@ -1,18 +1,18 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.58",
-  "notes": "## [0.4.0-beta.59] - 2026-12-10\n\n- ✨ **`/btw` 回车直接打开侧聊**：桌面端选中 `/btw` 后回车即进入侧聊界面；移动端输入 `/btw` 或 `/btw 问题` 时键盘回车直接提交。\n",
+  "notes": "## [0.4.0-beta.60] - 2026-12-10\n\n- 🔧 **修复 NSH 桌面新窗口画面重叠**，新会话页打开时会完整遮住后方窗口的对话内容。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.58"
     }
   },
   "package": {
-    "version": "0.4.0-beta.59",
-    "build": 1168,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/26/bundles/yuri-nsh-beta-1168.nshpkg",
-    "sha256": "4d78ec084ce79e47d2881511285be79daa6e7aed83c3f790940084829a226947",
-    "size": 22733269,
+    "version": "0.4.0-beta.60",
+    "build": 1169,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/26/bundles/yuri-nsh-beta-1169.nshpkg",
+    "sha256": "182b167dd8aca3488bfc4f8480d050676e407c6e477fa42705ad309a1c57491d",
+    "size": 22733548,
     "minRuntime": "0.9.0"
   }
 }

@@ -1,7 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.58",
-  "notes": "## [0.4.0-beta.59] - 2026-12-10\n\n- ✨ **`/btw` 回车直接打开侧聊**：桌面端选中 `/btw` 后回车即进入侧聊界面；移动端输入 `/btw` 或 `/btw 问题` 时键盘回车直接提交。\n",
+  "notes": "## [0.4.0-beta.60] - 2026-12-10\n\n- 🔧 **修复 NSH 桌面新窗口画面重叠**，新会话页打开时会完整遮住后方窗口的对话内容。\n",
   "platforms": {
     "macos-aarch64": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.58/Yuri-0.4.0-beta.58-mac-arm64.tar.gz",
@@ -15,11 +15,11 @@
     }
   },
   "package": {
-    "version": "0.4.0-beta.59",
-    "build": 1168,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/16/bundles/yuri-nsh-desktop-beta-1168.nshpkg",
-    "sha256": "58d620d8c58f4137c4f0e987d6c28f0bad5f7baa4c6ab6c6636f4414d8176f5f",
-    "size": 22832949,
+    "version": "0.4.0-beta.60",
+    "build": 1169,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/16/bundles/yuri-nsh-desktop-beta-1169.nshpkg",
+    "sha256": "f078cad3f3ba8a65228b6993febfcb8b0a65e0fbd6dac3418202000a841fc393",
+    "size": 22833083,
     "minRuntime": "0.9.0"
   }
 }
