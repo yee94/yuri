@@ -484,7 +484,29 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
-  test('degrades to official GitHub installer link when signed epoch feed fails (e.g. 404) and newer release exists', async () => {
+  test.each(['missing-feed', 'link-only'] as const)('desktop never offers a browser update for %s', async scenario => {
+    const notifications: ToastMessage[] = [];
+    const env = loadReactiveClientUpdate({
+      desktop: true,
+      checkForPackage: async () => {
+        if (scenario === 'missing-feed') throw new Error('HTTP 404');
+        return null;
+      },
+      checkForUpdate: async () => ({ version: '0.4.0-beta.44', url: 'https://example.com/release', canInstall: false, shell: true }),
+      discoverPublicRelease: async () => ({ version: '0.4.0-beta.44', notes: null }),
+    });
+    const client = env.mod.createSettingsClientUpdate(() => true, msg => notifications.push(msg));
+    client.dialog();
+    await client.pressUpdate();
+    expect(client.phase()).toBe('checkFailed');
+    expect(client.offer()).toBeNull();
+    expect(notifications).toContainEqual({ kind: 'error', title: 'settings.yuri.about.toast.checkFailed' });
+    expect(env.discoverPublicRelease).not.toHaveBeenCalled();
+    expect(env.openUrl).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('mobile opens the official installer page when the signed epoch feed fails and a newer release exists', async () => {
     const notifications: ToastMessage[] = [];
     const env = loadReactiveClientUpdate({
       checkForPackage: async () => { throw new Error('HTTP 404'); },
@@ -603,7 +625,7 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
-  test('desktop does not auto-download or open browser for non-installable fallback offers', async () => {
+  test('desktop reports a failed check instead of offering a browser download when the signed feed fails', async () => {
     const env = loadReactiveClientUpdate({
       runtimeReload: false,
       desktop: true,
@@ -616,8 +638,8 @@ describe('settings-client-update restart & notification flow', () => {
     const sidebarClient = env.mod.createSettingsClientUpdate(active, () => {});
     await ticks();
 
-    expect(env.mod.hasClientUpdateOffer()).toBe(true);
-    expect(sidebarClient.phase()).toBe('idle');
+    expect(env.mod.hasClientUpdateOffer()).toBe(false);
+    expect(sidebarClient.phase()).toBe('checkFailed');
     expect(env.downloadPackage).not.toHaveBeenCalled();
     expect(env.downloadUpdate).not.toHaveBeenCalled();
     expect(env.openUrl).not.toHaveBeenCalled();

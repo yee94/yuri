@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readOtaConfig } from './ota-config.mjs';
 import { desktopOtaShellFingerprint, readDesktopOtaConfig, signUpdaterManifest } from './desktop-ota-config.mjs';
+import { desktopUpdatePlatforms } from './desktop-update-assets.mjs';
 import { assertNshRevision, nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { otaShellFingerprint } from './ota-shell-fingerprint.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
@@ -87,16 +88,13 @@ try {
   const signaturePath = path.join(output, 'manifest/latest.json.sig');
 
   if (isDesktop) {
-    const desktopUrlRaw = process.env.YURI_NSH_DESKTOP_INSTALL_URL?.trim();
-    const desktopUrl = desktopUrlRaw ? validateHttpsUrl(desktopUrlRaw, 'desktop') : null;
-    if (manifestOnly && !desktopUrl) throw new Error('A native desktop release must have an install target');
-    const desktopPlatforms = desktopUrl
-      ? {
-        'macos-aarch64': { url: desktopUrl },
-        'macos-x86_64': { url: desktopUrl },
-        'windows-x86_64': { url: desktopUrl },
-      }
-      : {};
+    const readJson = async file => file ? JSON.parse(await readFile(path.resolve(file), 'utf8')) : undefined;
+    const desktopRelease = await readJson(process.env.YURI_NSH_DESKTOP_RELEASE_ASSETS);
+    const desktopPlatforms = desktopUpdatePlatforms(installerVersion, {
+      release: desktopRelease,
+      previous: await readJson(process.env.YURI_NSH_DESKTOP_PREVIOUS_MANIFEST),
+    });
+    if (manifestOnly && !desktopRelease) throw new Error('A native desktop release requires published update archives');
     let manifest;
     if (!manifestOnly) {
       if (notes) manifestArgs.push('--notes', path.resolve(notes));

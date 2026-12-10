@@ -99,6 +99,9 @@ if [[ "${YURI_SKIP_NOTARIZE:-0}" != "1" ]]; then
   ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 fi
 
+COPYFILE_DISABLE=1 tar -czf "$OUT_DIR/Yuri-${VERSION}-mac-${ARCH}.tar.gz" \
+  -C "$(dirname "$APP_BUNDLE")" "$(basename "$APP_BUNDLE")"
+
 echo "Creating DMG installer: $DMG_PATH"
 DMG_STAGE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/yuri-dmg-stage.XXXXXX")"
 trap 'rm -rf "$DMG_STAGE"' EXIT

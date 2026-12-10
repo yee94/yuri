@@ -243,11 +243,7 @@ if (process.platform === 'darwin') {
   mkdirSync(resourcesNsh, { recursive: true });
 
   cpSync(builtBin, path.join(macosDir, bundleName));
-  const appIconSrc = path.join(repoRoot, 'packages', 'electron', 'resources', 'icons', 'icon.icns');
-  const hasAppIcon = existsSync(appIconSrc);
-  if (hasAppIcon) {
-    cpSync(appIconSrc, path.join(contents, 'Resources', 'icon.icns'));
-  }
+  cpSync(fileURLToPath(new URL('./macos-app.icns', import.meta.url)), path.join(contents, 'Resources', 'icon.icns'));
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, resourcesNsh);
   }
@@ -293,7 +289,9 @@ if (process.platform === 'darwin') {
   </array>
   <key>CFBundleExecutable</key>
   <string>${bundleName}</string>
-${hasAppIcon ? '  <key>CFBundleIconFile</key>\n  <string>icon.icns</string>\n' : ''}  <key>CFBundleIdentifier</key>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>CFBundleIdentifier</key>
   <string>com.yee94.yuri.nsh</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>

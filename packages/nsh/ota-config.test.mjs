@@ -5,6 +5,23 @@ import { generateKeyPairSync, verify } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { assertOtaSdk, otaSdkMarker, readOtaConfig, writeShellOtaConfig } from './scripts/ota-config.mjs';
 import { desktopOtaShellFingerprint, readDesktopOtaConfig, signUpdaterManifest, writeDesktopOtaConfig } from './scripts/desktop-ota-config.mjs';
+import { desktopUpdatePlatforms } from './scripts/desktop-update-assets.mjs';
+
+test('desktop manifests use both downloadable archives and carry them forward during OTA-only updates', () => {
+  const version = '0.4.0-beta.51';
+  const names = [`Yuri-${version}-mac-arm64.tar.gz`, `Yuri-${version}-win-x64.zip`];
+  const assets = names.map(name => ({ name, browser_download_url: `https://example.com/download/${name}`, state: 'uploaded', size: 1234, digest: `sha256:${'a'.repeat(64)}` }));
+  const release = { tag_name: `v${version}`, draft: false, assets };
+  const platforms = desktopUpdatePlatforms(version, { release });
+  expect(platforms).toEqual({
+    'macos-aarch64': { url: assets[0].browser_download_url, sha256: 'a'.repeat(64), size: 1234 },
+    'windows-x86_64': { url: assets[1].browser_download_url, sha256: 'a'.repeat(64), size: 1234 },
+  });
+  expect(desktopUpdatePlatforms(version, { previous: { version, platforms } })).toEqual(platforms);
+  expect(desktopUpdatePlatforms(version, { previous: { version, platforms: { 'windows-x86_64': { url: 'https://example.com/release' } } } })).toEqual({});
+  expect(() => desktopUpdatePlatforms(version, { release: { ...release, assets: assets.slice(0, 1) } })).toThrow('archive or digest missing');
+  expect(() => desktopUpdatePlatforms(version, { release: { ...release, draft: true } })).toThrow('published');
+});
 import { nshVersion } from './scripts/nsh-toolchain.mjs';
 
 const publicKey = Buffer.alloc(32, 1).toString('base64');

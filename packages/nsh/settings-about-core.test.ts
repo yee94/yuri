@@ -60,6 +60,12 @@ describe('three independently authoritative About versions', () => {
   });
 });
 describe('truthful read-only discovery never implicitly executes an update', () => {
+  test('refresh without Host updates still reads version metadata for diagnostics', async () => {
+    const { controller, read } = fixture();
+    await controller.refresh(false);
+    expect(read.mock.calls.map(([path]) => path)).toEqual(['/api/system/info', '/api/opencode/upgrade-status']);
+    expect(controller.state().host.value?.version).toBe('2.3.0');
+  });
   test('checks only actual read endpoints, never applies, downloads, changes channel or restarts', async () => {
     const { controller, read, call } = fixture(); await controller.refresh(); await controller.hostUpdate();
     expect(new Set(read.mock.calls.map(([path]) => path))).toEqual(new Set(['/api/system/info', '/api/opencode/upgrade-status', '/api/system/update']));

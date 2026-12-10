@@ -80,6 +80,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
         primaryError = error;
       }
       if (primaryError) {
+        if (platform?.desktop === true) throw primaryError;
         // Degrade gracefully when an epoch OTA feed is missing/unreachable: discover the latest
         // public release and offer an explicit GitHub Release installer download link instead of
         // stranding the user on "unable to check updates". Never executes unsigned packages.
@@ -97,6 +98,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
           },
         };
       }
+      if (platform?.desktop === true && found && !canAutoDownload(found)) throw new Error('desktop_installer_unavailable');
       const rollback = changeChannel === 'stable' && prev === 'beta' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
       if (rollback && found) {
         let ok = false;
@@ -114,7 +116,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     if (busy() || shared.phase() === 'ready' || shared.offer() !== selected || !active()) return;
     setShared({ phase: 'downloading', progress: undefined });
     try {
-      if (selected.kind === 'installer' && !selected.update.canInstall) { if (!/^https:\/\//i.test(selected.update.url) || !(await openUrl(selected.update.url)).opened) throw new Error('installer_unavailable'); setOpen(false); setShared('phase', 'idle'); return; }
+      if (selected.kind === 'installer' && !selected.update.canInstall) { if (platform?.desktop === true || !/^https:\/\//i.test(selected.update.url) || !(await openUrl(selected.update.url)).opened) throw new Error('installer_unavailable'); setOpen(false); setShared('phase', 'idle'); return; }
       const onProgress = ({ received, total }: { received: number; total?: number | null }) => {
         if (total && total > 0) {
           const next = Math.round(Math.min(100, received * 100 / total));

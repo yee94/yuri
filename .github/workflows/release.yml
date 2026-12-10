@@ -409,6 +409,7 @@ jobs:
           files: |
             packages/nsh/.nsh/out/release/*.dmg
             packages/nsh/.nsh/out/release/*.zip
+            packages/nsh/.nsh/out/release/Yuri-*-mac-*.tar.gz
             packages/nsh/.nsh/out/release/full-mac.yml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -574,6 +575,7 @@ jobs:
           draft: true
           files: |
             packages/nsh/.nsh/out/release/*.exe
+            packages/nsh/.nsh/out/release/Yuri-*-win-x64.zip
             packages/nsh/.nsh/out/release/full.yml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1012,7 +1014,9 @@ jobs:
           const expected = [
             `Yuri-${version}-mac-arm64.dmg`,
             `Yuri-${version}-mac-arm64.zip`,
+            `Yuri-${version}-mac-arm64.tar.gz`,
             `Yuri-${version}-win-x64.exe`,
+            `Yuri-${version}-win-x64.zip`,
             `yuri-${version}-linux-x64.tar.gz`,
             `yuri-${version}-linux-x64.tar.gz.sha256`,
             `yuri-${version}-linux-arm64.tar.gz`,

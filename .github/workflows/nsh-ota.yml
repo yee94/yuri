@@ -23,7 +23,7 @@ on:
         type: string
         required: false
       native_only:
-        description: Publish links to already released native installers
+        description: Publish an update manifest for already released native builds
         type: boolean
         default: false
       targets:
@@ -87,7 +87,6 @@ jobs:
       YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT: ${{ (inputs.channel == 'beta' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH && vars.YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT) || ((inputs.channel != 'beta' || !vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH) && vars.YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT) || '' }}
       YURI_NSH_IOS_INSTALL_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL }}
       YURI_NSH_ANDROID_INSTALL_URL: ${{ vars.YURI_NSH_ANDROID_INSTALL_URL }}
-      YURI_NSH_DESKTOP_INSTALL_URL: ${{ vars.YURI_NSH_DESKTOP_INSTALL_URL || '' }}
       RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
@@ -264,8 +263,9 @@ jobs:
           if [[ "$run_desktop" == 1 ]]; then
             [[ "$DESKTOP_OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
             desktop_installer_version=""
-            desktop_install_url="${YURI_NSH_DESKTOP_INSTALL_URL:-}"
-            if [[ "$OTA_ONLY" == 1 ]]; then
+            desktop_release_assets=""
+            desktop_previous_manifest=""
+            if [[ -z "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
               dmanifest="$RUNNER_TEMP/current-nsh-desktop.json"
               git show "FETCH_HEAD:deploy/update-service/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/$CHANNEL/latest.json" > "$dmanifest"
               desktop_installer_version=$(node --input-type=module - "$dmanifest" <<'NODE'
@@ -280,10 +280,11 @@ jobs:
           console.log(installerVersion);
           NODE
               )
-              desktop_install_url=$(jq -r '.platforms["macos-aarch64"].url // .platforms["windows-x86_64"].url // empty' "$dmanifest")
+              desktop_previous_manifest="$dmanifest"
             fi
-            if [[ -n "$RELEASE_TAG" ]]; then
-              desktop_install_url="https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+            if [[ -n "$RELEASE_TAG" || "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
+              desktop_release_assets="$RUNNER_TEMP/nsh-desktop-release-assets.json"
+              gh api "repos/$GITHUB_REPOSITORY/releases/tags/${RELEASE_TAG:-v$YURI_NSH_RELEASE_VERSION}" > "$desktop_release_assets"
             fi
             desktop_existing=""
             if [[ "$tag_exists" == 1 ]] && gh release download "$tag" --pattern "yuri-nsh-desktop-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$RUNNER_TEMP/existing-desktop.nshpkg" 2>/dev/null; then
@@ -293,14 +294,15 @@ jobs:
             YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/bundles" \
             YURI_NSH_OTA_SHELL_FINGERPRINT="$YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT" \
             YURI_NSH_OTA_INSTALLER_VERSION="$desktop_installer_version" \
-            YURI_NSH_DESKTOP_INSTALL_URL="$desktop_install_url" \
+            YURI_NSH_DESKTOP_RELEASE_ASSETS="$desktop_release_assets" \
+            YURI_NSH_DESKTOP_PREVIOUS_MANIFEST="$desktop_previous_manifest" \
             YURI_NSH_OTA_EXISTING_PACKAGE="$desktop_existing" \
               node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-desktop-release" --target desktop
             if [[ -n "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
               YURI_NSH_DESKTOP_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH" \
               YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/bundles" \
               YURI_NSH_OTA_SHELL_FINGERPRINT="$YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT" \
-              YURI_NSH_DESKTOP_INSTALL_URL="$desktop_install_url" \
+              YURI_NSH_DESKTOP_RELEASE_ASSETS="$desktop_release_assets" \
               YURI_NSH_OTA_NATIVE_ONLY=1 \
                 node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-desktop-installers" --target desktop
             fi

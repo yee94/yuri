@@ -17,6 +17,7 @@ $ResolvedOut = (Resolve-Path $OutDir).Path
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $IconPath = Join-Path $PSScriptRoot "windows-installer.ico"
 $ExePath = Join-Path $ResolvedOut "Yuri-$Version-win-x64.exe"
+$ArchivePath = Join-Path $ResolvedOut "Yuri-$Version-win-x64.zip"
 if (Test-Path $ExePath) { Remove-Item -Force $ExePath }
 
 $MakensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
@@ -38,8 +39,13 @@ if (Test-Path $IconPath) {
   $IconDirective = "Icon `"$IconPath`"`r`nUninstallIcon `"$IconPath`""
 }
 
+$UninstallerDir = Join-Path ([System.IO.Path]::GetTempPath()) ("yuri-uninstaller-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $UninstallerDir | Out-Null
+$UninstallerPath = Join-Path $UninstallerDir "Uninstall.exe"
+
 $NsiContent = @"
 Unicode true
+!uninstfinalize 'cmd.exe /D /C copy /Y "%1" "$UninstallerPath"' = 0
 Name "Yuri $Version"
 OutFile "$ExePath"
 InstallDir "`$LOCALAPPDATA\Programs\Yuri"
@@ -77,10 +83,18 @@ Section "Uninstall"
 SectionEnd
 "@
 
-Set-Content -Path $NsiPath -Value $NsiContent -Encoding UTF8
-& $MakensisExe "/V2" $NsiPath
-if ($LASTEXITCODE -ne 0) {
-  throw "makensis failed with exit code $LASTEXITCODE"
+try {
+  Set-Content -Path $NsiPath -Value $NsiContent -Encoding UTF8
+  & $MakensisExe "/V2" $NsiPath
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $UninstallerPath)) {
+    throw "makensis failed to generate the installer and standalone uninstaller (exit $LASTEXITCODE)"
+  }
+  $ArchiveStage = Join-Path $UninstallerDir "Yuri"
+  Copy-Item -LiteralPath $ResolvedStage -Destination $ArchiveStage -Recurse
+  Copy-Item -LiteralPath $UninstallerPath -Destination $ArchiveStage
+  Compress-Archive -LiteralPath $ArchiveStage -DestinationPath $ArchivePath -Force
+} finally {
+  Remove-Item -LiteralPath $UninstallerDir -Recurse -Force
 }
 
 if (-not (Test-Path $ExePath)) {

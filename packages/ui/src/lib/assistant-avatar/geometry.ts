@@ -127,7 +127,7 @@ function makeMesh(shape: AvatarShape): Mesh {
   }
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
   const scale = Math.max(maxX - minX, maxY - minY) / 2;
-  let points: Point[] = raw.map(([x, y]) => [(x - cx) / scale, -(y - cy) / scale]);
+  const points: Point[] = raw.map(([x, y]) => [(x - cx) / scale, -(y - cy) / scale]);
   let area = 0;
   for (let i = 0; i < points.length; i++) {
     const p = points[i], q = points[(i + 1) % points.length];
