@@ -801,13 +801,12 @@ export function createDesktopComposerController(options: DesktopComposerControll
       return true;
     }
 
-    // Commands that take arguments (such as `/btw`, magic commands, host commands)
+    // Commands that take arguments (such as magic commands, host commands)
     // insert `/<name> ` and keep focus in the composer on selection.
     const wired = wiredActionNames();
     const shouldAutoSubmit =
       submit &&
       localAction !== undefined &&
-      localAction !== 'btw' &&
       wired.includes(localAction) &&
       shouldSubmitWebCommandOnSelection(row.command, true);
 

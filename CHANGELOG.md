@@ -4,6 +4,10 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.59] - 2026-12-10
+
+- ✨ **`/btw` 回车直接打开侧聊**：桌面端选中 `/btw` 后回车即进入侧聊界面；移动端输入 `/btw` 或 `/btw 问题` 时键盘回车直接提交。
+
 ## [0.4.0-beta.58] - 2026-12-10
 
 - 🌐 **Linux 服务端与托管 SSH 支持 Private Relay 连接**：放开 Linux CLI/Portable（`yuri serve`、`yuri serve --relay-host`）的 Relay Host 能力，修复 `yuri connect-url --relay` 立即唤醒运行中实例，并支持桌面端托管 SSH 连接自动升级旧版 `web` 守护进程至 `ssh-remote` 运行时。

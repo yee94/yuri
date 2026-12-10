@@ -757,6 +757,21 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('opens a new workspace window without putting its welcome page over the source conversation', () => {
+    runDesktopSmoke(`
+      await app.waitFor("id:desktop-new-session-welcome");
+      await app.press("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("id:desktop-chat-transcript");
+      await app.keyboard.press("mod+shift+n");
+      await app.waitUntil(() => app.windowIds().includes("main-2"));
+      await app.waitFor("id:desktop-new-session-welcome");
+      expect(app.layout("id:desktop-chat-transcript")).toBeNull();
+      await app.window("main-2").pressClose();
+      await app.waitFor("id:desktop-chat-transcript");
+      expect(app.layout("id:desktop-new-session-welcome")).toBeNull();
+    `);
+  }, 65_000);
+
   test('opens an external deep link at startup and another in the running workspace', () => {
     const pairing = buildDeepLink({ type: 'connect', pairing: { v: 2, pairingId: 'fixture', secret: 'synthetic', candidates: [{ type: 'lan', url: 'http://127.0.0.1:3456' }] } });
     runDesktopSmoke(`

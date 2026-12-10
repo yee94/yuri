@@ -334,7 +334,7 @@ function fixture() {
   const syncBtwRoute = () => run(btwSyncEffect);
   return { api, chat, attachments, queue, pending, setText, document: () => document, error, requests, candidate, timeline, evaluate, elements, nav, route,
     conversationQuotes, sendFlightBegin,
-    createNativeOwner, scroll: scrollToEnd, expand, modelDismiss, historyProps, sessionActions, focus,
+    createNativeOwner, returnSubmits: () => keyboard!.returnSubmits, scroll: scrollToEnd, expand, modelDismiss, historyProps, sessionActions, focus,
     rerunOwner: () => { run(btwOwnerEffect); syncBtwRoute(); }, syncBtwRoute, setReply: (next: typeof reply) => { reply = next; },
     replaceLease: () => { runtime.set({ hostID: 'host', lease: 'lease-2' }); operation = { ...operation, generation: 2, scope: runtime(), request: nativeRequest(runtime()!) }; },
     operation: () => operation, active, lifecycle, routes, dispose: disposeAll };
@@ -462,6 +462,12 @@ test('actual candidate replacement clears only body references, and BTW Enter us
   const model = fixture(); model.setText('/model\n'); const next = insertNativeReference(model.document(), { kind: 'file', value: 'a.ts', label: 'a.ts', scope: model.document().scope });
   model.chat.setReferenceDocument({ ...next, scope: model.document().scope }, model.document()); const before = model.document();
   model.api.sendDraft(); expect(model.document()).toBe(before); expect(model.api.modelPicker()).toBe('model'); expect(model.attachments).toHaveLength(1); model.dispose();
+});
+test('Chat Return sends only a BTW draft, opening the side conversation with its question', async () => {
+  const x = fixture(), returnSubmits = () => x.returnSubmits()!;
+  for (const draft of ['hello', '/model keep']) { x.setText(draft); expect(returnSubmits().active()).toBe(false); }
+  x.setText('/btw Why?'); expect(returnSubmits().active()).toBe(true); returnSubmits().submit(); await flush();
+  expect(x.api.btw()!.state().open).toBe(true); expect(x.api.btw()!.state().turns[0].question).toBe('Why?'); expect(x.chat.draft()).toBe(''); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
 });
 test('production timeline JSX uses original history/focus and shared latest callback; command selection only inserts and submit preserves body', async () => {
   const x = fixture(); x.setText('/t\nold tail'); expect(x.candidate('timeline', true)).toBe(true); expect(x.api.timelineOpen()).toBe(false); expect(x.chat.draft()).toBe('/\u2003timeline ');

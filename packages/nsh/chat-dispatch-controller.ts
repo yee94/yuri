@@ -213,6 +213,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     editAttachmentCitations: (v, opts) => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v, opts), insert: (c, s, e) => chat.insertReference(c, s, e),
     chooseCommand: commandRouter.choose, commandOwner: operations.operation,
     commandActions: () => remote ? ['new', 'undo', 'redo', 'fork', 'compact', 'model'] : ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
+    returnSubmits: { active: () => btwDraft(), submit: () => sendDraft() },
   });
   const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || (inputMode() === 'normal' && deps.conversationQuotes().length > 0);
   const btwDraft = () => !remote && target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode()), composerComposing = () => isAssistant ? deps.contactComposing() : referenceKeyboard.composing();

@@ -558,20 +558,25 @@ describe('Desktop Composer `/` Slash Commands', () => {
   it('inserts argument-taking commands (`/btw`, magic commands, host commands) on selection and routes manual submit cleanly', async () => {
     const fx = createFixture();
 
-    // 1. `/btw` selection inserts `/btw ` and keeps focus; submitting `/btw why?` calls actions.btw
+    // 1. `/btw` Enter opens the side conversation at once; Tab only inserts; `/btw why?` carries the question
     fx.controller.handleChange('/bt');
     const btwRow = fx.controller.slashRows().find(r => r.command.name === 'btw');
     expect(btwRow).toBeDefined();
     expect(fx.controller.selectSlashCommand(btwRow!, true)).toBe(true);
+    expect(fx.docSig().text).toBe('');
+    expect(fx.actions.btw).toHaveBeenCalledTimes(1);
+
+    fx.controller.handleChange('/bt');
+    expect(fx.controller.selectSlashCommand(fx.controller.slashRows().find(r => r.command.name === 'btw')!, false)).toBe(true);
     expect(fx.docSig().text).toBe('/btw ');
-    expect(fx.actions.btw).not.toHaveBeenCalled();
+    expect(fx.actions.btw).toHaveBeenCalledTimes(1);
     expect(fx.inputFocus).toHaveBeenCalled();
 
     fx.controller.handleChange('/btw why did this fail?');
     expect(fx.controller.isBtwDraft()).toBe(true);
     expect(await fx.controller.submit()).toBe(true);
-    expect(fx.actions.btw).toHaveBeenCalledTimes(1);
-    expect((fx.actions.btw as ReturnType<typeof vi.fn>).mock.calls[0][0].argument).toBe('why did this fail?');
+    expect(fx.actions.btw).toHaveBeenCalledTimes(2);
+    expect((fx.actions.btw as ReturnType<typeof vi.fn>).mock.calls[1][0].argument).toBe('why did this fail?');
 
     // 2. Host command `/deploy` inserts `/deploy ` and manual submit passes to `send`
     fx.controller.handleChange('/dep');
