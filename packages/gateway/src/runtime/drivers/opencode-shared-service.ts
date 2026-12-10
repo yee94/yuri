@@ -11,6 +11,7 @@ import {
 import { Effect, Exit, Scope, Semaphore } from 'effect';
 import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
+import { isSessionGenerateRequest } from '../../core/router.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
 import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
 import { openCodeSessionHandle, runtimeError, stripHopByHopHeaders } from './shared.ts';
@@ -701,6 +702,7 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
       method: request.method,
       headers: sharedServiceRequestHeaders(request.headers, conn.endpoint),
       ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+      ...(isSessionGenerateRequest(request.method, target.pathname) ? { timeout: false } : {}),
       redirect: 'manual',
       signal: AbortSignal.any([signal, request.signal]),
     } as RequestInit);

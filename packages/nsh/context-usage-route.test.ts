@@ -126,6 +126,20 @@ it('50 unrelated canonical appearance updates preserve the stream owner and do n
   canonical.set({ mode: 'sse', unrelated: 51 }); await flush();
   expect(streams()).toHaveLength(starts + 2); expect(issuedStream(h.call).ownerID).not.toBe(ticket.ownerID);
 });
+it('hidden reasoning is projected on the stream path; showing it reconnects and rereads history', async () => {
+  const state = await import('./state'); await state.loadConnections(); const { signal } = await import('nsh');
+  const reasoning = signal(false);
+  state.createChat(target, { messageStreamTransport: () => 'ws', includeReasoning: reasoning }); await flush();
+  const started = () => streams().filter(([name]) => name === 'runtime.stream').map(([, input]) => (input as { path: string }).path);
+  expect(started().at(-1)).toBe('/api/event?directory=%2Fworkspace%2Factual&includeReasoning=false');
+  const starts = started().length, reads = () => requests().filter(request => request.path.includes('/message?')).length;
+  reasoning.set(false); await flush();
+  expect(started()).toHaveLength(starts);
+  const before = reads();
+  reasoning.set(true); await flush();
+  expect(started()).toHaveLength(starts + 1); expect(started().at(-1)).toBe('/api/event?directory=%2Fworkspace%2Factual');
+  expect(reads()).toBeGreaterThan(before);
+});
 it('canonical mode replaces one stream; old same-lease frames cannot act, replay flushes before GET', async () => {
   const state = await import('./state'); await state.loadConnections();
   const { signal } = await import('nsh');

@@ -69,6 +69,8 @@ export interface GatewayConfigData {
     host: 'cli' | 'electron' | 'nsh';
     supported: boolean;
     reason?: string | null;
+    currentVersion?: (kind?: string) => string;
+    verifyRestart?: (operation: Record<string, unknown>) => 'pending' | 'succeeded' | 'failed';
     channel?: () => 'stable' | 'beta' | null;
     inspect?: (channel: 'stable' | 'beta') => Promise<unknown>;
     assertReady?: () => void | Promise<void>;

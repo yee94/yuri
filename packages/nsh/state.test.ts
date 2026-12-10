@@ -1765,6 +1765,24 @@ describe('native chat authority and lifecycle', () => {
     for (let count = 0; count < 100; count++) emit('yuri:assistants-changed', { revision: count }, 'global');
     await vi.advanceTimersByTimeAsync(120); expect(requests().map(input => input.path)).toEqual(['/api/yuri/assistants/snapshot']);
   });
+  it.each([
+    ['yuri:session-index-changed', []],
+    ['yuri:assistants-changed', ['/api/config/settings', '/api/yuri/assistants/snapshot', '/api/yuri/scheduled-tasks', '/api/yuri/session-index']],
+  ])('after a read has already delivered a %s tip, the debounce repeats only what it could not prove fresh', async (type, paths) => {
+    const state = await import('./state'); await state.loadConnections();
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path === '/api/config/settings') return { projects: [] };
+      if (path === '/api/yuri/session-index') return { available: true, directories: [] };
+      if (path === '/api/yuri/assistants/snapshot') return { assistants: [], enabled: false };
+      if (path === '/api/yuri/scheduled-tasks') return { tasks: [] };
+      return normal(path, method, body);
+    };
+    state.observeRuntime(() => { void state.refresh(); }); bindGlobalFixture(); await state.refresh(); await flush(); harness.call.mockClear();
+    emit(type, {}, 'global'); await state.refresh(); await flush(); harness.call.mockClear();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(requests().map(input => input.path).sort()).toEqual(paths);
+  });
   it('publishes authoritative sessionIndexSnapshot on refresh and clears it on Host switch', async () => {
     const state = await import('./state'); await state.loadConnections();
     const indexPayload = { available: true, pinnedSessionIds: ['s1'], directories: [{ directory: '/repo', sessions: [{ id: 's1', title: 'S1', time: { updated: 100 } }] }] };

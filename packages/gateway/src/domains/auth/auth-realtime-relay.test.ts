@@ -358,6 +358,21 @@ describe('realtime event streams', () => {
     expect((replay[0]!.properties.parts as unknown[]).length).toBe(2);
   });
 
+  it('keeps text deltas for a live-only stream that connects mid-part', async () => {
+    const h = await harness();
+    await h.publish({ type: 'message.part.updated', properties: { part } });
+    await h.publish({ type: 'message.part.updated', properties: { part: { id: 'p2', messageID: 'm1', type: 'text', text: '' } } });
+
+    const next = sseReader(await h.call('/api/global/event?includeReasoning=false'));
+    expect((await next()).type).toBe('ready');
+    await h.publish({ type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p1', field: 'text', delta: 'hidden' } });
+    await h.publish({ type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p2', field: 'text', delta: 'visible' } });
+    await h.publish({ type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p9', field: 'text', delta: 'unknown' } });
+    await h.publish({ type: 'session.updated', properties: { n: 1 } });
+    const delivered = [await next(), await next()];
+    expect(delivered.map((frame) => frame.payload.properties.delta ?? frame.payload.type)).toEqual(['visible', 'session.updated']);
+  });
+
   it('ships L1 diff summaries without patch bodies', async () => {
     const h = await harness();
     const diffs = [{ file: 'a.ts', additions: 1, deletions: 0, patch: 'PATCH-BODY', before: 'OLD' }];

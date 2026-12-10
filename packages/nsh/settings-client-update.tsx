@@ -1,14 +1,14 @@
 import { cleanup, effect, host, locale, openUrl, platform, Storage, untracked } from 'nsh';
 import { showNativeConfirm } from './confirm-dialog';
-import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
+import { downloadPackage, downloadUpdate, installAndRestart, restartToPackage, runningPackage, shellInfo } from 'nsh/updater';
 import { language, t } from './i18n';
 import { native } from './runtime';
 import { discoverPublicRelease, readPackageReleaseNotes, readReleaseNotes } from './settings-about-release';
 import { AboutUpdateSheet } from './settings-about-update-view';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { createKeySet, createStore } from './kit';
+import { checkClientInstaller, checkClientPackage, desktopHostUpdateBusy, observeDesktopHostUpdates, restoreDesktopClientOffer, type ClientUpdateOffer as Offer } from './desktop-host-update';
 
-type Offer = { kind: 'package'; update: PackageUpdate } | { kind: 'installer'; update: AppUpdate };
 type Channel = 'stable' | 'beta';
 type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'current' | 'checkFailed' | 'downloadFailed';
 const prefKey = 'yuri.clientUpdate.channel', dismissedKey = 'yuri.clientUpdate.dismissedVersion';
@@ -21,6 +21,8 @@ const canAutoDownload = (offer: Offer) => offer.kind === 'package' || offer.upda
 const [shared, setShared] = createStore({ channel: null as Channel | null, phase: 'idle' as Phase, offer: null as Offer | null, progress: undefined as number | undefined, reloadFailed: false, readyNoticeVersion: null as string | null, releaseNotes: null as { key: string; notes: string | null } | null });
 const visibleSheets = createKeySet<string>(), sheetVisible = () => visibleSheets.size() > 0;
 let reading: Promise<Channel> | undefined, sheetSerial = 0, launchChecked = false;
+const localUpdateBusy = () => shared.phase() === 'checking' || shared.phase() === 'downloading' || shared.phase() === 'restarting';
+export const installDesktopHostUpdateObserver = () => observeDesktopHostUpdates(localUpdateBusy);
 const PHASE_STATUS: Partial<Record<Phase, Parameters<typeof t>[0]>> = { checking: 'settings.yuri.about.state.checking', current: 'settings.yuri.about.state.upToDate', downloading: 'updateDialog.status.downloading', restarting: 'updateDialog.status.updating', checkFailed: 'settings.yuri.about.toast.checkFailed', downloadFailed: 'updateDialog.error.updateFailed' };
 
 /** Lightweight gate so desktop sidebar chrome mounts zero update hooks/sheets until an offer exists. */
@@ -37,7 +39,8 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   effect(() => { const shown = local.open() && active(); untracked(() => syncSheet(shown)); });
   cleanup(() => syncSheet(false));
 
-  const busy = () => shared.phase() === 'checking' || shared.phase() === 'downloading' || shared.phase() === 'restarting';
+  const busy = () => localUpdateBusy() || desktopHostUpdateBusy();
+  const updateLocale = () => language() === 'system' ? locale() : language();
   const desktopRestart = () => !fixture && platform?.desktop === true
     && (shared.offer()?.kind === 'installer' ? typeof installAndRestart === 'function' : typeof restartToPackage === 'function');
   const canRestart = () => !fixture && !shared.reloadFailed() && ((host.available() && host.params?.runtimeReload === true) || desktopRestart());
@@ -71,7 +74,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       const next = changeChannel ?? prev;
       if (next !== prev) await saveChannel(next);
       if (!supported) { if (!changeChannel) setLocal('showUnsupported', true); setShared('phase', 'idle'); return; }
-      const localeValue = language() === 'system' ? locale() : language();
+      const localeValue = updateLocale();
       const updaterChannels = host.params?.updaterChannels as Record<string, unknown> | undefined;
       const betaFeedUrl = typeof updaterChannels?.beta === 'string' && updaterChannels.beta.startsWith('https://') ? updaterChannels.beta : undefined;
       const updateOpts = { channel: next === 'beta' ? next : undefined, locale: localeValue };
@@ -79,14 +82,14 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       let found: Offer | null = null;
       let primaryError: unknown = null;
       try {
-        const pkg = shell?.packages ? await checkForPackage(packageOpts) : null;
+        const pkg = shell?.packages ? await checkClientPackage(packageOpts) : null;
         if (pkg) found = { kind: 'package', update: pkg };
       } catch (error) {
         primaryError = error;
       }
       if (!found && (!primaryError || platform?.desktop === true)) {
         try {
-          const appUpdate = await checkForUpdate(updateOpts);
+          const appUpdate = await checkClientInstaller(updateOpts);
           // `shell`: the running OTA package already covers this version and only the installed app is older.
           // Desktop installs that in-app; mobile would offer the version it just applied a second time.
           if (appUpdate && (platform?.desktop === true || !appUpdate.shell)) {
@@ -141,17 +144,23 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
           if (shared.progress() !== next) setShared('progress', next);
         }
       };
+      if (platform?.desktop === true) await restoreDesktopClientOffer(selected, shared.channel() ?? 'stable', updateLocale());
       await (selected.kind === 'installer' ? downloadUpdate(onProgress) : downloadPackage(onProgress));
       setShared({ reloadFailed: false, phase: 'ready', ...(!sheetVisible() && platform?.desktop !== true ? { readyNoticeVersion: selected.update.version } : {}) });
     } catch { setShared('phase', 'downloadFailed'); }
   }
 
   async function restart() {
-    if (shared.phase() !== 'ready' || !canRestart()) return;
+    if (busy() || shared.phase() !== 'ready' || !canRestart()) return;
     setShared({ phase: 'restarting', readyNoticeVersion: null });
     try {
       if (desktopRestart()) {
-        await (shared.offer()?.kind === 'installer' ? installAndRestart() : restartToPackage());
+        const offer = shared.offer();
+        if (!offer) throw new Error('desktop_update_offer_missing');
+        if (await restoreDesktopClientOffer(offer, shared.channel() ?? 'stable', updateLocale())) {
+          await (offer.kind === 'installer' ? downloadUpdate() : downloadPackage());
+        }
+        await (offer.kind === 'installer' ? installAndRestart() : restartToPackage());
         return;
       }
       if (await native<boolean>('runtime.reload') !== true) throw new Error('reload_unavailable');

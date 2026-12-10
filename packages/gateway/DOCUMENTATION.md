@@ -33,7 +33,7 @@
 | --- | --- |
 | `auth/` | Password cookie auth, WebAuthn Passkeys, Pairing v2, hashed remote bearers, `yuri_url_token` minting (`service.ts`), packaged origin allowlist & LAN bind guard (`security.ts`) |
 | `sessions/` | SQLite `session-index`, `session-metadata` & folders (including automatic & manual Smart Title Refresh wired to `ops/small-model.ts`), `turn-pages-and-cache` (FTS5 content search, transcript cache, and automatic lossless slimming for settled bulky tool/reasoning/diff payloads on `GET /api/session/:id/message` over Relay or `X-Yuri-Message-Projection: compact-tool-output-v1`, with full on-demand reads on `GET /api/session/:id/message/:messageID`), `message-projection`, and durable `message-queue` |
-| `realtime/` | SSE/WS event bridges, `Last-Event-ID` replay + `ready` barrier, outbound reasoning/diff projection (`projection.ts`), authenticated TCP multiplexer for mobile/desktop GUI egress (`/api/gui-network/ws` in `gui-network.ts`), and upstream WS bridge (`upstream-ws.ts`) |
+| `realtime/` | SSE/WS event bridges, `Last-Event-ID` replay + `ready` barrier, outbound reasoning/diff projection (`projection.ts`; `includeReasoning=false` drops reasoning parts and deltas, resolving delta part types from a hub-wide registry fed before fan-out so a live-only stream joining mid-part keeps text deltas), authenticated TCP multiplexer for mobile/desktop GUI egress (`/api/gui-network/ws` in `gui-network.ts`), and upstream WS bridge (`upstream-ws.ts`) |
 | `relay/` | Host-side E2EE Private Relay client (`host-client.ts`, `tunnel-host.ts`, `e2ee.ts`, `batch.ts`, `identity.ts`), backed by Rust `gateway-native`, with immediate flush bypass for interactive `/api/gui-network/ws` and `/api/remote-desktop/ws` traffic |
 | `remote-hosts/` | Hub gateway `/api/hosts/*` (HTTP + `/api/hosts/:hostId/api/gui-network/ws` WebSocket proxy), `instanceId` pinning, scope generation fencing, fail-closed no-local-fallback routing |
 | `llm/` | Clean LLM Gateway (`service.ts`, `completions.ts`, `catalog.ts`, `bridge-client.ts`, `bridge-plugin.ts`): stateless OpenAI-compatible inference via OpenCode plugin RPC bridge (`bridge-plugin.bundle.js`) without creating OpenCode sessions, Effect v4 `LlmGateway` service & `LlmError` typed error channel |
@@ -58,9 +58,15 @@ Authenticated helper bindings apply to the current caller. OpenCode session inst
 3. **Fail-closed security:** Remote targets never fall back to local execution when `target` is missing or malformed; `url-token` auth never escalates to cookie/bearer/loopback privileges; non-loopback binds refuse startup without UI authentication unless explicitly opted out.
 4. **Failure never masquerades as empty success:** Snapshot stores (`session-index`, content search, notifications, unread) preserve prior state on upstream failure.
 
+`GET /api/yuri/session-index` adds `contentTag`, a digest of the exact projected body. A request carrying `?contentTag=<tag>` that still matches receives `{ "available": true, "unchanged": true, "contentTag": <tag> }` instead of the full catalog; any other value, or no value, receives the full body. The tag is computed once per in-flight build, so concurrent readers share it.
+
 Unread snapshots require the global revision to be at least as high as every session revision. Legacy import preserves the source revision, and the unread store raises an inconsistent global revision at startup while preserving existing session rows.
 
 `POST /auth/url-token` returns the issuance time in `Date` for both direct HTTP and in-process Relay dispatch. Native clients use it with `expiresAt` to check token validity against monotonic time.
+
+`/api/system/update` uses the same authorized plan and persisted operation for direct and Relay callers. An embedded host can report the version for each update kind and defer restart verification while a signed package is on trial. The Gateway keeps the operation in `restarting` until the target host verifies it.
+
+`POST /api/session/:sessionID/generate` waits for the complete side answer. The Bun listener and outbound OpenCode HTTP drivers disable the HTTP idle deadline for this request. The Relay Host dispatches the request in-process and passes through connection cancellation.
 
 ## Validation & Debugging
 

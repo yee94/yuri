@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -45,12 +45,20 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const questionAutoDelegate = ${JSON.stringify(options?.questionAutoDelegate === true)};
       const extraSessionCount = ${JSON.stringify(options?.extraSessionCount ?? 0)};
       const pagedSessions = ${JSON.stringify(options?.pagedSessions === true)};
+      const pinnedSessions = ${JSON.stringify(options?.pinnedSessions === true)};
       let qadRevision = 1;
       let qadPaused = false;
       let qadAutoReplied = false;
       const qadPauseCalls = [];
       let chatStream;
       let globalStream;
+      let smartTitleRequests = 0;
+      let manualTitleWrites = 0;
+      let sessionTitle = 'Desktop smoke session';
+      const remoteTarget = { hubId: 'fixture-hub', hostId: 'remote-host', instanceId: 'remote-instance', scopeGeneration: 'remote-scope' };
+      let remoteTitleRequestedAt;
+      let remoteTitleReads = 0;
+      const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
       const qadSnapshot = () => {
         const now = Date.now();
         return {
@@ -141,12 +149,43 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             }
             return { saved: true, path: '/Users/dev/Downloads/' + input.filename };
           }
+          if (${options?.smartTitle === 'remote'} && name === 'runtime.remoteRequest') {
+            if (Object.keys(remoteTarget).some(key => input.remoteTarget?.[key] !== remoteTarget[key])) {
+              return { status: 403, body: {} };
+            }
+            const path = input.path;
+            if (path.startsWith('/api/git/worktrees?')) return { status: 200, body: [] };
+            if (path.startsWith('/api/session?')) return { status: 200, body: { data: [remoteSession], cursor: {} } };
+            if (path === '/api/yuri/sessions/ses_remote/metadata' && input.method === 'PUT') {
+              const refresh = input.body?.patch?.yuri?.titleRefresh;
+              if (input.body?.directory !== remoteSession.directory || refresh?.lastAutoTitle !== remoteSession.title || typeof refresh.requestedAt !== 'number') {
+                return { status: 400, body: {} };
+              }
+              remoteTitleRequestedAt = refresh.requestedAt;
+              return { status: 200, body: { metadata: { yuri: { titleRefresh: refresh } } } };
+            }
+            if (path === '/api/session/ses_remote?directory=%2Fremote%2Frepo' && remoteTitleRequestedAt) {
+              if (++remoteTitleReads === 1) return { status: 200, body: { data: { ...remoteSession, metadata: { yuri: { titleRefresh: { requestedAt: remoteTitleRequestedAt } } } } } };
+              remoteSession.title = 'Generated remote title';
+              return { status: 200, body: { data: remoteSession } };
+            }
+            return { status: 404, body: {} };
+          }
           if (name !== 'runtime.request') return null;
 
           const p = input.path;
           let body = {};
-          if (p === '/api/config/settings') {
-            body = { projects: [{ id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' }] };
+          if (${options?.smartTitle === 'remote'} && p === '/api/hosts') {
+            body = {
+              supported: true, hubId: remoteTarget.hubId,
+              hosts: [{ id: remoteTarget.hostId, instanceId: remoteTarget.instanceId, scopeGeneration: remoteTarget.scopeGeneration, name: 'Remote Host', source: 'relay', state: 'connected' }],
+              projects: [{ id: 'remote-project', hostId: remoteTarget.hostId, remoteProjectId: 'peer-project', path: '/remote/repo', remoteState: 'ok' }],
+            };
+          } else if (p === '/api/config/settings') {
+            body = { projects: [
+              { id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' },
+              ...(pinnedSessions ? [{ id: 'proj_2', name: 'Tools Workspace', path: '/workspace/tools' }] : []),
+            ] };
           } else if (p === '/api/agent' || p === '/api/agent?location%5Bdirectory%5D=%2Fworkspace%2Fyuri') {
             body = { data: [{ name: p === '/api/agent' ? 'global-agent' : 'project-agent', mode: 'primary' }] };
           } else if (p.startsWith('/api/config/agents/metadata')) {
@@ -167,13 +206,15 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p === '/api/yuri/session-index') {
             body = {
               available: true,
+              ...(pinnedSessions ? { pinnedSessionIds: ['ses_pin_yuri', 'ses_pin_tools'] } : {}),
               directories: [{
                 directory: '/workspace/yuri',
                 ...(pagedSessions ? { hasMore: true, nextCursor: 'cur_page_2' } : {}),
                 sessions: [
                   ...createdSessions,
-                  { id: 'ses_desk_1', title: 'Desktop smoke session', model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon' }, time: { updated: Date.now() } },
+                  { id: 'ses_desk_1', title: sessionTitle, model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon' }, time: { updated: Date.now() } },
                   { id: 'ses_desk_run', title: 'Live running task', time: { updated: Date.now() - 120_000 } },
+                  ...(pinnedSessions ? [{ id: 'ses_pin_yuri', title: 'Review changes', metadata: { branch: 'main' }, time: { created: Date.now() - 1000, updated: Date.now() - 1000 } }] : []),
                   ...Array.from({ length: extraSessionCount }, (_, idx) => ({
                     id: 'ses_scroll_' + (idx + 1),
                     title: 'Sidebar scroll item ' + (idx + 1),
@@ -181,7 +222,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                   })),
                   { id: 'ses_desk_settled', title: 'Settled archive task', time: { updated: Date.now() - 3_600_000, settled: Date.now() - 1_800_000 } },
                 ],
-              }],
+              }, ...(pinnedSessions ? [{
+                directory: '/workspace/tools',
+                sessions: [{ id: 'ses_pin_tools', title: 'Review changes', time: { created: Date.now() - 2000, updated: Date.now() - 2000 } }],
+              }] : [])],
             };
           } else if (p === '/api/session-folders/order') {
             body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
@@ -206,7 +250,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p.startsWith('/api/yuri/scheduled-task-runs')) {
             body = { runs: [], complete: true, nextCursor: null };
           } else if (p === '/api/session/active') {
-            body = { data: { ses_desk_run: { type: 'running' } } };
+            body = { data: {
+              ses_desk_run: { type: 'running' },
+              ...(pinnedSessions ? { ses_pin_yuri: { type: 'running' } } : {}),
+            } };
           } else if (p.startsWith('/api/session/ses_desk_1/message')) {
             body = {
               data: [
@@ -357,8 +404,22 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               location: { directory: '/workspace/yuri' },
               time: { updated: Date.now() - 300_000, archived: Date.now() - 250_000 },
             };
+          } else if (${options?.smartTitle === 'local'} && p === '/api/yuri/sessions/ses_desk_1/metadata' && input.method === 'PUT') {
+            const refresh = input.body?.patch?.yuri?.titleRefresh;
+            if (manualTitleWrites || input.body?.directory !== '/workspace/yuri' || refresh?.lastAutoTitle !== 'Desktop smoke session' || typeof refresh.requestedAt !== 'number') {
+              return { status: 400, body: { error: 'Unexpected smart title request' } };
+            }
+            if (++smartTitleRequests === 1) return { status: 503, body: {} };
+            sessionTitle = 'Title generated from the conversation';
+            const { key, ownerID, expectedHost } = globalStream;
+            player.hostEvent('runtime.event', {
+              key, ownerID, expectedHost,
+              data: JSON.stringify({ directory: '/workspace/yuri', payload: { type: 'session.renamed', properties: { sessionID: 'ses_desk_1', title: sessionTitle } } }),
+            });
+            body = { metadata: {} };
           } else if (p === '/api/session/ses_desk_1' || p.startsWith('/api/session/ses_desk_1?')) {
-            body = { data: { id: 'ses_desk_1', title: 'Desktop smoke session', location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
+            if (input.method === 'PATCH' && input.body?.title) manualTitleWrites++;
+            body = { data: { id: 'ses_desk_1', title: sessionTitle, location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
           } else if (p.startsWith('/api/config/catalog/providers')) {
             body = {
               schemaVersion: 1,
@@ -503,7 +564,9 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             savedContent = input.body.content;
             body = { ok: true };
           } else if (p.startsWith('/api/git/status')) {
-            body = { isGitRepository: true, current: 'main', isClean: false, files: [{ path: 'index.ts', index: ' ', working_dir: 'M' }] };
+            body = pinnedSessions && p.includes('directory=%2Fworkspace%2Ftools')
+              ? { isGitRepository: false }
+              : { isGitRepository: true, current: 'main', isClean: false, files: [{ path: 'index.ts', index: ' ', working_dir: 'M' }] };
           } else if (p.startsWith('/api/git/file-diff')) {
             body = { original: 'export const answer = 41;\\n', modified: 'export const answer = 42;\\n', isBinary: false };
           } else if (p.startsWith('/api/git/diff')) {
@@ -1096,6 +1159,36 @@ describe('Yuri NSH Desktop PC client', () => {
     `);
   }, 60_000);
 
+  test('keeps the desktop terminal open during Relay recovery and shows an actual exit', () => {
+    runDesktopSmoke(`
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.press("id:desktop-global-search-button");
+      await app.waitFor("id:desktop-command-palette");
+      await app.press("id:desktop-palette-item-cmd:toggle-terminal");
+      const surface = "id:desktop-terminal-surface-term-1";
+      await app.waitFor(surface);
+      await app.waitFor("text:Connecting...", { state: "gone" });
+
+      const terminalEvent = type => app.host.send("terminal.event", {
+        sessionId: "pty_1",
+        hostID: "desktop-fixture",
+        expectedHost: { hostID: "desktop-fixture", lease: "desktop-lease" },
+        event: { type },
+      });
+      await terminalEvent("reconnecting");
+      await app.waitFor("Connection lost. Reconnecting…");
+      await app.waitFor(surface);
+      await app.waitFor("Terminal session ended", { state: "gone" });
+      await terminalEvent("ready");
+      await app.waitFor("Connection lost. Reconnecting…", { state: "gone" });
+      await app.waitFor(surface);
+      await terminalEvent("exit");
+      await app.waitFor("Terminal session ended");
+    `);
+  }, 60_000);
+
   test('supports full keyboard model switching flow via leader chord (auto-focus search and return focus to composer)', () => {
     runDesktopSmoke(`
       await app.waitFor("id:desktop-sidebar");
@@ -1582,6 +1675,58 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(existingComposer.y).toBeGreaterThan(beforeComposer.y + 100);
       expect(Math.abs(existingComposer.x - beforeComposer.x)).toBeLessThanOrEqual(2);
     `, { platform: 'macos', clock: true, createSessionDelayMs: 600 });
+  }, 60_000);
+
+  test('generates a smart title from inline rename and preserves the draft when the request fails', () => {
+    runDesktopSmoke(`
+      const row = "id:desktop-session-row-ses_desk_1";
+      const input = "id:desktop-session-rename-input";
+      const smartTitle = "id:desktop-session-smart-title";
+      await app.waitFor(row);
+      await app.rightClick(row);
+      await app.chooseMenuItem("Rename");
+      await app.waitFor(input);
+      await app.clear(input);
+      await app.type(input, "Unsaved draft");
+      await app.press(smartTitle);
+      await app.waitUntil(() => app.enabled(smartTitle));
+      expect(app.value(input)).toBe("Unsaved draft");
+      await app.press(smartTitle);
+      await app.waitFor(input, { state: "gone" });
+      await app.waitFor("Title generated from the conversation");
+    `, { platform: 'macos', smartTitle: 'local' });
+  }, 60_000);
+
+  test('generates a smart title on the remote Host and refreshes the unopened chat row', () => {
+    runDesktopSmoke(`
+      const row = "id:desktop-remote-session-remote-project-ses_remote";
+      await app.waitFor(row);
+      await app.rightClick(row);
+      await app.chooseMenuItem("Generate titles automatically");
+      await app.waitFor("Generated remote title", { timeout: 10000 });
+      expect(app.shows("Remote original title")).toBe(false);
+    `, { platform: 'macos', smartTitle: 'remote' });
+  }, 60_000);
+
+  test('shows the pin icon, project and known branch for pinned sessions in Projects', () => {
+    runDesktopSmoke(`
+      await app.waitFor("id:desktop-sidebar-view-projects");
+      await app.press("id:desktop-sidebar-view-projects");
+      const yuriProject = "id:desktop-pinned-session-project-ses_pin_yuri";
+      const toolsProject = "id:desktop-pinned-session-project-ses_pin_tools";
+      const yuriBranch = "id:desktop-pinned-session-checkout-ses_pin_yuri";
+      await app.waitFor("id:desktop-session-pin-ses_pin_yuri");
+      await app.waitFor("id:desktop-session-pin-ses_pin_tools");
+      await app.waitFor(yuriProject);
+      await app.waitFor(toolsProject);
+      await app.waitFor(yuriBranch);
+      expect(app.shows("Yuri Workspace")).toBe(true);
+      expect(app.shows("Tools Workspace")).toBe(true);
+      expect(app.shows("main")).toBe(true);
+      expect(app.shows("id:desktop-pinned-session-checkout-ses_pin_tools")).toBe(false);
+      expect(app.layout(yuriBranch).x).toBeGreaterThan(app.layout(yuriProject).x);
+      expect(app.layout(toolsProject).y).toBeGreaterThan(app.layout(yuriProject).y);
+    `, { platform: 'macos', pinnedSessions: true });
   }, 60_000);
 
   test('double-clicking a sidebar session opens a Mini Chat window in Projects, Tasks, and Settled views', () => {

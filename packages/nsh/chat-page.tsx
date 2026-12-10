@@ -140,6 +140,7 @@ export function Chat(props: ChatPageProps) {
   const chat = createChat(props.target, {
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
+    includeReasoning: nativeAppearance.showReasoningTraces,
     followUpBehavior: () => nativeAppearance.current()?.followUpBehavior ?? null,
     beforeHistoryPresentationFlush: o => { if (scroll) scroll.footer.beforeHistoryPresentationFlush(o); else pendingPresentationFlush = o; },
     pendingModelWrite: () => pendingModelWrite, onGoalError: () => showChatError('chat.goal.toast.actionFailed'),

@@ -55,6 +55,8 @@ const ORB_PALETTES: Record<UsageOrbTone, { light: OrbVisualPalette; dark: OrbVis
 const EQUALIZER_BAR_HEIGHTS = [8, 15, 11] as const;
 /** Same request the Usage page makes for its default 24h view, so both share one cached answer. */
 const HERO_ANALYTICS_PATH = () => buildUsageAnalyticsRequestPath({ range: '24h', groupBy: 'provider', provider: null, model: null, project: null });
+/** One hero read per Host lease across every mounted orb; each publishes through the shared summary store. */
+let heroFlight: { id: string; current: () => boolean } | undefined;
 const circle = (size: number): ViewStyle => ({ width: size, height: size, borderRadius: size / 2 });
 const spring = (property: string, stiffness: number, damping: number, delay?: number): ViewStyle =>
   (reduceMotion() ? {} : { transitionProperty: property, transitionTimingFunction: `spring(${stiffness}, ${damping})`, ...(delay !== undefined ? { transitionDelay: delay } : {}) });
@@ -68,7 +70,7 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
   const hostId = computed(() => usageHostCacheKey(app.connection()));
   const initialSummary = readCachedUsageHeroSummary(untracked(hostId));
   const [orb, setOrb] = createStore({ summary: initialSummary as UsageHeroSummary | null, entered: reduceMotion(), entranceSettled: reduceMotion(), pressed: false, glassReady: false, spendRevealed: Boolean(initialSummary?.hasAnalytics) || reduceMotion() });
-  const isVisible = createActive(() => props.active && app.online()), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout();
+  const isVisible = createActive(() => props.active && app.online()), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout(), fetchTimer = createTimeout();
   let fetchToken = 0;
 
   cleanup(subscribeUsageHeroSummary((next) => { if (next.identityKey === untracked(hostId)) setOrb('summary', next); }));
@@ -97,16 +99,23 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
     untracked(() => {
       const cached = readCachedUsageHeroSummary(id);
       if (orb.summary()?.identityKey !== id || (cached && cached !== orb.summary())) setOrb('summary', cached);
-      if (!visible || !id || isUsageHeroSummaryFresh(cached)) return;
-      const op = captureHostOperation();
-      if (!op.current()) return;
-      const ticket = ++fetchToken, analyticsPath = HERO_ANALYTICS_PATH();
-      void op.request(analyticsPath).then((payload) => {
-        if (ticket !== fetchToken || !op.current() || untracked(hostId) !== id || !isUsageAnalyticsResponse(payload)) return;
-        writeCachedUsageAnalytics(id, analyticsPath, payload);
-        const next = summarizeUsageHero(id, payload);
-        if (next) publishUsageHeroSummary(next);
-      }, () => { /* Keep fallback tab label when analytics endpoint is unavailable. */ });
+      if (!visible || !id || isUsageHeroSummaryFresh(cached)) { fetchTimer.clear(); return; }
+      // Resume churns online/scope/epoch in quick succession; read once the lease has settled.
+      fetchTimer.schedule(() => {
+        if (untracked(hostId) !== id || !untracked(isVisible) || isUsageHeroSummaryFresh(readCachedUsageHeroSummary(id))) return;
+        const op = captureHostOperation();
+        if (!op.current()) return;
+        // A still-current read for this Host already delivers the same answer; only a retired lane is replaced.
+        if (heroFlight?.id === id && heroFlight.current()) return;
+        const ticket = ++fetchToken, analyticsPath = HERO_ANALYTICS_PATH(), own = { id, current: op.current };
+        heroFlight = own;
+        void op.request(analyticsPath).then((payload) => {
+          if (ticket !== fetchToken || !op.current() || untracked(hostId) !== id || !isUsageAnalyticsResponse(payload)) return;
+          writeCachedUsageAnalytics(id, analyticsPath, payload);
+          const next = summarizeUsageHero(id, payload);
+          if (next) publishUsageHeroSummary(next);
+        }, () => { /* Keep fallback tab label when analytics endpoint is unavailable. */ }).finally(() => { if (heroFlight === own) heroFlight = undefined; });
+      }, 300);
     });
   });
 

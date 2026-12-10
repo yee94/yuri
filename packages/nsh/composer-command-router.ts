@@ -13,7 +13,10 @@ type Selection = { command: NativeSlashCommand; submit: boolean; context: Refere
 
 /** Literal leading token only, including Web's optional reserved icon slot. No catalog or network reads. */
 const invocation = (text: string) => { const m = /^\s*\/\u2003?([^\s]+)/i.exec(text); return m ? { name: m[1].toLowerCase(), end: m[0].length, argument: text.slice(m[0].length).trim() } : undefined; };
-export const isNativeBtwCommand = (text: string, inputMode: 'normal' | 'shell'): boolean => inputMode === 'normal' && invocation(text)?.name === 'btw';
+export function isNativeBtwCommand(text: string, inputMode: 'normal' | 'shell', bareOnly = false): boolean {
+  const command = inputMode === 'normal' ? invocation(text) : undefined;
+  return command?.name === 'btw' && (!bareOnly || !command.argument);
+}
 
 export type NativeShellModeInputRef = {
   setSelection?: (start: number, end?: number) => void;

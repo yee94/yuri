@@ -65,7 +65,7 @@ type DesktopTerminalTab = {
   sessionId: string | null;
   title: string;
   directory: string;
-  status: 'connecting' | 'ready' | 'closed' | 'error';
+  status: 'connecting' | 'reconnecting' | 'ready' | 'closed' | 'error';
   error?: string;
   shellLog?: {
     shellId: string;
@@ -493,7 +493,7 @@ export function DesktopTerminalDock() {
       if (target && target.status !== 'ready') {
         patchTabs(item => item.kind === 'pty' && item.sessionId === sid, { status: 'ready', error: undefined });
         const measured = lastSizeByTab.get(target.id);
-        if (measured && (measured.cols !== 100 || measured.rows !== 24)) {
+        if (measured && (target.status === 'reconnecting' || measured.cols !== 100 || measured.rows !== 24)) {
           scheduleResize(target.id, sid, measured.cols, measured.rows, true);
         }
         if (
@@ -512,6 +512,11 @@ export function DesktopTerminalDock() {
         patchTabs(item => item.kind === 'pty' && item.sessionId === sid, { status: 'ready', error: undefined });
       }
       if (chunk) writeToTab(sid, chunk);
+    } else if (evType === 'reconnecting') {
+      patchTabs(
+        item => item.kind === 'pty' && item.sessionId === sid && (item.status === 'ready' || item.status === 'connecting'),
+        { status: 'reconnecting' },
+      );
     } else if (evType === 'error') {
       const errText = text(ev.message) || text(ev.code) || t('terminalView.error.startSessionFailed');
       if (ev.fatal === true) {
@@ -1287,7 +1292,8 @@ export function DesktopTerminalDock() {
                 {tabAccessor => {
                   const tab = () => tabAccessor();
                   const selected = () => activeTab()?.id === tab().id;
-                  const connecting = () => tab().kind === 'pty' && tab().status === 'connecting';
+                  const connecting = () =>
+                    tab().kind === 'pty' && (tab().status === 'connecting' || tab().status === 'reconnecting');
                   const isShellLog = () => tab().kind === 'shellLog';
                   return (
                     <View
@@ -1962,7 +1968,7 @@ export function DesktopTerminalDock() {
                 </If>
 
                 {/* PTY Connecting Overlay */}
-                <If when={!isShellLog() && tab().status === 'connecting'}>
+                <If when={!isShellLog() && (tab().status === 'connecting' || tab().status === 'reconnecting')}>
                   <View
                     style={{
                       position: 'absolute',
@@ -1980,7 +1986,9 @@ export function DesktopTerminalDock() {
                   >
                     <DesktopSpinner size={12} color={p().mutedForeground} />
                     <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                      {t('mobile.connect.connecting')}
+                      {tab().status === 'reconnecting'
+                        ? t('layout.browserProvider.status.reconnecting')
+                        : t('mobile.connect.connecting')}
                     </Text>
                   </View>
                 </If>
@@ -2124,6 +2132,7 @@ export function DesktopTerminalDock() {
                       if (
                         current.kind !== 'pty' ||
                         !current.sessionId ||
+                        current.status === 'reconnecting' ||
                         current.status === 'closed' ||
                         current.status === 'error' ||
                         !host.available()

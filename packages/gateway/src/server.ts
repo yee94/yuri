@@ -22,6 +22,7 @@ import { NativeEngine, NativeEngineLive, type NativeEngineService } from './core
 import {
   GatewayRouter,
   isAllowedWsPath,
+  isSessionGenerateRequest,
   isSsePath,
   RouteTier,
   type GatewayWebSocket,
@@ -731,6 +732,7 @@ async function startBunListener(
       srv: {
         upgrade: (req: Request, opts: { data: WsData }) => boolean;
         requestIP?: (req: Request) => { address?: string } | null;
+        timeout: (req: Request, seconds: number) => void;
       },
     ) {
       const peerAddr = srv.requestIP?.(request)?.address;
@@ -790,6 +792,7 @@ async function startBunListener(
         if (upgraded) return undefined as unknown as Response;
         return Response.json({ error: 'WebSocket upgrade failed' }, { status: 400 });
       }
+      if (isSessionGenerateRequest(request.method, url.pathname)) srv.timeout(request, 0);
       return Effect.runPromise(router.handle(request));
     },
     websocket: {

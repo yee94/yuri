@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use nsh_engine::HostChannel;
 use serde_json::{Value, json};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::Notify;
@@ -134,23 +135,23 @@ pub struct LocalServerManager {
     remote_desktop_handler: Arc<Mutex<Option<OpenRemoteDesktopHandler>>>,
     remote_desktop_state: Arc<Mutex<(bool, bool)>>,
     notification_handler: Arc<Mutex<Option<DesktopNotificationHandler>>>,
+    desktop_updater: OnceLock<(HostChannel, Value)>,
 }
 
-fn write_stdin_json(inner: &Mutex<Inner>, expected_gen: Option<u64>, payload: &Value) {
+fn write_stdin_json(inner: &Mutex<Inner>, expected_gen: Option<u64>, payload: &Value) -> bool {
     let Ok(mut line) = serde_json::to_string(payload) else {
-        return;
+        return false;
     };
     line.push('\n');
     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(gen_id) = expected_gen
         && guard.generation != gen_id
     {
-        return;
+        return false;
     }
-    if let Some(stdin) = guard.child_stdin.as_mut() {
-        let _ = stdin.write_all(line.as_bytes());
-        let _ = stdin.flush();
-    }
+    guard.child_stdin.as_mut().is_some_and(|stdin| {
+        stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_ok()
+    })
 }
 
 impl LocalServerManager {
@@ -162,7 +163,29 @@ impl LocalServerManager {
             remote_desktop_handler: Arc::new(Mutex::new(None)),
             remote_desktop_state: Arc::new(Mutex::new((false, false))),
             notification_handler: Arc::new(Mutex::new(None)),
+            desktop_updater: OnceLock::new(),
         })
+    }
+
+    pub fn register_desktop_updater(&self, host: &HostChannel, metadata: Value) {
+        let _ = self.desktop_updater.set((host.clone(), metadata));
+        let inner = Arc::clone(&self.inner);
+        host.handle("desktop.hostUpdate.reply", move |call| {
+            let data = call.data();
+            let Some(generation) = data.get("generation").and_then(Value::as_u64) else {
+                return call.reject("invalid_update_reply");
+            };
+            let frame = if let Some(progress) = data.get("progress").and_then(Value::as_f64) {
+                json!({ "type": "rpcProgress", "id": data["id"], "progress": progress })
+            } else {
+                json!({ "type": "rpcResponse", "id": data["id"], "ok": data["ok"], "release": data["release"] })
+            };
+            if write_stdin_json(&inner, Some(generation), &frame) {
+                call.resolve(Value::Null);
+            } else {
+                call.reject("desktop_update_gateway_retired");
+            }
+        });
     }
 
     pub fn set_prepare_ssh_host_handler(
@@ -305,6 +328,11 @@ impl LocalServerManager {
             .env("YURI_GATEWAY_RUNTIME_KIND", runtime_kind)
             .env("NO_PROXY", "localhost,127.0.0.1")
             .env("no_proxy", "localhost,127.0.0.1");
+        if let Some((_, metadata)) = self.desktop_updater.get() {
+            cmd.env("YURI_NSH_DESKTOP_UPDATER", metadata.to_string());
+        } else {
+            cmd.env_remove("YURI_NSH_DESKTOP_UPDATER");
+        }
 
         if let Some(parent) = entry.parent() {
             cmd.current_dir(parent);
@@ -361,6 +389,7 @@ impl LocalServerManager {
             let rpc_handler = Arc::clone(&self.rpc_handler);
             let remote_desktop_handler = Arc::clone(&self.remote_desktop_handler);
             let notification_handler = Arc::clone(&self.notification_handler);
+            let updater_host = self.desktop_updater.get().map(|(host, _)| host.clone());
             std::thread::Builder::new()
                 .name("yuri-local-server-stdout".into())
                 .spawn(move || {
@@ -537,6 +566,15 @@ impl LocalServerManager {
                                                 }),
                                             };
                                             write_stdin_json(&inner, Some(gen_id), &resp);
+                                        } else if !req_id.is_empty() && matches!(method.as_str(),
+                                            "desktopUpdateInspect" | "desktopUpdateDownload" | "desktopUpdateRestart" | "desktopUpdateCancel") {
+                                            let mut request = val;
+                                            request["generation"] = json!(gen_id);
+                                            if updater_host.as_ref().is_none_or(|host| host.send("desktop.hostUpdate.request", request).is_err()) {
+                                                write_stdin_json(&inner, Some(gen_id), &json!({
+                                                    "type": "rpcResponse", "id": req_id, "ok": false,
+                                                }));
+                                            }
                                         }
                                     }
                                     _ => {}

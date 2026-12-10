@@ -1,0 +1,109 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { expect, test, vi } from 'vitest';
+
+test.each(['installer', 'ota'])('the desktop Gateway applies and verifies an exact %s plan across a restart', async kind => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'yuri-desktop-update-'));
+  const currentVersion = '0.4.0-beta.61';
+  const targetVersion = '0.4.0-beta.64';
+  const release = {
+    version: targetVersion, kind, rollback: false, restartRequired: true,
+    ...(kind === 'ota' ? { build: 2 } : { artifact: 'https://release.example.invalid/desktop.tar.gz' }),
+  };
+  const trialPath = path.join(dataDir, 'trying.nshpkg');
+  const currentPath = path.join(dataDir, 'current.nshpkg');
+  const methods = [];
+  const processes = [];
+  const reply = (child, args) => child.stdin.write(`${JSON.stringify(args)}\n`);
+  const start = async (runningVersion) => {
+    const updated = runningVersion === targetVersion;
+    const shellVersion = kind === 'ota' ? currentVersion : runningVersion;
+    const child = spawn('bun', [fileURLToPath(new URL('./desktop/local-server.mjs', import.meta.url))], {
+      env: {
+        ...process.env,
+        YURI_GATEWAY_ENTRY: fileURLToPath(new URL('../gateway/src/web-entry.ts', import.meta.url)),
+        YURI_NSH_DESKTOP_APP_DATA: dataDir,
+        YURI_DATA_DIR: dataDir,
+        YURI_RUNTIME: 'test',
+        YURI_DEV: '1',
+        YURI_OPENCODE_MODE: 'shared-service',
+        YURI_OPENCODE_URL: 'http://127.0.0.1:1',
+        YURI_NSH_DESKTOP_UPDATER: JSON.stringify({
+          shellVersion, runningVersion, runningBuild: updated ? '2' : '1',
+          ...(kind === 'ota' && updated ? { trialPath, currentPath } : {}),
+        }),
+      },
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const exited = once(child, 'exit');
+    processes.push({ child, exited });
+    const ready = Promise.withResolvers();
+    void exited.then(() => ready.reject(new Error('desktop Gateway exited before ready')));
+    const lines = createInterface({ input: child.stdout });
+    lines.on('line', line => {
+      const prefix = '__YURI_LOCAL_SERVER__ ';
+      if (!line.startsWith(prefix)) return;
+      const frame = JSON.parse(line.slice(prefix.length));
+      if (frame.type === 'ready') ready.resolve(frame);
+      if (frame.type !== 'rpc') return;
+      methods.push(frame);
+      const result = payload => reply(child, { type: 'rpcResponse', id: frame.id, ok: true, ...payload });
+      if (frame.method === 'desktopUpdateInspect') result({ release: updated ? null : release });
+      if (frame.method === 'desktopUpdateDownload') {
+        reply(child, { type: 'rpcProgress', id: frame.id, progress: 42 });
+        result({});
+      }
+      if (frame.method === 'desktopUpdateRestart') {
+        child.stdin.end();
+      }
+    });
+    const { url, clientToken } = await ready.promise;
+    return {
+      exited,
+      request: (options = {}, authenticated = true) => fetch(`${url}/api/system/update?channel=beta`, {
+        ...options,
+        headers: { 'Content-Type': 'application/json', ...(authenticated ? { Authorization: `Bearer ${clientToken}` } : {}) },
+      }),
+    };
+  };
+  try {
+    const desktop = await start(currentVersion);
+    expect((await desktop.request({}, false)).status).toBe(401);
+    const snapshot = await (await desktop.request()).json();
+    expect(snapshot).toMatchObject({ host: 'nsh', currentVersion, supported: true, update: { version: targetVersion, kind } });
+    expect(snapshot.update).not.toHaveProperty('artifact');
+    const post = body => desktop.request({ method: 'POST', body: JSON.stringify(body) });
+    expect((await post({ version: targetVersion, channel: 'beta', planId: 'invalid' })).status).toBe(409);
+    const started = await post({ version: targetVersion, channel: 'beta', planId: snapshot.update.planId });
+    expect(started.status).toBe(202);
+    const { operation } = await started.json();
+    await vi.waitFor(async () => {
+      const state = JSON.parse(await readFile(path.join(dataDir, 'host-update-state.json'), 'utf8'));
+      expect(state.operation).toMatchObject({ id: operation.id, status: 'restarting' });
+    });
+    await desktop.exited;
+    expect(methods.find(frame => frame.method === 'desktopUpdateDownload')).toMatchObject({ channel: 'beta', release, operationId: operation.id });
+    expect(methods.find(frame => frame.method === 'desktopUpdateRestart')).toMatchObject({ operationId: operation.id });
+    if (kind === 'ota') {
+      await writeFile(trialPath, 'trial');
+      await writeFile(currentPath, 'previous');
+    }
+    const restarted = await start(targetVersion);
+    if (kind === 'ota') {
+      expect(await (await restarted.request()).json()).toMatchObject({ operation: { id: operation.id, status: 'restarting' } });
+      await rename(trialPath, currentPath);
+    }
+    expect(await (await restarted.request()).json()).toMatchObject({
+      serverId: snapshot.serverId, currentVersion: targetVersion, operation: { id: operation.id, status: 'succeeded' },
+    });
+  } finally {
+    for (const { child } of processes) child.stdin.end();
+    await Promise.all(processes.map(({ exited }) => exited));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 20_000);

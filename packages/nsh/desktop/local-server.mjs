@@ -176,6 +176,10 @@ function createHostRpcChannel() {
       }
       return;
     }
+    if (msg.type === 'rpcProgress' && typeof msg.id === 'string') {
+      pending.get(msg.id)?.onProgress?.(msg.progress);
+      return;
+    }
     if (msg.type === 'rpcResponse' && typeof msg.id === 'string') {
       const entry = pending.get(msg.id);
       if (!entry) return;
@@ -191,14 +195,14 @@ function createHostRpcChannel() {
     }
   };
 
-  const call = (method, payload, timeoutMs = 30_000) =>
+  const call = (method, payload, timeoutMs = 30_000, onProgress) =>
     new Promise((resolve, reject) => {
       const id = `rpc-${++seq}-${Date.now()}`;
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? null : setTimeout(() => {
         pending.delete(id);
         reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
       }, timeoutMs);
-      pending.set(id, { resolve, reject, timer });
+      pending.set(id, { resolve, reject, timer, onProgress });
       emitEvent({ type: 'rpc', id, method, ...payload });
     });
 
@@ -688,6 +692,54 @@ export function createNshDesktopRemoteConnectionsAdapter({
   };
 }
 
+function createDesktopHostUpdateAdapter(rpc) {
+  const unsupported = { host: 'nsh', supported: false, reason: 'desktop_updater_unconfigured' };
+  let updater;
+  try {
+    updater = JSON.parse(process.env.YURI_NSH_DESKTOP_UPDATER || 'null');
+  } catch {
+    return unsupported;
+  }
+  if (!updater?.shellVersion || !updater.runningVersion) return unsupported;
+
+  const startup = Date.now();
+  const statOptions = { throwIfNoEntry: false, bigint: true };
+  const trial = updater.trialPath ? fs.statSync(updater.trialPath, statOptions) : null;
+  const call = (method, payload, timeout, onProgress) =>
+    rpc.call(method, { ...payload, dispatchBy: Date.now() + Math.min(timeout ?? 30_000, 30_000) }, timeout, onProgress);
+  return {
+    host: 'nsh',
+    supported: true,
+    currentVersion: kind => kind === 'ota' ? updater.runningVersion : updater.shellVersion,
+    verifyRestart(operation) {
+      if (operation.kind !== 'ota') return 'succeeded';
+      if (String(operation.build) !== updater.runningBuild) return 'failed';
+      if (!updater.trialPath) return 'succeeded';
+      const accepted = fs.statSync(updater.currentPath, statOptions);
+      // NSH accepts the trial by renaming its archive into the current slot.
+      if (accepted && (!trial || accepted.dev === trial.dev && accepted.ino === trial.ino)) return 'succeeded';
+      return Date.now() - startup < 30_000 && fs.existsSync(updater.trialPath) ? 'pending' : 'failed';
+    },
+    async inspect(channel) {
+      const { release } = await call('desktopUpdateInspect', { channel }, 7_000);
+      return release;
+    },
+    async execute({ release, channel, state, report, progress }) {
+      const operationId = state.operation.id;
+      try {
+        await report({ status: 'downloading' });
+        await call('desktopUpdateDownload', { release, channel, operationId }, null, progress);
+        await report({ status: 'restarting', progress: 100 });
+        await call('desktopUpdateRestart', { operationId }, 120_000);
+        throw new Error('desktop_update_did_not_restart');
+      } catch (error) {
+        void call('desktopUpdateCancel', { operationId }, 5_000).catch(() => {});
+        throw error;
+      }
+    },
+  };
+}
+
 async function main() {
   // The host owns these pipes. Once it is gone, an unhandled EPIPE would reach the
   // server's uncaughtException logger, which writes again and spins forever.
@@ -695,6 +747,7 @@ async function main() {
   process.stderr.on('error', () => {});
 
   const rpc = createHostRpcChannel();
+  const hostUpdateAdapter = createDesktopHostUpdateAdapter(rpc);
   let boundPort = 0;
 
   let stdinBuffer = '';
@@ -804,11 +857,7 @@ async function main() {
     sessionIndexDbPath: path.join(gatewayDataDir, 'session-index.sqlite'),
     messageQueueDbPath: path.join(gatewayDataDir, 'message-queue.sqlite'),
     transcriptCacheDbPath: path.join(gatewayDataDir, 'transcript-cache.sqlite'),
-    hostUpdateAdapter: {
-      host: 'nsh',
-      supported: false,
-      reason: 'Updates for Yuri Native are managed by the native desktop shell.',
-    },
+    hostUpdateAdapter,
   });
 
   const port = handle.getPort();

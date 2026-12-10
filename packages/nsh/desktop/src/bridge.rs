@@ -350,15 +350,19 @@ fn canonical_origin(raw: &str) -> Result<String, String> {
     Ok(origin)
 }
 
-fn is_session_message_page_path(path: &str) -> bool {
+fn is_session_endpoint(path: &str, suffix: &str) -> bool {
     let pathname = path.split_once('?').map_or(path, |(p, _)| p);
     let Some(rest) = pathname.strip_prefix("/api/session/") else {
         return false;
     };
-    let Some(id) = rest.strip_suffix("/message") else {
+    let Some(id) = rest.strip_suffix(suffix) else {
         return false;
     };
     !id.is_empty() && !id.contains('/')
+}
+
+fn is_session_message_page_path(path: &str) -> bool {
+    is_session_endpoint(path, "/message")
 }
 
 pub(crate) async fn perform_http_raw(
@@ -373,6 +377,7 @@ pub(crate) async fn perform_http_raw(
     if !path.starts_with('/') || path.starts_with("//") {
         return Err("invalid_path".to_owned());
     }
+    let waits_for_generation = method == "POST" && is_session_endpoint(path, "/generate");
     let mut headers = extra_headers;
     headers
         .entry("accept".into())
@@ -393,6 +398,7 @@ pub(crate) async fn perform_http_raw(
     }
 
     if let Some(relay_tunnel) = tunnel {
+        let timeout_secs = if waits_for_generation { 0 } else { timeout_secs };
         let resp = relay_tunnel
             .request(path, method, headers, body_bytes, timeout_secs)
             .await?;
@@ -425,6 +431,9 @@ pub(crate) async fn perform_http_raw(
             }
             "POST" => {
                 let mut req = agent.post(&full_url);
+                if waits_for_generation {
+                    req = req.config().timeout_global(None).build();
+                }
                 for (k, v) in &headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
@@ -3636,33 +3645,6 @@ pub fn register(
                     }
                 };
 
-                // Mint scoped WS token if authenticated (real server route: POST /auth/url-token)
-                let url_token = if !conn.token.is_empty() {
-                    perform_http(
-                        &conn,
-                        tunnel.clone(),
-                        "/auth/url-token",
-                        "POST",
-                        Some(&json!({ "scope": "terminal" })),
-                        HashMap::new(),
-                        10,
-                    )
-                    .await
-                    .ok()
-                    .and_then(|(s, ct, b)| {
-                        if s == 200 {
-                            decode_response_body(&ct, &b)
-                                .get("token")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    None
-                };
-
                 let host_id = conn.id.clone();
                 let relay_key = conn.relay.as_ref().map(BridgeState::relay_key);
                 match open_terminal_socket(
@@ -3670,23 +3652,21 @@ pub fn register(
                     conn,
                     tunnel,
                     session_id.clone(),
-                    expected,
-                    url_token,
+                    expected.clone(),
                 )
                 .await
                 {
                     Ok(session) => {
-                        st.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .terminals
-                            .insert(
-                                session_id,
-                                TerminalEntry {
-                                    host_id,
-                                    relay_key,
-                                    session,
-                                },
-                            );
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Err(error) = guard.store.verify_scope(Some(&expected), true) {
+                            call.reject(error);
+                            return;
+                        }
+                        guard.terminals.insert(
+                            session_id,
+                            TerminalEntry { host_id, relay_key, session },
+                        );
+                        drop(guard);
                         call.resolve(json!(true));
                     }
                     Err(e) => call.reject(e),

@@ -176,6 +176,32 @@ describe('desktop-notifications unread badge scope key', () => {
     stopHost();
   });
 
+  it('clears the Dock badge while Host notifications are turned off', async () => {
+    const attention = createProjectsAttention();
+    let settings = { nativeNotificationsEnabled: false };
+    const epoch = hoisted.signal(1);
+    const runtime = {
+      connectionId: 'local', connection: hoisted.signal({ id: 'local' }), epoch, online: hoisted.signal(true),
+      attention, subscribeEvents: () => () => {}, captureHostRequest: () => async () => settings,
+    } as unknown as HostRuntimeInstance;
+    const key = JSON.stringify([1, 'local']);
+    attention.activate(key);
+    attention.markSessionUnread(key, 'ses_1');
+
+    installDesktopNotifications();
+    const stopHost = observeDesktopNotificationHost(runtime);
+    await vi.waitFor(() => expect(hoisted.badges.at(-1)).toBe(0));
+    attention.markSessionUnread(key, 'ses_2');
+    expect(hoisted.badges.at(-1)).toBe(0);
+
+    settings = { nativeNotificationsEnabled: true };
+    attention.activate(JSON.stringify([2, 'local']));
+    attention.markSessionUnread(JSON.stringify([2, 'local']), 'ses_3');
+    epoch.set(2);
+    await vi.waitFor(() => expect(hoisted.badges.at(-1)).toBe(1));
+    stopHost();
+  });
+
   it('observes runtime.attention using JSON.stringify([epoch, connectionId]) and updates badge across epoch rotation', () => {
     const attention = createProjectsAttention();
     const epochSig = hoisted.signal(1);

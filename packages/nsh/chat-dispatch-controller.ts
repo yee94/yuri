@@ -211,12 +211,12 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     active: () => !deps.readOnlyPrompt() && target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !deps.recording(),
     scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(),
     editAttachmentCitations: (v, opts) => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v, opts), insert: (c, s, e) => chat.insertReference(c, s, e),
-    chooseCommand: commandRouter.choose, commandOwner: operations.operation,
+    chooseCommand: (...args) => batch(() => commandRouter.choose(...args)), commandOwner: operations.operation,
     commandActions: () => remote ? ['new', 'undo', 'redo', 'fork', 'compact', 'model'] : ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
-    returnSubmits: { active: () => btwDraft(), submit: () => sendDraft() },
+    returnSubmits: { active: () => btwDraft(true), submit: () => sendDraft() },
   });
   const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || (inputMode() === 'normal' && deps.conversationQuotes().length > 0);
-  const btwDraft = () => !remote && target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode()), composerComposing = () => isAssistant ? deps.contactComposing() : referenceKeyboard.composing();
+  const btwDraft = (bareOnly = false) => !remote && target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode(), bareOnly), composerComposing = () => isAssistant ? deps.contactComposing() : referenceKeyboard.composing();
   const sendDisabled = () => composerComposing() || !chat.canSend() || admissionState() !== 'complete' || chat.draftStatus() !== 'ready' || deps.recording() || deps.attaching() || (btwDraft() ? !operations.current() : chat.sending() || chat.historyBusy() || chat.historyRepairPending() || !!chat.queueEdit() || !hasComposerContent());
 
   const retryFailedSend = () => {
@@ -254,7 +254,8 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
       if (!displayedDraft().trim() && !displayedAttachments().length && !displayedQuotes().length) retryFailedSend(); else deps.showChatError('chat.chatInput.toast.resendFailedFirst');
       return;
     }
-    if (target.kind === 'session' && commandRouter.submit() !== 'pass') return;
+    // Clear the captured BTW draft before the side chat takes over the top route.
+    if (target.kind === 'session' && batch(commandRouter.submit) !== 'pass') return;
     const isShell = inputMode() === 'shell';
     const sourceRevision = chat.draftRevision(), sourceAttachments = chat.attachments();
     if (isShell && (sourceAttachments.length > 0 || chat.references().length > 0)) {

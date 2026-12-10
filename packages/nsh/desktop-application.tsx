@@ -108,7 +108,7 @@ import {
 } from './desktop-notifications';
 import { hasNativeConfirmation, NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeActionSheetHost } from './native-action-menu';
-import { NativeClientUpdateNotice, requestClientUpdateCheck } from './settings-client-update';
+import { installDesktopHostUpdateObserver, NativeClientUpdateNotice, requestClientUpdateCheck } from './settings-client-update';
 import { DesktopStarPrompt } from './desktop-star-prompt';
 import type { DesktopChatProps } from './desktop-chat';
 import { DesktopAssistantsView } from './desktop-views';
@@ -2493,6 +2493,7 @@ export function YuriDesktopApp() {
   runtimeLifecycle();
   ensureDesktopModifierMonitor();
   installDesktopNotifications();
+  if (isDesktopAvailable) cleanup(installDesktopHostUpdateObserver());
   const pendingLink = signal<{ intent: NonNullable<ReturnType<typeof parseNativeDeepLink>>; pairingUrl?: string } | null>(null);
   let linkRevision = 0;
   cleanup(() => { linkRevision++; });

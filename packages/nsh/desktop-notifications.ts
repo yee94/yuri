@@ -113,6 +113,7 @@ function recomputeDesktopBadge(): void {
   if (!controller) return;
   let totalUnread = 0;
   for (const entry of observedHosts.values()) {
+    if (controller.getHostSettings(entry.runtime.connectionId)?.enabled === false) continue;
     const scopeKey = attentionScopeKeyFor(entry.runtime);
     const snapshot = entry.runtime.attention.snapshot(scopeKey);
     for (const count of Object.values(snapshot.unseenBySession)) {
@@ -138,6 +139,7 @@ function notifyDesktopHostSettingsLoaded(connectionId: string, rawSettings: unkn
     enabled: data.nativeNotificationsEnabled === undefined || data.nativeNotificationsEnabled === true,
     mode: data.notificationMode === 'always' ? 'always' : 'hidden-only',
   });
+  recomputeDesktopBadge();
 }
 
 async function syncDesktopHostNotificationSettings(runtime: HostRuntimeInstance): Promise<void> {
@@ -176,6 +178,7 @@ function createDesktopNotificationAdapter(): NotificationCall {
           enabled: payload.enabled === true,
           mode: payload.mode === 'always' ? 'always' : (existing?.mode ?? 'hidden-only'),
         });
+        recomputeDesktopBadge();
       }
       return native('notification.configure', body, options);
     }

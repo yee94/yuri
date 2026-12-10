@@ -461,7 +461,10 @@ describe('unified rows, structural sharing and drag scopes', () => {
     expect(heights.has(22)).toBe(true);
     expect(heights.has(32)).toBe(true);
     expect(estimateUnifiedRowHeight({ kind: 'empty-state', key: 'empty-tasks', view: 'tasks' })).toBe(96);
-    const local = rows.find(r => r.kind === 'session-row' && r.item.origin.kind === 'local')!;
+    const pinnedRows = rows.filter(r => r.kind === 'session-row' && r.dragScope === PINNED_SESSION_ORDER_SCOPE);
+    expect(pinnedRows.map(row => estimateUnifiedRowHeight(row))).toEqual([49, 49]);
+    const local = rows.find(r => r.kind === 'session-row' && r.dragScope !== PINNED_SESSION_ORDER_SCOPE && r.item.origin.kind === 'local')!;
+    expect(estimateUnifiedRowHeight(local)).toBe(35);
     expect(estimateUnifiedRowHeight(local, () => true)).toBe(49);
 
     const rowsWithRemoteWorktree = build({

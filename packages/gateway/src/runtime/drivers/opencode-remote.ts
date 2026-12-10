@@ -2,6 +2,7 @@ import { guard, shake } from 'radashi';
 import { Effect, Stream } from 'effect';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
+import { isSessionGenerateRequest } from '../../core/router.ts';
 import type {
   AgentRuntimeDriver,
   CanonicalEvent,
@@ -93,6 +94,7 @@ export class OpenCodeRemoteDriver implements AgentRuntimeDriver {
             method: request.method,
             headers: remoteRequestHeaders(request.headers, instance),
             ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+            ...(isSessionGenerateRequest(request.method, strippedPath.split('?')[0] ?? '') ? { timeout: false } : {}),
             redirect: 'manual',
             signal: AbortSignal.any([signal, request.signal]),
           } as RequestInit),

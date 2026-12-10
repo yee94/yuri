@@ -211,7 +211,6 @@ pub struct RelayHttpResponse {
 pub enum RelayWsMessage {
     Text(String),
     Binary(Vec<u8>),
-    #[allow(dead_code)]
     Closed(u16),
 }
 
@@ -717,13 +716,18 @@ impl RelayTunnel {
             .send((4, id, Vec::new()))
             .map_err(|_| "relay_closed".to_owned())?;
 
-        match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => {
+        let result = if timeout_secs == 0 {
+            Some(rx.await)
+        } else {
+            tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await.ok()
+        };
+        match result {
+            Some(Ok(res)) => res,
+            Some(Err(_)) => {
                 inner.streams.lock().await.remove(&id);
                 Err("relay_cancelled".to_owned())
             }
-            Err(_) => {
+            None => {
                 inner.streams.lock().await.remove(&id);
                 let _ = inner.outbound.send((5, id, Vec::new()));
                 Err("relay_timeout".to_owned())
@@ -879,9 +883,97 @@ pub(crate) fn close_relay_ws(inner: &TunnelInner, id: u32) {
     let _ = inner.outbound.send((10, id, payload));
 }
 
+pub(crate) fn release_relay_ws(inner: &Arc<TunnelInner>, id: u32) {
+    if let Ok(mut streams) = inner.streams.try_lock() {
+        if streams.remove(&id).is_some() {
+            close_relay_ws(inner, id);
+        }
+    } else {
+        let inner = inner.clone();
+        tokio::spawn(async move {
+            if inner.streams.lock().await.remove(&id).is_some() {
+                close_relay_ws(&inner, id);
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{WebSocketStream, accept_async};
+
+    fn mock_host_key() -> (EphemeralPrivateKey, HashMap<String, String>) {
+        let host_key = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+        let host_public = host_key.compute_public_key().unwrap();
+        let public_bytes = host_public.as_ref();
+        assert_eq!(public_bytes.len(), 65);
+        assert_eq!(public_bytes[0], 0x04);
+        let jwk = HashMap::from([
+            ("kty".to_owned(), "EC".to_owned()),
+            ("crv".to_owned(), "P-256".to_owned()),
+            ("x".to_owned(), URL_SAFE_NO_PAD.encode(&public_bytes[1..33])),
+            ("y".to_owned(), URL_SAFE_NO_PAD.encode(&public_bytes[33..65])),
+        ]);
+        (host_key, jwk)
+    }
+
+    async fn accept_mock_relay(
+        stream: TcpStream,
+        host_key: EphemeralPrivateKey,
+    ) -> (WebSocketStream<TcpStream>, RelayDecryptor, RelayEncryptor) {
+        let mut ws = accept_async(stream).await.unwrap();
+        let Message::Text(hello) = ws.next().await.unwrap().unwrap() else {
+            panic!("expected Relay hello");
+        };
+        let hello: Value = serde_json::from_str(&hello).unwrap();
+        let jwk = &hello["clientPubJwk"];
+        let mut point = vec![0x04];
+        point.extend(URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap()).unwrap());
+        point.extend(URL_SAFE_NO_PAD.decode(jwk["y"].as_str().unwrap()).unwrap());
+        let nonce = URL_SAFE_NO_PAD.decode(hello["nonce"].as_str().unwrap()).unwrap();
+        let client_pub = UnparsedPublicKey::new(&ECDH_P256, point);
+        let mut material = [0u8; 64];
+        agree_ephemeral(host_key, &client_pub, |shared| {
+            let salt = Salt::new(HKDF_SHA256, &nonce);
+            let prk = salt.extract(shared);
+            let info = [b"yuri-relay-v1".as_slice()];
+            let okm = prk.expand(&info, KeyLen64).unwrap();
+            okm.fill(&mut material).unwrap();
+        }).unwrap();
+
+        // Server decrypts with material[..32] (client outgoing) and encrypts with material[32..] (client incoming).
+        let decryptor = RelayDecryptor {
+            incoming: LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &material[..32]).unwrap()),
+            received: 0,
+        };
+        let encryptor = RelayEncryptor {
+            outgoing: LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &material[32..]).unwrap()),
+            prefix: [0x11, 0x22, 0x33, 0x44],
+            sent: 0,
+        };
+        ws.send(Message::Text(json!({ "t": "ready", "v": 1, "batch": false }).to_string().into()))
+            .await
+            .unwrap();
+        (ws, decryptor, encryptor)
+    }
+
+    async fn send_mock_frame(
+        ws: &mut WebSocketStream<TcpStream>,
+        encryptor: &mut RelayEncryptor,
+        frame_type: u8,
+        stream_id: u32,
+        payload: &[u8],
+    ) {
+        let mut frame = Vec::with_capacity(5 + payload.len());
+        frame.push(frame_type);
+        frame.extend_from_slice(&stream_id.to_be_bytes());
+        frame.extend_from_slice(payload);
+        ws.send(Message::Binary(encryptor.encrypt(&frame).unwrap().into()))
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn send_relay_ws_binary_uses_high_bit_for_more_fragments_without_extra_prefix_byte() {
@@ -912,26 +1004,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_rebinds_same_pty_with_a_fresh_token_and_output_cursor() {
+        let (host_key, host_enc_pub_jwk) = mock_host_key();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = RelayConfiguration {
+            relay_url: format!("ws://{}", listener.local_addr().unwrap()),
+            server_id: "test".to_owned(),
+            host_enc_pub_jwk,
+        };
+        let conn = crate::store::SavedConnection {
+            id: "test".to_owned(),
+            label: "test".to_owned(),
+            url: String::new(),
+            token: "test-pairing".to_owned(),
+            last_used_at: 0.0,
+            relay: Some(config.clone()),
+            ssh_host_id: None,
+            editor_version: None,
+            authorization_id: None,
+            transport_id: None,
+        };
+        let (rebound, wait_rebound) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut ws, mut decryptor, mut encryptor) = accept_mock_relay(stream, host_key).await;
+            let mut issued = 0;
+            let mut opened = 0;
+            let mut rebound = Some(rebound);
+            while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
+                let frame = decryptor.decrypt(&bytes).unwrap();
+                let id = u32::from_be_bytes(frame[1..5].try_into().unwrap());
+                let payload = &frame[5..];
+                match frame[0] {
+                    1 => {
+                        let request: Value = serde_json::from_slice(payload).unwrap();
+                        assert_eq!(request["path"], "/auth/url-token");
+                        issued += 1;
+                        let token = json!({ "token": format!("fixture-{issued}") }).to_string();
+                        send_mock_frame(&mut ws, &mut encryptor, 3, id, br#"{"status":200}"#).await;
+                        send_mock_frame(&mut ws, &mut encryptor, 2, id, token.as_bytes()).await;
+                        send_mock_frame(&mut ws, &mut encryptor, 4, id, &[]).await;
+                    }
+                    6 => {
+                        let request: Value = serde_json::from_slice(payload).unwrap();
+                        opened += 1;
+                        assert_eq!(request["path"], "/api/terminal/ws");
+                        assert_eq!(issued, opened);
+                        assert_eq!(request["query"], format!("yuri_url_token=fixture-{opened}"));
+                        send_mock_frame(&mut ws, &mut encryptor, 7, id, b"{}").await;
+                    }
+                    9 => {
+                        assert_eq!(payload[0], 1);
+                        let bind: Value = serde_json::from_slice(&payload[1..]).unwrap();
+                        assert_eq!(bind, json!({ "t": "b", "s": "pty", "r": if opened == 1 { 0 } else { 7 }, "v": 2 }));
+                        send_mock_frame(&mut ws, &mut encryptor, 9, id, b"\x01{\"t\":\"bok\"}").await;
+                        if opened == 1 {
+                            send_mock_frame(&mut ws, &mut encryptor, 9, id, b"\x01{\"t\":\"d\",\"s\":\"pty\",\"i\":7,\"d\":\"prompt\"}").await;
+                            send_mock_frame(&mut ws, &mut encryptor, 10, id, br#"{"code":1012}"#).await;
+                        } else {
+                            rebound.take().unwrap().send(()).unwrap();
+                        }
+                    }
+                    8 => {
+                        assert_eq!(opened, 2);
+                        assert_eq!(payload, b"exit\r");
+                        send_mock_frame(&mut ws, &mut encryptor, 9, id, b"\x01{\"t\":\"x\",\"exitCode\":0}").await;
+                    }
+                    10 if opened == 2 => return,
+                    _ => {}
+                }
+            }
+            panic!("terminal disconnected before closing the resumed socket");
+        });
+
+        let tunnel = RelayTunnel::new(config);
+        let mut session = crate::stream::open_terminal_socket(
+            nsh_engine::HostChannel::new(), conn, Some(tunnel.clone()), "pty".to_owned(), Value::Null,
+        ).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), wait_rebound).await.unwrap().unwrap();
+        session.tx.send("exit\r".to_owned()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), &mut session.task).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+        tunnel.close().await;
+    }
+
+    #[tokio::test]
     async fn ensure_connected_singleflights_concurrent_requests_and_decompresses_large_gzip_responses() {
         use flate2::Compression;
         use flate2::write::GzEncoder;
         use std::io::Write;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::net::TcpListener;
-        use tokio_tungstenite::accept_async;
 
         // Generate a P-256 host keypair for the mock Relay host.
-        let rng = SystemRandom::new();
-        let host_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let host_pub_bytes = host_priv.compute_public_key().unwrap();
-        let pub_slice = host_pub_bytes.as_ref();
-        assert_eq!(pub_slice.len(), 65);
-        assert_eq!(pub_slice[0], 0x04);
-        let mut host_jwk = HashMap::new();
-        host_jwk.insert("kty".to_owned(), "EC".to_owned());
-        host_jwk.insert("crv".to_owned(), "P-256".to_owned());
-        host_jwk.insert("x".to_owned(), URL_SAFE_NO_PAD.encode(&pub_slice[1..33]));
-        host_jwk.insert("y".to_owned(), URL_SAFE_NO_PAD.encode(&pub_slice[33..65]));
+        let (host_priv, host_jwk) = mock_host_key();
 
         // Build a pseudo-random payload whose gzip output exceeds 16 KiB to exercise spawn_blocking decompression.
         let mut large_body = Vec::with_capacity(40_000);
@@ -965,48 +1130,8 @@ mod tests {
                 let hello_counter = hello_counter.clone();
                 let large_gzip = server_large_gzip.clone();
                 tokio::spawn(async move {
-                    let mut ws = accept_async(stream).await.unwrap();
-                    let hello_text = match ws.next().await.unwrap().unwrap() {
-                        Message::Text(t) => t,
-                        other => panic!("expected hello text, got {other:?}"),
-                    };
+                    let (mut ws, mut srv_dec, mut srv_enc) = accept_mock_relay(stream, priv_key).await;
                     hello_counter.fetch_add(1, Ordering::SeqCst);
-                    let hello: Value = serde_json::from_str(&hello_text).unwrap();
-                    let client_jwk = hello["clientPubJwk"].as_object().unwrap();
-                    let cx = URL_SAFE_NO_PAD.decode(client_jwk["x"].as_str().unwrap()).unwrap();
-                    let cy = URL_SAFE_NO_PAD.decode(client_jwk["y"].as_str().unwrap()).unwrap();
-                    let nonce = URL_SAFE_NO_PAD.decode(hello["nonce"].as_str().unwrap()).unwrap();
-                    let mut raw_client = Vec::with_capacity(65);
-                    raw_client.push(0x04);
-                    raw_client.extend_from_slice(&cx);
-                    raw_client.extend_from_slice(&cy);
-                    let client_pub = UnparsedPublicKey::new(&ECDH_P256, raw_client);
-                    let mut material = [0u8; 64];
-                    agree_ephemeral(priv_key, &client_pub, |shared| {
-                        let salt = Salt::new(HKDF_SHA256, &nonce);
-                        let prk = salt.extract(shared);
-                        let info = [b"yuri-relay-v1".as_slice()];
-                        let okm = prk.expand(&info, KeyLen64).unwrap();
-                        okm.fill(&mut material).unwrap();
-                        Ok::<(), &str>(())
-                    })
-                    .unwrap()
-                    .unwrap();
-
-                    // Server decrypts with material[..32] (client outgoing) and encrypts with material[32..] (client incoming).
-                    let mut srv_dec = RelayDecryptor {
-                        incoming: LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &material[..32]).unwrap()),
-                        received: 0,
-                    };
-                    let mut srv_enc = RelayEncryptor {
-                        outgoing: LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &material[32..]).unwrap()),
-                        prefix: [0x11, 0x22, 0x33, 0x44],
-                        sent: 0,
-                    };
-
-                    ws.send(Message::Text(json!({ "t": "ready", "v": 1, "batch": false }).to_string().into()))
-                        .await
-                        .unwrap();
 
                     while let Some(Ok(msg)) = ws.next().await {
                         let Message::Binary(bin) = msg else { continue };
@@ -1033,18 +1158,11 @@ mod tests {
                                 json!({ "path": path }).to_string().into_bytes(),
                             )
                         };
-                        let send_frame = |enc: &mut RelayEncryptor, ty: u8, payload: &[u8]| -> Vec<u8> {
-                            let mut buf = Vec::with_capacity(5 + payload.len());
-                            buf.push(ty);
-                            buf.extend_from_slice(&stream_id.to_be_bytes());
-                            buf.extend_from_slice(payload);
-                            enc.encrypt(&buf).unwrap()
-                        };
-                        ws.send(Message::Binary(send_frame(&mut srv_enc, 3, &resp_head).into())).await.unwrap();
+                        send_mock_frame(&mut ws, &mut srv_enc, 3, stream_id, &resp_head).await;
                         for chunk in resp_body.chunks(MAX_PAYLOAD) {
-                            ws.send(Message::Binary(send_frame(&mut srv_enc, 2, chunk).into())).await.unwrap();
+                            send_mock_frame(&mut ws, &mut srv_enc, 2, stream_id, chunk).await;
                         }
-                        ws.send(Message::Binary(send_frame(&mut srv_enc, 4, &[]).into())).await.unwrap();
+                        send_mock_frame(&mut ws, &mut srv_enc, 4, stream_id, &[]).await;
                     }
                 });
             }

@@ -103,7 +103,7 @@ public final class RuntimeBridgeHttp {
             if (onSocket != null) onSocket.accept(socket);
             socket.connect(new InetSocketAddress(parts.host, port), Math.max(1, connectTimeoutMs));
             socket.setTcpNoDelay(true);
-            socket.setSoTimeout(Math.max(1, readTimeoutMs));
+            socket.setSoTimeout(Math.max(1, readTimeoutMs == 0 ? connectTimeoutMs : readTimeoutMs));
             if (secure) {
                 SSLSocket tls = (SSLSocket) socket;
                 SSLParameters parameters = tls.getSSLParameters();
@@ -111,6 +111,7 @@ public final class RuntimeBridgeHttp {
                 tls.setSSLParameters(parameters);
                 tls.startHandshake();
             }
+            if (readTimeoutMs == 0) socket.setSoTimeout(0);
             String target = (parts.path == null || parts.path.isEmpty() ? "/" : parts.path)
                 + (parts.query != null ? "?" + parts.query : "");
             StringBuilder request = new StringBuilder();

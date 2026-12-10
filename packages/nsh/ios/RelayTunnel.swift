@@ -210,6 +210,18 @@ actor RelayTunnel {
     private var lastReceived = ProcessInfo.processInfo.systemUptime
     private var lastSent = ProcessInfo.processInfo.systemUptime
     private var probeStarted: TimeInterval?
+    private var suspendedAt: TimeInterval = 0
+    /// The Host answers pings in wire order, so the Nth pong proves the wire carried the Nth ping.
+    private var pingsSent: UInt64 = 0
+    private var pongsSeen: UInt64 = 0
+    private var verifyPing: UInt64 = 0
+    private var suspended = false
+    private var verifying = false
+    private var verifyWaiter: CheckedContinuation<Bool, Never>?
+    private var launchedWebSockets = Set<UInt32>()
+    /// The relay drops a socket that misses a 30 s heartbeat cycle, so a longer silence is not worth a probe.
+    private static let resumeWindow: TimeInterval = 25
+    private static let resumeProbeTimeout: TimeInterval = 0.6
 
     /// relayUrl must be ws(s) with no userinfo/query/fragment. Only public routing
     /// metadata (v, role, serverId) is placed in the URL; no client credential is accepted.
@@ -241,13 +253,14 @@ actor RelayTunnel {
     }
 
     func request(path: String, method: String = "GET", headers: [String: String] = [:],
-                 body: Data? = nil, timeout: TimeInterval = 60) async throws -> Response {
+                 body: Data? = nil, timeout: TimeInterval? = 60) async throws -> Response {
         try await perform(path: path, method: method, headers: headers, body: body,
                           timeout: timeout, onResponse: nil, onData: nil)
     }
 
     /// Proactively establishes the singleflight Relay handshake before the first business request.
     func warmup() {
+        resumeIfSuspended()
         guard !closed, !ready, connection == nil, terminalError == nil else { return }
         generation += 1
         let current = generation
@@ -255,6 +268,74 @@ actor RelayTunnel {
             do { try await self.establish(generation: current) }
             catch { self.failConnection(error, generation: current) }
         }
+    }
+
+    /// Keeps an established channel across app background. Its next use first proves the wire with one
+    /// encrypted ping; nothing else is sent on it until an authenticated frame arrives.
+    func suspend() {
+        guard !closed, ready else { return }
+        if !suspended { suspendedAt = Self.monotonicSeconds() }
+        suspended = true
+    }
+
+    /// Starts the post-background liveness check early; any later use would start it too.
+    func resume() { resumeIfSuspended() }
+
+    private func resumeIfSuspended() {
+        guard suspended else { return }
+        suspended = false
+        guard !closed, ready, !verifying, connection == nil else { return }
+        let current = generation
+        // The relay's WS-level heartbeat is answered by the OS only while the app runs, so the wire's
+        // remaining life is measured from suspension. Wall-monotonic: device sleep counts.
+        guard Self.monotonicSeconds() - suspendedAt <= Self.resumeWindow else {
+            // Nothing was sent since background; callers already queued keep waiting for a fresh channel.
+            dropWire(Failure.disconnected, keepUnlaunched: true)
+            return
+        }
+        verifying = true
+        connection = Task { await self.verifyResumed(generation: current) }
+    }
+
+    private static func monotonicSeconds() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
+    }
+
+    private func verifyResumed(generation current: UInt64) async {
+        var deadline: Task<Void, Never>?
+        let alive = await withCheckedContinuation { (reply: CheckedContinuation<Bool, Never>) in
+            verifyWaiter = reply
+            pingsSent += 1; verifyPing = pingsSent
+            Task { [weak self] in
+                do { try await self?.send(type: 11, streamID: 0, payload: Data()) }
+                catch { await self?.settleVerify(alive: false, error: error, generation: current) }
+            }
+            deadline = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: UInt64(Self.resumeProbeTimeout * 1_000_000_000)) } catch { return }
+                await self?.settleVerify(alive: false, error: Failure.timeout, generation: current)
+            }
+        }
+        deadline?.cancel()
+        if alive {
+            // `verifying` stays set until here, so queued work starts exactly once.
+            guard current == generation else { return }
+            verifying = false
+            connection = nil
+            for item in pending.values { start(item) }
+            return
+        }
+        // The old wire carried nothing but the ping; queued work moves to a fresh-key channel.
+        guard !closed, terminalError == nil else { return }
+        let next = generation
+        do { try await establish(generation: next) }
+        catch { failConnection(error, generation: next) }
+    }
+
+    private func settleVerify(alive: Bool, error: Error, generation current: UInt64) {
+        guard verifying, current == generation, let waiter = verifyWaiter else { return }
+        verifyWaiter = nil
+        if !alive { verifying = false; dropWire(error, keepUnlaunched: true) }
+        waiter.resume(returning: alive)
     }
 
     struct WebSocket {
@@ -280,12 +361,12 @@ actor RelayTunnel {
 
     /// Session transport has one real endpoint and only its opaque resume cursor.
     /// The persistent pairing credential remains an HTTP header during minting.
-    func openSessionWebSocket(lastEventID: String?, urlToken: String, validUntil: TimeInterval) async throws -> WebSocket {
+    func openSessionWebSocket(lastEventID: String?, urlToken: String, validUntil: TimeInterval, omitReasoning: Bool = false) async throws -> WebSocket {
         guard SessionMessageStream.validCursor(lastEventID), validUntil.isFinite, ProcessInfo.processInfo.systemUptime < validUntil else { throw Failure.invalidRequest }
-        return try await openSocket(path: "/api/global/event/ws", urlToken: urlToken, timeout: 8, sessionStream: true, lastEventID: lastEventID, tokenDeadline: validUntil)
+        return try await openSocket(path: "/api/global/event/ws", urlToken: urlToken, timeout: 8, sessionStream: true, lastEventID: lastEventID, omitReasoning: omitReasoning, tokenDeadline: validUntil)
     }
 
-    private func openSocket(path: String, urlToken: String, timeout: TimeInterval, sessionStream: Bool = false, lastEventID: String? = nil, tokenDeadline: TimeInterval? = nil, remoteScope: [String: String]? = nil) async throws -> WebSocket {
+    private func openSocket(path: String, urlToken: String, timeout: TimeInterval, sessionStream: Bool = false, lastEventID: String? = nil, omitReasoning: Bool = false, tokenDeadline: TimeInterval? = nil, remoteScope: [String: String]? = nil) async throws -> WebSocket {
         try Task.checkCancellation()
         guard !closed else { throw Failure.closed }
         if let terminalError { throw terminalError }
@@ -301,6 +382,7 @@ actor RelayTunnel {
         let inbox = sessionStream ? NativeSocketInbox.sessionStream() : guiNetwork ? NativeSocketInbox.guiNetwork() : NativeSocketInbox(maxMessageBytes: path == "/api/terminal/ws" ? 1024 * 1024 : 512 * 1024); webSockets[id] = inbox
         var query = URLComponents(); query.queryItems = [URLQueryItem(name: "yuri_url_token", value: urlToken)]
         if let lastEventID, !lastEventID.isEmpty { query.queryItems?.append(URLQueryItem(name: "lastEventId", value: lastEventID)) }
+        if sessionStream && omitReasoning { query.queryItems?.append(URLQueryItem(name: "includeReasoning", value: "false")) }
         var fields: [String: Any] = ["path": path, "query": query.percentEncodedQuery ?? ""]
         if let remoteScope { fields["headers"] = remoteScope }
         let head = try JSONSerialization.data(withJSONObject: fields)
@@ -340,7 +422,8 @@ actor RelayTunnel {
 
     private func startWebSocket(_ id: UInt32, head: Data, tokenDeadline: TimeInterval?) async {
         do {
-            if !ready {
+            resumeIfSuspended()
+            if !ready || verifying {
                 if connection == nil {
                     generation += 1
                     let current = generation
@@ -353,6 +436,7 @@ actor RelayTunnel {
             }
             guard webSockets[id] != nil else { return }
             if let tokenDeadline, ProcessInfo.processInfo.systemUptime >= tokenDeadline { throw Failure.authentication }
+            launchedWebSockets.insert(id)
             try await send(type: 6, streamID: id, payload: head)
         } catch { await closeWebSocket(id, error: error) }
     }
@@ -386,6 +470,7 @@ actor RelayTunnel {
 
     private func closeWebSocket(_ id: UInt32, error: Error) async {
         guard let inbox = webSockets.removeValue(forKey: id) else { return }
+        let launched = launchedWebSockets.remove(id) != nil
         await inbox.fail(error)
         let removed = writes.filter { $0.streamID == id }
         writes.removeAll { $0.streamID == id }
@@ -393,7 +478,8 @@ actor RelayTunnel {
         // Bytes already handed to URLSession cannot be unsent. Settle the caller
         // immediately, retain the serialized wire owner, then queue EOF after it.
         if let writing, writing.streamID == id { writing.finish(.failure(error)) }
-        guard ready else { return }
+        // A stream whose open never reached the wire has nothing for the Host to close.
+        guard ready, launched else { return }
         let current = generation
         Task {
             guard current == self.generation, self.ready else { return }
@@ -432,11 +518,11 @@ actor RelayTunnel {
     }
 
     private func perform(path: String, method: String, headers: [String: String], body: Data?,
-                         timeout: TimeInterval, onResponse: OnResponse?, onData: OnData?) async throws -> Response {
+                         timeout: TimeInterval?, onResponse: OnResponse?, onData: OnData?) async throws -> Response {
         try Task.checkCancellation()
         guard !closed else { throw Failure.closed }
         if let error = terminalError { throw error }
-        guard timeout.isFinite, timeout > 0, timeout <= 7 * 24 * 3600,
+        guard timeout.map({ $0.isFinite && $0 > 0 && $0 <= 7 * 24 * 3600 }) ?? true,
               let components = URLComponents(string: path), components.scheme == nil,
               components.host == nil, components.fragment == nil,
               path.hasPrefix("/"), !path.hasPrefix("//"),
@@ -465,10 +551,12 @@ actor RelayTunnel {
                                    continuation: continuation, onResponse: onResponse, onData: onData)
                 pending[token] = item
                 inputBytes += item.inputBytes
-                item.timer = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000)) }
-                    catch { return }
-                    await self?.cancelRequest(token, error: Failure.timeout)
+                if let timeout {
+                    item.timer = Task { [weak self] in
+                        do { try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000)) }
+                        catch { return }
+                        await self?.cancelRequest(token, error: Failure.timeout)
+                    }
                 }
                 start(item)
             }
@@ -478,7 +566,8 @@ actor RelayTunnel {
     }
 
     private func start(_ item: Pending) {
-        if ready {
+        resumeIfSuspended()
+        if ready && !verifying {
             let token = item.token
             item.upload = Task { [weak self] in await self?.upload(token: token) }
         } else if connection == nil {
@@ -622,7 +711,11 @@ actor RelayTunnel {
             try await send(type: 12, streamID: id, payload: Data())
             return
         }
-        if type == 12 { return }
+        if type == 12 {
+            pongsSeen += 1
+            if verifying, pongsSeen >= verifyPing { settleVerify(alive: true, error: Failure.disconnected, generation: current) }
+            return
+        }
         if let inbox = webSockets[id] {
             do {
                 switch type {
@@ -636,7 +729,7 @@ actor RelayTunnel {
                           let number = close["code"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                           number.doubleValue == Double(number.intValue), (1000...4999).contains(number.intValue),
                           let reason = close["reason"] as? String, reason.utf8.count <= 123 else { throw Failure.invalidFrame }
-                    webSockets.removeValue(forKey: id); await inbox.end(code: number.intValue)
+                    webSockets.removeValue(forKey: id); launchedWebSockets.remove(id); await inbox.end(code: number.intValue)
                 case 5:
                     guard let abort = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
                           let reason = abort["reason"] as? String else { throw Failure.invalidFrame }
@@ -781,6 +874,7 @@ actor RelayTunnel {
         }
         if now - lastReceived >= 30 || now - lastSent >= 30 {
             probeStarted = now
+            pingsSent += 1
             do { try await send(type: 11, streamID: 0, payload: Data()) }
             catch { failConnection(error, generation: current) }
         }
@@ -825,10 +919,27 @@ actor RelayTunnel {
 
     private func failConnection(_ error: Error, generation current: UInt64) {
         guard current == generation else { return }
-        generation += 1
-        if case Failure.authentication = error { terminalError = error }
-        ready = false
+        var authentication = false
+        if case Failure.authentication = error { authentication = true }
+        // A resumed wire that dies before its probe answers carried nothing but the ping.
+        if verifyWaiter != nil, !closed, !authentication, !(error is CancellationError) {
+            settleVerify(alive: false, error: error, generation: current)
+            return
+        }
+        if authentication { terminalError = error }
+        verifying = false
+        suspended = false
         connection?.cancel(); connection = nil
+        if let waiter = verifyWaiter { verifyWaiter = nil; waiter.resume(returning: false) }
+        dropWire(error, keepUnlaunched: false)
+    }
+
+    /// Ends the current wire. With `keepUnlaunched`, requests and WebSocket opens that never reached it
+    /// stay queued for the next channel; everything that did reach it fails as on any disconnect.
+    private func dropWire(_ error: Error, keepUnlaunched: Bool) {
+        generation += 1
+        ready = false
+        pingsSent = 0; pongsSeen = 0
         receiver?.cancel(); receiver = nil
         keepalive?.cancel(); keepalive = nil
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
@@ -840,11 +951,15 @@ actor RelayTunnel {
         queuedBytes = 0
         writerRunning = false
         for entry in allWrites { entry.finish(.failure(error)) }
-        for token in Array(pending.keys) { finish(token, result: .failure(error)) }
-        let sockets = Array(webSockets.values); webSockets.removeAll()
+        for (token, item) in Array(pending) where !keepUnlaunched || item.streamID != nil || item.upload != nil {
+            finish(token, result: .failure(error))
+        }
+        let failed = webSockets.filter { !keepUnlaunched || launchedWebSockets.contains($0.key) }
+        for id in failed.keys { webSockets.removeValue(forKey: id) }
+        launchedWebSockets.removeAll()
         // IDs remain monotonic for this object so cancelled old closures cannot
         // address a new substream after fresh-key establishment.
-        for inbox in sockets { Task { await inbox.fail(error) } }
+        for inbox in failed.values { Task { await inbox.fail(error) } }
     }
 }
 

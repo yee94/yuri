@@ -26,6 +26,7 @@ import { onQuestionDelegateEvent } from './question-delegate-store';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
+import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -719,7 +720,7 @@ function createDesktopHostPool() {
           liveEventsDuringSessionsFetch = pendingLiveEvents;
           let raw: unknown;
           try {
-            raw = await request('/api/yuri/session-index');
+            raw = await sessionIndexReader.read(request, sessionIndexOwner(scope?.hostID, scope?.authorizationID));
           } finally {
             if (liveEventsDuringSessionsFetch === pendingLiveEvents) {
               liveEventsDuringSessionsFetch = null;

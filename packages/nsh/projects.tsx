@@ -47,7 +47,9 @@ import { ProjectsPagination, ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContent
 import { createRemoteProjectsList, RemoteProjectCard, type RemoteList, type RemoteProjectNavigation } from './projects-remote-list';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent } from './session-catalog';
+import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
+import { putSessionTitleMetadata, requestSmartSessionTitle } from './session-title-actions';
 import { NativeShimmerText } from './text-motion';
 import { readSessionTitleGeneration } from './text-motion-model';
 import { createDebouncedCallback, createKeySet, createPullToRefresh, createRuntimeEvent, createScopeLane, createStore, createTimeout, type ScopeLane, type ScopeLaneRequest } from './kit';
@@ -57,7 +59,8 @@ export interface ProjectsNavigation {
   onAddProject: () => void; onEditProject: (project: Project) => void; onNewSession?: (project?: Project) => void; onScanQr?: () => void; onSwitchInstance?: (id?: string) => void; onRemoteDesktop?: () => void; onOpenSearch?: () => void;
   leadingActions?: () => JSX.Element; onNewWorktree?: (project: Project) => void; onWorktreeCreated?: (project: Project, directory: string) => void; onOpenArchivedSessions?: () => void; activeProjectId?: string; instanceOptions?: Array<{ id: string; label: string; active: boolean; disabled: boolean }>;
 }
-export type ProjectsHomeProps = ProjectsNavigation & Partial<RemoteProjectNavigation> & { topInset?: number; bottomInset?: number };
+/** `visible`: on screen or revealable (covered by a pushed route); `active`: the interactive top page. */
+export type ProjectsHomeProps = ProjectsNavigation & Partial<RemoteProjectNavigation> & { topInset?: number; bottomInset?: number; visible?: boolean };
 export type ProjectDetailProps = Omit<ProjectsNavigation, 'onOpenProject' | 'onAddProject'> & { project: Project; initialCreateWorktree?: boolean; sheet?: boolean; onSheetClose?: () => void; onPendingChange?: (pending: boolean) => void; onOrderGesture?: (phase: ProjectsOrderGesturePhase) => void };
 type ProjectSession = Session & { pinned: boolean; archived: boolean; archivedAt?: number; settledAt?: number; activity?: number; created?: number; changes?: string };
 type OrderSnapshot = { revision: number; sessionOrderByScope: Record<string, string[]>; sessionOrderActivityByScope: Record<string, Record<string, number>> };
@@ -234,10 +237,6 @@ export function createProjectsController(active: () => boolean = () => true, tra
     } while (cursor);
     return true;
   }
-  const putMetadata = async (req: ScopeLaneRequest, row: ProjectSession, yuri: Record<string, unknown>) => {
-    const res = record(await req(`/api/yuri/sessions/${encodeURIComponent(row.id)}/metadata`, 'PUT', { directory: row.directory, patch: { yuri } }));
-    if (!res.metadata || typeof res.metadata !== 'object' || Array.isArray(res.metadata)) throw new Error('Invalid metadata response');
-  };
   const setArchived = async (req: ScopeLaneRequest, row: ProjectSession, archivedAt: number) => {
     const res = record(await req(`/api/yuri/sessions/${encodeURIComponent(row.id)}/archive`, 'PUT', { archivedAt, directory: row.directory }));
     if (archivedAt > 0 && record(res.session).id !== row.id) throw new Error('Invalid archive response');
@@ -302,9 +301,15 @@ export function createProjectsController(active: () => boolean = () => true, tra
   });
   const baseOwnership = computed(() => createSessionOwnershipIndex(sessions(), projectRegistry(), projectTrees(), false));
   const unresolvedKey = computed(() => baseOwnership().unresolvedOpenCodeProjectIds.join('\n'));
+  // Canonical roots are stable per Host project id; a lane change on the same Host skips the read until an id it has not answered appears.
+  let canonicalRootsOwner: unknown, canonicalRootsAsked = new Set<string>();
   effect(() => {
     const key = trackTasks ? unresolvedKey() : '', lane = ops.lane(); if (!key || !lane?.current()) return;
-    untracked(() => { void lane.request('/api/project').then(v => { if (lane.current() && Array.isArray(unwrap(v))) canonicalRoots.set(new Map(list(unwrap(v)).flatMap(p => { const id = text(p.id), root = normalizePath(text(p.canonical)); return id && root ? [[id, root] as const] : []; }))); }).catch(fail); });
+    untracked(() => {
+      const owner = app.hostDisplayRevision() + '\0' + (app.connection()?.id ?? ''), ids = key.split('\n');
+      if (owner === canonicalRootsOwner && ids.every(id => canonicalRootsAsked.has(id))) return;
+      void lane.request('/api/project').then(v => { if (lane.current() && Array.isArray(unwrap(v))) { canonicalRootsOwner = owner; canonicalRootsAsked = new Set(ids); canonicalRoots.set(new Map(list(unwrap(v)).flatMap(p => { const id = text(p.id), root = normalizePath(text(p.canonical)); return id && root ? [[id, root] as const] : []; }))); } }).catch(fail);
+    });
   });
   const projectOwnership = computed(() => baseOwnership().unresolvedOpenCodeProjectIds.some(id => canonicalRoots().has(id)) ? createSessionOwnershipIndex(sessions(), projectRegistry(), projectTrees(), false, [], canonicalRoots()) : baseOwnership());
   const worktreesByDir = computed(() => new Map([...projectTrees().values()].flat().map(w => [normalizePath(w.path), w])));
@@ -510,7 +515,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
 
   async function snapshot() {
     const lane = ops.capture(), valid = () => alive && lane.current(), rev = catalogRev, taskRev = taskWriteRev;
-    const raw = await lane.request('/api/yuri/session-index');
+    const raw = await sessionIndexReader.read(path => lane.request(path), sessionIndexOwner(app.connection()?.id, app.connection()?.authorizationID));
     const value = record(raw);
     if (value.available !== true || !Array.isArray(value.directories)) throw new Error('Session index unavailable');
     if (!valid() || rev !== catalogRev || taskRev !== taskWriteRev) return false;
@@ -639,7 +644,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
       else if (kind === 'stop') { await req(`${sessionPath(row.id, 'interrupt')}?${query(row.directory)}`, 'POST', {}); if (valid()) await refresh(); }
       else if (kind === 'rename' && title?.trim()) {
         const trimmed = title.trim();
-        await putMetadata(req, row, { titleAuthority: { sessionID: row.id, title: trimmed, revision: `nsh-title-${Date.now()}-${Math.random().toString(36).slice(2)}`, source: 'manual' }, titleRefresh: { activityUpdatedAt: row.activity ?? row.updated, isGenerating: null, requestedAt: null, lastError: null, failedAt: null } });
+        await putSessionTitleMetadata(req, row, { titleAuthority: { sessionID: row.id, title: trimmed, revision: `nsh-title-${Date.now()}-${Math.random().toString(36).slice(2)}`, source: 'manual' }, titleRefresh: { activityUpdatedAt: row.activity ?? row.updated, isGenerating: null, requestedAt: null, lastError: null, failedAt: null } });
         if (!valid()) return; await req(`/api/session/${encodeURIComponent(row.id)}`, 'PATCH', { title: trimmed }); if (!valid()) return;
         const rename = <T extends { id: string; title: string }>(rows: T[]) => rows.map(i => i.id === row.id ? { ...i, title: trimmed } : i);
         patchBuckets(rename); app.sessions.set(rename(app.sessions())); searchResults.set(rename(searchResults())); return true;
@@ -647,7 +652,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
     });
   const loadBranches = (p: Project) => runLane(async (req, valid) => { const v = record(await req(`/api/git/branches?${query(p.path)}`)); if (!Array.isArray(v.all)) throw new Error('Invalid branch catalog'); if (valid()) branches.set(v.all.filter((b): b is string => typeof b === 'string')); });
   const loadRepository = (p: Project) => runLane(async (req, valid) => { const r = record(await req(`/api/git/check?${query(p.path)}`)); if (typeof r.isGitRepository !== 'boolean') throw new Error('Invalid repository status'); if (valid()) return r.isGitRepository; });
-  const smartTitle = (row: ProjectSession) => withPending(row.id, async (req, valid) => { await putMetadata(req, row, { titleRefresh: { ...(row.title.trim() ? { lastAutoTitle: row.title.trim() } : {}), requestedAt: Date.now(), isGenerating: null, lastError: null, failedAt: null } }); if (valid()) return true; });
+  const smartTitle = (row: ProjectSession) => withPending(row.id, async (req, valid) => { await requestSmartSessionTitle(req, row); if (valid()) return true; });
   const syncMessages = (row: ProjectSession) => running().includes(row.id) ? Promise.resolve() : withPending(row.id, async (req, valid) => {
     if (activeFrom(await req('/api/session/active'), row.id)) throw new Error(t('sessions.sidebar.session.status.active')); if (!valid()) return;
     invalidateSessionHistoryValidation({ kind: 'session', id: row.id, directory: row.directory, title: row.title });
@@ -1075,7 +1080,7 @@ type TaskFilter = typeof taskFilters[number]['id'];
 const taskPageSize = 30, taskArchiveKey = (r: ProjectSession) => JSON.stringify([r.id, r.directory]);
 export type TaskListViewport = { measure: () => ReturnType<ScrollRef['measure']> | undefined; onScroll?: (event: ScrollEvent) => void };
 
-export function ProjectsTaskList(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter?: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; selected?: (target: ChatTarget) => boolean; onArchive?: () => void; onNewSession?: () => void; archiveRefresh?: number; inset?: number; viewport: TaskListViewport; scroll?: ProjectsScroll; remote?: RemoteList; onOpenRemoteSession?: RemoteProjectNavigation['onOpenRemoteSession']; hideEmpty?: boolean }) {
+export function ProjectsTaskList(props: { active: boolean; visible?: boolean; controller: Controller; filter: TaskFilter; onFilter?: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; selected?: (target: ChatTarget) => boolean; onArchive?: () => void; onNewSession?: () => void; archiveRefresh?: number; inset?: number; viewport: TaskListViewport; scroll?: ProjectsScroll; remote?: RemoteList; onOpenRemoteSession?: RemoteProjectNavigation['onOpenRemoteSession']; hideEmpty?: boolean }) {
   const { controller } = props, archiveLane = createScopeLane({ active: () => props.active && props.filter === 'archived' }), taskLane = createScopeLane({ active: () => props.active });
   type Target = { row: ProjectSession; revision: number; operation: ScopeLane };
   const [st, setSt] = createStore({ revealed: null as string | null, archives: null as Page | null, archiveBusy: false, archiveFailure: null as 'refresh' | 'more' | null, restoring: null as string | null, retryRestore: new Set<string>() as ReadonlySet<string>, taskLimit: taskPageSize, archiveLimit: taskPageSize, viewRevision: 0, menu: null as Target | null, menuOpen: false, menuHeight: 0, renaming: null as Target | null, draft: '' });
@@ -1106,7 +1111,9 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
 
   const taskBlocking = computed(() => controller.attention().blockingByDirectory), taskUnread = computed(() => controller.attention().unseenBySession);
   const rows = computed(() => {
-    if (!props.active) return displayRows;
+    // Rows freeze only while off screen. A page covered by a pushed route stays live: native back,
+    // swipe-back and split layouts reveal it without telling JS first.
+    if (!(props.visible ?? props.active)) return displayRows;
     const filter = props.filter, b = controller.buckets(), ready = controller.indexReady(), blkMap = taskBlocking(), unseen = filter === 'unread' ? taskUnread() : undefined;
     const pinnedSet = new Set(controller.pins()), liveSet = new Set([...controller.running(), ...sessionWork().running]);
     const active: ProjectSession[] = [], pinnedRows: ProjectSession[] = [], settled: ProjectSession[] = [], pendingReqs = new Set<string>();
@@ -1409,7 +1416,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
           <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>
           <If when={ui.homeView() === 'projects' && (controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0)}><ProjectsMutationRecovery controller={controller} /></If>
           <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
-          <If when={ui.tasksVisited()}><View class="flex-col self-stretch" style={{ display: ui.homeView() === 'tasks' ? 'flex' : 'none' }}><ProjectsTaskList active={props.active !== false && ui.homeView() === 'tasks' && !ui.searching()} controller={controller} filter={ui.taskFilter()} onFilter={f => setUi('taskFilter', f)} viewport={taskViewport} scroll={scroll} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={ui.archiveRefresh()} remote={props.onOpenRemoteSession ? remote : undefined} onOpenRemoteSession={props.onOpenRemoteSession} /></View></If>
+          <If when={ui.tasksVisited()}><View class="flex-col self-stretch" style={{ display: ui.homeView() === 'tasks' ? 'flex' : 'none' }}><ProjectsTaskList active={props.active !== false && ui.homeView() === 'tasks' && !ui.searching()} visible={(props.visible ?? props.active !== false) && ui.homeView() === 'tasks' && !ui.searching()} controller={controller} filter={ui.taskFilter()} onFilter={f => setUi('taskFilter', f)} viewport={taskViewport} scroll={scroll} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={ui.archiveRefresh()} remote={props.onOpenRemoteSession ? remote : undefined} onOpenRemoteSession={props.onOpenRemoteSession} /></View></If>
           <If when={ui.projectsMounted()}><View class="flex-col self-stretch" style={{ display: ui.homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
             <If when={pinnedCount() > 0}><View testID="projects-pinned-card" style={cardMaterial()}>
               <View class="flex-row items-center" role="button" accessible accessibilityLabel={`${t('directoryTree.section.pinned')}, ${sessionCount(pinnedCount())}`} style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap, borderRadius: geometry.radius }} activeStyle={homePressStyle()} accessibilityState={{ expanded: !ui.pinnedClosed() }} onPress={() => batch(() => { scroll.dismissSwipe(); pinnedToggleSeq.set(pinnedToggleSeq() + 1); setUi('pinnedClosed', !ui.pinnedClosed()); })}>

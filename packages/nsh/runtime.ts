@@ -53,7 +53,11 @@ export function bindRawRequest(scope: RuntimeScope | null) {
     const verb = method.toUpperCase();
     if (!/^[A-Z]+$/.test(verb)) throw new Error('invalid_http_method');
     if (verb !== 'GET' && !expectedHost) throw new Error('scope_required');
-    const timeout = verb === 'POST' && (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) ? 45_000 : undefined;
+    let timeout: number | undefined;
+    if (verb === 'POST') {
+      if (/^\/api\/session\/[^/?]+\/generate(?:\?|$)/.test(path)) timeout = 0;
+      else if (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) timeout = 45_000;
+    }
     if (verb === 'GET' && expectedHost && body === undefined && isCoalesceableReadPath(path)) {
       const key = `${expectedHost.hostID}\0${expectedHost.lease}\0${path}`;
       const existing = inFlightSafeReads.get(key);

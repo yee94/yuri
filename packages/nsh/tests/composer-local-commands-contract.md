@@ -43,7 +43,7 @@
 
 BTW binding 在 Chat 的真实 page-operation / Host lease 生命周期内创建，不随正文编辑或 render 重建。current 同时核对 exact operation、captured runtime scope、page top、active 和 lifecycle。失活/换 lease 退役旧 owner，保留主草稿；Sheet 容器稳定存在，旧 presentation 等自己的 native completion 后由独立 owner 切换。cancel/close/retire 只 local abort，不能声称物理取消 HTTP 或费用。
 
-`acceptBtwIntent` 必须同步返回 accepted 才能 CAS 清正文。若 generate 接纳过程中主草稿版本改变，问题仍归 BTW owner，但新正文不被清除。迟到答案只触及仍有效的 side owner，不触及主 queue/history。
+`acceptBtwIntent` 必须同步返回 accepted 才能 CAS 清正文。移动端候选执行和直接提交都在同一批更新内完成接纳与草稿写入，侧聊路由随后切换。若 generate 接纳过程中主草稿版本改变，问题仍归 BTW owner，但新正文不被清除。迟到答案只触及仍有效的 side owner，不触及主 queue/history。
 
 Timeline 不新增 toolbar 入口或 List writer。候选选择仅插入，submit 才 opensheet；共用 `resumeLatest()` 的 `scrollToIndex({index:0,animated:true,viewPosition:1})`，无 JS offset。pending-close、fork completion 后导航与旧 Sheet generation fence 仍由冻结 Timeline owner 执行。
 

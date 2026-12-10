@@ -49,7 +49,8 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `projects-task-card.tsx` / `projects-task-presentation.tsx` | 原生任务行、侧滑与空态，以及首页任务、项目和会话共用的更多菜单呈现；操作和归属仍由 Projects controller 管理 |
 | `session-list-motion.tsx` | NSH 跨端（PC 桌面侧边栏 `<List>`、Settled 抽屉、移动端 `ProjectsSessionGroup`/`ProjectsTaskList`/会话切换器及远程项目/任务列表）共用的高性能原生会话列表动效引擎：`createSessionListMotion` + `SessionListAnimatedRow`。通过被动 `onLayout` 高度表、`estimateHeight` 异构行高估算与 `rowGap` 间距计算像素级精确的前缀累积 FLIP 位移（零 `measure()`、零重排），并在虚拟 `<List>` 滚动态（`scrollOffset > 0`）镜像原生 `ListState::reorder` 锚点补偿，避免视口外增删导致的整屏跳闪；从远端屏外跃升入顶的未挂载行改走轻微淡入而非大位移飞入重绘；拖拽落位在单次 `batch()` 内原子清除位移并提交新序，且 `suppressNext` 跨 `disabled` 切换保持生效；闲置回收 cell 零原生动画操作。`collapse` 模式仅在纯移除不超过 3 个已挂载行时原地收高淡出，混有新增或重排时退回单阶段 `compositor` FLIP；虚拟列表只动画已挂载行（单次最多 64 行滑移、36 行进入，列表上限 2000），`layout` 模式退出上限 3、进入上限 16；首次填充、整表替换、会话拖拽落位与 `reduceMotion` 静默提交 |
 | `desktop-session-mutations.ts` | 桌面归档/删除与撤销的唯一 owner（侧边栏、右键菜单、归档快捷键共用）。归档乐观移出并级联子会话，成功后给 5 秒撤销与「查看归档」；删除确认后先隐藏，窗口到期才发 `DELETE`。Toast 单槽，同一窗口期内的连续操作合并为一个批次（删除计时随之顺延）。批次捕获窗口、Host runtime 与 lease：lease 失效后不写旧 Host。任务视图的 settle 与 Electron 一致，不出撤销 Toast。桌面文件树与侧边栏项目折叠复用 `session-list-motion.tsx` / `projects-collapsible.tsx` |
-| `desktop-notifications-core.ts` / `desktop-notifications.ts` / `desktop/src/{local_server,bridge,os}.rs` | PC 桌面端原生系统通知（macOS `UserNotifications` / Windows WinRT Toast，经 `nsh.json` `capabilities.notifications` + `Notifications` 模块）、本机 local-server `onDesktopNotification` 与多活 Host SSE `yuri:notification` 5 秒跨通道去重、失焦抑制（`requireHidden`）、点击聚焦所属窗口并按同 Host 校验路由到会话或 Bot、Dock/Taskbar 未读角标同步，以及系统通知设置入口（`notification.openSettings`） |
+| `session-title-actions.ts` | 桌面行内重命名、桌面跨主机会话菜单和移动重命名入口共用 Host 标题生成请求。提交失败保留编辑草稿。新标题由会话状态同步采用。跨主机会话即使未打开聊天，也只在这次生成期间按会话确认结果，完成后刷新远程目录，原连接租约失效时停止确认。 |
+| `desktop-notifications-core.ts` / `desktop-notifications.ts` / `desktop/src/{local_server,bridge,os}.rs` | PC 桌面端原生系统通知（macOS `UserNotifications` / Windows WinRT Toast，经 `nsh.json` `capabilities.notifications` + `Notifications` 模块）、本机 local-server `onDesktopNotification` 与多活 Host SSE `yuri:notification` 5 秒跨通道去重、失焦抑制（`requireHidden`）、点击聚焦所属窗口并按同 Host 校验路由到会话或 Bot、Dock/Taskbar 未读角标同步（Host 通知总开关关闭时该 Host 不计入角标；通知设置页拨动开关即保存），以及系统通知设置入口（`notification.openSettings`） |
 | `session-switcher.tsx` | 聊天左滑打开全局 `NativeSheet`，与 `mod+b`、命令入口和首页共用任务列表。顶栏提供原生新增按钮 |
 | `projects-icon.tsx` | 文件树和任务卡共用项目图片、按原生授权与图标版本隔离的有界内存缓存、读取合并和内置图标回退 |
 | `projects-summary.ts` | 复用共享 session ownership 的项目头会话总数、最大更新时间与目录分页 partial 标记；不拥有数据读取 |
@@ -173,6 +174,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 桌面项目列表将「更多」和「更少」分别放在独立的等宽操作行，分页读完后保留「更少」。点「更少」或折叠项目会恢复默认 5 条的显示上限，继续沿用进行中和当前会话的可见规则。
 
+桌面项目视图的置顶区在每条会话左侧显示图钉，运行中的会话同时保留右侧的运行指示。标题下方显示所属项目，有可用分支或独立 Worktree 名称时一并显示。本机与远程会话共用双行布局，拖拽预测高度与实际行高一致。
+
 远程新会话草稿：`desktopOpenNewSession(project?, directory?, initialPrompt?, remoteProject?)` 传入 `remoteProject` 时写入 `draftRemoteProject`、`draftProject`、`draftDirectory`（显式目录优先于 `remoteProject.directory`），并在存在 `hubProjectId` 时聚焦该 Hub 项目。无参调用（`Cmd+N`）且当前是远程会话时，沿用该会话的 `remoteProject` 与当前目录；传入本地项目或仅传目录则把 `draftRemoteProject` 清回 `null`。远程会话创建/发送后调用 `desktopBumpRemoteCatalogSync()` 递增 `remoteCatalogSyncRevision`，侧栏控制器据此立即重拉目录。覆盖测试：`desktop-sidebar-model.test.ts`、`desktop-state-remote-draft.test.ts`。
 
 ## Native design
@@ -244,7 +247,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - NSH 0.8.0 在桌面指针点出输入框时结束编辑。发送与停止按钮的容器、展开手柄和可移除的草稿附件显式保留输入焦点，容器的标记不改变按钮的焦点属性。
 - 会话、新会话和计划任务提示词的候选行共用图标渲染。`@` Agent 复用同名 Agent 的主题头像，技能、会话、文件和目录使用 Web 候选行的 sprite。`/` 图标的形状和颜色由共享候选模型提供。
 - slash 目录只在浮层挂载时派生，不截取前八条；读取失败保留现有候选且仅显式重试。本地目录包含七个 magic prompts、`/model` 与 `/new /undo /redo /fork /timeline /compact /btw`；`/init` 仅已有空会话提供目录入口，执行仍归真实 Host command。summary 限已有会话，其余六个 magic 允许已有会话或未发送草稿；Host metadata 的保留名称（含当前上下文不可用项）不重新作为本地能力出现，skill-source 不进入 slash。`/reload` 不作为手机本地动作，Goal 继续归原生命令 owner。
-- 候选点击/Enter 只即时执行已装配的 new/undo/redo/fork/compact/model/btw，Tab 只插入；timeline、init 与 magic 选择仅插入。两种提交入口共用 `composer-command-router`，精确匹配 leading token 和可选 icon slot。按 Web `handleCommandSelect`，非 BTW 本地候选以带 icon slot 的命令整体替换正文并清其中 inline references；BTW 只替换 token。外置附件、inline-comment drafts 和 queue 不归该正文操作所有。即时选择先完成插入，再以裸命令 preset 提交；BTW Enter 因此只打开侧聊，尾随问题只有 Tab 后手动提交才发送。手机 Chat 草稿以 `/btw` 开头时键盘回车即提交（带问题则一并发送）而不换行，有高亮候选时仍先执行候选。立即动作按 Web `consumeImmediateCommandText` 清整个正文；手动 `/model` 与 `/timeline` 提交则保留完整正文。新会话 `/new` 幂等保留当前未发送页面及同一 durable owner；Chat `/new` 走与 header 相同的未发送草稿导航，不创建远端会话。
+- 候选点击/Enter 只即时执行已装配的 new/undo/redo/fork/compact/model/btw，Tab 只插入；timeline、init 与 magic 选择仅插入。两种提交入口共用 `composer-command-router`，精确匹配 leading token 和可选 icon slot。按 Web `handleCommandSelect`，非 BTW 本地候选以带 icon slot 的命令整体替换正文并清其中 inline references；BTW 只替换 token。外置附件、inline-comment drafts 和 queue 不归该正文操作所有。即时选择先完成插入，再以裸命令 preset 提交。手机 Chat 中，键盘回车提交裸 `/btw` 时打开空白侧聊并清空主输入框。有高亮候选时仍先执行候选。立即动作按 Web `consumeImmediateCommandText` 清整个正文；手动 `/model` 与 `/timeline` 提交则保留完整正文。新会话 `/new` 幂等保留当前未发送页面及同一 durable owner；Chat `/new` 走与 header 相同的未发送草稿导航，不创建远端会话。
 - 新草稿 `/compact` 按 Web 无 session 分支落入普通首次发送，而非本地 compact handler：只由既有 new-session owner 创建并移交一次，在 handoff 后核对 Host command/skill metadata，按 Web 优先匹配 skill 并使用现有原生 skill attachment，再取已注册 built-in command、非 built-in command-reference prompt，确认为空才走普通 prompt。metadata 失败保留 receipt，不当空成功；没有新增 compact 专用 create 或后台循环。候选即时提交以现有 `preparedText` 保存 Web preset，原始正文/引用快照与既有 revision cleanup 不变。
 - 首次 admission 的 source journal 区分 `preparing`、`unknown` 与 `acknowledged`。metadata/编译未派发失败后，只有同 receipt/inputID 的 destination pending 明确 `uncertain:false`、草稿存储 ready 且 source 准备写入已确认，显式 Retry 才能继续准备及首次发送；派发结果未知、旧 unknown、存储结果未知或缺失 pending 仍仅核对，不重放。原 `chat-send-retry → admission.run` 入口不变；源清理只在真实 ACK 后执行，不能靠清 unknown 解锁。合同及实际 Retry 回调回归见 `tests/composer-local-commands-contract.md`。
 - 首发直发路径仅用于持有同一 inputID 首发租约的会话。已有会话在发送前先持久化输入，再重新核对会话权限和历史边界。
@@ -312,7 +315,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - process/Skill 合并直接复用共享 helpers，Skill 名称优先级、最多三个名称与溢出计数相同。sorted 跨 display-adjacent assistant 合并，live 保留每条消息自己的工具组边界。Thought 的清理、纯文本摘要、自动展开与用户选择使用共享 `reasoningPresentation.ts`；历史默认收起，live 可自动展开，settle 不撤销已有展开，用户选择不被后续 streaming 覆盖；非 streaming 展开正文使用最多 320pt 的局部 Scroll。
 - 普通会话按移动 WebView 的排版显示。用户消息行与回复模型头之间保留 28pt（24pt 操作行紧贴气泡下方 0pt，对齐 Web 移动端 `h-9` + `pt-4`，气泡底到模型头共 52pt）；已结算回复到下一条用户消息之间行距 32pt（叠加 `pb-2` 与用户 `pt-2` 共 48pt，对齐 Web `mb-2` + `pb-8` + `pt-2`）。同一轮次内被重启提示（「重启后继续」/ `Continuing after restart`）或自动压缩检查点拆分的相邻行之间由 `nativeSessionRowGap` 保持 0pt 行距，不插入 `pt-2` 或轮次间隔；与 Web `MessageList` 一致，一旦源码顺序中出现后续 assistant 确认恢复执行，`nativeBodyRows` 会通过共享 `retireSupersededRestartNotices` 退场先前的重启提示（仅保留尚未恢复的尾部重启提示），历史重载同步生效；重启提示行对齐 Web `ChatMessage` + `ResponseStatusRow`（`py-1.5`、`h-5` 14pt `muted-foreground` 图标、`gap-1.5`、20pt 行高，整行高 32pt），与相邻 `py-1` 活动行（24pt 工具芯片或中间说明正文）留 10pt、与相邻末段 Markdown 正文留 6pt。`NativeTurnHeader` 自带与 Web `MessageHeader` 一致的 `mb-1.5`（6pt）：模型头到首个工具/process/Skill/Thought 标题外层留 6pt（到 24pt 标题行 10pt、到 20pt 文字行框 12pt），模型头到首段 Markdown 再叠加 `pt-1.5` 共留 12pt。工具、process/Skill 和 Thought 标题使用 20pt 行框、上下各 2pt 内边距，外层上下各留 4pt，连续标题间距为 8pt。展开后的工具子行也保持 8pt 间距。多行工具按内容增高。
 - 会话触感使用 `nsh/mobile` 的单次 selection 脉冲。发送、停止、顶栏菜单、模型选择、工具与 Thought 等在启用按钮完成点击时触发。当前会话的实时流就绪后，首段非空 Thought 和新工具各触发一次，正文流式更新最多每 750ms 触发一次，自动反馈与前次脉冲至少相隔 60ms。回放、历史读取、后台和被半浮层覆盖的会话保持静默。触感消费已有事件与按钮回调，无额外订阅、计时器或输入处理。
-- Host 的 `chatRenderMode`、`activityRenderMode`、`showReasoningTraces` 随根 appearance 快照下发，不逐行读取、不回写默认值。首个成功空配置的默认值分别为 sorted、collapsed、false。`NativeComposerSelection.onSelection` 只发布它已经读取的 selection authority，供标题 fallback 使用，不新增每行或输入时请求。
+- Host 的 `chatRenderMode`、`activityRenderMode`、`showReasoningTraces` 随根 appearance 快照下发，不逐行读取、不回写默认值。首个成功空配置的默认值分别为 sorted、collapsed、false。`showReasoningTraces` 关闭时，会话流 path 带 `includeReasoning=false`（iOS/Android 原生层只放行 `directory` 加这一个可选参数，并转发到 Relay 与直连 WS），由 Host 投影丢弃思考事件，不进入通道；切换会重连会话流，打开时还会作废历史校验，重连快照补回被过滤的思考 part。历史消息页不带该参数：Relay 的 slim 投影已只保留已完成回合的思考占位。`NativeComposerSelection.onSelection` 只发布它已经读取的 selection authority，供标题 fallback 使用，不新增每行或输入时请求。
 - 正文与工具输入输出使用 appearance role/code 样式。正文 `TextView` 保留 selectable、links 和 code-copy。Shell 折叠行显示命令、耗时和展开箭头，命令首行去掉尾随续行符 `\`。展开或检视时复用 `shellOutputModel.ts` 解析输出，保留左轴竖线和原生文字选择。短单行命令只在行首显示，正文最多预览 4 行，扁平 JSON 使用语义色呈现 `key=value`。非零退出码、非扁平输出摘要和行数提示位于展开区，完整内容从同一区域打开 `NativeSheet` 检视面板。命令块、预览和事件行用主题底色区分，状态色和语法色取自当前外观。Web 和 NSH 共用 JSONL 事件摘要逻辑，匹配事件名的嵌套载荷可显示状态和工具名等字段。检视面板在页面失活时关闭，关闭时不渲染输出正文，支持 JSON 字段、树、原文、事件流、实时搜索及日志错误筛选。原始正文完整保留。尚未验证跨不同 content part 连选。
 - Shell 检视面板的操作集中在一个固定顶栏。复制输出可直接点按，复制命令只在命令块右侧提供，视图切换、错误筛选和清除搜索从顶栏菜单进入。搜索和命令、输出一起滚动，字段值用原生文字选择复制。日志和原文按面板宽度自动折行。原文用 `TextView` 以代码块呈现，JSON 自带语法着色，复制输出使用清理退出码尾标后的原始正文。
 - 点击 `Load Skill` 组里的单条已完成调用时，优先用该次工具输出打开只读 Markdown 半浮层，支持只有 `id` 的调用。预览剥掉外层 `skill_content` 标签，保留当次正文。有文件路径但无正文时沿用原文件预览。
@@ -394,7 +397,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - iOS 大搜复用设置搜索的 UIKit `UISearchTextField` 和系统材质，iOS 26 使用交互式 Liquid Glass，旧系统使用系统模糊材质。打开时自动聚焦，系统负责清除、选区和输入法，只有已提交的文本才触发原有查询防抖。Android 和未注册该控件的宿主使用 NSH 原生 `Input`，Android 胶囊使用轻量实色材质。
 - 计划页右上角 Bot 进入页面时播放移动 Web 的问候节奏，结束后收回为头像。计划主标签沿用移动 Web 的任务状态筛选。历史以紧凑卡片呈现项目/目录、耗时、状态、开始时间和触发方式，有会话的卡片可整张点开。按任务查看历史时，顶部筛选胶囊可清除。历史列表滚至底部自动读取下一页。iOS 计划页的任务和历史刷新由当前页签图标反馈，列表保留已加载内容，下拉释放后刷新不保留额外顶部 inset。Android 继续使用系统下拉刷新手势。
 - Projects 的待回答/待授权由唯一根 `observeRuntime` 聚合读取 live Location 的 form/permission，初次激活及重连先读权威快照，按 Host/generation、目录和 request/session 身份处理事件；失败保留 prior 并标记未知，不把失败当空集合。查看会话只清未读，不解除实际阻塞；行沿用 Web 的 question → permission → running → unread 优先级，不拥有请求或新流。
-- Projects 正文以 350ms/6pt 长按在当前可见目录或置顶 scope 内拖排。首页不提供额外排序 Sheet、工作树拖柄或项目上下移菜单，ProjectDetail 保留工作树 handle。真实行/viewport/content 测量、边界滚动及 root Scroll 单一手势租约由 `projects-order-touch` 所有，提交携带捕获的 scope/可见 IDs；取消不写入，ACK 后读取失败仅回读。`ProjectsHome`/`ProjectDetail` 的 `active` 必须由装配层提供真实导航顶层状态，覆盖页会退役 page-operation 并释放手势。独立 Foundation UIKit 载体与未验边界见 `projects-order-VALIDATION.md`、`tests/projects-order-uikit/README.md`。
+- Projects 正文以 350ms/6pt 长按在当前可见目录或置顶 scope 内拖排。首页不提供额外排序 Sheet、工作树拖柄或项目上下移菜单，ProjectDetail 保留工作树 handle。真实行/viewport/content 测量、边界滚动及 root Scroll 单一手势租约由 `projects-order-touch` 所有，提交携带捕获的 scope/可见 IDs；取消不写入，ACK 后读取失败仅回读。`ProjectsHome`/`ProjectDetail` 的 `active` 必须由装配层提供真实导航顶层状态，覆盖页会退役 page-operation 并释放手势。`ProjectsHome` 另收 `visible`（所在 Tab 正在显示，包括被推入的会话页盖住时），任务列表渲染按 `visible` 实时跟随数据：原生返回、侧滑和分栏布局会在 JS 得到 `routes` 变化前就露出列表，不能停在离开时的旧帧。被盖住时数据仍由根 catalog 的 session-index 快照和会话实时事件更新，controller 不额外补读；拖排、分页、菜单等交互仍只看 `active`。独立 Foundation UIKit 载体与未验边界见 `projects-order-VALIDATION.md`、`tests/projects-order-uikit/README.md`。
 - 首页项目头用 `projects-summary` 一次性汇总所有已知可见根会话，复用 Web `createSessionOwnershipIndex` 的主目录/外部工作树/嵌套项目归属规则。不再只统计主目录，也不从持久排序后的第一行推断最新活动；活动时间取所属记录的最大有限 `updated`。主目录或任何已知工作树仍有更多页，或根 `sessionIssues` 标记其失败/待处理时保留 `+`；客户端已翻到末页不能抹去目录失败。分页、隐藏/失败快照和会话过滤仍归原 controller；summary 不新增 GET、全局存储或输入订阅。未知拓扑、未拉取的远端页面不被宣称为完整目录。
 - 目录显示条数归页面 controller，而非会随折叠卸载的 `DirectoryRows`。每目录默认 3、更多加 7、显式更少恢复 3；目录间独立，页面/连接销毁后释放，不做跨 Host 或跨进程持久化。完整 index 的已缓存行只展开，不因为 `loaded:false` 就另发列表请求；超过已知行且目录仍有远端页时才读取。工作树首次展开可补首个目录页，已加载的工作树重开不隐式取下一页；下一页必须由更多动作接纳。真实局部证据、当前 Host partial 限制见 `PROJECTS-SESSION-ACCEPTANCE.md` 批次 C。
 - Projects 的已加载 bucket 只在新 index 仍 `hasMore:true` 时保留 head 边界及更旧的已读 tail，并保留原分页终结状态；确认完整 head 则清除旧 tail 和 cursor。失败目录仍走原保留分支，不把失败空 snapshot 当完整空结果。Web 对应的客户端翻页证明是其 store 的显式 `loadedMore`，不是 NSH bucket 的数量阈值。两端同一17条窗口的刷新/局部重试与跨 Tab ID 集合证据见验收矩阵批次 E；真实完整目录恢复不在该证据内。
@@ -422,6 +425,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - 设置路由携带打开动作捕获的实际目录；Chat、项目、工作树及搜索进入的二、三级设置持续继承同一上下文，不猜首项目或最近目录。搜索中的设置首页使用独立原生导航页且不重复内容标题；全局 Tab 没有上下文时保留全局语义。归档预览携带该条会话自己的目录；恢复走 Host `PUT /api/yuri/sessions/:id/archive`、`archivedAt:0` 并验证返回身份/目录/归档状态。写入确认或结果未知后读取失败只重新读取，不盲目重放恢复。
 - 连接列表的重命名/编辑通过独立原生导航页打开；成功的元数据保存只替换 `app.connections`，不写当前 transport authority，不触发重连。跨 origin/Relay 的改变必须显式重新授权，提交携带原 ID/version；仅原生返回 `runtimeInvalidated:true` 才重建当前 Host。编辑器与重新授权共用系统导航，不保留已失效的旧 version 表单。
 - 客户端 OTA 版本来自签名客户端包。远端 SSH Host 的当前版本来自 Host，升级优先采用 Host 自身的计划。旧版托管 Host 缺少更新接口时，npm/Bun 安装按 `@yuriai/web` 的发布渠道选版本，便携安装按远端架构选择同时具备 Linux 归档和校验文件的 GitHub Release。远端首次启动使用对应安装方式的稳定发行版本。
+- NSH 桌面的 Host 更新由本机 Gateway 管理计划与持久任务，经桌面私有消息通道调用 `desktop-host-update.ts`。更新器与桌面本地更新共用签名源、下载和重启机制。完整桌面安装以原生壳版本核验，OTA 以运行包的版本、构建号和试运行结果核验。手机和其他已授权客户端继续使用 `/api/system/update`。
 - About 与移动 WebView 共用分组顺序。客户端检查与 Feedback 同排。桌面端连接内置本机服务时隐藏 Yuri Service 行并跳过独立的 Host 更新检查。其余连接可从该版本行检查 Host 更新。桌面端手动检查发现客户端更新时直接打开侧栏下载入口共用的弹窗。设备 Beta 偏好选取两条独立更新链路的检查渠道。Host 更新重新读取精确 plan 并显式确认，未知 POST 只通过 GET 核验。客户端使用安装包配置的签名更新源，下载后在下次启动应用。诊断默认关闭，开关为设备偏好。唯一根 runtime sink 保存有界匿名结构事件，JS 与原生宿主校验白名单。用户可通过系统分享导出日志，Host 失效取消并清理分享租约。具体合同见 `tests/settings-about-contract.md`。
 - Sessions 清理设置复用 Web 的候选策略，并由唯一 Host-generation 根持有偏好、候选扫描与恢复记录。当前上游删除会中断运行并递归处理 child，未提供覆盖全部 OpenCode 客户端的原子资格检查或持久操作回执，因此核心阻止自动、手动和失败重试清理，scheduler 不启动 timer；偏好保存、扫描和已确认结果的只读核验仍可用。此安全门不是清理完成，不能以用户确认、Host capability 声称或本地锁解锁。
 - Goal 的唯一 authority 是 `createChat().goal`，UI 只 observe/present，不再创建 controller；typed/armed Goal 先于普通 queue 分流到原生命令，不画普通 authored/inbox 项。命令未知结果保留 journal 且不重播，ACK 后 GET 失败只刷新读取。`chat.tasks()` 在 tool/权威历史边界更新，正文 token 与输入不扫描历史；busy 仅影响 live glyph。Tasks/Changes 展开共用一个 Chat 本地 owner，隐藏关闭两者。
@@ -477,6 +481,8 @@ GUI 插件实时热更新与跨端统一白名单加载：Gateway 的 `/api/yuri
 
 ## Lifetimes and failures
 
+- 桌面 Relay 终端在传输中断后保留标签和屏幕输出，使用当前 Host 授权重新签发单次终端 URL 令牌，并按已收到的输出序号重新绑定同一个 PTY。实际退出或 Host 确认会话不存在时才显示会话结束。重连采用指数退避，暂停输入，关闭标签或退役 Host 授权时取消。
+
 连接切换使用 generation fence；旧连接响应不得写入新页面。请求和事件的凭据在 Swift 解析当前选中连接后注入，不在 JS 缓存 endpoint/token。失败刷新保留上一份有效快照，失败项目的计划任务保持可见。
 
 根事件按原生 Host lease 接纳；A→B→A 时旧事件也不能修改当前在线状态或触发目录刷新。全局 SSE 重连后重新读取权威目录，旧 HTTP 探测不能覆盖新连接。单个业务目录请求的 401/403 只影响该目录；连接授权由全局 SSE 或设置探测确认。同 Host 读取已保存连接和前后台切换本身不清除授权失败；授权变更清除旧目录快照。主动断开只在原生确认后采用空选择，保留已保存的连接。
@@ -518,7 +524,25 @@ Chat 直接消费唯一 canonical appearance 的 `messageStreamTransport`，未�
 
 根事件流恢复后，原生传输打开先补读运行状态和 Shell 清单，随后到达的 `yuri:event-stream-ready` 只启用实时事件。Host 单独发出 `yuri:session-work-ready` 表示上游恢复，仍触发补读。当前连接的认证设置读取成功即可恢复在线状态，通知目录仍等待它的各域快照完成。
 
+待处理表单与权限的刷新轮次进行中又收到重连类触发时，旧轮次停止派发尚未发出的请求，由紧随的一轮完整重读（每个 flight 只让位一次，避免持续触发时读不到结果）。会话索引事件的 120ms 防抖到期时，如果事件之后开始的目录读取已让各域全部完成，则不再整表重读。该判断只用于会话索引，其他目录 GET 在 `runtime.ts` 可能并入更早的在途请求。
+
 iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为 32 MiB，并受原有连接总预算约束。旧 Host 的非压缩响应继续可读，流式读取与 SSE 沿用原分块。
+
+`/api/yuri/session-index` 由 `session-index-read.ts` 做内容摘要校验：Host 在完整响应里带 `contentTag`（投影后正文的摘要），客户端下次带 `?contentTag=` 读取，内容未变时 Host 只回 `{ available, unchanged, contentTag }`，调用方拿到的是上一次完整响应的同一对象，后续采用、live 事件回放与形状校验不变。根目录刷新、桌面 host pool 与项目页 controller 共用 `sessionIndexReader`，按 Host + 授权分别保存最后一份完整副本（最多 8 个归属），每次调用仍各自向 Host 发起读取。摘要不匹配的 `unchanged` 应答从不当作数据，会改为完整读取；不带摘要的旧 Host 始终完整读取。读取失败不清除最后一份完整副本。
+
+首页 Usage 球按 Host 与 lease 共享一次在途的 24 小时摘要读取，并在可见性、lease 与 epoch 稳定 300 毫秒后才发起，前后台恢复期间显示缓存值。项目页把 OpenCode 项目 id 解析为规范根目录时，同一 Host 上已经问过的 id 不再重复读取 `/api/project`。
+
+iOS 的 GUI 插件资源读取仍是每个读取者独占一条配对 Relay 通道（读取可以有意阻塞，不能占用共享隧道的接收循环）。流干净结束后通道归还到空闲池，供同一 Relay、同一原生 generation 的下一个读取者复用，最多 4 条、空闲 20 秒关闭；取消、出错或前后台切换时直接关闭。Android 的 GUI 资源读取走共享隧道，没有这一步。
+
+进入后台时，iOS 和 Android 都会照常取消请求、流、WebSocket 和 lease，但已建立的共享 Relay 隧道不关闭（iOS 的空闲 GUI 通道仍会关闭），只标记为挂起，并记录挂起时刻。时钟计入设备睡眠：iOS 用 `CLOCK_MONOTONIC`，Android 用 `elapsedRealtime`。
+
+挂起的隧道在回到前台或被再次使用时立即恢复，规则如下：
+- 挂起超过 25 秒，直接换新密钥重建。Relay 的 WebSocket 心跳周期是 30 秒，App 被挂起后不会应答。
+- 否则只发一个加密 ping。要等到与这个 ping 编号对应的 pong 到达，才放行排队的请求和 WebSocket 打开。缓冲的旧帧或旧 pong 不算数。
+- 等待期间，这条连接上除了 ping 之外不发任何帧。
+- 600 毫秒内没有收到 pong，或连接出错，就丢弃这条连接，从未发出过的请求移到新密钥的连接上发送。已经发出的请求按断线处理失败，写操作从不重放。
+- iOS 在回前台时如果发现网络签名变了，直接关闭保留的隧道。
+- 切换 Host、断开、删除连接和停止仍然立即关闭全部隧道。
 
 发送未知结果保留相同 message ID、文本、delivery 与附件快照，先 reconcile 再重试。失败不丢草稿；后续用户编辑不会被较早请求清空。联系人 generation 变化时清除旧历史，不跨 reset 合并。
 

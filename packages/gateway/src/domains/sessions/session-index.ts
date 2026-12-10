@@ -1090,7 +1090,7 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     return { ...snapshot, directories, pinnedSessionIds: pinned };
   };
 
-  let inFlightGet: { revision: number; promise: Promise<{ status: number; bodyText: string }> } | null = null;
+  let inFlightGet: { revision: number; promise: Promise<{ status: number; bodyText: string; contentTag?: string }> } | null = null;
 
   const buildListBody = async (snapshot: Json, status: number, extra: Json = {}): Promise<{ status: number; bodyText: string }> => {
     let projected: Json;
@@ -1111,22 +1111,27 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     });
   };
 
-  router.get(base, route(async () => {
+  router.get(base, route(async (ctx) => {
     const snapshot = index.snapshot();
     const rev = typeof snapshot.revision === 'number' ? snapshot.revision : -1;
     let flight = inFlightGet;
     if (!flight || flight.revision !== rev) {
-      const promise = buildListBody(snapshot, 200, { available: true }).finally(() => {
-        if (inFlightGet?.promise === promise) inFlightGet = null;
-      });
+      const promise = buildListBody(snapshot, 200, { available: true })
+        .then((built) => (built.status === 200 ? { ...built, contentTag: sha256(built.bodyText).slice(0, 32) } : built))
+        .finally(() => {
+          if (inFlightGet?.promise === promise) inFlightGet = null;
+        });
       flight = { revision: rev, promise };
       inFlightGet = flight;
     }
     const built = await flight.promise;
-    return new Response(built.bodyText, {
-      status: built.status,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-    });
+    const headers = { 'content-type': 'application/json; charset=utf-8' };
+    if (!built.contentTag) return new Response(built.bodyText, { status: built.status, headers });
+    // The tag digests the exact projected body, so a match proves the client's copy is byte-identical.
+    if (ctx.query.get('contentTag') === built.contentTag) {
+      return new Response(JSON.stringify({ available: true, unchanged: true, contentTag: built.contentTag }), { status: 200, headers });
+    }
+    return new Response(`{"contentTag":${JSON.stringify(built.contentTag)},${built.bodyText.slice(1)}`, { status: built.status, headers });
   }));
   router.post(`${base}/sync`, bodyRoute((_ctx, body) => list(
     body.startup === true

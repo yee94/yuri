@@ -16,7 +16,28 @@ describe('Native BTW official request adapter', () => {
     await expect(generate('question')).resolves.toBe('answer');
     expect(nativeHost.call).toHaveBeenCalledExactlyOnceWith('runtime.request', {
       path: '/api/session/session%2Fone/generate', method: 'POST', body: { prompt: 'question' }, expectedHost: { hostID: 'host', lease: 'lease-1' },
-    });
+    }, { timeout: 0 });
+  });
+  it('keeps waiting for a side answer after five minutes of model thinking', async () => {
+    vi.useFakeTimers();
+    try {
+      nativeHost.call.mockImplementationOnce((_name, _input, options?: { timeout: number }) => new Promise((resolve, reject) => {
+        const timeout = options?.timeout ?? 30_000;
+        const deadline = timeout ? setTimeout(() => reject(new Error('host_call_timeout')), timeout) : undefined;
+        setTimeout(() => {
+          clearTimeout(deadline);
+          resolve({ status: 200, body: { data: { text: 'slow answer' } } });
+        }, 301_000);
+      }));
+      const owner = createBtwOwner(scope, createBtwGenerate(scope, bindRequest(scope.runtime)), () => true);
+      expect(owner.ask('question')).toBe(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(owner.snapshot().turns[0]?.status).toBe('pending');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(owner.snapshot().turns[0]).toMatchObject({ answer: 'slow answer', status: 'complete' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('makes exactly one generate POST with only prompt and unwraps the official data envelope', async () => {
     const request = vi.fn(async () => ({ data: { text: ' answer ' } }));

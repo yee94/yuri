@@ -15,7 +15,7 @@ import type { CanonicalEvent } from '../../core/types.ts';
 import { route } from '../auth/http.ts';
 import { hasCrlf, isRequestOriginAllowed, sanitizeForwardHeaders } from '../auth/security.ts';
 import type { AuthSecurity } from '../auth/service.ts';
-import { createOutboundProjector, projectSessionWork, type OutboundOptions } from './projection.ts';
+import { createOutboundProjector, createPartTypeRegistry, projectSessionWork, type OutboundOptions } from './projection.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from './upstream-ws.ts';
 
 const HEARTBEAT_MS = 15_000;
@@ -94,7 +94,9 @@ const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null 
 const makeRealtime = (bus: CanonicalEventBusService) =>
   Effect.gen(function* () {
     const listeners = new Set<(event: CanonicalEvent) => void>();
+    const partTypes = createPartTypeRegistry();
     const dispatchEvent = (event: CanonicalEvent) => {
+      partTypes.observe(event);
       if (listeners.size === 0) return;
       for (const listener of listeners) {
         try {
@@ -117,7 +119,7 @@ const makeRealtime = (bus: CanonicalEventBusService) =>
 
     /** Delivers `replay -> ready -> live`. Returns an unsubscribe function. */
     const attach = (request: StreamRequest, sink: RealtimeSink): (() => void) => {
-      const project = createOutboundProjector(request);
+      const project = createOutboundProjector(request, partTypes);
       const latest = Effect.runSync(bus.latestSeq());
       // A cursor ahead of this process (unpersisted sequences before a restart) must not mute live events.
       let lastSeq = Math.min(request.afterSeq ?? latest, latest);

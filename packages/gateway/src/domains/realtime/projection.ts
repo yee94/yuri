@@ -16,10 +16,42 @@ const PART_TYPE_CACHE_LIMIT = 8192;
 
 const withoutReasoningParts = (parts: unknown[]) => parts.filter((part) => !(isObject(part) && part.type === 'reasoning'));
 
-/** Stateful per connection: deltas of a part whose type was never seen are withheld. */
-export function createReasoningFilter() {
+const partKey = (messageID: string, partID: string) => `${messageID}\0${partID}`;
+
+export interface PartTypeRegistry {
+  readonly observe: (event: CanonicalEvent) => void;
+  readonly lookup: (messageID: string, partID: string) => string | undefined;
+}
+
+/**
+ * Hub-wide part types, fed from every live event before fan-out. A stream that connects
+ * mid-part without replay still recognises a text part and keeps its deltas.
+ */
+export function createPartTypeRegistry(): PartTypeRegistry {
   const partTypes = new Map<string, string>();
-  const key = (messageID: string, partID: string) => `${messageID}\0${partID}`;
+  return {
+    observe: (event) => {
+      const type = baseType(event.type);
+      const body = event.properties;
+      if (type === 'message.part.updated') {
+        const part = isObject(body.part) ? body.part : null;
+        const messageID = part ? text(part.messageID) || text(body.messageID) : '';
+        if (!part || !messageID || !text(part.id) || !text(part.type)) return;
+        const k = partKey(messageID, text(part.id));
+        if (!partTypes.has(k) && partTypes.size >= PART_TYPE_CACHE_LIMIT) partTypes.delete(partTypes.keys().next().value!);
+        partTypes.set(k, text(part.type));
+      } else if (type === 'message.part.removed') {
+        partTypes.delete(partKey(text(body.messageID), text(body.partID)));
+      }
+    },
+    lookup: (messageID, partID) => partTypes.get(partKey(messageID, partID)),
+  };
+}
+
+/** Stateful per connection: deltas of a part whose type was never seen (here or hub-wide) are withheld. */
+export function createReasoningFilter(shared?: PartTypeRegistry) {
+  const partTypes = new Map<string, string>();
+  const key = partKey;
 
   return (event: CanonicalEvent): CanonicalEvent | null => {
     const type = baseType(event.type);
@@ -39,7 +71,8 @@ export function createReasoningFilter() {
 
     if (type === 'message.part.delta') {
       if (REASONING_DELTA_FIELDS.has(text(body.field))) return null;
-      const learned = partTypes.get(key(text(body.messageID), text(body.partID)));
+      const messageID = text(body.messageID), partID = text(body.partID);
+      const learned = partTypes.get(key(messageID, partID)) ?? shared?.lookup(messageID, partID);
       return learned === undefined || learned === 'reasoning' ? null : event;
     }
 
@@ -97,8 +130,8 @@ export interface OutboundOptions {
   readonly targetFilter?: (hostId: string) => boolean;
 }
 
-export function createOutboundProjector(options: OutboundOptions): (event: CanonicalEvent) => CanonicalEvent | null {
-  const reasoning = options.includeReasoning ? null : createReasoningFilter();
+export function createOutboundProjector(options: OutboundOptions, partTypes?: PartTypeRegistry): (event: CanonicalEvent) => CanonicalEvent | null {
+  const reasoning = options.includeReasoning ? null : createReasoningFilter(partTypes);
   return (event) => {
     const filtered = reasoning ? reasoning(event) : event;
     if (!filtered) return null;

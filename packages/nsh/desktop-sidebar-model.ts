@@ -811,6 +811,7 @@ export function estimateUnifiedRowHeight(
     case 'task-card':
       return 58;
     case 'session-row':
+      if (row.dragScope === PINNED_SESSION_ORDER_SCOPE) return 49;
       if (row.item.origin.kind === 'local') {
         return hasLocalBranch?.(row.item.origin.session) ? 49 : 35;
       }

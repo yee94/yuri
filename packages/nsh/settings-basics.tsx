@@ -131,7 +131,7 @@ function SettingsConnections(props: SettingsCallbacks & { state: ReturnType<type
 export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; retention?: RetentionController; operationToken?: SettingsHostOperation | null }) {
   if (props.page === 'appearance' || props.page === 'chat') return <SettingsPreferences {...props} />;
   if (props.page === 'about') return <SettingsAbout target={props.target} active={props.active} />;
-  if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} registerHeader={props.registerHeader} />;
+  if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} />;
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const state = settingsPageLifetime(pageActive, () => props.operationToken);
   const [s, setS] = createStore({ data: {} as Row, changes: {} as Row, prompt: '', initialPrompt: '', behaviorReadback: null as Row | null, voiceRevision: 0, voiceTestVersion: 0, recognitionReady: false, recognitionError: false, recognitionAttempt: 0 });

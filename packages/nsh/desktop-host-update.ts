@@ -1,0 +1,123 @@
+import { host } from 'nsh';
+import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
+import { compareRelease, type ReleaseChannel } from './settings-about-release';
+
+export type ClientUpdateOffer = { kind: 'package'; update: PackageUpdate } | { kind: 'installer'; update: AppUpdate };
+type Progress = (event: { received: number; total?: number | null }) => void;
+
+let checkedInstaller: AppUpdate | null = null;
+let checkedPackage: PackageUpdate | null = null;
+let working = false;
+let prepared: { id: string; offer: ClientUpdateOffer; expiresAt: number } | null = null;
+
+export const desktopHostUpdateBusy = () => working || (prepared !== null && prepared.expiresAt > Date.now());
+
+export async function checkClientInstaller(options: Parameters<typeof checkForUpdate>[0]) {
+  return checkedInstaller = await checkForUpdate(options);
+}
+
+export async function checkClientPackage(options: Parameters<typeof checkForPackage>[0]) {
+  return checkedPackage = await checkForPackage(options);
+}
+
+const appOptions = (channel: ReleaseChannel, locale?: string) => ({ channel: channel === 'beta' ? channel : undefined, locale });
+function packageOptions(channel: ReleaseChannel, locale?: string) {
+  const betaUrl = (host.params?.updaterChannels as { beta?: unknown } | undefined)?.beta;
+  return channel === 'beta' && typeof betaUrl === 'string' && betaUrl.startsWith('https://')
+    ? { url: betaUrl, locale } : { locale };
+}
+
+function releaseOf(offer: ClientUpdateOffer, channel: ReleaseChannel) {
+  const version = offer.update.version;
+  const current = (offer.kind === 'package' ? runningPackage()?.version : null) ?? shellInfo()?.version;
+  const rollback = channel === 'stable' && !!current?.includes('-') && compareRelease(version, current) < 0;
+  return {
+    version, rollback, restartRequired: true, releaseNotes: offer.update.notes ?? null,
+    ...(offer.kind === 'package'
+      ? { kind: 'ota' as const, build: offer.update.build }
+      : { kind: 'installer' as const, artifact: offer.update.url }),
+  };
+}
+
+function sameRelease(actual: ReturnType<typeof releaseOf>, expected: Record<string, unknown>) {
+  return actual.version === expected.version && actual.kind === expected.kind && actual.rollback === expected.rollback
+    && (actual.kind === 'ota' ? actual.build === expected.build : actual.artifact === expected.artifact);
+}
+
+async function checkInstaller(channel: ReleaseChannel, locale?: string): Promise<ClientUpdateOffer | null> {
+  const update = await checkClientInstaller(appOptions(channel, locale));
+  return update?.canInstall ? { kind: 'installer', update } : null;
+}
+
+async function checkPackage(channel: ReleaseChannel, locale?: string): Promise<ClientUpdateOffer | null> {
+  const update = await checkClientPackage(packageOptions(channel, locale));
+  return update ? { kind: 'package', update } : null;
+}
+
+const download = (offer: ClientUpdateOffer, onProgress?: Progress) =>
+  offer.kind === 'installer' ? downloadUpdate(onProgress) : downloadPackage(onProgress);
+const restart = (offer: ClientUpdateOffer) => offer.kind === 'installer' ? installAndRestart() : restartToPackage();
+
+// NSH downloads the result of its last check. A remote check can displace a local offer.
+export async function restoreDesktopClientOffer(offer: ClientUpdateOffer, channel: ReleaseChannel, locale?: string) {
+  if (offer.kind === 'installer' ? checkedInstaller === offer.update : checkedPackage === offer.update) return false;
+  const latest = await (offer.kind === 'installer' ? checkInstaller(channel, locale) : checkPackage(channel, locale));
+  if (!latest || !sameRelease(releaseOf(latest, channel), releaseOf(offer, channel))) throw new Error('desktop_update_offer_changed');
+  return true;
+}
+
+export function observeDesktopHostUpdates(localBusy: () => boolean) {
+  return host.on('desktop.hostUpdate.request', async value => {
+    const request = value as Record<string, unknown>;
+    if (typeof request?.id !== 'string' || typeof request.generation !== 'number' || typeof request.dispatchBy !== 'number') return;
+    const { id, generation, method, operationId, channel } = request;
+    const reply = (result: Record<string, unknown>) => host.call('desktop.hostUpdate.reply', { id, generation, ...result });
+    try {
+      if (Date.now() > request.dispatchBy) throw new Error('desktop_update_request_expired');
+      if (method === 'desktopUpdateCancel') {
+        if (prepared?.id === operationId) prepared = null;
+        await reply({ ok: true });
+        return;
+      }
+      if (method === 'desktopUpdateRestart') {
+        if (working || !prepared || prepared.id !== operationId || prepared.expiresAt <= Date.now()) throw new Error('desktop_update_not_prepared');
+        const { offer } = prepared;
+        prepared = null;
+        working = true;
+        try { await restart(offer); } finally { working = false; }
+        throw new Error('desktop_update_did_not_restart');
+      }
+      if (desktopHostUpdateBusy() || localBusy() || (channel !== 'stable' && channel !== 'beta')) throw new Error('desktop_updater_busy');
+      working = true;
+      try {
+        if (method === 'desktopUpdateInspect') {
+          const offer = await checkInstaller(channel).catch(async error => {
+            const fallback = await checkPackage(channel);
+            if (!fallback) throw error;
+            return fallback;
+          }) ?? await checkPackage(channel);
+          await reply({ ok: true, release: offer ? releaseOf(offer, channel) : null });
+          return;
+        }
+        if (method !== 'desktopUpdateDownload' || typeof operationId !== 'string' || !request.release || typeof request.release !== 'object') throw new Error('invalid_desktop_update');
+        const expected = request.release as Record<string, unknown>;
+        const offer = await (expected.kind === 'installer' ? checkInstaller(channel) : checkPackage(channel));
+        if (!offer || !sameRelease(releaseOf(offer, channel), expected)) throw new Error('desktop_update_offer_changed');
+        let lastProgress = -1;
+        await download(offer, ({ received, total }) => {
+          if (!total || total <= 0) return;
+          const progress = Math.min(100, Math.floor(received * 100 / total));
+          if (progress <= lastProgress) return;
+          lastProgress = progress;
+          void reply({ progress }).catch(() => {});
+        });
+        prepared = { id: operationId, offer, expiresAt: Date.now() + 30_000 };
+        try { await reply({ ok: true }); } catch (error) { prepared = null; throw error; }
+      } finally {
+        working = false;
+      }
+    } catch {
+      await reply({ ok: false }).catch(() => {});
+    }
+  });
+}

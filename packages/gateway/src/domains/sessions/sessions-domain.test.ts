@@ -1014,7 +1014,16 @@ describe('sessions domain composition', () => {
       const status = yield* call('/api/yuri/message-queue/status');
       expect(yield* Effect.promise(() => status.json())).toMatchObject({ authority: 'shadow', generation: 0 });
       expect((yield* call('/api/yuri/message-queue/authority/pause', { method: 'POST', body: '{"expectedGeneration":0}' })).status).toBe(409);
-      expect((yield* call('/api/yuri/session-index')).status).toBe(200);
+      const readIndex = (query = '') => Effect.gen(function* () {
+        const response = yield* call(`/api/yuri/session-index${query}`);
+        expect(response.status).toBe(200);
+        return (yield* Effect.promise(() => response.json())) as Json;
+      });
+      const full = yield* readIndex();
+      expect(full).toMatchObject({ available: true, directories: expect.any(Array) });
+      expect(full.contentTag).toMatch(/^[0-9a-f]{32}$/);
+      expect(yield* readIndex(`?contentTag=${full.contentTag}`)).toEqual({ available: true, unchanged: true, contentTag: full.contentTag });
+      expect(yield* readIndex('?contentTag=0')).toEqual(full);
       expect((yield* call('/api/session-folders/order')).status).toBe(200);
 
       const upload = yield* call('/api/yuri/message-queue/attachments/uploads', { method: 'POST', body: '{}' });
@@ -1258,6 +1267,17 @@ describe('relay session message page slimming', () => {
       const headerOptInRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc', { 'X-Yuri-Message-Projection': 'compact-tool-output-v1' });
       const headerOptIn = (yield* Effect.promise(() => headerOptInRes.json())) as Json;
       expect(headerOptIn).toEqual(relayBody);
+
+      // 4. includeReasoning=false drops reasoning parts, including the running turn, on direct and Relay pages.
+      const noReasoning = (body: Json) => body.data.flatMap((m: Json) => m.content ?? []).filter((p: Json) => p.type === 'reasoning');
+      const hiddenDirectRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc&includeReasoning=false');
+      const hiddenDirect = (yield* Effect.promise(() => hiddenDirectRes.json())) as Json;
+      expect(noReasoning(hiddenDirect)).toEqual([]);
+      expect(hiddenDirect.data.find((m: Json) => m.id === 'msg_running').content).toEqual([runningAssistant.content[1]]);
+      const hiddenRelayRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc&includeReasoning=false', { 'x-yuri-relay-connection': 'conn_1' });
+      const hiddenRelay = (yield* Effect.promise(() => hiddenRelayRes.json())) as Json;
+      expect(noReasoning(hiddenRelay)).toEqual([]);
+      expect(hiddenRelay.data.find((m: Json) => m.id === 'msg_settled').content).toEqual(slimSettled.content.slice(1));
       const headerBypassRes = yield* call('/api/session/ses_relay/message?limit=20&order=desc&slim=0', { 'X-Yuri-Message-Projection': 'compact-tool-output-v1' });
       const headerBypass = (yield* Effect.promise(() => headerBypassRes.json())) as Json;
       expect(headerBypass).toEqual(pagePayload);

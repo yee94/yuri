@@ -120,6 +120,8 @@ fn main() -> ExitCode {
     } else {
         ota::read_shipped_updater_metadata(&bundle_dir)
     };
+    let installed_version = client_metadata.version.clone();
+    let mut update_trial_dir = None;
 
     let host = HostChannel::new();
     let mut params = serde_json::Map::new();
@@ -178,6 +180,12 @@ fn main() -> ExitCode {
         } else {
             let support_dir = nsh_engine::support_dir();
             let launch = nsh_engine::updates::launch(bundle, &bundle_dir, support_dir.as_deref());
+            if launch.bundle.trial.is_some() {
+                update_trial_dir = support_dir
+                    .as_ref()
+                    .zip(launch.bundle.app_id.as_deref())
+                    .map(|(dir, id)| nsh_engine::updates::updates_dir(dir, id));
+            }
             let running_ota = if let Some(pkg) = launch.package {
                 client_metadata = client_metadata.with_running_package(pkg.version, pkg.build);
                 true
@@ -187,6 +195,19 @@ fn main() -> ExitCode {
             Some((launch.bundle, launch.assets, running_ota))
         }
     };
+
+    if client_metadata.updates_supported {
+        local_server.register_desktop_updater(
+            &host,
+            serde_json::json!({
+                "shellVersion": installed_version,
+                "runningVersion": client_metadata.version,
+                "runningBuild": client_metadata.build,
+                "trialPath": update_trial_dir.as_ref().map(|dir| dir.join(nsh_engine::updates::TRYING)),
+                "currentPath": update_trial_dir.as_ref().map(|dir| dir.join(nsh_engine::updates::CURRENT)),
+            }),
+        );
+    }
 
     bridge::register(
         &host,

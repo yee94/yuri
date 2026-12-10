@@ -24,6 +24,7 @@ import { t } from './i18n';
 import { createStore } from './kit';
 import type { Session } from './model';
 import { projectChevronStyle } from './projects-collapsible';
+import { PINNED_SESSION_ORDER_SCOPE } from './session-order';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { NativeShimmerText } from './text-motion';
 
@@ -474,14 +475,25 @@ export function DesktopUnifiedSessionRow(props: {
   const busy = computed(() => props.env.isBusy(entityKey()));
   const unread = computed(() => props.env.isUnread(entityKey()));
   const pinned = computed(() => props.env.isPinned(entityKey()));
+  const inPinnedSection = () => props.dragScope() === PINNED_SESSION_ORDER_SCOPE;
   const isTitleGenerating = createSessionTitleGeneratingSignal(() => props.item().metadata);
   const slot = computed(() => (props.env.modHintsVisible() ? props.env.slotNumber(props.item()) : null));
-  const subtitle = computed(() => props.env.resolveTreeSubtitle(props.item()));
+  const subtitle = computed(() =>
+    inPinnedSection() ? props.env.resolveTaskSubtitle(props.item()) : props.env.resolveTreeSubtitle(props.item()),
+  );
   const projectLabel = computed(() => props.env.resolveTaskProjectLabel(props.item()));
+  const pinnedMetaTextStyle = () => ({
+    flexShrink: 1,
+    minWidth: 0,
+    fontSize: 11,
+    color: p().mutedForeground,
+    numberOfLines: 1,
+    textOverflow: 'ellipsis' as const,
+  });
   const activityAt = computed(() => props.item().activityAt);
 
   effect(() => {
-    const release = props.env.acquireDirBranchProbe(props.item(), 'tree');
+    const release = props.env.acquireDirBranchProbe(props.item(), inPinnedSection() ? 'task' : 'tree');
     if (release) cleanup(release);
   });
 
@@ -535,7 +547,7 @@ export function DesktopUnifiedSessionRow(props: {
         position: 'relative',
         width: '100%',
         minWidth: 0,
-        height: subtitle() ? 46 : 32,
+        height: inPinnedSection() || subtitle() ? 46 : 32,
         flexShrink: 0,
         overflow: 'hidden',
         marginVertical: 1.5,
@@ -602,8 +614,12 @@ export function DesktopUnifiedSessionRow(props: {
                     style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread, flexShrink: 0 }}
                   />
                 </If>
-                <If when={!busy() && pinned()}>
-                  <View style={{ flexShrink: 0 }}>
+                <If when={inPinnedSection() || (!busy() && pinned())}>
+                  <View
+                    testID={inPinnedSection() ? `desktop-session-pin-${sessionId()}` : undefined}
+                    accessibilityLabel={t('sessions.sidebar.session.status.pinned')}
+                    style={{ flexShrink: 0 }}
+                  >
                     <Icon name="pushpin" size={12} color={p().mutedForeground} />
                   </View>
                 </If>
@@ -623,7 +639,27 @@ export function DesktopUnifiedSessionRow(props: {
                   }}
                 />
               </View>
-              <If when={subtitle()}>
+              <If when={inPinnedSection()}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: subtitle() ? '55%' : '100%' }}>
+                    <Icon name="folder" size={11} color={p().mutedForeground} style={{ flexShrink: 0 }} />
+                    <Text testID={`desktop-pinned-session-project-${sessionId()}`} style={pinnedMetaTextStyle()}>
+                      {projectLabel().trim() || t('sessions.sidebar.task.unassigned')}
+                    </Text>
+                  </View>
+                  <If when={subtitle()}>
+                    {sub => (
+                      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                        <Icon name={sub().kind === 'branch' ? 'git-branch' : 'node-tree'} size={11} color={p().mutedForeground} style={{ flexShrink: 0 }} />
+                        <Text testID={`desktop-pinned-session-checkout-${sessionId()}`} style={pinnedMetaTextStyle()}>
+                          {sub().label}
+                        </Text>
+                      </View>
+                    )}
+                  </If>
+                </View>
+              </If>
+              <If when={inPinnedSection() ? null : subtitle()}>
                 {sub => (
                   <If
                     when={sub().kind === 'worktree'}

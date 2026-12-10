@@ -103,10 +103,12 @@ function loadReactiveClientUpdate(options: {
     onProgress?.({ received: 100, total: 100 });
   });
   const installAndRestart = vi.fn(async () => {});
-  const nativeCall = vi.fn(async (name: string) => {
+  const nativeCall = vi.fn(async (name: string, _data?: Record<string, unknown>) => {
     if (name === 'runtime.reload') return options.reload ? options.reload() : true;
+    if (name === 'desktop.hostUpdate.reply') return null;
     throw new Error(`unexpected native call: ${name}`);
   });
+  let updateRequest: ((input: Record<string, unknown>) => Promise<void>) | undefined;
   const host = {
     available: () => true,
     params: {
@@ -114,6 +116,10 @@ function loadReactiveClientUpdate(options: {
       ...(options.updaterChannels ? { updaterChannels: options.updaterChannels } : {}),
     },
     call: nativeCall,
+    on: (name: string, callback: typeof updateRequest) => {
+      if (name === 'desktop.hostUpdate.request') updateRequest = callback;
+      return () => { updateRequest = undefined; };
+    },
   };
   let toastPropReader: (() => ToastMessage | null) | null = null;
   let sheetPropReader: (() => Record<string, unknown>) | null = null;
@@ -151,6 +157,7 @@ function loadReactiveClientUpdate(options: {
     },
     './runtime': { native: nativeCall },
     './settings-about-release': {
+      compareRelease: releaseMetadata.compareRelease,
       discoverPublicRelease,
       readReleaseNotes: (from: string, to: string, channel: releaseMetadata.ReleaseChannel) =>
         options.releaseFetch ? releaseMetadata.readReleaseNotes(from, to, channel, options.releaseFetch) : Promise.resolve(null),
@@ -175,6 +182,13 @@ function loadReactiveClientUpdate(options: {
   const kitExports: Record<string, unknown> = {};
   vm.runInNewContext(kitOut, { exports: kitExports, require: (id: string) => { if (id === 'nsh') return modules.nsh; throw new Error(`Unexpected kit dep: ${id}`); } });
   modules['./kit'] = kitExports;
+  const updaterOut = ts.transpileModule(readFileSync(path.join(root, 'desktop-host-update.ts'), 'utf8'), { fileName: 'desktop-host-update.ts', compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+  const updaterExports: Record<string, unknown> = {};
+  vm.runInNewContext(updaterOut, { exports: updaterExports, require: (id: string) => {
+    if (!(id in modules)) throw new Error(`Unexpected updater dep: ${id}`);
+    return modules[id];
+  } });
+  modules['./desktop-host-update'] = updaterExports;
   const lazyJsxProps: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {
       if (ts.isJsxAttribute(node) && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
@@ -224,10 +238,34 @@ function loadReactiveClientUpdate(options: {
     restartToPackage,
     downloadUpdate,
     installAndRestart,
+    requestHostUpdate: (input: Record<string, unknown>) => updateRequest?.({ id: 'request', generation: 1, dispatchBy: Date.now() + 5_000, ...input }),
     getToast: () => toastPropReader?.() ?? null,
     getSheet: () => sheetPropReader?.() ?? null,
   };
 }
+
+test('remote installer checks preserve an already downloaded local desktop offer', async () => {
+  const installer = { version: '0.4.0-beta.18', url: 'https://release.example.invalid/desktop.tar.gz', canInstall: true };
+  const env = loadReactiveClientUpdate({ desktop: true, checkForPackage: async () => null, checkForUpdate: async () => ({ ...installer }) });
+  const client = env.mod.createSettingsClientUpdate(() => true, () => {});
+  await client.pressUpdate();
+  client.updateNow();
+  await ticks();
+  expect(client.phase()).toBe('ready');
+  const stop = env.mod.installDesktopHostUpdateObserver();
+  await env.requestHostUpdate({ method: 'desktopUpdateInspect', channel: 'beta' });
+  expect(env.nativeCall).toHaveBeenLastCalledWith('desktop.hostUpdate.reply', expect.objectContaining({
+    ok: true, release: expect.objectContaining({ version: installer.version, kind: 'installer' }),
+  }));
+  await env.requestHostUpdate({ method: 'desktopUpdateDownload', channel: 'beta', operationId: 'operation', release: {
+    version: '0.4.0-beta.17', kind: 'installer', artifact: installer.url, rollback: false,
+  } });
+  expect(env.nativeCall).toHaveBeenLastCalledWith('desktop.hostUpdate.reply', expect.objectContaining({ ok: false }));
+  expect(env.downloadUpdate).toHaveBeenCalledTimes(1);
+  await client.restart();
+  expect(env.installAndRestart).toHaveBeenCalledTimes(1);
+  stop();
+});
 
 describe('settings-client-update restart & notification flow', () => {
   test('mobile OTA shows both skipped and target changelogs during download even when the signed feed has notes', async () => {

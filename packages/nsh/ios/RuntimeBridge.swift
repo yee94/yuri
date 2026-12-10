@@ -73,6 +73,12 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     let store: ConnectionStore
     private weak var app: NshAppView?
     private let session: URLSession
+    private lazy var generationSession: URLSession = {
+        let configuration = session.configuration
+        configuration.timeoutIntervalForRequest = .infinity
+        configuration.timeoutIntervalForResource = .infinity
+        return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+    }()
     private let httpsProbeSession: URLSession
     private var streams: [String: Task<Void, Never>] = [:]
     private var streamTokens: [String: UUID] = [:]
@@ -85,8 +91,15 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var generation = 0
     private var connectionAttempt = 0
     private var tunnels: [String: RelayTunnel] = [:]
+    /// Network signature when shared tunnels were parked for background; a different network on return closes them.
+    private var parkedNetworkSignature: String??
     private var resourceTasks: [UUID: Task<(status: Int, mime: String, data: Data), Error>] = [:]
     private var guiResources: [UUID: () -> Void] = [:]
+    /// Paired GUI reader lanes whose stream ended cleanly, reusable only on the same Relay and native generation.
+    private var idleGuiLanes: [(scope: String, generation: Int, tunnel: RelayTunnel, parkedAt: TimeInterval)] = []
+    private var guiLaneReaper: Task<Void, Never>?
+    private static let guiLaneIdleLimit = 4
+    private static let guiLaneIdleSeconds: TimeInterval = 20
     private let guiNetworkLeases = GuiNetworkLeases()
     private let remoteGuiNetworkLeases = GuiNetworkLeases()
     private var remoteGuiNetworkTarget: RemoteTarget?
@@ -259,7 +272,22 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     var isForeground: Bool { hostAuthority.isForeground }
     func setForeground(_ active: Bool) {
         guard hostAuthority.setForeground(active, hostID: store.selected?.id) else { return }
-        retireResources(preserveAppearance: true)
+        // Shared Relay channels outlive a short background: each proves itself with one ping on next use.
+        retireResources(preserveAppearance: true, keepTunnels: true)
+        let kept = Array(tunnels.values)
+        if !active {
+            parkedNetworkSignature = .some(lastNetworkSignature)
+            Task { for tunnel in kept { await tunnel.suspend() } }
+            return
+        }
+        let parked = parkedNetworkSignature; parkedNetworkSignature = nil
+        if let parked, parked != lastNetworkSignature {
+            tunnels.removeAll()
+            Task { for tunnel in kept { await tunnel.close() } }
+        } else {
+            Task { for tunnel in kept { await tunnel.resume() } }
+        }
+        warmupSelectedRelay()
     }
     func stop() {
         hostAuthority.rotate(hostID: store.selected?.id)
@@ -290,13 +318,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         })
         try Task.checkCancellation()
     }
-    private func retireResources(preserveAppearance: Bool = false) {
+    private func retireResources(preserveAppearance: Bool = false, keepTunnels: Bool = false) {
         wakeRetryWaiters()
         guiNetworkLeases.revoke()
         remoteGuiNetworkLeases.revoke()
         remoteGuiNetworkTarget = nil
         let management = passkeySessions; passkeySessions.removeAll(); management.values.forEach { $0.retire() }
         let gui = guiResources; guiResources.removeAll(); gui.values.forEach { $0() }
+        retireGuiLanes()
         generation += 1; connectionAttempt += 1; streams.values.forEach { $0.cancel() }; streams.removeAll(); streamTokens.removeAll()
         streamScopes.removeAll()
         chatStreamOwner = nil
@@ -312,6 +341,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let previousTerminal = Array(terminalResources.values); terminalResources.removeAll()
         previousTerminal.forEach { $0() }
         onInvalidate?(preserveAppearance)
+        guard !keepTunnels else { return }
+        parkedNetworkSignature = nil
         let previous = Array(tunnels.values); tunnels.removeAll()
         Task { for tunnel in previous { await tunnel.close() } }
     }
@@ -372,6 +403,36 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             Task { await transport.warmup() }
         }
     }
+    private func takeGuiLane(_ relay: RelayConfiguration, generation lane: Int) throws -> RelayTunnel {
+        if let index = idleGuiLanes.lastIndex(where: { $0.scope == relay.scope && $0.generation == lane }) {
+            return idleGuiLanes.remove(at: index).tunnel
+        }
+        return try RelayTunnel(relayUrl: relay.relayUrl, serverId: relay.serverId, hostEncPubJwk: relay.hostEncPubJwk)
+    }
+    private func parkGuiLane(_ tunnel: RelayTunnel, scope: String, generation lane: Int) {
+        guard lane == generation, hostAuthority.isForeground, idleGuiLanes.count < Self.guiLaneIdleLimit else {
+            Task { await tunnel.close() }
+            return
+        }
+        idleGuiLanes.append((scope, lane, tunnel, ProcessInfo.processInfo.systemUptime))
+        guard guiLaneReaper == nil else { return }
+        guiLaneReaper = Task { [weak self] in
+            while true {
+                do { try await Task.sleep(nanoseconds: UInt64(Self.guiLaneIdleSeconds * 1_000_000_000)) } catch { return }
+                guard let self else { return }
+                let cutoff = ProcessInfo.processInfo.systemUptime - Self.guiLaneIdleSeconds
+                let expired = self.idleGuiLanes.filter { $0.parkedAt <= cutoff }
+                self.idleGuiLanes.removeAll { $0.parkedAt <= cutoff }
+                Task { for lane in expired { await lane.tunnel.close() } }
+                if self.idleGuiLanes.isEmpty { self.guiLaneReaper = nil; return }
+            }
+        }
+    }
+    private func retireGuiLanes() {
+        guiLaneReaper?.cancel(); guiLaneReaper = nil
+        let lanes = idleGuiLanes; idleGuiLanes.removeAll()
+        Task { for lane in lanes { await lane.tunnel.close() } }
+    }
     private func tunnel(for relay: RelayConfiguration) throws -> RelayTunnel {
         if let value = tunnels[relay.scope] { return value }
         let value = try RelayTunnel(relayUrl: relay.relayUrl, serverId: relay.serverId, hostEncPubJwk: relay.hostEncPubJwk)
@@ -399,6 +460,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         request.httpMethod = method
         if method == "POST", decoded == "/api/quota/magpie/refresh" {
             request.timeoutInterval = 40
+        } else if method == "POST", decoded.range(of: #"^/api/session/[^/]+/generate$"#, options: .regularExpression) != nil {
+            request.timeoutInterval = .infinity
         }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if connection.relay != nil, method == "GET", decoded.range(of: #"^/api/session/[^/]+/message$"#, options: .regularExpression) != nil {
@@ -425,14 +488,15 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     private func json(_ request: URLRequest, connection: SavedConnection, candidateTunnel: RelayTunnel? = nil) async throws -> (Int, Any) {
         if let hostIO { return try await hostIO.json(request, connection) }
+        let waitsForGeneration = request.timeoutInterval == .infinity
         if let relay = connection.relay {
             let transport = try candidateTunnel ?? tunnel(for: relay)
-            let response = try await transport.request(path: route(request), method: request.httpMethod ?? "GET", headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody, timeout: request.timeoutInterval)
+            let response = try await transport.request(path: route(request), method: request.httpMethod ?? "GET", headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody, timeout: waitsForGeneration ? nil : request.timeoutInterval)
             let contentType = response.headers.first { $0.key.lowercased() == "content-type" }?.value
             let text = try responseKind(path: request.url?.path, status: response.status, contentType: contentType)
             return try decoded(response.body, status: response.status, plainText: text)
         }
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await (waitsForGeneration ? generationSession : session).bytes(for: request)
         defer { bytes.task.cancel() }
         guard let response = response as? HTTPURLResponse else { throw NativeFailure.message("无效的 Host 响应") }
         let plainText = try responseKind(path: request.url?.path, status: response.statusCode, contentType: response.value(forHTTPHeaderField: "Content-Type"))
@@ -1353,33 +1417,44 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             // GUI pull can intentionally stall onData. Give each reader its own
             // native-managed, identically paired lane so it never holds the
             // shared realtime tunnel's only receive loop (including pong).
-            let tunnel = try RelayTunnel(relayUrl: relay.relayUrl, serverId: relay.serverId, hostEncPubJwk: relay.hostEncPubJwk)
+            // A lane is owned by exactly one reader; whichever of clean end or cancel runs first releases it.
+            @MainActor final class GuiLane { var tunnel: RelayTunnel?; init(_ tunnel: RelayTunnel) { self.tunnel = tunnel } }
+            let tunnel = try takeGuiLane(relay, generation: admission.generation), lane = GuiLane(tunnel)
+            let laneScope = relay.scope, laneGeneration = admission.generation
             let body = GuiPluginRelayBody()
             let path = route(request), headers = request.allHTTPHeaderFields ?? [:]
             let method = input.method, payload = input.body
-            let producer = Task {
+            let producer = Task { [weak self] in
                 do {
                     try check()
                     _ = try await tunnel.stream(path: path, method: method, headers: headers, body: payload, timeout: 300,
                         onResponse: { status, headers in try checkTarget(headers); try await body.response(status, headers) },
                         onData: { data in try await body.receive(data) })
+                    // StreamEnd arrived, so the lane carries no in-flight work; park it before
+                    // finishing the body, whose final read triggers the reader's cancel.
+                    if let owned = lane.tunnel {
+                        lane.tunnel = nil
+                        if let self { self.parkGuiLane(owned, scope: laneScope, generation: laneGeneration) } else { await owned.close() }
+                    }
                     await body.finish()
                 } catch {
                     if Task.isCancelled { await body.cancel() }
                     else { await body.finish(error) }
                 }
-                await tunnel.close()
+                if let owned = lane.tunnel { lane.tunnel = nil; await owned.close() }
             }
             cancel = {
                 guard !sourceCancelled else { return }; sourceCancelled = true
-                producer.cancel(); Task { await body.cancel(); await tunnel.close() }
+                producer.cancel()
+                let owned = lane.tunnel; lane.tunnel = nil
+                Task { await body.cancel(); await owned?.close() }
             }
             guiResources[id] = { stopped = true; cancel() }
             do {
-                head = try await withTaskCancellationHandler(operation: { try await body.waitHead() }, onCancel: { producer.cancel(); Task { await body.cancel(); await tunnel.close() } })
+                head = try await withTaskCancellationHandler(operation: { try await body.waitHead() }, onCancel: { producer.cancel(); Task { await body.cancel() } })
             } catch { guiResources.removeValue(forKey: id)?(); throw error }
             read = { limit in
-                try await withTaskCancellationHandler(operation: { try await body.read(limit) }, onCancel: { producer.cancel(); Task { await body.cancel(); await tunnel.close() } })
+                try await withTaskCancellationHandler(operation: { try await body.read(limit) }, onCancel: { producer.cancel(); Task { await body.cancel() } })
             }
         } else {
             let opening = Task { try check(); return try await session.bytes(for: request) }
@@ -2247,11 +2322,20 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private static func validStreamOwner(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }
     }
+    private static func sessionSocketQuery(cursor: String?, omitReasoning: Bool) -> [URLQueryItem] {
+        var items: [URLQueryItem] = []
+        if let cursor, !cursor.isEmpty { items.append(URLQueryItem(name: "lastEventId", value: cursor)) }
+        if omitReasoning { items.append(URLQueryItem(name: "includeReasoning", value: "false")) }
+        return items
+    }
     private func sessionStream(path: String, mode: SessionStreamMode, ownerID: String, admission: HostAdmission) throws {
+        // `directory`, optionally followed by `includeReasoning=false` (Host-side reasoning projection).
         guard let parts = URLComponents(string: path), parts.scheme == nil, parts.host == nil, parts.fragment == nil,
-              parts.path == "/api/event", let items = parts.queryItems, items.count == 1,
+              parts.path == "/api/event", let items = parts.queryItems, items.count == 1 || items.count == 2,
               items[0].name == "directory", let directory = items[0].value, !directory.isEmpty,
-              !directory.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw RuntimeHostScopeFailure.invalid }
+              !directory.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              items.count == 1 || (items[1].name == "includeReasoning" && items[1].value == "false") else { throw RuntimeHostScopeFailure.invalid }
+        let omitReasoning = items.count == 2
         let connection = admission.connection, scope = admission.generation, expected = admission.expectedHost
         try checkHost(connection, generation: scope, expected: expected)
         var request = try makeRequest(path, connection: connection)
@@ -2286,13 +2370,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 let receipt = try SessionMessageStream.urlToken(status: minted.0, headers: minted.1, body: minted.2, credential: connection.token, requestStartedAt: started, now: ProcessInfo.processInfo.systemUptime)
                 try Task.checkCancellation(); guard current() else { throw CancellationError() }
                 let token = try receipt.value(at: ProcessInfo.processInfo.systemUptime)
-                if let cursor, !cursor.isEmpty { var url = URLComponents(url: ws.url!, resolvingAgainstBaseURL: true)!; url.queryItems = [URLQueryItem(name: "lastEventId", value: cursor)]; ws.url = url.url }
+                let wsQuery = Self.sessionSocketQuery(cursor: cursor, omitReasoning: omitReasoning)
+                if !wsQuery.isEmpty { var url = URLComponents(url: ws.url!, resolvingAgainstBaseURL: true)!; url.queryItems = wsQuery; ws.url = url.url }
                 if let io = self.sessionStreamIO {
                     let socket = try await io.open(ws, tunnel, token)
                     guard current(), !Task.isCancelled else { socket.close(); throw CancellationError() }
                     return socket
                 }
-                let socket = try await tunnel.openSessionWebSocket(lastEventID: cursor, urlToken: token, validUntil: receipt.validUntil)
+                let socket = try await tunnel.openSessionWebSocket(lastEventID: cursor, urlToken: token, validUntil: receipt.validUntil, omitReasoning: omitReasoning)
                 guard current(), !Task.isCancelled else { await socket.close(); throw CancellationError() }
                 return SessionStreamSocket(receive: {
                     guard case .text(let text) = try await socket.receive() else { throw SessionStreamFailure.invalid }
@@ -2301,7 +2386,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }
             var url = URLComponents(url: ws.url!, resolvingAgainstBaseURL: true)!
             url.scheme = connection.url.scheme == "https" ? "wss" : "ws"
-            if let cursor, !cursor.isEmpty { url.queryItems = [URLQueryItem(name: "lastEventId", value: cursor)] }
+            let wsQuery = Self.sessionSocketQuery(cursor: cursor, omitReasoning: omitReasoning)
+            if !wsQuery.isEmpty { url.queryItems = wsQuery }
             ws.url = url.url
             ws.setValue(connection.url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
             if let io = self.sessionStreamIO {

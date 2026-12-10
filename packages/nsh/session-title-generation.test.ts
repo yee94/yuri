@@ -18,10 +18,47 @@ vi.mock('nsh', async () => {
 });
 
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
+import { followRemoteSmartSessionTitle } from './session-title-actions';
 
 afterEach(() => {
   hoisted.rt?.disposeAll();
   vi.useRealTimers();
+});
+
+describe('remote smart title confirmation', () => {
+  const session = { id: 'remote title', directory: '/remote/worktree' };
+
+  it('reads only the selected session until its request settles, then refreshes once', async () => {
+    vi.useFakeTimers();
+    const request = vi.fn()
+      .mockResolvedValueOnce({ data: { id: session.id, metadata: { yuri: { titleRefresh: { requestedAt: 1 } } } } })
+      .mockResolvedValueOnce({ data: { id: session.id, title: 'Generated title' } });
+    const refresh = vi.fn();
+    followRemoteSmartSessionTitle({ request, current: () => true, signal: new AbortController().signal }, session, 1, refresh);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/session/remote%20title?directory=%2Fremote%2Fworktree');
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a session response received after the Host lane is retired', async () => {
+    vi.useFakeTimers();
+    const lane = new AbortController();
+    let resolve!: (value: unknown) => void;
+    const request = vi.fn(() => new Promise(done => { resolve = done; }));
+    const refresh = vi.fn();
+    followRemoteSmartSessionTitle({ request, current: () => true, signal: lane.signal }, session, 1, refresh);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    lane.abort();
+    resolve({ data: { id: session.id, title: 'Old Host title' } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+  });
 });
 
 describe('createSessionTitleGeneratingSignal', () => {

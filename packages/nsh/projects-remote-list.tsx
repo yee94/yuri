@@ -38,6 +38,7 @@ import { app, epoch } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
+import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import { NativeShimmerText } from './text-motion';
 import { createDebouncedCallback, createRuntimeEvent, createScopeLane, createStore, createTimeout } from './kit';
 
@@ -185,7 +186,7 @@ export function RemoteProjectCard(props: {
   const defaultVisible = 3;
   const [ui, setUi] = createStore({
     visibleLimit: defaultVisible, pending: false, notice: null as ToastMessage | null, nextTitle: '', selection: null as ReadonlySet<string> | null,
-    editor: null as { label: string; save: (v: string) => void } | null, worktree: null as RemoteProjectDraftTarget | null,
+    editor: null as { label: string; save: (v: string) => void; smartTitle?: () => void } | null, worktree: null as RemoteProjectDraftTarget | null,
     removingWorktree: null as WorktreeRemoval | null, editingProject: null as { draft: RemoteProjectDraftTarget; section: 'identity' | 'paths' } | null,
     overlay: null as ProjectsSessionDragProjection | null, draggedKey: undefined as string | undefined, shifts: undefined as ReadonlyMap<string, number> | undefined,
   });
@@ -281,15 +282,15 @@ export function RemoteProjectCard(props: {
   const status = () => { const rs = project().remoteState, h = props.entry.host; return rs === 'remote-removed' ? t('remoteProjects.remote-removed') : rs === 'host-unavailable' || !h || h.available === false || (h.state === 'connected' && !props.entry.target) ? t('remoteProjects.host-unavailable') : h.state === 'connected' && !state().online ? t('remoteProjects.unknown') : t(`remoteProjects.state.${h.state}`); };
   const footer = () => { const s = state(), n = s.rows.length; return [hostLabel(), status(), !s.complete && !n ? '' : (n === 1 ? t('mobile.sessions.project.sessionsSingle') : t('mobile.sessions.project.sessionsPlural', { count: n })) + (s.complete ? '' : '+')].filter(Boolean).join(' · '); };
 
-  async function write(target: RemoteRuntimeTarget, work: (req: ReturnType<RemoteList['capture']>['request']) => Promise<unknown>) {
+  async function write(target: RemoteRuntimeTarget, work: (op: ReturnType<RemoteList['capture']>) => Promise<unknown>) {
     if (ui.pending() || !props.list.current()) return;
     const op = props.list.capture(target); setUi({ pending: true, notice: null });
-    try { await work(op.request); if (op.current()) { setUi('editor', null); await props.list.refresh(); } }
+    try { await work(op); if (op.current()) { setUi('editor', null); await props.list.refresh(); } }
     catch { if (op.current()) setUi('notice', { kind: 'error', title: t('common.unavailable') }); } finally { setUi('pending', false); }
   }
-  const mutate = (t: RemoteRuntimeTarget, p: string, m: string, b?: unknown) => write(t, req => req(p, m, b));
-  const edit = (label: string, value: string, save: (v: string) => void) => setUi({ nextTitle: value, editor: { label, save } });
-  const changeFolders = (target: RemoteRuntimeTarget, change: (p: Folders) => void, committed?: () => void) => write(target, async req => {
+  const mutate = (t: RemoteRuntimeTarget, p: string, m: string, b?: unknown) => write(t, op => op.request(p, m, b));
+  const edit = (label: string, value: string, save: (v: string) => void, smartTitle?: () => void) => setUi({ nextTitle: value, editor: { label, save, smartTitle } });
+  const changeFolders = (target: RemoteRuntimeTarget, change: (p: Folders) => void, committed?: () => void) => write(target, async ({ request: req }) => {
     const p = await req('/api/session-folders') as Folders; if (!p?.foldersMap || !Array.isArray(p.collapsedFolderIds)) throw new Error('Invalid remote session folders');
     change(p); await req('/api/session-folders', 'POST', { ...p, updatedAt: Date.now() }); committed?.();
   });
@@ -302,7 +303,7 @@ export function RemoteProjectCard(props: {
     if (!src?.row || !dst?.row || src.row.directory !== dst.row.directory || src.folderID !== dst.folderID) return;
     const target = props.list.open(props.entry.key, src.row); if (!target || !dragTarget || !sameTarget(target, dragTarget)) return;
     const dir = src.row.directory, sessions = byDirectory().get(dir) ?? [], order = unique([...sessions.map(r => r.id), ...(state().summary?.order?.sessionOrderByScope[dir] ?? [])]);
-    await write(target, async req => {
+    await write(target, async ({ request: req }) => {
       const p = await req('/api/session-folders') as Folders; if (!p?.foldersMap || !Array.isArray(p.collapsedFolderIds)) throw new Error('Invalid remote session folders');
       const members = p.foldersMap[dir] ?? [], fOf = (sid: string) => members.find(f => f.sessionIds.includes(sid))?.id;
       if (fOf(src.row!.id) !== src.folderID || fOf(dst.row!.id) !== src.folderID) { await props.list.refresh(); throw new Error('Remote session folder changed'); }
@@ -363,7 +364,7 @@ export function RemoteProjectCard(props: {
       const members = selected.filter(r => r.directory === dest.dir);
       return moveSessionsToFolder(draft.remote, dest.dir, new Set(members.map(r => r.id)), dest.folder.id, () => { const moved = new Set(members.map(sessionKey)), rem = new Set([...(ui.selection() ?? [])].filter(k => !moved.has(k))); setUi('selection', rem.size ? rem : null); });
     }
-    await write(draft.remote, async req => {
+    await write(draft.remote, async ({ request: req }) => {
       const rem = new Set(ui.selection()), ts = Date.now();
       for (const r of selected) {
         if (!isCur()) break;
@@ -386,7 +387,17 @@ export function RemoteProjectCard(props: {
       { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' },
     ]);
     if (!isCur() || ui.pending()) return;
-    if (action === 'rename') edit(t('sessions.sidebar.session.menu.rename'), target.title, title => { void mutate(target, path, 'PATCH', { title }); });
+    if (action === 'rename') edit(t('sessions.sidebar.session.menu.rename'), target.title,
+      title => { if (isCur()) void mutate(target, path, 'PATCH', { title }); },
+      () => {
+        if (!isCur()) return;
+        void write(target, async op => {
+          const session = { id: target.sessionId, directory: target.directory, title: target.title };
+          const requestedAt = await requestSmartSessionTitle(op.request, session);
+          followRemoteSmartSessionTitle(op, session, requestedAt, props.list.refresh);
+        });
+      },
+    );
     else if (action === 'folder') { const c = await showSheet(t('sessions.sidebar.folders.moveToFolder'), [...candidates.map(f => ({ id: f.id, label: f.name })), { id: 'root', label: t('sessions.sidebar.folders.removeFromFolder') }]); if (c.action && c.action !== 'cancel' && isCur()) void moveSessionsToFolder(target, target.directory, new Set([target.sessionId]), c.action); }
     else if (action === 'pin' || action === 'unread' || action === 'archive') runTaskAction(row, action === 'unread' ? 'read' : action === 'archive' ? (row.archived ? 'restore' : 'settle') : 'pin', target);
     else if (action === 'delete') { const ok = await confirmAction(t('sessions.sidebar.dialogs.deleteSession.title'), t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: target.title }), 'delete', t('sessions.sidebar.dialogs.deleteSession.titleAction')); if (ok.action === 'delete' && isCur()) void mutate(target, path, 'DELETE'); }
@@ -506,7 +517,16 @@ export function RemoteProjectCard(props: {
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />
     <If when={editorMounted()}><NativeSheet open={!!ui.editor() && props.list.current()} detents={[.5]} closeOnSwipe={!ui.pending()} onOpenChange={e => { if (!e.open && !ui.pending()) setUi('editor', null); }} onClose={() => { if (!ui.editor()) { editorUnmountTimer.clear(); editorMounted.set(false); } }} popupClass="bg-background p-5 gap-3">
-      <If when={!!ui.editor()}><Text class="text-lg font-semibold text-foreground">{ui.editor()?.label}</Text><Input value={ui.nextTitle()} class="min-h-11 rounded-xl bg-secondary px-3 text-foreground" onChange={e => setUi('nextTitle', e.value)} disabled={ui.pending()} accessibilityLabel={ui.editor()?.label} /><Button class="min-h-11 items-center justify-center rounded-xl bg-secondary" disabled={!ui.nextTitle().trim() || ui.pending()} onPress={() => ui.editor()?.save(ui.nextTitle().trim())}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button></If>
+      <If when={!!ui.editor()}>
+        <Text class="text-lg font-semibold text-foreground">{ui.editor()?.label}</Text>
+        <Input value={ui.nextTitle()} class="min-h-11 rounded-xl bg-secondary px-3 text-foreground" onChange={e => setUi('nextTitle', e.value)} disabled={ui.pending()} accessibilityLabel={ui.editor()?.label} />
+        <Button class="min-h-11 items-center justify-center rounded-xl bg-secondary" disabled={!ui.nextTitle().trim() || ui.pending()} onPress={() => ui.editor()?.save(ui.nextTitle().trim())}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
+        <If when={!!ui.editor()?.smartTitle}>
+          <Button testID="projects-remote-session-smart-title" class="min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-secondary" disabled={ui.pending()} onPress={() => ui.editor()?.smartTitle?.()}>
+            <Icon name="pencil-ai" size={18} /><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text>
+          </Button>
+        </If>
+      </If>
     </NativeSheet></If>
     <Each of={ui.worktree() ? [ui.worktree()!] : []}>{draft => <RemoteWorktreeSheet list={props.list} draft={draft()} onClose={() => setUi('worktree', null)} onCreated={path => { setUi('worktree', null); props.onNewRemoteSession?.({ ...draft(), directory: path }); }} />}</Each>
     <Each of={ui.removingWorktree() ? [ui.removingWorktree()!] : []}>{removal => <RemoteWorktreeRemovalSheet list={props.list} projectKey={props.entry.key} removal={removal()} onClose={() => setUi('removingWorktree', null)} />}</Each>

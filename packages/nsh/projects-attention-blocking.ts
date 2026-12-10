@@ -98,20 +98,25 @@ export function createProjectsBlocking(changed: (snapshot: ProjectsBlockingSnaps
     if (!current()) return; if (flight) { again = true; return flight; }
     const cap = epoch, valid = () => cap === epoch && current();
     const next = (async () => {
+      // A trigger during a round makes the follow-up re-read everything, so the superseded round sends nothing more.
+      // Only once per flight, so a stream of triggers cannot starve the directory reads.
+      let superseded = false;
       do {
         again = false; const invStart = revision; let dirs: string[];
         try { const res = await send('/api/debug/location'); if (!valid()) return; if (!Array.isArray(res) || res.some(r => !text(record(r).directory))) throw new Error('Invalid live Location inventory'); dirs = unique(res.map(r => normDir(text(record(r).directory)))); }
         catch { if (valid()) for (const d of Object.keys(snapshot)) for (const dom of domains) failed(d, dom, invStart); return; }
+        if (again && !superseded) { superseded = true; continue; }
         const live = new Set(dirs);
         for (const d of Object.keys(snapshot)) if (!live.has(d) && domains.every(dom => (touched.get(keyOf(d, dom, '*')) ?? 0) <= invStart && Object.keys(snapshot[d]![dom].bySession).every(id => (touched.get(keyOf(d, dom, id)) ?? 0) <= invStart))) removeDir(d);
         let pos = 0;
         const worker = async () => {
-          while (pos < dirs.length && valid()) {
+          while (pos < dirs.length && valid() && (superseded || !again)) {
             const d = dirs[pos++]!; if (domains.some(dom => (touched.get(keyOf(d, dom, '*')) ?? 0) > invStart)) continue;
             await Promise.all(domains.map(async dom => { const s = revision; try { const res = await send(`${dom === 'questions' ? '/api/form' : '/api/permission/request'}?location%5Bdirectory%5D=${encodeURIComponent(d)}`); if (valid()) apply(d, dom, res, s); } catch { if (valid()) failed(d, dom, s); } }));
           }
         };
         await Promise.all([worker(), worker()]);
+        if (again) superseded = true;
       } while (again && valid());
     })();
     flight = next; try { await next; } finally { if (flight === next) flight = undefined; }

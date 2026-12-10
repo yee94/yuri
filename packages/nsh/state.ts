@@ -34,6 +34,7 @@ import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogA
 import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
+import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
 import type { NativeHistoryPresentation } from './history-presentation';
 import { hasEnoughInitialContext, isAuthoredUser } from './history-context';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
@@ -444,7 +445,7 @@ const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); sin
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire(); generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
+    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
@@ -462,7 +463,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       rootErrorActions.retire();
       if (!sameHostResume) {
         if (pendingRetirement !== 'host') resetHostDisplay();
-        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear();
+        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear();
         if (typeof clearQueryClient === 'function') clearQueryClient();
       }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
@@ -547,7 +548,7 @@ export async function refresh() {
       liveEventsDuringSessionsFetch = pendingLiveEvents;
       let raw: unknown;
       try {
-        raw = await request('/api/yuri/session-index');
+        raw = await sessionIndexReader.read(request, sessionIndexOwner(scope?.hostID, scope?.authorizationID));
       } finally {
         if (liveEventsDuringSessionsFetch === pendingLiveEvents) liveEventsDuringSessionsFetch = null;
       }
@@ -701,9 +702,19 @@ function applyLiveSessionUpdateEvent(event: RuntimeEvent) {
   }
 }
 
+/**
+ * True when a read begun after these tips already delivered them; refresh() would then re-read every domain.
+ * Session index only: other catalog GETs can join an older in-flight request in runtime.ts.
+ */
+function sessionTipsAlreadyRead(due: readonly Domain[]) {
+  const receipt = singletonNotificationCatalogState();
+  return due.every(d => d === 'sessions') && domains.every(d => receipt.domains[d] === 'complete');
+}
+
 /** Root observer: catalog scheduling excludes token/status traffic; attention has a separate cheap gate. */
 export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined, attentionScope: string | undefined;
+  const scheduled = new Set<Domain>();
   const makeAttentionSource = () => createProjectsAttentionSource({
     attention: projectsAttention, sessions: () => app.sessions(), request: captureHostRequest(), syncUnread: true,
     workSession: id => sessionWork().identities.get(id), onUnreadWriteFailure: failure => report(failure),
@@ -726,10 +737,14 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
     if (!switching && isProjectsAttentionEvent(attentionEvent)) { const key = syncAttentionScope(); if (key) { attentionSource.setActive(key, true); attentionSource.accept(key, attentionEvent); } }
     const changed = catalogDomains(event);
     if (!changed.length) return;
-    invalidateCatalog(changed); changed.forEach(domain => dirtyDomains.add(domain));
+    invalidateCatalog(changed); changed.forEach(domain => { dirtyDomains.add(domain); scheduled.add(domain); });
     if (timer) return;
     const started = generation;
-    timer = setTimeout(() => { timer = undefined; if (started === generation && runtimeForeground()) onChange(); }, 120);
+    timer = setTimeout(() => {
+      timer = undefined;
+      const due = [...scheduled]; scheduled.clear();
+      if (started === generation && runtimeForeground() && !sessionTipsAlreadyRead(due)) onChange();
+    }, 120);
   });
   effect(() => { app.connection(); runtimeReady(); const active = runtimeForeground(); untracked(() => { const key = syncAttentionScope(); attentionSource.setActive(key, active && !switching); }); });
   cleanup(() => { stop(); if (timer) clearTimeout(timer); attentionSource.dispose(); if (attentionScope) projectsAttention.retire(attentionScope); });
@@ -971,6 +986,8 @@ let nextChatOwner = 0;
 
 export function createChat(target: ChatTarget, dependencies: {
   messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null;
+  /** Hidden reasoning is projected away by the Host so it never crosses the wire; omitted means include. */
+  includeReasoning?: () => boolean;
   deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null;
   beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined;
   canMarkAssistantRead?: () => boolean; canMarkRemoteViewed?: () => boolean; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void;
@@ -2740,6 +2757,10 @@ export function createChat(target: ChatTarget, dependencies: {
   const readMessageStreamTransport = dependencies.messageStreamTransport;
   const messageStreamMode = signal<NativeMessageStreamTransport | null>(readMessageStreamTransport ? null : 'sse');
   if (!detached && !remote && readMessageStreamTransport) effect(() => { const req = readMessageStreamTransport(); untracked(() => { if (messageStreamMode() !== req) messageStreamMode.set(req); }); });
+  // Toggling reconnects the stream; the reopening snapshot restores reasoning dropped while hidden.
+  const readIncludeReasoning = dependencies.includeReasoning;
+  const streamReasoning = signal(true);
+  if (!detached && !remote && readIncludeReasoning) effect(() => { const req = readIncludeReasoning(); untracked(() => { if (streamReasoning() === req) return; if (req) invalidateHistoryValidation(); streamReasoning.set(req); }); });
 
   let activeRemoteUnread: ReturnType<typeof createProjectsUnread> | undefined;
   let wasRemoteViewed = false;
@@ -2758,7 +2779,7 @@ export function createChat(target: ChatTarget, dependencies: {
   if (!detached) effect(() => {
     priv.laneRevision();
     // Only the most recently mounted chat owns foreground safety polling.
-    const visible = chatRuntimeReady() && priv.syncDemand() && runtimeForeground() && isTopChatOwner(), connection = chatConnection(), mode = messageStreamMode();
+    const visible = chatRuntimeReady() && priv.syncDemand() && runtimeForeground() && isTopChatOwner(), connection = chatConnection(), mode = messageStreamMode(), reasoning = streamReasoning();
     // Leaving keeps the latest displayed window, including rows that arrived over the live stream.
     if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); cancelTransientWork(); void durable.flush().catch(() => {}); return; }
     activation++;
@@ -2817,7 +2838,7 @@ export function createChat(target: ChatTarget, dependencies: {
     }) : undefined;
     const chatStreamGuard = () => useChatStream && laneCurrent(lane) && streamOwnerID === ownerID;
     const chatStreamRetry = createBackoffRetry(1000, 30_000, async () => {
-      try { await native('runtime.stream', { path: `/api/event?${query(target.directory)}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }); }
+      try { await native('runtime.stream', { path: `/api/event?${query(target.directory)}${reasoning ? '' : '&includeReasoning=false'}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }); }
       catch (f) { if (chatStreamGuard()) { streamDisconnected = true; pub.streamState.set('disconnected'); fail(f); } throw f; }
     });
     if (useChatStream) void chatStreamRetry.attempt(chatStreamGuard);

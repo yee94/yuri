@@ -11,7 +11,7 @@ import { createProjectsScopeVM } from './tests/projects-scope-vm';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const file = ts.createSourceFile('state.ts', readFileSync(path.join(root, 'state.ts'), 'utf8'), ts.ScriptTarget.ES2023, true);
-const declarations = ['acceptsRootStream', 'catalogDomains', 'observeRuntime'].map(name => {
+const declarations = ['acceptsRootStream', 'catalogDomains', 'sessionTipsAlreadyRead', 'observeRuntime'].map(name => {
   const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   if (!declaration) throw new Error(`Missing production state declaration: ${name}`);
   return declaration.getText(file);
@@ -45,6 +45,7 @@ function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; genera
     subscribeRuntimeEvents: (handler: (ev: RuntimeEvent, payload: Record<string, unknown>) => void) => host.on('runtime.event', payload => { const parsed = runtimeEventFrom(payload); if (parsed) handler(parsed, record(payload)); }),
     host, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
     setTimeout, clearTimeout, dirtyDomains: new Set(), onChange, onEvent,
+    domains: ['sessions'], singletonNotificationCatalogState: () => ({ domains: {} }),
   });
   vm.runInContext(compiled + '\nexports.observeRuntime(onChange, onEvent);', context);
   return { attention, send, wire, host, context, effects, cleanup, runtimeScope, invalidateCatalog, onChange,

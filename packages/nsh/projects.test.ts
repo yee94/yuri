@@ -29,6 +29,8 @@ import * as retentionPolicy from '../ui/src/lib/session-retention-policy';
 import * as readSWR from './read-swr';
 import * as runtimeScope from './runtime-scope';
 import * as sessionCatalog from './session-catalog';
+import * as sessionIndexRead from './session-index-read';
+import * as sessionTitleActions from './session-title-actions';
 import * as textMotionModel from './text-motion-model';
 import { emptySessionWork } from './session-work';
 
@@ -99,7 +101,9 @@ beforeEach(() => {
         './projects-icon': {},
         './navigation-actions': {},
         './session-catalog': sessionCatalog,
+        './session-index-read': sessionIndexRead,
         './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
+        './session-title-actions': sessionTitleActions,
         './text-motion': { NativeShimmerText: 'NativeShimmerText' },
         './text-motion-model': textMotionModel,
        './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },

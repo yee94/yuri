@@ -109,6 +109,7 @@ import {
   desktopGlassSidebarStyle,
   desktopGlassTaskCardHoverBg,
   desktopGlassTaskCardStyle,
+  desktopIconButtonStyle,
   desktopPalette,
 } from './desktop-theme';
 import { DesktopConnectingState, DesktopTasksAllDoneEmpty } from './desktop-illustrations';
@@ -152,6 +153,7 @@ import {
 } from './desktop-sidebar-rows';
 import { NativeShimmerText } from './text-motion';
 import { createSessionTitleGeneratingSignal as createTitleGeneratingSignal } from './session-title-generation';
+import { requestSmartSessionTitle } from './session-title-actions';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import {
   archiveDesktopSessions,
@@ -1494,6 +1496,7 @@ export function DesktopSidebar(props: {
   const attentionStore = () => resolveActiveProjectsAttention();
   const alive = createActive(() => true, false);
   const hostLane = createDesktopHostLane(alive);
+  const pendingSmartTitles = createKeySet<string>();
   const syncingSessionIds = createKeySet<string>();
   const syncingProjectIds = createKeySet<string>();
   const loadingMoreProjectIds = createKeySet<string>();
@@ -3279,8 +3282,14 @@ export function DesktopSidebar(props: {
     await run(() => work(lane));
   }
 
+  const smartTitleKey = (lane: ScopeLane, sessionID: string) => JSON.stringify([lane.scope?.hostID, lane.scope?.lease, lane.generation, sessionID]);
+  const isSmartTitlePending = (sessionID: string) => {
+    const lane = hostLane.lane();
+    return !!lane && pendingSmartTitles.has(smartTitleKey(lane, sessionID));
+  };
+
   async function commitRename(session: Session) {
-    if (desktopState.renamingSessionId() !== session.id) return;
+    if (desktopState.renamingSessionId() !== session.id || isSmartTitlePending(session.id)) return;
     const nextTitle = desktopState.renameDraft().trim();
     desktopState.renamingSessionId.set(null);
     if (!nextTitle || nextTitle === session.title) return;
@@ -3295,6 +3304,23 @@ export function DesktopSidebar(props: {
         desktopState.activeChat.set({ ...cur, title: nextTitle });
       }
     });
+  }
+
+  async function smartRename(session: Session) {
+    if (desktopState.renamingSessionId() !== session.id) return;
+    const lane = hostLane.lane();
+    if (!lane?.current()) return;
+    const key = smartTitleKey(lane, session.id);
+    if (pendingSmartTitles.peekHas(key)) return;
+    pendingSmartTitles.add(key);
+    try {
+      await run(async () => {
+        await requestSmartSessionTitle(lane.request, session);
+        if (lane.current() && desktopState.renamingSessionId() === session.id) desktopState.renamingSessionId.set(null);
+      }, { current: lane.current });
+    } finally {
+      pendingSmartTitles.delete(key);
+    }
   }
 
   function resolveProjectForSession(session: Session): Project | undefined {
@@ -3838,32 +3864,56 @@ export function DesktopSidebar(props: {
   });
 
   function DesktopInlineRenameInput(renameProps: { session: () => Session; fullWidth?: boolean }) {
+    const pending = () => isSmartTitlePending(renameProps.session().id);
+    const smartTitleLabel = () => t('sessions.sidebar.session.rename.smartTitle');
     return (
-      <Input
-        value={desktopState.renameDraft()}
-        onChange={e => desktopState.renameDraft.set(e.value)}
-        onSubmit={() => { void commitRename(renameProps.session()); }}
-        onBlur={() => { void commitRename(renameProps.session()); }}
-        captureKeys={['escape']}
-        onKeyDown={e => {
-          if (e.key === 'Escape') {
-            desktopState.renamingSessionId.set(null);
-            desktopState.renameDraft.set('');
-          }
-        }}
-        autoFocus
-        style={{
-          ...(renameProps.fullWidth ? { width: '100%' } : { flex: 1 }),
-          height: 24,
-          fontSize: 13,
-          paddingHorizontal: 6,
-          borderRadius: 5,
-          borderWidth: 1,
-          borderColor: p().primary,
-          backgroundColor: p().background,
-          color: p().foreground,
-        }}
-      />
+      <View style={{ ...(renameProps.fullWidth ? { width: '100%' } : { flex: 1 }), minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        <Input
+          testID="desktop-session-rename-input"
+          value={desktopState.renameDraft()}
+          onChange={e => desktopState.renameDraft.set(e.value)}
+          disabled={pending()}
+          onSubmit={() => { void commitRename(renameProps.session()); }}
+          onBlur={() => { void commitRename(renameProps.session()); }}
+          captureKeys={['escape']}
+          onKeyDown={e => {
+            if (e.key === 'Escape' && !pending()) {
+              desktopState.renamingSessionId.set(null);
+              desktopState.renameDraft.set('');
+            }
+          }}
+          autoFocus
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: 24,
+            fontSize: 13,
+            paddingHorizontal: 6,
+            borderRadius: 5,
+            borderWidth: 1,
+            borderColor: p().primary,
+            backgroundColor: p().background,
+            color: p().foreground,
+          }}
+        />
+        <View
+          testID="desktop-session-smart-title"
+          role="button"
+          accessible
+          focusable={false}
+          disabled={pending()}
+          accessibilityLabel={smartTitleLabel()}
+          accessibilityState={{ disabled: pending() }}
+          tooltip={smartTitleLabel()}
+          style={desktopIconButtonStyle('ghost', 'sm')}
+          hoverStyle={desktopButtonHoverStyle('ghost')}
+          onPress={() => { void smartRename(renameProps.session()); }}
+        >
+          <If when={pending()} else={<Icon name="pencil-ai" size={16} color={p().foreground} />}>
+            <DesktopSpinner size={14} />
+          </If>
+        </View>
+      </View>
     );
   }
 

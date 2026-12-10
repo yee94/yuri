@@ -411,6 +411,22 @@ export const slimRelayMessageRow = (row: unknown): unknown => {
   };
 };
 
+const isReasoningPart = (part: unknown) => isPlainObject(part) && part.type === 'reasoning';
+
+/** `includeReasoning=false` on `GET /api/session/:id/message`: drops reasoning parts from both row shapes. */
+export const stripReasoningFromMessagePage = (payload: unknown): unknown => {
+  if (!isPlainObject(payload) || !Array.isArray(payload.data)) return payload;
+  let changed = false;
+  const data = payload.data.map((row) => {
+    if (!isPlainObject(row)) return row;
+    const key = Array.isArray(row.parts) ? 'parts' : Array.isArray(row.content) ? 'content' : null;
+    if (!key || !(row[key] as unknown[]).some(isReasoningPart)) return row;
+    changed = true;
+    return { ...row, [key]: (row[key] as unknown[]).filter((part) => !isReasoningPart(part)) };
+  });
+  return changed ? { ...payload, data } : payload;
+};
+
 export const slimRelayMessagePage = (payload: unknown): unknown => {
   if (!isPlainObject(payload) || !Array.isArray(payload.data)) return payload;
   let changed = false;

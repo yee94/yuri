@@ -8,7 +8,7 @@ import type { GatewayRouter, RouteContext } from '../../core/router.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import {
   isSettled, projectDiffEntry, projectDiffSummary, projectSessionMessage, projectSessionMessages,
-  projectSlimRecord, slimRelayMessagePage, stripReasoning, type MessageRecord,
+  projectSlimRecord, slimRelayMessagePage, stripReasoning, stripReasoningFromMessagePage, type MessageRecord,
 } from './message-projection.ts';
 import { isVisibleSession } from './session-index.ts';
 import {
@@ -321,8 +321,9 @@ export const createTurnPages = (options: TurnPageOptions) => {
   }): Promise<Response> => {
     const base = options.upstream.apiBaseUrl() ?? 'http://opencode.internal';
     const target = new URL(`/api/session/${encodeURIComponent(input.sessionID)}/message`, base);
+    const omitReasoning = input.query.get('includeReasoning') === 'false';
     for (const [key, value] of input.query) {
-      if (key === 'slim') continue;
+      if (key === 'slim' || key === 'includeReasoning') continue;
       target.searchParams.append(key, value);
     }
     const headers = new Headers();
@@ -343,7 +344,7 @@ export const createTurnPages = (options: TurnPageOptions) => {
       headers,
       signal: input.signal,
     });
-    if (!input.slim || !upstreamRes.ok) return upstreamRes;
+    if ((!input.slim && !omitReasoning) || !upstreamRes.ok) return upstreamRes;
     const contentType = (upstreamRes.headers.get('content-type') ?? '').toLowerCase();
     if (contentType && !contentType.includes('json')) return upstreamRes;
     const rawText = await upstreamRes.text();
@@ -353,8 +354,8 @@ export const createTurnPages = (options: TurnPageOptions) => {
     } catch {
       return new Response(rawText, { status: upstreamRes.status, headers: upstreamRes.headers });
     }
-    const slimmed = slimRelayMessagePage(parsed);
-    return json(slimmed, upstreamRes.status);
+    const visible = omitReasoning ? stripReasoningFromMessagePage(parsed) : parsed;
+    return json(input.slim ? slimRelayMessagePage(visible) : visible, upstreamRes.status);
   };
 
   return { loadPage, reconcile, exactMessage, changes, forwardMessagePage };

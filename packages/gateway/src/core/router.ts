@@ -103,6 +103,10 @@ export function isSsePath(pathname: string): boolean {
   return /^\/api\/terminal\/[^/]+\/stream$/.test(pathname);
 }
 
+export function isSessionGenerateRequest(method: string, pathname: string): boolean {
+  return method === 'POST' && /^\/api\/session\/[^/]+\/generate$/.test(pathname);
+}
+
 const PREVIEW_PROXY_WS_PATH = /^\/api\/preview\/proxy\/[^/]+(?:\/.*)?$/;
 const REMOTE_HOST_WS_PATH = /^\/api\/hosts\/[^/]+\/api\/(?:gui-network\/ws|terminal\/ws|preview\/proxy\/[^/]+(?:\/.*)?)$/;
 

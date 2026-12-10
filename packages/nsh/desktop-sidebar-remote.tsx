@@ -45,6 +45,7 @@ import {
   type RemoteProjectSessionTarget,
 } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } from './runtime';
+import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import {
   buildSessionReorderMutation,
   orderScopedSessions,
@@ -1174,6 +1175,8 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     if (!isDesktopAvailable || !entry.target) return;
     const att = remoteUnreadEntry(entry.key, row.id);
     const unread = (att?.unreadCount ?? 0) > 0;
+    const op = hostLane.lane();
+    const target = catalog.open(entry.key, row);
     const items: (MenuItem | false | null | undefined)[] = [
       {
         label: pinned ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin'),
@@ -1187,6 +1190,21 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         icon: remoteMenuIcon(unread ? 'mail-open' : 'mail'),
         onSelect: () => {
           void mutateRemoteSessionUnread(entry, row, !unread);
+        },
+      },
+      op?.scope && target && {
+        label: t('sessions.sidebar.session.rename.smartTitle'),
+        icon: remoteMenuIcon('pencil-ai'),
+        onSelect: async () => {
+          if (!op.current()) return;
+          try {
+            const lane = { ...op, request: bindRemoteRequest(op.scope, target) };
+            const session = { id: target.sessionId, directory: target.directory, title: target.title };
+            const requestedAt = await requestSmartSessionTitle(lane.request, session);
+            followRemoteSmartSessionTitle(lane, session, requestedAt, invalidate);
+          } catch {
+            if (op.current()) desktopShowToast(t('native.feedback.operation'), 'error');
+          }
         },
       },
       entry.online && { type: 'separator' },

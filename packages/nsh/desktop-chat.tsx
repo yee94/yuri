@@ -734,6 +734,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const chat = createChat(props.target, {
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
+    includeReasoning: nativeAppearance.showReasoningTraces,
     followUpBehavior: () => nativeAppearance.current()?.followUpBehavior ?? null,
     onQuotesAdmitted: admitted => {
       desktopClearAdmittedConversationQuotes(quoteKey(), admitted, effectiveWindowId);

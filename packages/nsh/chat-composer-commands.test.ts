@@ -53,7 +53,7 @@ function loadProductionModule<T>(code: string, modules: Record<string, unknown>)
 }
 
 /** Execute actual Chat controllers, event callbacks and JSX props; no app bootstrap, engine, Host or model. */
-function fixture() {
+function fixture({ immediateBtwPresentation = false } = {}) {
   const scope = { host: 'host', draft: 'session', directory: '/repo' };
   let document: ScopedReferenceDocument = { text: '', references: [], scope }, revision = 0;
   const route = { kind: 'chat' } as Record<string, unknown>, routes = signal<Array<Record<string, unknown>>>([route]), active = signal(true), lifecycle = signal('active');
@@ -65,7 +65,7 @@ function fixture() {
     requests.push({ runtime: captured, path: requestPath, method, body }); return reply(requestPath, method, body);
   };
   let operation = { generation: 1, scope: runtime(), current: () => active() && lifecycle() === 'active' && routes().at(-1) === route, request: nativeRequest(runtime()!) };
-  const operations = { operation: () => operation, current: () => operation.current(), displayCurrent: () => active(), onRetire: () => {} };
+  const operations = { operation: () => immediateBtwPresentation && !operation.current() ? null : operation, current: () => operation.current(), displayCurrent: () => active(), onRetire: () => {} };
   const createPageOperations = (isActive: () => boolean = () => true) => {
     let cached: (typeof operation) | undefined;
     let cachedGen = 0;
@@ -105,10 +105,25 @@ function fixture() {
   };
   const cleanup = (stop: () => void) => (currentEffect?.stops ?? globals).push(stop);
   const h = (type: string, props: Record<string, unknown>) => ({ type, props });
+  let batchDepth = 0, presentationPending = false, syncPresentation: (() => void) | undefined;
+  const batch = <T>(work: () => T) => {
+    batchDepth++;
+    try { return work(); } finally {
+      if (--batchDepth === 0 && presentationPending) { presentationPending = false; syncPresentation?.(); }
+    }
+  };
+  const presentRevision = <T>(value: T) => {
+    const revision = signal(value), setRevision = revision.set;
+    revision.set = next => {
+      setRevision(next);
+      if (batchDepth) presentationPending = true; else syncPresentation?.();
+    };
+    return revision;
+  };
   const btwSource = ts.createSourceFile('chat-btw.tsx', readFileSync(path.join(root, 'chat-btw.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
   const btwOwner = btwSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createNativeBtwOwner')!;
   const createNativeOwner = vi.fn(vm.runInNewContext(transpile(`(${btwOwner.getText(btwSource).replace(/^export /, '')})`), {
-    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), bindRequest: nativeRequest, createBtwGenerate, createBtwOwner,
+    signal: immediateBtwPresentation ? presentRevision : signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), bindRequest: nativeRequest, createBtwGenerate, createBtwOwner,
   }) as typeof createNativeBtwOwner);
   let keyboard: Parameters<typeof createNativeReferenceKeyboard>[0] | undefined;
   const scrollToEnd = vi.fn(), expand = vi.fn(), modelDismiss = vi.fn(), openChat = vi.fn(), focus = vi.fn(), historyProps = vi.fn();
@@ -124,7 +139,7 @@ function fixture() {
     computed: (work: () => unknown) => work,
     effect,
     cleanup,
-    batch: <T>(work: () => T) => work(),
+    batch,
     untracked: <T>(work: () => T) => work(),
     lifecycle,
     keyboardFrame: () => ({ height: 0, duration: 0 }),
@@ -226,6 +241,7 @@ function fixture() {
   const btwEffects = effects.slice(beforeBtwEffects);
   const btwOwnerEffect = btwEffects[2]!;
   const btwSyncEffect = btwEffects[3]!;
+  if (immediateBtwPresentation) syncPresentation = () => run(btwSyncEffect);
 
   const scrollController = makeScroll({
     mode,
@@ -463,11 +479,24 @@ test('actual candidate replacement clears only body references, and BTW Enter us
   model.chat.setReferenceDocument({ ...next, scope: model.document().scope }, model.document()); const before = model.document();
   model.api.sendDraft(); expect(model.document()).toBe(before); expect(model.api.modelPicker()).toBe('model'); expect(model.attachments).toHaveLength(1); model.dispose();
 });
-test('Chat Return sends only a BTW draft, opening the side conversation with its question', async () => {
+test('Chat Return opens a blank side conversation for the bare BTW command', () => {
   const x = fixture(), returnSubmits = () => x.returnSubmits()!;
-  for (const draft of ['hello', '/model keep']) { x.setText(draft); expect(returnSubmits().active()).toBe(false); }
-  x.setText('/btw Why?'); expect(returnSubmits().active()).toBe(true); returnSubmits().submit(); await flush();
-  expect(x.api.btw()!.state().open).toBe(true); expect(x.api.btw()!.state().turns[0].question).toBe('Why?'); expect(x.chat.draft()).toBe(''); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
+  for (const draft of ['hello', '/model keep', '/btw Why?']) { x.setText(draft); expect(returnSubmits().active()).toBe(false); }
+  x.setText('/\u2003btw '); expect(returnSubmits().active()).toBe(true); returnSubmits().submit();
+  expect(x.api.btw()!.state()).toMatchObject({ open: true, turns: [] });
+  expect(x.chat.draft()).toBe(''); expect(x.requests).toEqual([]); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
+});
+test.each(['/btw', '/b'])('mobile Return clears %s even when presenting BTW retires the Chat operation synchronously', draft => {
+  const x = fixture({ immediateBtwPresentation: true });
+  x.setText(draft);
+  if (draft === '/b') expect(x.candidate('btw', true)).toBe(true);
+  else { expect(x.returnSubmits()!.active()).toBe(true); x.returnSubmits()!.submit(); }
+  expect(x.routes().at(-1)).toMatchObject({ kind: 'btw' });
+  expect(x.chat.draft()).toBe('');
+  expect(x.attachments).toHaveLength(1);
+  expect(x.chat.send).not.toHaveBeenCalled();
+  expect(x.requests).toEqual([]);
+  x.dispose();
 });
 test('production timeline JSX uses original history/focus and shared latest callback; command selection only inserts and submit preserves body', async () => {
   const x = fixture(); x.setText('/t\nold tail'); expect(x.candidate('timeline', true)).toBe(true); expect(x.api.timelineOpen()).toBe(false); expect(x.chat.draft()).toBe('/\u2003timeline ');

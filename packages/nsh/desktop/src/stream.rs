@@ -12,7 +12,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::relay::{
-    RelayTunnel, RelayWsMessage, close_relay_ws, send_relay_ws_binary, send_relay_ws_text,
+    RelayTunnel, RelayWsMessage, TunnelInner, release_relay_ws, send_relay_ws_binary,
+    send_relay_ws_text,
 };
 use crate::store::SavedConnection;
 
@@ -343,7 +344,7 @@ fn encode_terminal_control(payload: Value) -> Vec<u8> {
 }
 
 enum TerminalControlFrame {
-    Data(String),
+    Data(String, Option<u64>),
     Event(Value),
     Ignore,
 }
@@ -360,7 +361,10 @@ fn decode_terminal_control(bytes: &[u8]) -> Option<TerminalControlFrame> {
             if chunk.is_empty() {
                 Some(TerminalControlFrame::Ignore)
             } else {
-                Some(TerminalControlFrame::Data(chunk.to_owned()))
+                Some(TerminalControlFrame::Data(
+                    chunk.to_owned(),
+                    parsed.get("i").and_then(Value::as_u64),
+                ))
             }
         }
         "ok" | "po" => Some(TerminalControlFrame::Ignore),
@@ -403,18 +407,221 @@ impl Drop for TerminalSession {
     }
 }
 
+async fn terminal_url_token(
+    connection: &SavedConnection,
+    relay: Option<RelayTunnel>,
+) -> Result<Option<String>, String> {
+    if connection.token.is_empty() {
+        return Ok(None);
+    }
+    let (status, _, _, bytes) = crate::bridge::perform_http_raw(
+        connection,
+        relay,
+        "/auth/url-token",
+        "POST",
+        Some(br#"{"scope":"terminal"}"#.to_vec()),
+        HashMap::from([("content-type".to_owned(), "application/json".to_owned())]),
+        10,
+    )
+    .await?;
+    match status {
+        200 => Ok(serde_json::from_slice::<Value>(&bytes).ok().and_then(|value| {
+            value.get("token").and_then(Value::as_str).map(str::to_owned)
+        })),
+        401 | 403 => Err("terminal_url_token_unauthorized".to_owned()),
+        _ => Err("terminal_url_token_failed".to_owned()),
+    }
+}
+
+struct RelayTerminalSocket {
+    id: u32,
+    inner: Arc<TunnelInner>,
+    messages: mpsc::UnboundedReceiver<RelayWsMessage>,
+}
+
+impl Drop for RelayTerminalSocket {
+    fn drop(&mut self) {
+        release_relay_ws(&self.inner, self.id);
+    }
+}
+
+async fn bind_relay_terminal(
+    connection: &SavedConnection,
+    tunnel: &RelayTunnel,
+    session_id: &str,
+    cursor: u64,
+) -> Result<RelayTerminalSocket, String> {
+    let token = terminal_url_token(connection, Some(tunnel.clone()))
+        .await?
+        .ok_or_else(|| "terminal_url_token_required".to_owned())?;
+    let query = format!("yuri_url_token={token}");
+    let (id, inner, messages) = tunnel.open_ws("/api/terminal/ws", &query).await?;
+    let socket = RelayTerminalSocket {
+        id,
+        inner,
+        messages,
+    };
+    let bind = encode_terminal_control(json!({ "t": "b", "s": session_id, "r": cursor, "v": 2 }));
+    send_relay_ws_binary(&socket.inner, socket.id, &bind)?;
+    Ok(socket)
+}
+
+fn flush_terminal_output(out: &mut String, mut emit: impl FnMut(Value)) {
+    if !out.is_empty() {
+        emit(json!({ "type": "data", "data": std::mem::take(out) }));
+    }
+}
+
+async fn run_relay_terminal(
+    connection: SavedConnection,
+    tunnel: RelayTunnel,
+    session_id: String,
+    initial_socket: RelayTerminalSocket,
+    mut input: mpsc::UnboundedReceiver<String>,
+    mut emit: impl FnMut(Value),
+) {
+    let ping = encode_terminal_control(json!({ "t": "p", "v": 2 }));
+    let mut cursor = 0;
+    let mut retry_delay = Duration::from_millis(400);
+    let mut socket = initial_socket;
+    let mut out = String::new();
+    let mut flush_tick = tokio::time::interval(Duration::from_millis(12));
+
+    loop {
+        let mut bound_since = None;
+        let bind_timeout = tokio::time::sleep(Duration::from_secs(10));
+        tokio::pin!(bind_timeout);
+        let mut heartbeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            Duration::from_secs(20),
+        );
+        let end = loop {
+            tokio::select! {
+                _ = flush_tick.tick(), if !out.is_empty() => flush_terminal_output(&mut out, &mut emit),
+                _ = &mut bind_timeout, if bound_since.is_none() => break None,
+                _ = heartbeat.tick() => {
+                    if send_relay_ws_binary(&socket.inner, socket.id, &ping).is_err() {
+                        break None;
+                    }
+                }
+                item = input.recv(), if bound_since.is_some() => {
+                    let Some(data) = item else { return; };
+                    if send_relay_ws_text(&socket.inner, socket.id, &data).is_err() {
+                        break None;
+                    }
+                }
+                message = socket.messages.recv() => {
+                    let data = match message {
+                        Some(RelayWsMessage::Text(text)) => text,
+                        Some(RelayWsMessage::Binary(bytes)) => match decode_terminal_control(&bytes) {
+                            Some(TerminalControlFrame::Data(text, id)) => {
+                                if let Some(id) = id {
+                                    if id <= cursor { continue; }
+                                    cursor = id;
+                                }
+                                text
+                            }
+                            Some(TerminalControlFrame::Event(event)) => {
+                                match event["type"].as_str() {
+                                    Some("ready") => bound_since = Some(tokio::time::Instant::now()),
+                                    Some("exit") => break Some(event),
+                                    Some("error") if event["code"] == "SESSION_NOT_FOUND" => {
+                                        break Some(json!({ "type": "closed" }));
+                                    }
+                                    Some("error") if event["fatal"] == true => {
+                                        break Some(json!({ "type": "error", "fatal": true }));
+                                    }
+                                    _ => {}
+                                }
+                                flush_terminal_output(&mut out, &mut emit);
+                                emit(event);
+                                continue;
+                            }
+                            _ => continue,
+                        },
+                        Some(RelayWsMessage::Closed(1008 | 1009)) => {
+                            break Some(json!({ "type": "error", "fatal": true }));
+                        }
+                        Some(RelayWsMessage::Closed(_)) | None => break None,
+                    };
+                    out.push_str(&data);
+                    if out.len() >= 64 * 1024 {
+                        flush_terminal_output(&mut out, &mut emit);
+                    }
+                }
+            }
+        };
+        drop(socket);
+        flush_terminal_output(&mut out, &mut emit);
+        if let Some(event) = end {
+            emit(event);
+            return;
+        }
+        if bound_since.is_some_and(|since| since.elapsed() >= Duration::from_secs(5)) {
+            retry_delay = Duration::from_millis(400);
+        }
+
+        emit(json!({ "type": "reconnecting" }));
+        loop {
+            tokio::time::sleep(retry_delay).await;
+            retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
+            match bind_relay_terminal(&connection, &tunnel, &session_id, cursor).await {
+                Ok(next) => {
+                    // Keystrokes queued during the interruption must not run after reconnect.
+                    while input.try_recv().is_ok() {}
+                    socket = next;
+                    break;
+                }
+                Err(error)
+                    if matches!(
+                        error.as_str(),
+                        "terminal_url_token_unauthorized" | "terminal_url_token_required"
+                    ) =>
+                {
+                    emit(json!({ "type": "error", "fatal": true }));
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
 pub async fn open_terminal_socket(
     host: HostChannel,
     connection: SavedConnection,
     relay: Option<RelayTunnel>,
     session_id: String,
     expected_host: Value,
-    url_token: Option<String>,
 ) -> Result<TerminalSession, String> {
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let emit_scope = expected_host.clone();
+    let emit_scope = expected_host;
     let host_id = connection.id.clone();
     let sid = session_id.clone();
+    if let Some(tunnel) = relay {
+        let socket = bind_relay_terminal(&connection, &tunnel, &session_id, 0).await?;
+        let expected_host_id = host_id.clone();
+        let task = tokio::spawn(run_relay_terminal(
+            connection,
+            tunnel,
+            session_id,
+            socket,
+            rx,
+            move |event| {
+                let _ = host.send(
+                    "terminal.event",
+                    json!({ "hostID": host_id, "sessionId": sid, "expectedHost": emit_scope, "event": event }),
+                );
+            },
+        ));
+        return Ok(TerminalSession {
+            tx,
+            expected_host_id,
+            task,
+        });
+    }
+
+    let url_token = terminal_url_token(&connection, None).await.unwrap_or(None);
     let bind_frame = encode_terminal_control(json!({
         "t": "b",
         "s": session_id,
@@ -422,150 +629,6 @@ pub async fn open_terminal_socket(
         "v": 2,
     }));
     let ping_frame = encode_terminal_control(json!({ "t": "p", "v": 2 }));
-
-    if let Some(tunnel) = relay {
-        let token = url_token.ok_or_else(|| "terminal_url_token_required".to_owned())?;
-        let query = format!("yuri_url_token={token}");
-        let (ws_id, inner, mut msg_rx) = tunnel.open_ws("/api/terminal/ws", &query).await?;
-        send_relay_ws_binary(&inner, ws_id, &bind_frame)?;
-
-        let task = tokio::spawn(async move {
-            let inner_send = Arc::clone(&inner);
-            let writer = tokio::spawn(async move {
-                let mut hb = tokio::time::interval_at(
-                    tokio::time::Instant::now() + Duration::from_secs(20),
-                    Duration::from_secs(20),
-                );
-                loop {
-                    tokio::select! {
-                        _ = hb.tick() => {
-                            if send_relay_ws_binary(&inner_send, ws_id, &ping_frame).is_err() {
-                                break;
-                            }
-                        }
-                        item = rx.recv() => {
-                            let Some(raw_stdin) = item else { break; };
-                            if send_relay_ws_text(&inner_send, ws_id, &raw_stdin).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-                close_relay_ws(&inner_send, ws_id);
-            });
-
-            let mut out_buf = String::new();
-            let mut flush_tick = tokio::time::interval(Duration::from_millis(12));
-            loop {
-                tokio::select! {
-                    _ = flush_tick.tick(), if !out_buf.is_empty() => {
-                        let chunk = std::mem::take(&mut out_buf);
-                        let _ = host.send(
-                            "terminal.event",
-                            json!({
-                                "hostID": host_id,
-                                "sessionId": sid,
-                                "expectedHost": emit_scope,
-                                "event": { "type": "data", "data": chunk },
-                            }),
-                        );
-                    }
-                    msg = msg_rx.recv() => {
-                        let Some(msg) = msg else { break; };
-                        match msg {
-                            // Server sends raw PTY output as Text frames in v2 protocol.
-                            RelayWsMessage::Text(text) => {
-                                out_buf.push_str(&text);
-                                if out_buf.len() >= 64 * 1024 {
-                                    let chunk = std::mem::take(&mut out_buf);
-                                    let _ = host.send(
-                                        "terminal.event",
-                                        json!({
-                                            "hostID": host_id,
-                                            "sessionId": sid,
-                                            "expectedHost": emit_scope,
-                                            "event": { "type": "data", "data": chunk },
-                                        }),
-                                    );
-                                }
-                            }
-                            // Server sends 0x01-prefixed JSON control + data frames as Binary in v2 protocol.
-                            RelayWsMessage::Binary(bytes) => {
-                                match decode_terminal_control(&bytes) {
-                                    Some(TerminalControlFrame::Data(text)) => {
-                                        out_buf.push_str(&text);
-                                        if out_buf.len() >= 64 * 1024 {
-                                            let chunk = std::mem::take(&mut out_buf);
-                                            let _ = host.send(
-                                                "terminal.event",
-                                                json!({
-                                                    "hostID": host_id,
-                                                    "sessionId": sid,
-                                                    "expectedHost": emit_scope,
-                                                    "event": { "type": "data", "data": chunk },
-                                                }),
-                                            );
-                                        }
-                                    }
-                                    Some(TerminalControlFrame::Event(ev)) => {
-                                        if !out_buf.is_empty() {
-                                            let chunk = std::mem::take(&mut out_buf);
-                                            let _ = host.send(
-                                                "terminal.event",
-                                                json!({
-                                                    "hostID": host_id,
-                                                    "sessionId": sid,
-                                                    "expectedHost": emit_scope,
-                                                    "event": { "type": "data", "data": chunk },
-                                                }),
-                                            );
-                                        }
-                                        let _ = host.send(
-                                            "terminal.event",
-                                            json!({
-                                                "hostID": host_id,
-                                                "sessionId": sid,
-                                                "expectedHost": emit_scope,
-                                                "event": ev,
-                                            }),
-                                        );
-                                    }
-                                    Some(TerminalControlFrame::Ignore) | None => {}
-                                }
-                            }
-                            RelayWsMessage::Closed(_) => break,
-                        }
-                    }
-                }
-            }
-            if !out_buf.is_empty() {
-                let _ = host.send(
-                    "terminal.event",
-                    json!({
-                        "hostID": host_id,
-                        "sessionId": sid,
-                        "expectedHost": emit_scope,
-                        "event": { "type": "data", "data": out_buf },
-                    }),
-                );
-            }
-            writer.abort();
-            let _ = host.send(
-                "terminal.event",
-                json!({
-                    "hostID": host_id,
-                    "sessionId": sid,
-                    "expectedHost": emit_scope,
-                    "event": { "type": "closed" },
-                }),
-            );
-        });
-        return Ok(TerminalSession {
-            tx,
-            expected_host_id: connection.id,
-            task,
-        });
-    }
 
     let base = connection.url.trim_end_matches('/');
     let ws_base = if let Some(rest) = base.strip_prefix("https://") {
@@ -658,7 +721,7 @@ pub async fn open_terminal_socket(
                         }
                         Message::Binary(bytes) => {
                             match decode_terminal_control(&bytes) {
-                                Some(TerminalControlFrame::Data(text)) => {
+                                Some(TerminalControlFrame::Data(text, _)) => {
                                     out_buf.push_str(&text);
                                     if out_buf.len() >= 64 * 1024 {
                                         let chunk = std::mem::take(&mut out_buf);

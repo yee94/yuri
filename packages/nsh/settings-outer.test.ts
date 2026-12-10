@@ -143,7 +143,7 @@ test('built-in skills and supporting files remain readable without exposing writ
   ]);
 }, 45_000);
 
-test('native notification permission and explicit saves preserve Web focus and template settings', () => {
+test('native notification permission and immediate saves preserve Web focus and template settings', () => {
   nativeTest([
     'await app.waitFor("text:Notifications");',
     'await app.press("text:Notifications");',
@@ -152,8 +152,6 @@ test('native notification permission and explicit saves preserve Web focus and t
     'expect(app.shows("id:settings-notifications-focused")).toBe(false);',
     'await app.waitFor("id:notification-native-policy");',
     'await app.press("id:notification-enable-off");',
-    'await app.waitUntil(() => app.enabled("id:settings-notifications-save"));',
-    'await app.press("id:settings-notifications-save");',
     'await app.waitFor("text:Saved");',
     'await app.back();',
     'await app.press("id:settings-outer-audit");',
@@ -179,14 +177,11 @@ test('native notification permission and explicit saves preserve Web focus and t
     'await app.setColorScheme("light");',
     'await app.press("id:notification-enable-on");',
     'await app.waitFor("id:notification-error");',
-    'expect(app.enabled("id:settings-notifications-save")).toBe(false);',
     'await app.press("id:notification-settings");',
     'await app.back();',
     'await app.press("text:Notifications");',
     'await app.waitFor("text:Allowed");',
     'await app.press("id:notification-enable-on");',
-    'await app.waitUntil(() => app.enabled("id:settings-notifications-save"));',
-    'await app.press("id:settings-notifications-save");',
     'await app.waitFor("text:Saved");',
     'await app.back();',
     'await app.press("id:settings-outer-audit");',

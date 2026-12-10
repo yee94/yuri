@@ -18,7 +18,7 @@ const MAX_NOTES = 16_384, REQUEST_TIMEOUT = 8_000, CHANGELOG_CACHE = 2;
 
 const releaseParts = (v: string) => { const m = v.trim().match(RELEASE); return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? Infinity : Number(m[4])] : null; };
 const releaseVersion = (v: string) => releaseParts(v) ? v.trim().replace(/^v/, '') : null;
-function compareRelease(left: string, right: string) {
+export function compareRelease(left: string, right: string) {
   const a = releaseParts(left), b = releaseParts(right);
   if (!a || !b) throw new Error('release_version_invalid');
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;

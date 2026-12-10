@@ -274,6 +274,7 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
       './projects-order-touch': { createProjectsSessionDrag: vi.fn(), sessionDragHandlers: () => ({}) },
       './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], recordHeight: () => {}, bindRow: () => () => {}, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: 'SessionListAnimatedRow' },
       './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
+      './session-title-actions': {},
       './text-motion': { NativeShimmerText: 'NativeShimmerText' },
       './kit': {
         createDebouncedCallback: (fn: () => void) => ({ run: fn, cancel: () => {} }),
