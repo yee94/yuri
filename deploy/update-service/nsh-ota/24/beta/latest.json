@@ -1,18 +1,18 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.48",
-  "notes": "## [0.4.0-beta.49] - 2026-12-10\n\n- 🔧 **修复移动端 `!` Shell 模式前缀残留与视觉/交互问题**：输入 `!` 进入 Shell 模式后同步清空原生输入框内的前导 `!` 字符（避免执行时拼接成 `!cmd` 报错），补齐 iOS 26+ 液态玻璃输入框激活态 24pt 圆角边框，展开态与折叠态激活图标统一为实心发光小图标，并支持外接键盘按 `Esc` 退出 Shell 模式。\n",
+  "notes": "## [0.4.0-beta.50] - 2026-12-10\n\n- 🔧 **修复移动端新建会话原地进入对话后缺失 BTW 侧聊功能**：对齐 BTW 路由激活校验与 `pageRoute`，使通过新建会话首条消息原地切入的对话也能正常激活 BTW 侧聊（恢复选中文本底栏的「问一嘴」按钮与 `/btw` 命令入口）。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.48"
     }
   },
   "package": {
-    "version": "0.4.0-beta.49",
-    "build": 1158,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/24/bundles/yuri-nsh-beta-1158.nshpkg",
-    "sha256": "07c624905b4ba6e9271e26f7f575efb46e5b1577d0304623889f2857ec5843d7",
-    "size": 22660453,
+    "version": "0.4.0-beta.50",
+    "build": 1159,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/24/bundles/yuri-nsh-beta-1159.nshpkg",
+    "sha256": "066ee9d85c670fe7ecdbdcab3728f81c19abafaca2cd9a43affc85fa10aebd30",
+    "size": 22660585,
     "minRuntime": "0.9.0"
   }
 }
