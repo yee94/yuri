@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.62",
+  "notes": "## [0.4.0-beta.63] - 2026-12-10\n\n- 🔧 **修复长文朗读中途停止**：桌面和移动端遇到播放中断或卡住时，会从当前段落自动重试。火山流式朗读可从最后播到的字幕句继续。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.62"
@@ -10,11 +11,11 @@
     }
   },
   "package": {
-    "version": "0.4.0-beta.62",
-    "build": 1171,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/26/bundles/yuri-nsh-beta-1171.nshpkg",
-    "sha256": "81335682b2e6561757be104fa4f56aeccb350a028d23bbd951155e034df3ac08",
-    "size": 22739839,
+    "version": "0.4.0-beta.63",
+    "build": 1172,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/26/bundles/yuri-nsh-beta-1172.nshpkg",
+    "sha256": "1950116ad3b8d33aa89d9adfbbc09759c201aadca800f0c7f74c8959f915888d",
+    "size": 22743086,
     "minRuntime": "0.9.0"
   }
 }

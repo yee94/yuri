@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.62",
+  "notes": "## [0.4.0-beta.63] - 2026-12-10\n\n- 🔧 **修复长文朗读中途停止**：桌面和移动端遇到播放中断或卡住时，会从当前段落自动重试。火山流式朗读可从最后播到的字幕句继续。\n",
   "platforms": {
     "macos-aarch64": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.62/Yuri-0.4.0-beta.62-mac-arm64.tar.gz",
@@ -14,11 +15,11 @@
     }
   },
   "package": {
-    "version": "0.4.0-beta.62",
-    "build": 1171,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/18/bundles/yuri-nsh-desktop-beta-1171.nshpkg",
-    "sha256": "bd3ef1adce26dc72621e2337daa6ef6c5562da300da6f85a698ba41b9c0e3f20",
-    "size": 22844046,
+    "version": "0.4.0-beta.63",
+    "build": 1172,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/18/bundles/yuri-nsh-desktop-beta-1172.nshpkg",
+    "sha256": "90491c6ae2322c79dc4f07b2385f64762027043977a23914b92326302b1e4ade",
+    "size": 22847109,
     "minRuntime": "0.9.0"
   }
 }
