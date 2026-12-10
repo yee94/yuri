@@ -757,19 +757,29 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
-  test('opens a new workspace window without putting its welcome page over the source conversation', () => {
+  test.each([
+    ['shortcut', 'await app.keyboard.press("mod+shift+n");'],
+    ['Dock menu', 'await app.host.send("desktop.dockMenu", { id: "new-window" });'],
+  ])('keeps workspace content isolated when opening a new window from the %s', (_entry, openWindow) => {
     runDesktopSmoke(`
+      const source = "id:desktop-app-root >> nth=0";
+      const opened = "id:desktop-app-root >> nth=1";
+      const welcome = " >> id:desktop-new-session-welcome";
+      const transcript = " >> id:desktop-chat-transcript";
       await app.waitFor("id:desktop-new-session-welcome");
       await app.press("id:desktop-session-row-ses_desk_1");
-      await app.waitFor("id:desktop-chat-transcript");
-      await app.keyboard.press("mod+shift+n");
+      await app.waitFor(source + transcript);
+      ${openWindow}
       await app.waitUntil(() => app.windowIds().includes("main-2"));
-      await app.waitFor("id:desktop-new-session-welcome");
-      expect(app.layout("id:desktop-chat-transcript")).toBeNull();
+      await app.waitFor(opened + welcome);
+      expect(app.layout(opened + transcript)).toBeNull();
+      expect(app.layout(source + welcome)).toBeNull();
+      expect(app.layout(source + transcript)?.hidden).toBe(false);
+      expect(app.viewStyle(opened)?.backgroundColor?.slice(-2)).toBe("ff");
       await app.window("main-2").pressClose();
-      await app.waitFor("id:desktop-chat-transcript");
-      expect(app.layout("id:desktop-new-session-welcome")).toBeNull();
-    `);
+      await app.waitFor(source + transcript);
+      expect(app.layout(opened)).toBeNull();
+    `, { platform: 'macos' });
   }, 65_000);
 
   test('opens an external deep link at startup and another in the running workspace', () => {

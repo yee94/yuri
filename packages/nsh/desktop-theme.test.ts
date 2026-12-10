@@ -113,6 +113,17 @@ function loadDesktopTheme(options: {
 }
 
 describe('desktop-theme Electron theme projection', () => {
+  test('composites a translucent Host background into an opaque workspace canvas', () => {
+    const theme = cursorDarkRaw as unknown as Theme;
+    const dark: Theme = {
+      ...theme,
+      colors: { ...theme.colors, surface: { ...theme.colors.surface, background: '#3A3A3A80' } },
+    };
+    const { api } = loadDesktopTheme({ webTheme: { dark } });
+
+    expect(api.desktopStageOpaqueColor()).toBe('#2A2A2A');
+  });
+
   test('uses Electron blue sessionUnread distinct from red assistant unreadBadge and lifts dark sidebar ink', () => {
     const { api } = loadDesktopTheme({
       scheme: 'dark',

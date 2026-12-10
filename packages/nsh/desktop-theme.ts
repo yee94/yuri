@@ -417,9 +417,15 @@ export function desktopStageSurfaceColor(): string {
   return desktopPalette().background;
 }
 
-/** Opaque base color matching `desktopStageSurfaceColor()` for smooth top/bottom gradient scrims. */
+const opaqueDesktopStageColor = computed(() => {
+  const { background, dark } = desktopPalette();
+  const base = dark ? ELECTRON_DARK_PALETTE.background : ELECTRON_LIGHT_PALETTE.background;
+  return background === 'transparent' ? base : compositeOverOpaque(background, base);
+});
+
+/** Opaque workspace canvas and matching top/bottom gradient scrims. */
 export function desktopStageOpaqueColor(): string {
-  return desktopPalette().background;
+  return opaqueDesktopStageColor();
 }
 
 /**

@@ -211,7 +211,7 @@ import {
   type DesktopContextUsage,
 } from './desktop-state';
 import { archiveDesktopSessions } from './desktop-session-mutations';
-import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette, desktopStageSurfaceColor } from './desktop-theme';
+import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette, desktopStageOpaqueColor } from './desktop-theme';
 import { DesktopHeader, DesktopTitlebarLeftControls } from './desktop-titlebar';
 
 const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
@@ -1924,9 +1924,9 @@ function YuriDesktopShell(props: {
   ];
 
   const rootBackgroundColor = () =>
-    platform.os === 'macos' && boot.phase() === 'ready' && isConnected()
+    platform.os === 'macos' && boot.phase() === 'ready' && isConnected() && desktopState.firstRunTourActive()
       ? 'transparent'
-      : p().background;
+      : desktopStageOpaqueColor();
 
   return (
     <DesktopZoomViewport testID="desktop-app-root" backgroundColor={rootBackgroundColor}>
@@ -2051,7 +2051,7 @@ function YuriDesktopShell(props: {
           <ResizablePanelGroup
             axis="horizontal"
             disabled={!sidebarPanel.open() || sidebarPanel.animating()}
-            style={{ flex: 1, backgroundColor: p().background }}
+            style={{ flex: 1 }}
             handleClass={DESKTOP_SPLIT_HANDLE_CLASS}
             handleThumbClass={DESKTOP_SPLIT_THUMB_CLASS}
           >
@@ -2090,7 +2090,7 @@ function YuriDesktopShell(props: {
 
             {/* Primary Stage (Exclusive views OR ChatWorkspace + ContextPanel) */}
             <ResizablePanel minSize={DESKTOP_GEOMETRY.primaryChatMinWidth}>
-              <View style={{ flex: 1, flexDirection: 'column', backgroundColor: desktopStageSurfaceColor() }}>
+              <View style={{ flex: 1, flexDirection: 'column' }}>
                 {/* Auth Expired / Relay Re-authorization Recovery Banner */}
                 <If when={needsReauth()}>
                   <View
