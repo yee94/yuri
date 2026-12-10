@@ -33,7 +33,7 @@ test('committed NSH body admits only completed new replies, queues on the one sh
     'await app.waitFor("text:segments:2 owners:1 prepares:1");',
   ]);
 }, 60000);
-test('unmounted bodies never enqueue, and automatic synthesis failure halts without a toast or retry', () => {
+test('unmounted bodies never enqueue, and automatic synthesis failure halts after bounded retries', () => {
   fixture([
     'await app.waitFor("id:committed-reply-body");',
     'await app.press("id:auto-toggle");',
@@ -51,7 +51,7 @@ test('unmounted bodies never enqueue, and automatic synthesis failure halts with
     'expect(app.shows("text:chat.messageBody.tts.failed")).toBe(false);',
     'await app.press("id:auto-next");',
     'await app.press("id:auto-metrics");',
-    'await app.waitFor("text:segments:1 owners:1 prepares:1");',
+    'await app.waitFor("text:segments:3 owners:1 prepares:1");',
     'expect(app.texts().join(" ")).not.toContain("Private fixture audio failure");',
   ]);
 }, 60000);

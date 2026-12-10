@@ -5,7 +5,7 @@ export function createHost() {
   return { call(name) {
     if (name === 'speech.prepare') return { visible: true, provider: 'openai-compatible', mode: 'sanitized' };
     if (name === 'speech.segment') {
-      if (++segments === 2) throw new Error('Neutral audio fixture failure');
+      if (++segments === 2) throw new Error('speech_unavailable');
       return new Promise(resolve => { pending = resolve; });
     }
     if (name === 'speech.stop' || name === 'speech.release') { pending?.(); pending = undefined; return null; }

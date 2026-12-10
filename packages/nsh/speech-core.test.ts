@@ -10,9 +10,10 @@ function deferred() {
 function setup(work?: (name: string, value: Record<string, unknown>) => Promise<unknown>) {
   let state: SpeechState = { status: 'unloaded' }, valid = true;
   const passage = vi.fn();
+  const playbackFailed = vi.fn();
   const call = vi.fn(async (name: string, value: Record<string, unknown>) => work ? work(name, value) : name === 'speech.prepare' ? settings : undefined);
-  const controller = createSpeechController({ owner: 'neutral-owner', current: () => valid, call, changed: value => { state = value; }, passage });
-  return { controller, call, passage, state: () => state, invalidate: () => { valid = false; } };
+  const controller = createSpeechController({ owner: 'neutral-owner', current: () => valid, call, changed: value => { state = value; }, passage, playbackFailed });
+  return { controller, call, passage, playbackFailed, state: () => state, invalidate: () => { valid = false; } };
 }
 
 test('tracking follows the native start of each current segment and clears on stop', async () => {
@@ -148,21 +149,140 @@ test('two rapid play gestures cannot share an operation after asynchronous stop 
   expect(segments).toHaveLength(1);
   expect(segments[0][1].text).toBe('Second response.');
 });
-test('failure retains the interrupted segment for retry', async () => {
+test('automatically continues a long reply from the failed passage', async () => {
   let count = 0;
   const x = setup(async name => {
     if (name === 'speech.prepare') return settings;
-    if (name === 'speech.segment' && ++count === 2) throw new Error('Fixture failure');
+    if (name === 'speech.segment' && ++count === 2) throw new Error('Fixture disconnect');
   });
-  const text = 'Neutral sentence. '.repeat(70);
-  await x.controller.play('one', text);
-  expect(x.state().status).toBe('error');
-  expect(x.controller.canResume('one', text)).toBe(true);
-  const before = x.call.mock.calls.filter(([n]) => n === 'speech.segment').map(([, v]) => v.text);
-  await x.controller.play('one', text);
-  const all = x.call.mock.calls.filter(([n]) => n === 'speech.segment').map(([, v]) => v.text);
-  expect(all[2]).toBe(before[1]);
+  const passages = ['First passage.', 'Interrupted passage.', ...Array.from({ length: 30 }, (_, index) => `Following passage ${index}.`)];
+  const text = passages.join('\n\n');
+  expect(await x.controller.play('one', text)).toBe('completed');
+  const spoken = x.call.mock.calls.filter(([n]) => n === 'speech.segment').map(([, v]) => v.text);
+  expect(spoken).toEqual([passages[0], passages[1], ...passages.slice(1)]);
+  expect(x.playbackFailed).not.toHaveBeenCalled();
   expect(x.controller.canResume('one', text)).toBe(false);
+});
+
+test('Volcengine auto-read recovers from the last audible subtitle and continues the remaining text', async () => {
+  const initial = deferred();
+  let count = 0;
+  const x = setup(async name => name === 'speech.prepare' ? { ...settings, provider: 'volcengine' }
+    : name === 'speech.segment' && ++count === 1 ? initial.promise : undefined);
+  const source = '第一句。\n\n**第二句。**\n\n第三句。';
+  const segments = () => x.call.mock.calls.filter(([name]) => name === 'speech.segment').map(([, value]) => value);
+  const playback = x.controller.play('reply', source, true, 'auto-read');
+  await vi.waitFor(() => expect(segments()).toHaveLength(1));
+  const subtitle = (text: string, startTime: number) => ({ text, words: [{ word: text, startTime, endTime: startTime + 1 }] });
+  x.controller.event('speech.playing', { ...segments()[0], subtitles: [subtitle('第二句。', 2), subtitle('第三句。', 4)] });
+  x.controller.event('speech.position', { ...segments()[0], position: 2.25 });
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 3, end: 6 });
+  initial.reject(new Error('Fixture disconnect'));
+  expect(await playback).toBe('completed');
+  expect(segments()).toEqual([
+    expect.objectContaining({ text: '第一句。\n\n第二句。\n\n第三句。', source: 'auto-read' }),
+    expect.objectContaining({ text: '第二句。\n\n第三句。', source: 'auto-read' }),
+  ]);
+  expect(x.controller.canResume('reply', source)).toBe(false);
+});
+
+test('a stalled segment is stopped before retry and its late completion is ignored', async () => {
+  vi.useFakeTimers();
+  try {
+    const stalled = deferred(), resumed = deferred();
+    let count = 0;
+    const x = setup(async name => name === 'speech.prepare' ? settings
+      : name === 'speech.segment' ? ++count === 1 ? stalled.promise : resumed.promise : undefined);
+    const play = x.controller.play('reply', 'A stalled passage.');
+    await vi.advanceTimersByTimeAsync(46_200);
+    expect(x.call.mock.calls.map(([name]) => name)).toEqual(['speech.stop', 'speech.prepare', 'speech.segment', 'speech.stop', 'speech.segment']);
+    stalled.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(x.state().status).toBe('loading');
+    resumed.resolve();
+    expect(await play).toBe('completed');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a long Volcengine stream keeps playing while its media clock advances and retries when it freezes', async () => {
+  vi.useFakeTimers();
+  try {
+    const pending = deferred();
+    let count = 0;
+    const x = setup(async name => name === 'speech.prepare' ? { ...settings, provider: 'volcengine' }
+      : name === 'speech.segment' && ++count === 1 ? pending.promise : undefined);
+    const text = '第一句话。'.repeat(1200) + '接下来开始。';
+    const playback = x.controller.play('long', text);
+    await vi.advanceTimersByTimeAsync(0);
+    const segment = x.call.mock.calls.find(([name]) => name === 'speech.segment')![1];
+    const subtitle = { text: '接下来开始。', words: [{ word: '接下来开始', startTime: 300, endTime: 301 }] };
+    x.controller.event('speech.playing', { ...segment, subtitles: [subtitle] });
+    for (let i = 1; i <= 10; i++) {
+      x.controller.event('speech.position', { ...segment, position: i * 30 + 0.5 });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(x.call.mock.calls.filter(([name]) => name === 'speech.segment')).toHaveLength(1);
+    }
+    await vi.advanceTimersByTimeAsync(46_200);
+    expect(await playback).toBe('completed');
+    expect(x.call.mock.calls.filter(([name]) => name === 'speech.segment').map(([, value]) => value.text)).toEqual([text, '接下来开始。']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  ['transient failure', 'Fixture connection lost', 3, 'failed'],
+  ['authorization failure', 'tts_http_403', 1, 'failed'],
+  ['unavailable native provider', 'unavailable', 1, 'failed'],
+  ['cancelled native owner', 'cancelled', 1, 'cancelled'],
+])('%s settles once and retains the passage for manual resume', async (_name, reason, attempts, result) => {
+  vi.useFakeTimers();
+  try {
+    let recovered = false;
+    const x = setup(async name => {
+      if (name === 'speech.prepare') return settings;
+      if (name === 'speech.segment' && !recovered) throw new Error(reason);
+    });
+    const text = 'A passage that can be resumed.';
+    const play = x.controller.play('reply', text);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await play).toBe(result);
+    expect(x.call.mock.calls.filter(([name]) => name === 'speech.segment')).toHaveLength(attempts);
+    expect(x.playbackFailed).toHaveBeenCalledTimes(result === 'failed' ? 1 : 0);
+    expect(x.controller.canResume('reply', text)).toBe(true);
+    recovered = true;
+    expect(await x.controller.play('reply', text)).toBe('completed');
+    expect(x.controller.canResume('reply', text)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(['stop', 'replace', 'invalidate', 'dispose', 'target change'])('%s during recovery retires the pending retry', async action => {
+  vi.useFakeTimers();
+  try {
+    let targetCurrent = true;
+    const x = setup(async (name, value) => {
+      if (name === 'speech.prepare') return settings;
+      if (name === 'speech.segment' && value.text === 'Interrupted.') throw new Error('Fixture connection lost');
+    });
+    const playback = x.controller.play('original', 'Interrupted.', false, 'manual', () => targetCurrent);
+    await vi.advanceTimersByTimeAsync(0);
+    if (action === 'stop') await x.controller.stop();
+    if (action === 'replace') expect(await x.controller.play('replacement', 'Replacement.')).toBe('completed');
+    if (action === 'invalidate') x.controller.event('speech.invalidated', { owner: 'neutral-owner' });
+    if (action === 'dispose') await x.controller.dispose();
+    if (action === 'target change') targetCurrent = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await playback).toBe('cancelled');
+    expect(x.call.mock.calls.filter(([name, value]) => name === 'speech.segment' && value.text === 'Interrupted.')).toHaveLength(1);
+    expect(x.playbackFailed).not.toHaveBeenCalled();
+    if (action === 'target change') expect(x.state().status).toBe('idle');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 test.each([false, true])('manual interruption restores the right passage with restart=%s', async restart => {
   const interrupted = deferred(), resumed = deferred();

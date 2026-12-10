@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, test } from 'vitest';
 
-test('NSH production assistant action stops, dismisses the menu, resumes and restarts', () => {
+test.each(['web', 'macos'])('NSH production assistant action on %s stops, dismisses the menu, resumes and restarts', platform => {
   const cwd = path.dirname(fileURLToPath(import.meta.url));
   const fixture = mkdtempSync(path.join(cwd, '.nsh/speech-menu-'));
   try {
@@ -12,7 +12,7 @@ test('NSH production assistant action stops, dismisses the menu, resumes and res
     writeFileSync(script, [
       'import { expect, open, test } from "nsh/test";',
       'test("speech action", async () => {',
-      `const app = await open(${JSON.stringify(path.join(cwd, 'speech-test-app.tsx'))}, { platform: 'web' });`,
+      `const app = await open(${JSON.stringify(path.join(cwd, 'speech-test-app.tsx'))}, { platform: '${platform}' });`,
       'await app.waitFor("id:speech-neutral-message");',
       'await app.waitFor("id:history-copy-neutral-message");',
       'await app.press("id:speech-neutral-message");',
@@ -28,6 +28,7 @@ test('NSH production assistant action stops, dismisses the menu, resumes and res
       'await app.press("text:Resume playback");',
       'await app.waitFor("id:speech-toast");',
       'expect(app.shows("id:speech-error-neutral-message")).toBe(false);',
+      'await app.waitUntil(() => !app.shows("id:speech-toast"));',
       'await app.press("id:speech-neutral-message");',
       'await app.press("text:Restart playback");',
       'await app.waitFor("text:loading");',
