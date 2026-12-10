@@ -1,17 +1,17 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.56",
+  "version": "0.4.0-beta.57",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.56"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.57"
     }
   },
   "package": {
-    "version": "0.4.0-beta.56",
-    "build": 1165,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/25/bundles/yuri-nsh-beta-1165.nshpkg",
-    "sha256": "a99038658d68092698dee196961599d4b6d189e68d2b33aacfeecfb184ac66e5",
-    "size": 22686168,
+    "version": "0.4.0-beta.57",
+    "build": 1166,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/25/bundles/yuri-nsh-beta-1166.nshpkg",
+    "sha256": "9a10e4dd57552a70b04eeded403ee61f343dd8bc14af48d9e48860b792b3a668",
+    "size": 22730808,
     "minRuntime": "0.9.0"
   }
 }
