@@ -1,25 +1,16 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.54",
-  "notes": "## [0.4.0-beta.55] - 2026-12-10\n\n- 🔧 **修复项目会话列表刷新与排序**：本机和远程项目按最近活动排序，重连后同步会话归属与最近活动。会话移到其他目录后，原目录的旧条目会清除。\n",
+  "version": "0.4.0-beta.56",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.54/Yuri-0.4.0-beta.54-mac-arm64.tar.gz",
-      "sha256": "85d173f433fff97a176b60832cbde5f1d7ddd8fd9b35c1027fc935f9db5a2e8b",
-      "size": 78888255
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.56/Yuri-0.4.0-beta.56-mac-arm64.tar.gz",
+      "sha256": "5870f16c461d0bf24a9eeaf8fcf0dac9264bf04011bf97fbd44fb7b69b02da59",
+      "size": 78895881
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.54/Yuri-0.4.0-beta.54-win-x64.zip",
-      "sha256": "a9f5464c6bac9a23be1d970d0428c924df76cc1a42297cdd7eed8881f7510152",
-      "size": 102968171
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.56/Yuri-0.4.0-beta.56-win-x64.zip",
+      "sha256": "fde011480d29578ad7558ecb26b952f6872d6a64f36af84d829d68d5462e05c8",
+      "size": 102971988
     }
-  },
-  "package": {
-    "version": "0.4.0-beta.55",
-    "build": 1164,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/13/bundles/yuri-nsh-desktop-beta-1164.nshpkg",
-    "sha256": "fdf33092d608441b7689c1e49d652ebbdf99c939cd9901b46507c73c0c5fac38",
-    "size": 22755475,
-    "minRuntime": "0.9.0"
   }
 }

@@ -1,18 +1,17 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.54",
-  "notes": "## [0.4.0-beta.55] - 2026-12-10\n\n- 🔧 **修复项目会话列表刷新与排序**：本机和远程项目按最近活动排序，重连后同步会话归属与最近活动。会话移到其他目录后，原目录的旧条目会清除。\n",
+  "version": "0.4.0-beta.56",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.54"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.56"
     }
   },
   "package": {
-    "version": "0.4.0-beta.55",
-    "build": 1164,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/25/bundles/yuri-nsh-beta-1164.nshpkg",
-    "sha256": "918e63bfa376a210a33d11ecbab670091aa4ae2045b6dd814d3433408d3bb670",
-    "size": 22673469,
+    "version": "0.4.0-beta.56",
+    "build": 1165,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/25/bundles/yuri-nsh-beta-1165.nshpkg",
+    "sha256": "a99038658d68092698dee196961599d4b6d189e68d2b33aacfeecfb184ac66e5",
+    "size": 22686168,
     "minRuntime": "0.9.0"
   }
 }
