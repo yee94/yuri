@@ -3090,6 +3090,7 @@ export const dict: Record<I18nKey, string> = {
   'desktopHostSwitcher.actions.setAsDefault': 'デフォルトに設定',
   'desktopHostSwitcher.actions.openInNewWindowAria': '新しいウィンドウで開く',
   'desktopHostSwitcher.actions.openInNewWindow': '新しいウィンドウで開く',
+  'desktop.dockMenu.newWindow': '新規ウィンドウ',
   'desktopHostSwitcher.actions.addInstance': 'インスタンスを追加',
   'desktopHostSwitcher.actions.cancel': 'キャンセル',
   'desktopHostSwitcher.actions.save': '保存',

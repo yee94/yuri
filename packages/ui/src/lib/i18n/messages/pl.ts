@@ -2088,6 +2088,7 @@ export const dict: Record<I18nKey, string> = {
   'desktopHostSwitcher.actions.edit': 'Edytuj',
   'desktopHostSwitcher.actions.instanceActionsAria': 'Akcje instancji',
   'desktopHostSwitcher.actions.openInNewWindow': 'Otwórz w nowym oknie',
+  'desktop.dockMenu.newWindow': 'Nowe okno',
   'desktopHostSwitcher.actions.openInNewWindowAria': 'Otwórz w nowym oknie',
   'desktopHostSwitcher.actions.refresh': 'Odśwież',
   'desktopHostSwitcher.actions.refreshInstancesAria': 'Odśwież instancje',

@@ -273,7 +273,10 @@ function DesktopSettingsWindowBody(props: {
   const fieldMatches = computed(() => {
     const q = ui.search().trim();
     if (!q) return [];
-    return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE).slice(0, 16);
+    const local = app.connection()?.id === 'local';
+    return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE)
+      .filter(item => !local || item.id !== 'about.host-update')
+      .slice(0, 16);
   });
 
   const filteredGroups = computed(() => {

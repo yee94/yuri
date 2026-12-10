@@ -108,7 +108,7 @@ import {
 } from './desktop-notifications';
 import { hasNativeConfirmation, NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeActionSheetHost } from './native-action-menu';
-import { NativeClientUpdateNotice } from './settings-client-update';
+import { NativeClientUpdateNotice, requestClientUpdateCheck } from './settings-client-update';
 import { DesktopStarPrompt } from './desktop-star-prompt';
 import type { DesktopChatProps } from './desktop-chat';
 import { DesktopAssistantsView } from './desktop-views';
@@ -275,6 +275,42 @@ function runInFocusedDesktopWindow(work: () => void) {
   runWithDesktopWindowState(targetId, () => runWithHostRuntime(hostRuntime, work));
 }
 
+const openNewWindowFromMenu = () => runInFocusedDesktopWindow(() => {
+  openNewDesktopWindow();
+});
+
+const openNewSessionFromMenu = () => runInFocusedDesktopWindow(() => {
+  if (!app.connection() || desktopHasOpenModal()) return;
+  desktopOpenNewSession();
+});
+
+const openNewMiniChatFromMenu = () => runInFocusedDesktopWindow(() => {
+  if (!app.connection() || desktopHasOpenModal()) return;
+  const winState = useDesktopWindowState();
+  const projects = app.projects();
+  const directory = desktopCurrentDirectory(projects);
+  const activeProject =
+    projects.find(item => item.id === (desktopState.activeProjectId() ?? app.activeProjectId())) ?? null;
+  openDesktopMiniChatWindow(
+    {
+      mode: 'draft',
+      directory: directory || activeProject?.path || '',
+      projectId: activeProject?.id ?? null,
+      ownerWindowId: winState.windowId,
+    },
+    { renderZoomViewport: DesktopZoomViewport },
+  );
+});
+
+const dockMenuActions: Record<string, () => void> = {
+  'new-window': openNewWindowFromMenu,
+  'new-session': () => {
+    focusAnyOpenDesktopWindow();
+    openNewSessionFromMenu();
+  },
+  'new-mini-chat': openNewMiniChatFromMenu,
+};
+
 function buildDesktopMenus(
   deferCommand: (cmd: Parameters<typeof emitDesktopShortcutCommand>[0]) => void,
 ): { label: string; submenu: MenuItem[] }[] {
@@ -286,22 +322,13 @@ function buildDesktopMenus(
         {
           label: t('desktopHostSwitcher.actions.openInNewWindow'),
           shortcut: menuShortcutFor('new_window'),
-          onSelect: () => {
-            runInFocusedDesktopWindow(() => {
-              openNewDesktopWindow();
-            });
-          },
+          onSelect: openNewWindowFromMenu,
         },
         { type: 'separator' },
         {
           label: t('sessions.sidebar.header.actions.newSession'),
           shortcut: menuShortcutFor('new_chat'),
-          onSelect: () => {
-            runInFocusedDesktopWindow(() => {
-              if (!app.connection() || desktopHasOpenModal()) return;
-              desktopOpenNewSession();
-            });
-          },
+          onSelect: openNewSessionFromMenu,
         },
         {
           label: t('helpDialog.item.createNewWorktreeDraft'),
@@ -317,25 +344,7 @@ function buildDesktopMenus(
         {
           label: t('settings.yuri.keyboardShortcuts.action.new_mini_chat.label'),
           shortcut: menuShortcutFor('new_mini_chat'),
-          onSelect: () => {
-            runInFocusedDesktopWindow(() => {
-              if (!app.connection() || desktopHasOpenModal()) return;
-              const winState = useDesktopWindowState();
-              const projects = app.projects();
-              const directory = desktopCurrentDirectory(projects);
-              const activeProject =
-                projects.find(item => item.id === (desktopState.activeProjectId() ?? app.activeProjectId())) ?? null;
-              openDesktopMiniChatWindow(
-                {
-                  mode: 'draft',
-                  directory: directory || activeProject?.path || '',
-                  projectId: activeProject?.id ?? null,
-                  ownerWindowId: winState.windowId,
-                },
-                { renderZoomViewport: DesktopZoomViewport },
-              );
-            });
-          },
+          onSelect: openNewMiniChatFromMenu,
         },
         {
           label: t('sessions.sidebar.header.actions.addProject'),
@@ -2648,7 +2657,17 @@ export function YuriDesktopApp() {
               {
                 label: 'Yuri',
                 submenu: [
-                  { role: 'about' as const },
+                  {
+                    label: t('sessions.sidebar.footer.actions.aboutYuri'),
+                    onSelect: () => runInFocusedDesktopWindow(() => desktopOpenSettings({ page: 'about' })),
+                  },
+                  {
+                    label: t('settings.yuri.about.actions.checkForUpdates'),
+                    onSelect: () => runInFocusedDesktopWindow(() => {
+                      desktopOpenSettings({ page: 'about', target: 'about.check-updates' });
+                      requestClientUpdateCheck();
+                    }),
+                  },
                   { type: 'separator' as const },
                   {
                     label: t('sessions.sidebar.footer.actions.settings'),
@@ -2667,7 +2686,21 @@ export function YuriDesktopApp() {
           : []),
         ...buildDesktopMenus(deferMenuCommand),
       ]);
+      if (mac) {
+        void native('desktop.dockMenu.set', {
+          items: [
+            { id: 'new-window', label: t('desktop.dockMenu.newWindow') },
+            {},
+            { id: 'new-session', label: t('sessions.sidebar.header.actions.newSession') },
+            { id: 'new-mini-chat', label: t('settings.yuri.keyboardShortcuts.action.new_mini_chat.label') },
+          ],
+        }).catch(() => {});
+      }
     });
+
+    cleanup(
+      host.on('desktop.dockMenu', payload => dockMenuActions[String(record(payload).id)]?.()),
+    );
 
     let quitInProgress = false;
     const performDesktopQuit = async () => {

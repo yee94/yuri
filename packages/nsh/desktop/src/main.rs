@@ -6,6 +6,7 @@ mod composer_inline_chip_icons;
 mod composer_inline_chips;
 #[cfg(feature = "dev")]
 mod dev_proxy;
+mod dock_menu;
 mod github_star;
 mod gui_plugin_server;
 mod local_server;
@@ -204,6 +205,7 @@ fn main() -> ExitCode {
         });
     }
     modifiers::install(&host);
+    dock_menu::install(&host);
     text_field_alignment::install();
     popup_panel_frame::install();
 

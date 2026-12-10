@@ -26,7 +26,10 @@ const PHASE_STATUS: Partial<Record<Phase, Parameters<typeof t>[0]>> = { checking
 /** Lightweight gate so desktop sidebar chrome mounts zero update hooks/sheets until an offer exists. */
 export const hasClientUpdateOffer = () => shared.offer() != null;
 
-export function createSettingsClientUpdate(active: () => boolean, notify: (message: ToastMessage) => void, fixture = false) {
+const [menuCheck, setMenuCheck] = createStore({ requested: false });
+export const requestClientUpdateCheck = () => setMenuCheck('requested', true);
+
+export function createSettingsClientUpdate(active: () => boolean, notify: (message: ToastMessage) => void, fixture = false, answersMenuCheck = false) {
   const shell = fixture ? null : shellInfo(), supported = !!shell?.version, sheetKey = `sheet-${++sheetSerial}`;
   const [local, setLocal] = createStore({ open: false, showUnsupported: false });
   const syncSheet = (shown: boolean) => shown ? visibleSheets.add(sheetKey) : visibleSheets.delete(sheetKey);
@@ -135,6 +138,14 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     } catch { const version = !sheetVisible() && platform?.desktop !== true ? shared.offer()?.update.version ?? null : null; setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) }); }
   }
 
+  if (answersMenuCheck) effect(() => {
+    if (!menuCheck.requested() || !active()) return;
+    untracked(() => {
+      setMenuCheck('requested', false);
+      void refresh().then(() => { if (shared.offer() && active()) setOpen(true); });
+    });
+  });
+
   const status = () => shared.phase() === 'ready' ? t(canRestart() ? 'settings.nsh.about.clientUpdateReadyRestart' : 'settings.nsh.about.clientUpdateReady') : PHASE_STATUS[shared.phase()] ? t(PHASE_STATUS[shared.phase()]!) : undefined;
   const actionLabel = () => {
     const p = shared.phase(), sel = shared.offer();
@@ -150,7 +161,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     if (p === 'ready' || p === 'restarting') return canRestart()
       ? { label: t(p === 'restarting' ? 'updateDialog.status.updating' : 'updateDialog.actions.restartToUpdate'), testID: 'about-client-restart', disabled: p === 'restarting', press: () => { void restart(); } }
       : { label: t('settings.nsh.about.clientUpdated'), testID: 'about-client-done', press: () => setOpen(false) };
-    return sel && p !== 'downloading' ? { label: t(sel.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : 'settings.yuri.about.actions.update'), testID: 'about-client-confirm', press: () => { void apply(sel); } } : undefined;
+    return sel && p !== 'downloading' ? { label: t(sel.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : platform?.desktop === true ? 'updateDialog.actions.downloadUpdate' : 'settings.yuri.about.actions.update'), testID: 'about-client-confirm', press: () => { void apply(sel); } } : undefined;
   };
   const dialog = () => {
     const sel = () => shared.offer(), fallbackNotes = () => { const q = notesQuery(), v = shared.releaseNotes(); return q && v?.key === q.key ? v.notes : null; };
@@ -160,7 +171,15 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   return {
     channel: shared.channel, busy, phase: shared.phase, progress: shared.progress, status, offer: shared.offer, showUnsupported: local.showUnsupported, actionLabel, dialog, restart, canRestart,
     openSheet: () => { if (active() && shared.offer()) setOpen(true); },
-    pressUpdate: async () => { if (!active()) return; if (shared.phase() === 'ready' && canRestart()) await restart(); else if (shared.offer() && shared.phase() !== 'checking') setOpen(true); else await refresh(); },
+    pressUpdate: async () => {
+      if (!active()) return;
+      if (shared.phase() === 'ready' && canRestart()) await restart();
+      else if (shared.offer() && shared.phase() !== 'checking') setOpen(true);
+      else {
+        await refresh();
+        if (platform?.desktop === true && shared.offer() && active()) setOpen(true);
+      }
+    },
     checkSilently: async () => { await refresh(undefined, true); return shared.phase() === 'idle' ? shared.offer() : null; },
     downloadSilently: (selected?: Offer) => { const f = selected ?? shared.offer(); if (f && active() && !busy() && shared.phase() !== 'ready' && canAutoDownload(f)) void apply(f); },
     updateNow: () => { const f = shared.offer(); if (f && active() && !busy() && shared.phase() !== 'ready') { setOpen(true); void apply(f); } },

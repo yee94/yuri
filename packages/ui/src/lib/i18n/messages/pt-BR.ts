@@ -3037,6 +3037,7 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.actions.setAsDefault": "Definir como padrão",
   "desktopHostSwitcher.actions.openInNewWindowAria": "Abrir em nova janela",
   "desktopHostSwitcher.actions.openInNewWindow": "Abrir em nova janela",
+  "desktop.dockMenu.newWindow": "Nova janela",
   "desktopHostSwitcher.actions.addInstance": "Adicionar instância",
   "desktopHostSwitcher.actions.cancel": "Cancelar",
   "desktopHostSwitcher.actions.save": "Salvar",

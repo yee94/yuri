@@ -3058,6 +3058,7 @@ export const dict: Record<I18nKey, string> = {
   'desktopHostSwitcher.actions.setAsDefault': '設為預設',
   'desktopHostSwitcher.actions.openInNewWindowAria': '在新視窗開啟',
   'desktopHostSwitcher.actions.openInNewWindow': '在新視窗開啟',
+  'desktop.dockMenu.newWindow': '新增視窗',
   'desktopHostSwitcher.actions.addInstance': '新增實例',
   'desktopHostSwitcher.actions.cancel': '取消',
   'desktopHostSwitcher.actions.save': '儲存',

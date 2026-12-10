@@ -424,6 +424,7 @@ describe('settings-client-update restart & notification flow', () => {
     await client.pressUpdate();
     await ticks();
     expect(env.checkForPackage).toHaveBeenCalledWith({ url: betaFeed, locale: 'zh-CN' });
+    expect(env.getSheet()?.open).toBe(true);
     expect(client.canRestart()).toBe(true);
 
     client.updateNow();
@@ -434,6 +435,22 @@ describe('settings-client-update restart & notification flow', () => {
     await ticks();
     expect(env.restartToPackage).toHaveBeenCalledTimes(1);
     expect(env.nativeCall).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('a menu check request runs once, only on the About client, and reports the result', async () => {
+    const notifications: ToastMessage[] = [];
+    const env = loadReactiveClientUpdate({ desktop: true, checkForPackage: async () => null });
+    const active = env.reactive.signal(true);
+    env.mod.createSettingsClientUpdate(active, () => {});
+    env.mod.createSettingsClientUpdate(active, msg => notifications.push(msg), false, true);
+    await ticks();
+    expect(env.checkForPackage).not.toHaveBeenCalled();
+
+    env.mod.requestClientUpdateCheck();
+    await ticks();
+    expect(env.checkForPackage).toHaveBeenCalledTimes(1);
+    expect(notifications).toEqual([{ kind: 'success', title: 'settings.yuri.about.toast.latestVersion' }]);
     env.reactive.dispose();
   });
 

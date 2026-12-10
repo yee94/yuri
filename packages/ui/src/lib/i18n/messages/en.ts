@@ -3092,6 +3092,7 @@ export const dict = {
   'desktopHostSwitcher.actions.setAsDefault': 'Set as default',
   'desktopHostSwitcher.actions.openInNewWindowAria': 'Open in new window',
   'desktopHostSwitcher.actions.openInNewWindow': 'Open in new window',
+  'desktop.dockMenu.newWindow': 'New Window',
   'desktopHostSwitcher.actions.addInstance': 'Add instance',
   'desktopHostSwitcher.actions.cancel': 'Cancel',
   'desktopHostSwitcher.actions.save': 'Save',

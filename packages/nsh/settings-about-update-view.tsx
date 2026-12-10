@@ -587,6 +587,6 @@ export function AboutUpdateSheet(props: AboutUpdateSheetProps) {
       <If when={props.busy}><Progress testID={props.progressID} value={props.progress ?? undefined} indeterminate={props.progress == null} accessibilityLabel={props.status ?? props.title} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={props.progress == null ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'} /></If>
     </Scroll>
     <SettingsErrorToast testID={`${props.progressID}-error`} title={props.error} />
-    <If when={props.action}>{action => <View class="shrink-0 items-end px-[18px] pb-4 pt-2"><SettingsActionButton label={action().label} disabled={action().disabled} testID={action().testID} onPress={() => action().press()} /></View>}</If>
+    <If when={props.action}>{action => <View class="shrink-0 flex-row justify-end px-[18px] pb-4 pt-2"><SettingsActionButton label={action().label} disabled={action().disabled} testID={action().testID} onPress={() => action().press()} /></View>}</If>
   </NativeSheet>;
 }

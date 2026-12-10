@@ -3037,6 +3037,7 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.actions.setAsDefault": "Встановити за умовчанням",
   "desktopHostSwitcher.actions.openInNewWindowAria": "Відкрити в новому вікні",
   "desktopHostSwitcher.actions.openInNewWindow": "Відкрити в новому вікні",
+  "desktop.dockMenu.newWindow": "Нове вікно",
   "desktopHostSwitcher.actions.addInstance": "Додати інстанс",
   "desktopHostSwitcher.actions.cancel": "Скасувати",
   "desktopHostSwitcher.actions.save": "Зберегти",

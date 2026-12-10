@@ -103,7 +103,7 @@ export function createSettingsAbout(initialDeps: AboutDependencies) {
 
   return {
     state: () => state, client, host, opencode, hostUpdate, diagnostics,
-    refresh: () => Promise.all([client(), host(), opencode(), hostUpdate(), diagnostics()]),
+    refresh: (includeHostUpdate = true) => Promise.all([client(), host(), opencode(), diagnostics(), ...(includeHostUpdate ? [hostUpdate()] : [])]),
     dispose: () => { alive = false; },
     replaceLane(next: AboutDependencies) {
       laneGen++; deps = next;

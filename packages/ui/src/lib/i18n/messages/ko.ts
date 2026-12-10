@@ -3091,6 +3091,7 @@ export const dict: Record<I18nKey, string> = {
   'desktopHostSwitcher.actions.setAsDefault': '기본값으로 설정',
   'desktopHostSwitcher.actions.openInNewWindowAria': '새 창에서 열기',
   'desktopHostSwitcher.actions.openInNewWindow': '새 창에서 열기',
+  'desktop.dockMenu.newWindow': '새 창',
   'desktopHostSwitcher.actions.addInstance': '인스턴스 추가',
   'desktopHostSwitcher.actions.cancel': '취소',
   'desktopHostSwitcher.actions.save': '저장',

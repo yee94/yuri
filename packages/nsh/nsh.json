@@ -134,6 +134,7 @@
       "desktop.openInApp",
       "desktop.getInstalledApps",
       "desktop.dictationCursor",
+      "desktop.dockMenu.set",
       "desktop.githubStar",
       "desktop.saveFile",
       "desktop.viewExport.capabilities",

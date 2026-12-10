@@ -25,6 +25,7 @@ const RESOURCE_KEYS = ['client', 'host', 'opencode', 'diagnostics'] as const;
 export function SettingsAbout(props: { target?: string; active?: boolean; dependencies?: Omit<AboutDependencies, 'changed'> }) {
   const runningClient = props.dependencies ? null : runningPackage() ?? shellInfo();
   const pageCurrent = () => props.active !== false && lifecycle() === 'active';
+  const showHost = () => platform?.desktop !== true || (props.dependencies?.hostID ?? app.connection()?.id) !== 'local';
   const lifetime = settingsPageLifetime(pageCurrent), pollTimer = createTimeout();
   let authority: object | null = null, hostReleaseToken = 0, watchedTask: string | undefined, scroll!: ScrollRef;
 
@@ -38,25 +39,25 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, undefined, androidNavigationHeaderTopInset);
   const controller = createSettingsAbout({ ...(props.dependencies ?? dependencies(lifetime.operation())), changed: next => setS('about', next) });
   const [s, setS] = createStore({ about: controller.state() as AboutState, toast: null as ToastMessage | null, hostOpen: false, cacheBusy: false, displayPlan: null as NonNullable<NonNullable<AboutState['hostUpdate']['value']>['plan']> | null, hostRelease: null as { key: string; status: 'loading' | 'ready' | 'failed'; release: PublicRelease | null } | null });
-  const client = createSettingsClientUpdate(pageCurrent, msg => setS('toast', msg), !!props.dependencies);
+  const client = createSettingsClientUpdate(pageCurrent, msg => setS('toast', msg), !!props.dependencies, true);
   const ClientDialog = client.dialog, updateTask = () => s.about().hostUpdate.value?.task;
   cleanup(() => controller.dispose());
 
   let assigned = lifetime.operation(), loaded = false;
   effect(() => {
-    const active = pageCurrent(), selected = client.channel(), op = active && lifetime.current() ? lifetime.operation() : null;
+    const active = pageCurrent(), show = showHost(), selected = client.channel(), op = active && lifetime.current() ? lifetime.operation() : null;
     untracked(() => {
       if (!props.dependencies && assigned !== op) { assigned = op; loaded = false; controller.replaceLane({ ...dependencies(op), changed: next => setS('about', next) }); }
       if (!active) { loaded = false; return; }
-      if (selected) controller.selectUpdateChannel(selected);
-      if (!loaded) { loaded = true; void controller.refresh(); }
+      if (show && selected) controller.selectUpdateChannel(selected);
+      if (!loaded) { loaded = true; void controller.refresh(show); }
     });
   });
 
   effect(() => {
     const visible = props.active !== false && lifecycle() === 'active', op = lifetime.operation(), watching = aboutUpdateActive(s.about().hostUpdate.value) || s.about().updateUncertain;
     pollTimer.clear();
-    if (!visible || !watching) return;
+    if (!visible || !showHost() || !watching) return;
     let stopped = false;
     const poll = () => pollTimer.schedule(() => { if (!stopped && op?.current()) void controller.reconcileUpdate().finally(() => { if (!stopped && op.current()) poll(); }); }, 2_000);
     untracked(poll);
@@ -64,6 +65,10 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   });
 
   const closeHost = () => { watchedTask = undefined; hostReleaseToken++; controller.cancelUpdate(); setS({ hostOpen: false, displayPlan: null, hostRelease: null }); };
+
+  effect(() => {
+    if (!showHost() && s.hostOpen()) untracked(closeHost);
+  });
 
   effect(() => {
     const task = updateTask();
@@ -99,7 +104,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
 
   async function checkHost() {
     const op = lifetime.operation();
-    if (!op?.current() || !pageCurrent()) return;
+    if (!op?.current() || !pageCurrent() || !showHost()) return;
     if (aboutUpdateActive(s.about().hostUpdate.value) || s.about().updateUncertain) { setS('hostOpen', true); await controller.reconcileUpdate(); return; }
     if (s.about().hostUpdate.refreshing || s.about().updateBusy) return;
     if (!s.about().hostUpdate.value?.plan && updateTask()?.status !== 'failed') await controller.reconcileUpdate();
@@ -160,11 +165,11 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     }
   };
 
-  return <View class="flex-1"><Scroll testID="about-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (props.active !== false && !refreshing()) void controller.refresh(); })}>
+  return <View class="flex-1"><Scroll testID="about-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (props.active !== false && !refreshing()) void controller.refresh(showHost()); })}>
     <View class="items-center gap-4"><YuriMark pixelSize={72} decorative testID="about-brand-mark" /><Text class="text-base font-semibold text-foreground">Yuri</Text></View>
     <SettingsGroup testID="about-versions">
       <SettingsRow label={t('settings.yuri.about.field.clientVersion')} testID="about-client-version-row"><View testID="about-client-version" class="shrink min-w-0"><SettingsValue numeric>{clientLabel()}</SettingsValue></View></SettingsRow>
-      <SettingsRow label={t('settings.yuri.about.field.instanceYuriVersion')} separated>
+      <If when={showHost()}><SettingsRow label={t('settings.yuri.about.field.instanceYuriVersion')} separated>
         <View class="flex-row items-center justify-end gap-2 min-w-0">
           <View testID="about-host-version" class="relative shrink min-w-0">
             <SettingsValue numeric>{hostVersion()}</SettingsValue>
@@ -176,7 +181,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
             </Button>
           </SettingsTarget>
         </View>
-      </SettingsRow>
+      </SettingsRow></If>
       <SettingsRow label={t('settings.yuri.about.field.instanceOpenCodeVersion')} description={guidance()} separated><View testID="about-opencode-version" class="shrink min-w-0"><SettingsValue numeric>{managementLabel()}</SettingsValue></View></SettingsRow>
       <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap items-center justify-end gap-2">
         <SettingsTarget id="about.feedback" target={props.target} onReveal={navigation.reveal}><AboutAction testID="about-feedback" label={t('settings.yuri.about.actions.submitFeedback')} icon="question" onPress={() => { void openAboutLink(`${githubUrl}/issues/new`); }} /></SettingsTarget>

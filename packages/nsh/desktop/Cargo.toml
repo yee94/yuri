@@ -63,6 +63,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSImageCell",
     "NSImageView",
     "NSLayoutManager",
+    "NSMenu",
+    "NSMenuItem",
     "NSParagraphStyle",
     "NSResponder",
     "NSScrollView",
