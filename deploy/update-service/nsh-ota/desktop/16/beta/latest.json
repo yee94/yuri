@@ -1,25 +1,16 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.58",
-  "notes": "## [0.4.0-beta.60] - 2026-12-10\n\n- 🔧 **修复 NSH 桌面新窗口画面重叠**，新会话页打开时会完整遮住后方窗口的对话内容。\n",
+  "version": "0.4.0-beta.61",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.58/Yuri-0.4.0-beta.58-mac-arm64.tar.gz",
-      "sha256": "d902d2741c900271b2fa53e08ce7fe296d3d152436c41c70a8c1059ba4784a75",
-      "size": 78924190
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.61/Yuri-0.4.0-beta.61-mac-arm64.tar.gz",
+      "sha256": "884614aa3a8b56ec0652f6b55222176c4ced7769e949ff13cce3f23d09df60be",
+      "size": 78922902
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.58/Yuri-0.4.0-beta.58-win-x64.zip",
-      "sha256": "aff6155231bba562988015d853753e7231736238f69a9a07483abf1dfde5a0dc",
-      "size": 103010593
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.61/Yuri-0.4.0-beta.61-win-x64.zip",
+      "sha256": "49633b1949e37c5de387a447d80db4d2f7b2c176900f7f80c84c7c0b915a1a08",
+      "size": 103020632
     }
-  },
-  "package": {
-    "version": "0.4.0-beta.60",
-    "build": 1169,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/16/bundles/yuri-nsh-desktop-beta-1169.nshpkg",
-    "sha256": "f078cad3f3ba8a65228b6993febfcb8b0a65e0fbd6dac3418202000a841fc393",
-    "size": 22833083,
-    "minRuntime": "0.9.0"
   }
 }
