@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tryEnterNativeShellMode } from './composer-command-router';
 import { messageFrom } from './model';
 import { nativeBodyPlan, nativeBodyRows, nativeMessageEntry, nativeUserCopyText } from './transcript-body-model';
 import { buildNativeShellPreview, readNativeShellAction } from './transcript-shell-model';
@@ -153,16 +154,105 @@ describe('NSH native `!` Shell message projection & card model', () => {
     expect(sessionComposer).toContain('props.shellMode === true');
     expect(sessionComposer).toContain('onExitShellMode');
     expect(sessionComposer).not.toContain('onToggleShellMode');
+    // iOS 26+ glassReady clears nativeComposerSurface, so shellMode must preserve borderRadius
+    expect(sessionComposer).toContain('borderRadius: nativeComposerSurface.borderRadius, borderWidth: 1, borderColor: mobileShellBorder()');
+    // Solid glowing small icon + Escape exit on both onKeyPress and keymap.bind
+    expect(sessionComposer).toContain('backgroundColor: mobileShellAccent(), ...mobileShellGlow()');
+    expect(sessionComposer).toContain("props.shellMode && e.key === 'Escape'");
+    expect(sessionComposer).toContain("keymap.bind(\n        'escape'");
 
     const chatPage = readFileSync(path.join(root, 'chat-page.tsx'), 'utf8');
     expect(chatPage).toContain('compact-shell-badge');
     expect(chatPage).toContain('onExitShellMode');
+    expect(chatPage).toContain('tryEnterNativeShellMode');
+    expect(chatPage).toContain('input: editor');
 
     const newSessionPage = readFileSync(path.join(root, 'new-session-page.tsx'), 'utf8');
     expect(newSessionPage).toContain('onExitShellMode');
+    expect(newSessionPage).toContain('tryEnterNativeShellMode');
+    expect(newSessionPage).toContain('input: editor');
 
     const stateTs = readFileSync(path.join(root, 'state.ts'), 'utf8');
     expect(stateTs).toContain("event.type === 'session.shell.started'");
     expect(stateTs).toContain("event.type === 'session.shell.ended'");
+  });
+
+  it('strips leading `!` from both draft state and native InputRef buffer when entering mobile Shell Mode', () => {
+    let mode: 'normal' | 'shell' = 'normal';
+    const drafts: string[] = [];
+    const setSelection = vi.fn();
+    const insertText = vi.fn();
+    const restoreSelection = vi.fn();
+
+    // Bare `!` on empty draft: controlled value stays `''`, so native InputRef must clear `'!'` directly
+    const enteredBare = tryEnterNativeShellMode({
+      enabled: true,
+      isShellMode: false,
+      composing: false,
+      previousDraft: '',
+      nextValue: '!',
+      setShellMode: () => { mode = 'shell'; },
+      setDraftText: next => { drafts.push(next); },
+      input: { setSelection, insertText },
+      restoreSelection,
+    });
+    expect(enteredBare).toBe(true);
+    expect(mode).toBe('shell');
+    expect(drafts).toEqual(['!', '']);
+    expect(setSelection).toHaveBeenCalledWith(0, 1);
+    expect(insertText).toHaveBeenCalledWith('');
+    expect(restoreSelection).not.toHaveBeenCalled();
+
+    // Leading `!` followed by pasted/typed command strips `!` and moves caret to end of command
+    mode = 'normal';
+    drafts.length = 0;
+    setSelection.mockClear();
+    insertText.mockClear();
+    const enteredWithCommand = tryEnterNativeShellMode({
+      enabled: true,
+      isShellMode: false,
+      composing: false,
+      previousDraft: '',
+      nextValue: '!opencode serve',
+      setShellMode: () => { mode = 'shell'; },
+      setDraftText: next => { drafts.push(next); },
+      input: { setSelection, insertText },
+      restoreSelection,
+    });
+    expect(enteredWithCommand).toBe(true);
+    expect(mode).toBe('shell');
+    expect(drafts).toEqual(['opencode serve']);
+    expect(setSelection).not.toHaveBeenCalled();
+    expect(insertText).not.toHaveBeenCalled();
+    expect(restoreSelection).toHaveBeenCalledWith('opencode serve'.length);
+
+    // Guards: non-empty draft, composing IME, or already in shell mode must not re-strip `!`
+    expect(tryEnterNativeShellMode({
+      enabled: true,
+      isShellMode: false,
+      composing: false,
+      previousDraft: 'hello',
+      nextValue: '!hello',
+      setShellMode: () => {},
+      setDraftText: () => {},
+    })).toBe(false);
+    expect(tryEnterNativeShellMode({
+      enabled: true,
+      isShellMode: false,
+      composing: true,
+      previousDraft: '',
+      nextValue: '!',
+      setShellMode: () => {},
+      setDraftText: () => {},
+    })).toBe(false);
+    expect(tryEnterNativeShellMode({
+      enabled: true,
+      isShellMode: true,
+      composing: false,
+      previousDraft: '',
+      nextValue: '!test',
+      setShellMode: () => {},
+      setDraftText: () => {},
+    })).toBe(false);
   });
 });

@@ -4,6 +4,10 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.49] - 2026-12-10
+
+- 🔧 **修复移动端 `!` Shell 模式前缀残留与视觉/交互问题**：输入 `!` 进入 Shell 模式后同步清空原生输入框内的前导 `!` 字符（避免执行时拼接成 `!cmd` 报错），补齐 iOS 26+ 液态玻璃输入框激活态 24pt 圆角边框，展开态与折叠态激活图标统一为实心发光小图标，并支持外接键盘按 `Esc` 退出 Shell 模式。
+
 ## [0.4.0-beta.48] - 2026-12-10
 
 - 🔧 **修复定时任务编辑保存「提交结果尚待确认」并补齐 Gateway 项目级定时任务接口**：补齐 `/api/projects/:projectId/scheduled-tasks` 的 `PUT`/`PATCH`/`DELETE`/`run`/`pause`/`resume` 路由与 `goalEnabled` 持久化，统一派发 `yuri:scheduled-tasks-changed` / `yuri:scheduled-task-ran` 事件，修复 NSH 提示条重复文案并新增明确的「放弃」未确认提交入口；同步升级桌面端 Beta 原生壳至 Epoch `12`。

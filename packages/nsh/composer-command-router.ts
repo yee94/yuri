@@ -14,6 +14,58 @@ type Selection = { command: NativeSlashCommand; submit: boolean; context: Refere
 /** Literal leading token only, including Web's optional reserved icon slot. No catalog or network reads. */
 const invocation = (text: string) => { const m = /^\s*\/\u2003?([^\s]+)/i.exec(text); return m ? { name: m[1].toLowerCase(), end: m[0].length, argument: text.slice(m[0].length).trim() } : undefined; };
 export const isNativeBtwCommand = (text: string, inputMode: 'normal' | 'shell'): boolean => inputMode === 'normal' && invocation(text)?.name === 'btw';
+
+export type NativeShellModeInputRef = {
+  setSelection?: (start: number, end?: number) => void;
+  insertText?: (text: string) => void;
+};
+
+/**
+ * Enters Shell Mode when typing a leading `!` into an empty draft, stripping `!` from both
+ * the controlled draft state and the native `<Input>` buffer so `!` never lingers or gets
+ * executed as part of the shell command.
+ */
+export function tryEnterNativeShellMode(options: {
+  enabled: boolean;
+  isShellMode: boolean;
+  composing?: boolean;
+  previousDraft: string;
+  nextValue: string;
+  setShellMode: () => void;
+  setDraftText: (text: string) => void;
+  input?: NativeShellModeInputRef | null;
+  restoreSelection?: (position: number) => void;
+}): boolean {
+  if (
+    !options.enabled ||
+    options.isShellMode ||
+    options.composing ||
+    options.previousDraft.length > 0 ||
+    !options.nextValue.startsWith('!')
+  ) {
+    return false;
+  }
+  const stripped = options.nextValue.slice(1);
+  options.setShellMode();
+  if (stripped === options.previousDraft) {
+    // Controlled draft was already `''` while the native `<Input>` buffer now holds `'!'`.
+    // Same-turn `'' -> '!' -> ''` signal writes are coalesced by the NSH bridge without emitting
+    // `SetValue`, so clear the native selection directly via `InputRef` as well.
+    options.setDraftText(options.nextValue);
+    options.setDraftText(stripped);
+    const input = options.input;
+    if (input && typeof input.setSelection === 'function' && typeof input.insertText === 'function') {
+      input.setSelection(0, options.nextValue.length);
+      input.insertText(stripped);
+    } else {
+      options.restoreSelection?.(0);
+    }
+  } else {
+    options.setDraftText(stripped);
+    options.restoreSelection?.(stripped.length);
+  }
+  return true;
+}
 const replace = (doc: ScopedReferenceDocument, text: string): ScopedReferenceDocument | undefined => { const next = editNativeReferences(doc, text); return next.references.length === doc.references.length ? { ...next, scope: doc.scope } : undefined; };
 const blocked = (notice: NativeCommandNotice = 'unavailable'): Plan => ({ kind: 'blocked', notice });
 function actionPlan(snapshot: NativeCommandSnapshot, doc: ScopedReferenceDocument, presetText?: string): Plan {

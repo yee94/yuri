@@ -1,4 +1,4 @@
-import { colorScheme, platform, signal, View, type JSX, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, effect, keymap, platform, signal, untracked, View, type JSX, type ViewRef } from 'nsh';
 import { Button, Input, type InputProps } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
@@ -15,8 +15,17 @@ import type { Attachment } from './model';
 import type { NativeReference } from './composer-references';
 
 const mobileShellAccent = () => (colorScheme() === 'dark' ? '#F59E0B' : '#D97706');
-const mobileShellBadgeBg = () => (colorScheme() === 'dark' ? 'rgba(245, 158, 11, 0.20)' : 'rgba(217, 119, 6, 0.14)');
-const mobileShellBorder = () => (colorScheme() === 'dark' ? 'rgba(245, 158, 11, 0.42)' : 'rgba(217, 119, 6, 0.36)');
+const mobileShellIconColor = () => (colorScheme() === 'dark' ? '#18181B' : '#FFFFFF');
+const mobileShellBorder = () => (colorScheme() === 'dark' ? 'rgba(245, 158, 11, 0.56)' : 'rgba(217, 119, 6, 0.48)');
+const mobileShellGlow = () => (
+  platform.os === 'android'
+    ? {}
+    : {
+        boxShadow: colorScheme() === 'dark'
+          ? '0 0 10px rgba(245, 158, 11, 0.58), 0 0 3px rgba(251, 191, 36, 0.72)'
+          : '0 0 8px rgba(217, 119, 6, 0.44), 0 0 2px rgba(217, 119, 6, 0.56)',
+      }
+);
 
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
@@ -43,13 +52,27 @@ export function NativeSessionComposer(props: {
       ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
       paddingTop: spacing.paddingTop + (props.resizeHandle ? 4 : 0),
-      ...(props.shellMode ? { borderWidth: 1, borderColor: mobileShellBorder() } : {}),
+      ...(props.shellMode ? { borderRadius: nativeComposerSurface.borderRadius, borderWidth: 1, borderColor: mobileShellBorder() } : {}),
     };
   };
   const exitShell = () => {
     chatPressFeedback();
     props.onExitShellMode?.();
   };
+  // Escape always exits Shell Mode while this composer is active (hardware keyboards / iPad).
+  effect(() => {
+    if (typeof keymap?.bind !== 'function') return;
+    if (!props.shellMode || !props.active || props.keyboard.composing()) return;
+    cleanup(
+      keymap.bind(
+        'escape',
+        () => {
+          untracked(() => props.onExitShellMode?.());
+        },
+        { when: 'always', overFocused: true },
+      ),
+    );
+  });
   return <View class={resizedClass()}>
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
@@ -70,6 +93,10 @@ export function NativeSessionComposer(props: {
           selectedRange={props.keyboard.selectedRange()} submitBehavior={props.keyboard.submitBehavior()} onSubmit={props.keyboard.onSubmit}
           onFocus={() => { props.onFocus?.(); props.keyboard.onFocus(); }} onBlur={() => { props.onBlur?.(); props.keyboard.onBlur(); }}
           onKeyPress={e => {
+            if (props.shellMode && e.key === 'Escape') {
+              props.onExitShellMode?.();
+              return;
+            }
             if (props.shellMode && props.value.length === 0 && e.key === 'Backspace') {
               props.onExitShellMode?.();
               return;
@@ -84,13 +111,13 @@ export function NativeSessionComposer(props: {
         <If when={props.shellMode === true}>
           <Button
             testID={props.shellExitTestID ?? 'composer-normal-mode'}
-            class="h-8 w-8 min-h-0 min-w-0 items-center justify-center rounded-full active:opacity-80"
-            style={{ backgroundColor: mobileShellBadgeBg(), borderWidth: 0.5, borderColor: mobileShellBorder() }}
-            hitSlop={6}
+            class="h-7 w-7 min-h-0 min-w-0 items-center justify-center rounded-lg active:opacity-80"
+            style={{ backgroundColor: mobileShellAccent(), ...mobileShellGlow() }}
+            hitSlop={8}
             accessibilityLabel={t('settings.common.actions.cancel')}
             onPress={exitShell}
           >
-            <Icon name="terminal-box" size={16} color={mobileShellAccent()} />
+            <Icon name="terminal-box" size={14} strokeWidth={2.1} color={mobileShellIconColor()} />
           </Button>
         </If>
         {props.modeControl}

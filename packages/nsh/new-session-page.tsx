@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type InputRef, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
@@ -15,7 +15,7 @@ import { chatHeaderLayout } from './chat-header-layout';
 import { createChatModeAdapter } from './chat-mode';
 import { ChatModels } from './chat-models';
 import { pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
-import { createNativeComposerCommandRouter } from './composer-command-router';
+import { createNativeComposerCommandRouter, tryEnterNativeShellMode } from './composer-command-router';
 import { NativeCommandSuggestions } from './composer-controls';
 import { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { NativeReferencePicker } from './composer-references-controls';
@@ -127,7 +127,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const ownership = props.ownership, owner = ownership.owner, remote = owner.remoteProject?.remote;
   const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
   const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null });
-  let addProjectRequested = false, openProvidersRequested = false, editor: ViewRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false, restoreModelKeyboard = false, publishedSelection: string | undefined;
+  let addProjectRequested = false, openProvidersRequested = false, editor: InputRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false, restoreModelKeyboard = false, publishedSelection: string | undefined;
   let pendingProject: { project: Project | undefined; directory: string; remote?: RemoteProjectDraftTarget } | undefined;
   const alive = createActive(() => true, false), current = () => alive() && props.active() && owner.current() && !props.switching();
   const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory, ...(remote ? { remote } : {}) };
@@ -291,7 +291,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           value={state.preview() ? '' : voice.text()} decorationText={state.preview() ? '' : owner.durable.draft()} references={state.preview() ? [] : owner.durable.references()}
           showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />} attachments={state.mode() === 'normal' ? owner.durable.attachments() : undefined}
           label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview()}
-          onChange={event => { if (state.preview()) return; const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && state.mode() === 'normal' && value.startsWith('!')) { setState('mode', 'shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
+          onChange={event => { if (state.preview()) return; const value = keyboard.beforeChange(event.value); if (!tryEnterNativeShellMode({ enabled: true, isShellMode: state.mode() === 'shell', composing: keyboard.composing(), previousDraft: owner.durable.draft(), nextValue: value, setShellMode: () => setState('mode', 'shell'), setDraftText: owner.setDraftText, input: editor, restoreSelection: pos => keyboard.restoreSelection(pos, false) })) owner.setDraftText(value); keyboard.refresh(); }}
           onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} dictation={voice.dictation} voiceTouch={voice.touch}
           shellMode={state.mode() === 'shell'}
           shellExitTestID="new-session-normal-mode"
