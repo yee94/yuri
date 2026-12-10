@@ -1,18 +1,9 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.48",
-  "notes": "## [0.4.0-beta.50] - 2026-12-10\n\n- 🔧 **修复移动端新建会话原地进入对话后缺失 BTW 侧聊功能**：对齐 BTW 路由激活校验与 `pageRoute`，使通过新建会话首条消息原地切入的对话也能正常激活 BTW 侧聊（恢复选中文本底栏的「问一嘴」按钮与 `/btw` 命令入口）。\n",
+  "version": "0.4.0-beta.54",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.48"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.54"
     }
-  },
-  "package": {
-    "version": "0.4.0-beta.50",
-    "build": 1159,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/24/bundles/yuri-nsh-beta-1159.nshpkg",
-    "sha256": "066ee9d85c670fe7ecdbdcab3728f81c19abafaca2cd9a43affc85fa10aebd30",
-    "size": 22660585,
-    "minRuntime": "0.9.0"
   }
 }
