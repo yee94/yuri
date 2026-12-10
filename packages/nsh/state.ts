@@ -1221,7 +1221,9 @@ export function createChat(target: ChatTarget, dependencies: {
   let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined, reorderingInbox = false;
 
   const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && chatRuntimeReady() && !chatSwitching() && lane.generation === chatEpoch() && sameRuntimeScope(lane.scope, chatRuntimeScope());
-  const current = () => laneCurrent(operationLane);
+  // The lane and its retirement flag are plain variables. Subscribe before they can short-circuit, or a
+  // view computed while suspended (e.g. the send button) never hears that the lane was rebuilt.
+  const current = () => { priv.laneRevision(); return laneCurrent(operationLane); };
   const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && isTopChatOwner();
   const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
   const localRelaySession = () => isSession && !remote && chatConnection()?.transport === 'relay';

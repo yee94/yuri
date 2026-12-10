@@ -435,6 +435,16 @@ it('same-Host foreground builds a new operation lane while preserving the Chat, 
   expect(state.resumeChatOperations()).toBe(0);
 });
 
+it('a mounted send control observes admission reopening after a same-Host foreground', async () => {
+  const { chat } = await open(), { effect } = await import('nsh');
+  let enabled = false;
+  effect(() => { enabled = chat.canSend(); });
+  expect(enabled).toBe(true);
+  background(); expect(enabled).toBe(false);
+  foreground(); await ticks();
+  expect(chat.canSend()).toBe(true); expect(enabled).toBe(true);
+});
+
 it('an old preparation continuation cannot dispatch or clear the resumed lane, even with identical Host id', async () => {
   const { state, chat } = await open(), gate = deferred<{ text: string }>();
   chat.setDraftText('old draft'); const sending = chat.send({ prepare: () => gate.promise }); await ticks();
