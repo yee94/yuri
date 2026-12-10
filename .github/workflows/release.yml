@@ -308,7 +308,7 @@ jobs:
           rustup target add "${{ matrix.target }}"
 
       - name: Install dependencies
-        run: bun install --no-save
+        run: node scripts/install-release-dependencies.mjs
 
       - uses: ./.github/actions/nsh-release-toolchain
         with:
@@ -514,7 +514,7 @@ jobs:
             bun-cache-win-
 
       - name: Install dependencies
-        run: bun install --no-save
+        run: node scripts/install-release-dependencies.mjs
 
       - name: Cache Rust desktop and gateway builds
         uses: Swatinem/rust-cache@v2
@@ -624,7 +624,7 @@ jobs:
           test "$(node -p 'process.arch')" = "$YURI_TARGET_ARCH"
 
       - name: Install dependencies
-        run: bun install --no-save
+        run: node scripts/install-release-dependencies.mjs
 
       - name: Get bundled OpenCode CLI version
         id: opencode_cli_version
@@ -849,7 +849,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install dependencies
-        run: bun install --no-save
+        run: node scripts/install-release-dependencies.mjs
 
       - name: Build web package
         run: |
