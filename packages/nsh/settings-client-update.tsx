@@ -74,10 +74,20 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       let primaryError: unknown = null;
       try {
         const pkg = shell?.packages ? await checkForPackage(packageOpts) : null;
-        const appUpdate = pkg ? null : await checkForUpdate(updateOpts);
-        found = pkg ? { kind: 'package', update: pkg } : appUpdate ? { kind: 'installer', update: appUpdate } : null;
+        if (pkg) found = { kind: 'package', update: pkg };
       } catch (error) {
         primaryError = error;
+      }
+      if (!found && (!primaryError || platform?.desktop === true)) {
+        try {
+          const appUpdate = await checkForUpdate(updateOpts);
+          if (appUpdate) {
+            found = { kind: 'installer', update: appUpdate };
+            primaryError = null;
+          }
+        } catch (error) {
+          primaryError ??= error;
+        }
       }
       if (primaryError) {
         if (platform?.desktop === true) throw primaryError;

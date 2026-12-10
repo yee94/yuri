@@ -115,7 +115,7 @@ VERSION=1.15.8
 - **原生壳/网关变更**：必须走完整 `v*` 发布，并在推送 `v*` 前升级对应 GitHub Actions 仓库变量：
   - 移动端：Beta 更新 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_BETA_EPOCH`、`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新无 `BETA_` 前缀的同名变量。
   - 桌面端：Beta 更新 `YURI_NSH_DESKTOP_OTA_BETA_EPOCH`、`YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新 `YURI_NSH_DESKTOP_OTA_EPOCH`、`YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT`。
-- 完整 `v*` 发布为当前代际签发 `.nshpkg`。桌面端清单同时记录 macOS 与 Windows 的原生更新归档、大小和 SHA-256，并为同渠道旧代际发布仅含原生归档的签名清单。PC 在应用内下载、校验和重启安装。后续桌面纯 OTA 沿用上一份清单中的原生归档。移动端旧代际继续使用平台安装入口。已有发布的重试沿用原标签及构建号。
+- 完整 `v*` 发布为当前代际签发 `.nshpkg`。桌面端同时发布 macOS 与 Windows 原生更新归档，签名清单记录各归档的地址、大小和 SHA-256。同渠道旧代际也可通过应用内下载和重启完成原生升级。后续桌面纯 OTA 沿用上一份清单中的原生归档。移动端旧代际继续使用平台安装入口。已有发布的重试沿用原标签及构建号。
 
 ### 明确不发布 OTA
 

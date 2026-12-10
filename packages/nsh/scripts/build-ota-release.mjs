@@ -90,11 +90,11 @@ try {
   if (isDesktop) {
     const readJson = async file => file ? JSON.parse(await readFile(path.resolve(file), 'utf8')) : undefined;
     const desktopRelease = await readJson(process.env.YURI_NSH_DESKTOP_RELEASE_ASSETS);
+    if (manifestOnly && !desktopRelease) throw new Error('A native desktop release requires published update archives');
     const desktopPlatforms = desktopUpdatePlatforms(installerVersion, {
       release: desktopRelease,
       previous: await readJson(process.env.YURI_NSH_DESKTOP_PREVIOUS_MANIFEST),
     });
-    if (manifestOnly && !desktopRelease) throw new Error('A native desktop release requires published update archives');
     let manifest;
     if (!manifestOnly) {
       if (notes) manifestArgs.push('--notes', path.resolve(notes));

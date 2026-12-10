@@ -214,10 +214,6 @@ jobs:
           USE_BETA_VARS: ${{ steps.get_version.outputs.is_prerelease == 'true' && vars.YURI_NSH_DESKTOP_OTA_BETA_EPOCH != '' }}
         run: |
           set -euo pipefail
-          if [[ -z "$DESKTOP_OTA_EPOCH" ]]; then
-            echo "Desktop NSH OTA epoch not configured; skipping desktop shell fingerprint gate."
-            exit 0
-          fi
           actual=$(node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop)
           if [[ ! "$DESKTOP_OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
             echo "Invalid NSH Desktop OTA epoch for channel '$CHANNEL': '$DESKTOP_OTA_EPOCH'" >&2
@@ -734,7 +730,7 @@ jobs:
 
   nsh-ota:
     needs: [create-release, finalize-release]
-    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && needs.create-release.outputs.nsh_android_required == 'true' && !inputs.dry_run && !inputs.skip_ota }}
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' && !inputs.dry_run && !inputs.skip_ota }}
     uses: ./.github/workflows/nsh-ota.yml
     with:
       channel: ${{ needs.create-release.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
@@ -742,6 +738,7 @@ jobs:
       build: ${{ fromJSON(needs.create-release.outputs.build_number) }}
       source_ref: ${{ needs.create-release.outputs.source_sha }}
       release_tag: v${{ needs.create-release.outputs.version }}
+      targets: ${{ needs.create-release.outputs.nsh_android_required == 'true' && 'both' || 'desktop' }}
     secrets: inherit
 
   build-gateway-native-npm:

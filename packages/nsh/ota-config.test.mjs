@@ -7,7 +7,7 @@ import { assertOtaSdk, otaSdkMarker, readOtaConfig, writeShellOtaConfig } from '
 import { desktopOtaShellFingerprint, readDesktopOtaConfig, signUpdaterManifest, writeDesktopOtaConfig } from './scripts/desktop-ota-config.mjs';
 import { desktopUpdatePlatforms } from './scripts/desktop-update-assets.mjs';
 
-test('desktop manifests use both downloadable archives and carry them forward during OTA-only updates', () => {
+test('desktop full releases require both archives and OTA-only releases retain verified archive entries', () => {
   const version = '0.4.0-beta.51';
   const names = [`Yuri-${version}-mac-arm64.tar.gz`, `Yuri-${version}-win-x64.zip`];
   const assets = names.map(name => ({ name, browser_download_url: `https://example.com/download/${name}`, state: 'uploaded', size: 1234, digest: `sha256:${'a'.repeat(64)}` }));

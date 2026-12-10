@@ -120,7 +120,7 @@ jobs:
           if [[ "$targets" == both || "$targets" == desktop ]]; then
             if [[ -n "${DESKTOP_OTA_EPOCH:-}" ]]; then
               run_desktop=1
-            elif [[ "$targets" == desktop ]]; then
+            else
               echo 'Desktop NSH OTA requires YURI_NSH_DESKTOP_OTA_EPOCH (or YURI_NSH_DESKTOP_OTA_BETA_EPOCH) to be configured.' >&2
               exit 1
             fi
@@ -401,5 +401,9 @@ jobs:
           fi
           node scripts/mobile-ota/trigger-edgeone-deploy.mjs
           for target in "${published[@]}"; do
-            node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/${target#"$feeds/"}" "$target"
+            if [[ "$target" == "${dfolder:-}" ]]; then
+              node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/${target#"$feeds/"}" "$target" --desktop-archives
+            else
+              node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/${target#"$feeds/"}" "$target"
+            fi
           done

@@ -1,6 +1,11 @@
+const archiveNames = version => ({
+  'macos-aarch64': `Yuri-${version}-mac-arm64.tar.gz`,
+  'windows-x86_64': `Yuri-${version}-win-x64.zip`,
+});
+
 function archiveEntry(asset, filename) {
-  const url = new URL(asset?.url);
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash
+  const url = new URL(asset.url);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
     || url.pathname.split('/').at(-1) !== filename
     || !/^[a-f0-9]{64}$/.test(asset.sha256)
     || !Number.isSafeInteger(asset.size) || asset.size <= 0) {
@@ -10,23 +15,19 @@ function archiveEntry(asset, filename) {
 }
 
 export function desktopUpdatePlatforms(version, { release, previous } = {}) {
-  const filenames = {
-    'macos-aarch64': `Yuri-${version}-mac-arm64.tar.gz`,
-    'windows-x86_64': `Yuri-${version}-win-x64.zip`,
-  };
   if (release && (release.tag_name !== `v${version}` || release.draft !== false || !Array.isArray(release.assets))) {
     throw new Error(`Desktop update requires a published v${version} release`);
   }
   if (previous && previous.version !== version) throw new Error('Desktop update archive version changed');
 
   const platforms = {};
-  for (const [platform, filename] of Object.entries(filenames)) {
+  for (const [platform, filename] of Object.entries(archiveNames(version))) {
     if (release) {
       const matches = release.assets.filter(asset => asset.name === filename && asset.state === 'uploaded');
-      if (matches.length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(matches[0]?.digest)) {
+      const asset = matches[0];
+      if (matches.length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) {
         throw new Error(`Published desktop update archive or digest missing: ${filename}`);
       }
-      const asset = matches[0];
       platforms[platform] = archiveEntry({ url: asset.browser_download_url, size: asset.size, sha256: asset.digest.slice(7) }, filename);
     } else {
       const asset = previous?.platforms?.[platform];

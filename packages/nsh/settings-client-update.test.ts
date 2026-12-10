@@ -454,11 +454,14 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
-  test('desktop installs a full installer update in-app (download + installAndRestart) without opening a URL', async () => {
+  test.each([false, true])('desktop installs a full update in-app even when the OTA check fails (%s)', async packageCheckFailed => {
     const env = loadReactiveClientUpdate({
       runtimeReload: false,
       desktop: true,
-      checkForPackage: async () => null,
+      checkForPackage: async () => {
+        if (packageCheckFailed) throw new Error('Package check failed');
+        return null;
+      },
       checkForUpdate: async () => ({ version: '0.5.0', url: 'https://updates.example.com/yuri.zip', canInstall: true, shell: true }),
     });
     const active = env.reactive.signal(true);
@@ -492,7 +495,10 @@ describe('settings-client-update restart & notification flow', () => {
         if (scenario === 'missing-feed') throw new Error('HTTP 404');
         return null;
       },
-      checkForUpdate: async () => ({ version: '0.4.0-beta.44', url: 'https://example.com/release', canInstall: false, shell: true }),
+      checkForUpdate: async () => {
+        if (scenario === 'missing-feed') throw new Error('HTTP 404');
+        return { version: '0.4.0-beta.44', url: 'https://example.com/release', canInstall: false, shell: true };
+      },
       discoverPublicRelease: async () => ({ version: '0.4.0-beta.44', notes: null }),
     });
     const client = env.mod.createSettingsClientUpdate(() => true, msg => notifications.push(msg));
