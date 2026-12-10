@@ -1,4 +1,5 @@
 import { batch, cleanup, colorScheme, computed, effect, lifecycle, Overlay, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type GestureResponderEvent, type JSX, type ScrollEvent, type ScrollRef, type ViewRef, type ViewStyle } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
@@ -265,7 +266,7 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
         };
       }
       const dark = colorScheme() === 'dark';
-      return platform.os === 'macos'
+      return hasMacGlass()
         ? {
             marginHorizontal: 14,
             marginBottom: -dockOverlap,

@@ -1,4 +1,4 @@
-import { computed, Image, token } from 'nsh';
+import { computed, Image, reduceMotion, Text, token, View } from 'nsh';
 import { getModelBrandLogoCandidates, resolveModelBrand } from '../ui/src/lib/modelBrand';
 import gpt from './assets/model-icons/gpt.svg';
 import claude from './assets/model-icons/claude.svg';
@@ -53,4 +53,11 @@ export function NativeModelLogo(props: { modelID?: string | null; providerID?: s
 
 export function nativeAgentAccent(name?: string) {
   return nativeAgentPalette(name, nativeAgentPaletteTokens()).background;
+}
+
+/** How long the Agent name stays open after a switch before collapsing. */
+export const AGENT_CYCLE_LABEL_HOLD_MS = 1000;
+
+export function NativeAgentCycleLabel(props: { testID?: string; agent: string; label: string; visible: boolean }) {
+  return <View testID={props.visible ? props.testID : undefined} accessibilityElementsHidden={!props.visible} style={{ maxWidth: props.visible ? 160 : 0, opacity: props.visible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: reduceMotion() ? 0 : 280, transitionTimingFunction: 'ease-in-out' }}><Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.label}</Text></View>;
 }

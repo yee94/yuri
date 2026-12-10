@@ -1,5 +1,6 @@
 import { shake } from 'radashi';
 import { batch, cleanup, computed, createMotion, effect, keymap, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import {
   clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
@@ -47,7 +48,8 @@ import {
   desktopConversationQuotes,
   desktopRemoveConversationQuote,
 } from './desktop-selection';
-import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
+import { getAgentDisplayName } from '../ui/src/components/chat/mobileControlsUtils';
+import { AGENT_CYCLE_LABEL_HOLD_MS, NativeAgentAvatar, NativeAgentCycleLabel, NativeModelLogo } from './chat-identity';
 import { compactVariantLabel, modelRefs, wireModelOf } from './chat-models-helpers';
 import { ChatModels } from './chat-models';
 import { Icon } from './Icon';
@@ -1554,6 +1556,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
 
   const activeAgent = computed(() => draft.selection().agent || 'build');
+  const agentLabelTimer = createTimeout();
 
   function cycleAgent(dir: 1 | -1) {
     if (draft.submitting()) return;
@@ -1568,6 +1571,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const modelChanged =
       next.model?.providerID !== prev.model?.providerID ||
       next.model?.id !== prev.model?.id;
+    agentLabelTimer.schedule(() => {}, AGENT_CYCLE_LABEL_HOLD_MS);
     setDraft({
       userManuallyPickedAgent: true,
       ...(modelChanged ? { userManuallyPickedModel: true } : {}),
@@ -3418,7 +3422,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   const composerScrimBackground = () => {
     const bg = desktopStageOpaqueColor();
-    if (platform.os === 'macos') {
+    if (hasMacGlass()) {
       if (!p().dark) {
         return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.22)} 14%, ${desktopColorWithAlpha(bg, 0.62)} 76%, ${desktopColorWithAlpha(bg, 0.96)} 100%)`;
       }
@@ -4558,10 +4562,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     accessibilityLabel={t('chat.modelControls.selectAgent')}
                     disabled={draft.submitting()}
                     style={{
-                      width: 28,
+                      minWidth: 28,
                       height: 28,
+                      paddingHorizontal: 4,
                       borderRadius: 7,
                       borderWidth: 0,
+                      flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
                       flexShrink: 0,
@@ -4572,6 +4578,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   >
                     <NativeAgentAvatar name={activeAgent()} size={20} />
+                    <NativeAgentCycleLabel
+                      testID="desktop-new-session-agent-cycle-label"
+                      agent={activeAgent()}
+                      label={getAgentDisplayName([], activeAgent()) ?? ''}
+                      visible={agentLabelTimer.active()}
+                    />
                   </View>
                 }
               >

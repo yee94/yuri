@@ -74,6 +74,23 @@ public final class ResourcesPreviewTest {
                 "video/quicktime".equals(ResourceBridge.shareMimeType("Video/QuickTime; charset=binary"))
                         && "*/*".equals(ResourceBridge.shareMimeType("invalid")));
 
+        check("gallery save enabled for image and video on Android 10+",
+                ResourceBridge.shouldSaveToGallery("image", 29)
+                        && ResourceBridge.shouldSaveToGallery("video", 35)
+                        && !ResourceBridge.shouldSaveToGallery("image", 28)
+                        && !ResourceBridge.shouldSaveToGallery("video", 28)
+                        && !ResourceBridge.shouldSaveToGallery("audio", 35)
+                        && !ResourceBridge.shouldSaveToGallery("svg", 35)
+                        && !ResourceBridge.shouldSaveToGallery("pdf", 35)
+                        && !ResourceBridge.shouldSaveToGallery("text", 35)
+                        && !ResourceBridge.shouldSaveToGallery("binary", 35));
+        check("gallery MIME preserves clean image/video MIME and falls back to extension",
+                "image/jpeg".equals(ResourceBridge.galleryMimeType("image", "IMAGE/JPEG; charset=binary", "photo"))
+                        && "image/webp".equals(ResourceBridge.galleryMimeType("image", "", "pic.webp"))
+                        && "image/png".equals(ResourceBridge.galleryMimeType("image", "image/svg+xml", "opaque"))
+                        && "video/quicktime".equals(ResourceBridge.galleryMimeType("video", "", "clip.mov"))
+                        && "video/mp4".equals(ResourceBridge.galleryMimeType("video", "application/octet-stream", "clip")));
+
         ForegroundHold.WindowToken dialogHold = new ForegroundHold.WindowToken();
         ForegroundHold.Token pickerHold = new ForegroundHold.Token();
         check("in-player picker holds both window and foreground tokens",
@@ -295,6 +312,7 @@ public final class ResourcesPreviewTest {
         check("m3u playlist", ResourceMediaPolicy.kind("/a/list.m3u", "", false, false).equals("binary"));
         check("hls mime", ResourceMediaPolicy.kind("/a/x", "application/vnd.apple.mpegurl", false, false).equals("binary"));
         check("png", ResourceMediaPolicy.kind("/a/b.PNG", "", false, false).equals("image"));
+        check("jpeg mime", ResourceMediaPolicy.kind("/a/opaque", "image/jpeg; charset=x", false, false).equals("image"));
         check("svg by ext", ResourceMediaPolicy.kind("/a/b.svg", "", false, false).equals("svg"));
         check("svg by mime", ResourceMediaPolicy.kind("/a/b", "image/svg+xml", false, false).equals("svg"));
         check("pdf", ResourceMediaPolicy.kind("/a/b.pdf", "", false, false).equals("pdf"));

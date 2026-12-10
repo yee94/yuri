@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { Context, Layer } from 'effect';
@@ -33,6 +34,7 @@ export interface GatewayConfigData {
   readonly transcriptCacheDbPath: string | null;
   readonly contentSearchDbPath: string;
   readonly assistantsDbPath: string;
+  readonly autoPolicyStateDir: string;
   readonly scheduledTasksDbPath: string;
   readonly notificationsDbPath: string;
   readonly remoteHostsDbPath: string;
@@ -111,6 +113,30 @@ function resolveOpenCodeMode(
   return 'shared-service';
 }
 
+function resolveAutoPolicyStateDir(options: {
+  dataDir: string;
+  opencodeMode: OpenCodeRuntimeMode;
+  opencodeServiceFile?: string;
+  opencodeUrl?: string;
+  isolatedForTest: boolean;
+}): string {
+  if (options.opencodeMode === 'builtin' || options.isolatedForTest) {
+    return path.join(options.dataDir, 'auto-policies');
+  }
+  const scopeKey = options.opencodeUrl
+    ? `url:${options.opencodeUrl.replace(/\/+$/, '')}`
+    : options.opencodeServiceFile
+      ? `service-file:${path.resolve(options.opencodeServiceFile)}`
+      : 'default-shared-service';
+  const scopeHash = crypto.createHash('sha256').update(scopeKey).digest('hex').slice(0, 16);
+  const stateRoot = path.join(
+    process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'),
+    'yuri',
+    'auto-policies',
+  );
+  return path.join(stateRoot, scopeHash);
+}
+
 export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): GatewayConfigData {
   const dataDir = overrides.dataDir ?? resolveDefaultDataDir();
   const runtime =
@@ -124,6 +150,11 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
       runtimeEnv.YURI_DEV === '1' ||
       runtimeEnv.YURI_DEV === 'true');
   const opencodeMode = resolveOpenCodeMode(overrides, runtime);
+  const opencodeServiceFile =
+    overrides.opencodeServiceFile ?? (process.env.YURI_OPENCODE_SERVICE_FILE?.trim() || undefined);
+  const opencodeUrl =
+    overrides.opencodeUrl ??
+    (process.env.YURI_OPENCODE_URL?.trim() || process.env.OPENCODE_SERVER_URL?.trim() || undefined);
 
   return {
     port: overrides.port ?? Number(process.env.YURI_PORT || 3456),
@@ -138,6 +169,16 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
         : (process.env.YURI_TRANSCRIPT_CACHE_DB_PATH?.trim() || null),
     contentSearchDbPath: overrides.contentSearchDbPath ?? path.join(dataDir, 'content-search.sqlite'),
     assistantsDbPath: overrides.assistantsDbPath ?? path.join(dataDir, 'assistants.sqlite'),
+    // Gateways sharing one OpenCode service coordinate single-owner auto-policies and pauses here.
+    autoPolicyStateDir:
+      overrides.autoPolicyStateDir ??
+      resolveAutoPolicyStateDir({
+        dataDir,
+        opencodeMode,
+        opencodeServiceFile,
+        opencodeUrl,
+        isolatedForTest: runtime === 'test' || (overrides.opencodeMode === undefined && runtimeEnv.VITEST === 'true'),
+      }),
     scheduledTasksDbPath: overrides.scheduledTasksDbPath ?? path.join(dataDir, 'scheduled-tasks.sqlite'),
     notificationsDbPath: overrides.notificationsDbPath ?? path.join(dataDir, 'session-unread.sqlite'),
     remoteHostsDbPath: overrides.remoteHostsDbPath ?? path.join(dataDir, 'remote-hosts.sqlite'),
@@ -157,14 +198,11 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
       overrides.allowUnauthenticatedLan ?? process.env.YURI_ALLOW_UNAUTHENTICATED_LAN === 'true',
     opencodeMode,
     opencodeBuiltinEnabled: opencodeMode === 'builtin',
-    opencodeServiceFile:
-      overrides.opencodeServiceFile ?? (process.env.YURI_OPENCODE_SERVICE_FILE?.trim() || undefined),
+    opencodeServiceFile,
     opencodeBinary:
       overrides.opencodeBinary ??
       (process.env.OPENCODE_BINARY?.trim() || process.env.YURI_OPENCODE_BINARY?.trim() || undefined),
-    opencodeUrl:
-      overrides.opencodeUrl ??
-      (process.env.YURI_OPENCODE_URL?.trim() || process.env.OPENCODE_SERVER_URL?.trim() || undefined),
+    opencodeUrl,
     opencodePassword:
       overrides.opencodePassword ??
       (process.env.YURI_OPENCODE_PASSWORD?.trim() || process.env.OPENCODE_SERVER_PASSWORD?.trim() || undefined),

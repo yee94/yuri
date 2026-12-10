@@ -1048,14 +1048,20 @@ describe('relay tunnel', () => {
     expect(fs.existsSync(path.join(h.dataDir, 'relay-host.lock'))).toBe(false);
   });
 
-  it('hosts only on desktop and ssh-remote, and gates endpoint management to the owner', async () => {
+  it('hosts on desktop, web, and ssh-remote outside dev/test mode, and gates endpoint management to the owner', async () => {
     expect(isRelayHostRuntime({ runtime: 'desktop', devMode: false })).toBe(true);
+    expect(isRelayHostRuntime({ runtime: 'web', devMode: false })).toBe(true);
     expect(isRelayHostRuntime({ runtime: 'ssh-remote', devMode: false })).toBe(true);
     expect(isRelayHostRuntime({ runtime: 'desktop', devMode: true })).toBe(false);
-    expect(isRelayHostRuntime({ runtime: 'web', devMode: false })).toBe(false);
+    expect(isRelayHostRuntime({ runtime: 'web', devMode: true })).toBe(false);
+    expect(isRelayHostRuntime({ runtime: 'test', devMode: false })).toBe(false);
 
-    const web = await harness({ config: { runtime: 'web' } });
-    expect((await web.call('/api/yuri/relay/enable', { method: 'POST' })).status).toBe(403);
+    const webDev = await harness({ config: { runtime: 'web', devMode: true } });
+    expect((await webDev.call('/api/yuri/relay/enable', { method: 'POST' })).status).toBe(403);
+
+    const webProd = await harness({ config: { runtime: 'web', devMode: false } });
+    const webTransports = (await (await webProd.call('/api/client-auth/pairing/transports')).json()) as any;
+    expect(webTransports.relayAvailable).toBe(true);
 
     const h = await harness({ config: { runtime: 'ssh-remote' } });
     const paired = await h.auth.clients.createClient({ clientKind: 'mobile' });
@@ -1065,5 +1071,21 @@ describe('relay tunnel', () => {
       headers: { authorization: `Bearer ${paired.token}` },
     });
     expect(response.status).toBe(403);
+
+    const pairedDesktop = await h.auth.clients.createClient({ clientKind: 'desktop', authMethod: 'pairing' });
+    const pairedDesktopRes = await h.call('/api/yuri/relay/endpoints', {
+      method: 'POST',
+      body: { relayUrls: [] },
+      headers: { authorization: `Bearer ${pairedDesktop.token}` },
+    });
+    expect(pairedDesktopRes.status).toBe(403);
+
+    const sshDesktopOwner = await h.auth.clients.createClient({ clientKind: 'desktop', authMethod: 'password' });
+    const sshDesktopRes = await h.call('/api/yuri/relay/endpoints', {
+      method: 'POST',
+      body: { relayUrls: [] },
+      headers: { authorization: `Bearer ${sshDesktopOwner.token}` },
+    });
+    expect(sshDesktopRes.status).toBe(200);
   });
 });

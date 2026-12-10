@@ -1,4 +1,5 @@
 import { cleanup, computed, effect, platform, Scroll, Text, untracked, View, windowSize, type JSX, type PressEvent } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import {
@@ -296,7 +297,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
           borderRadius: DESKTOP_GEOMETRY.assistantPanelRadius,
           overflow: 'hidden',
           flexDirection: 'column',
-          ...(platform.os !== 'android' && platform.os === 'macos'
+          ...(hasMacGlass()
             ? {
                 glassEffect: 'clear' as const,
                 backgroundColor: 'transparent',

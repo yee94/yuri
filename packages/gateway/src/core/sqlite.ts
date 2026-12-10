@@ -160,6 +160,7 @@ export async function openSqliteDb(dbPath: string, options: OpenSqliteOptions = 
   if (BunDatabase) {
     const raw = new BunDatabase(dbPath, {
       readonly,
+      ...(readonly ? {} : { readwrite: true }),
       create: options.create ?? !readonly,
       strict: false,
     }) as Record<string, unknown>;

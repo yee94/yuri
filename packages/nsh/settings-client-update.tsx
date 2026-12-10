@@ -81,7 +81,9 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       if (!found && (!primaryError || platform?.desktop === true)) {
         try {
           const appUpdate = await checkForUpdate(updateOpts);
-          if (appUpdate) {
+          // `shell`: the running OTA package already covers this version and only the installed app is older.
+          // Desktop installs that in-app; mobile would offer the version it just applied a second time.
+          if (appUpdate && (platform?.desktop === true || !appUpdate.shell)) {
             found = { kind: 'installer', update: appUpdate };
             primaryError = null;
           }

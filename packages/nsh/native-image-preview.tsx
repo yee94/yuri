@@ -25,6 +25,7 @@ import {
   type ViewStyle,
   type WheelEvent,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
 import { createStore } from './kit/store';
@@ -233,7 +234,7 @@ const morphPatch = (t?: { x: number; y: number; scale: number; cropX: number; cr
  * frosted dark glass on Windows/Linux, and static blur-free elevated surfaces on Android.
  */
 function mediaViewerGlassSurface(radius: number, variant: 'regular' | 'clear' = 'regular'): ViewStyle {
-  const isApple = platform.os === 'macos' || platform.os === 'ios';
+  const isApple = hasMacGlass() || platform.os === 'ios';
   return platform.os !== 'android'
     ? isApple
       ? {
@@ -270,7 +271,7 @@ function mediaViewerGlassSurface(radius: number, variant: 'regular' | 'clear' = 
 }
 
 function mediaViewerGlassHoverStyle(): ViewStyle {
-  const isApple = platform.os === 'macos' || platform.os === 'ios';
+  const isApple = hasMacGlass() || platform.os === 'ios';
   return isApple
     ? {
         glassTintColor: 'rgba(255, 255, 255, 0.22)',

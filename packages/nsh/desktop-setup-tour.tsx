@@ -18,6 +18,7 @@ import {
   untracked,
   View,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button, Switch, Tab, Tabs } from 'nsh/base';
 import {
   buildPairingConnectionPayload,
@@ -752,7 +753,7 @@ function DesktopTourPairingPanel(props: {
                   ...desktopSpringTransition(),
                 }}
                 hoverStyle={
-                  platform.os === 'macos'
+                  hasMacGlass()
                     ? { glassTintColor: tp().glassTintHover }
                     : desktopGlassPillHoverStyle({ prominent: true })
                 }
@@ -1662,7 +1663,7 @@ export function DesktopSetupTour(props?: {
                               ...desktopSpringTransition(),
                             }}
                             hoverStyle={
-                              platform.os === 'macos'
+                              hasMacGlass()
                                 ? { glassTintColor: tp().glassTintHover }
                                 : desktopGlassPillHoverStyle({ prominent: true })
                             }
@@ -1949,7 +1950,7 @@ export function DesktopSetupTour(props?: {
                             ...desktopSpringTransition(),
                           }}
                           hoverStyle={
-                            platform.os === 'macos'
+                            hasMacGlass()
                               ? { glassTintColor: tp().glassTintHover }
                               : desktopGlassPillHoverStyle({ prominent: true })
                           }

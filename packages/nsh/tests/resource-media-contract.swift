@@ -19,6 +19,17 @@ import Foundation
             require(ResourceMediaPolicy.kind(path: "/fixture/list.mp4", mime: mime) == "binary", "reject manifest MIME")
         }
         require(ResourceMediaPolicy.kind(path: "/fixture/image.PNG", binary: true) == "image", "image")
+        require(ResourceMediaPolicy.kind(path: "/fixture/opaque", mime: "image/jpeg; charset=binary") == "image", "MIME image")
+        require(ResourceMediaPolicy.kind(path: "/fixture/opaque", mime: "image/webp") == "image", "MIME webp")
+        require(ResourceMediaPolicy.prefersPhotoLibrarySave(kind: "image"), "image saves to photo library")
+        require(ResourceMediaPolicy.prefersPhotoLibrarySave(kind: "video"), "video saves to photo library when compatible")
+        for nonPhoto in ["audio", "svg", "pdf", "text", "binary"] {
+            require(!ResourceMediaPolicy.prefersPhotoLibrarySave(kind: nonPhoto), "non-photo uses document picker: \(nonPhoto)")
+        }
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "photo.jpg", mime: "image/png", isVideo: false) == "photo.jpg", "keep existing extension")
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "photo", mime: "image/jpeg", isVideo: false) == "photo.jpg", "append image extension from MIME")
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "clip", mime: "video/quicktime", isVideo: true) == "clip.mov", "append video extension from MIME")
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "", mime: "", isVideo: false) == "image.png", "default image filename")
         require(ResourceMediaPolicy.kind(path: "/fixture/file.pdf", binary: true) == "pdf", "PDF")
         require(ResourceMediaPolicy.kind(path: "/fixture/mp4") == "text", "no extension")
         require(ResourceMediaPolicy.kind(path: "/fixture/.mp4") == "text", "hidden name has no extension")

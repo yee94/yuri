@@ -1,6 +1,7 @@
 import { unique } from 'radashi';
 import { errMsg } from './model';
 import { cleanup, computed, effect, lifecycle, platform, reduceMotion, Storage, Text, token, untracked, View, List, type ViewStyle } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button, Input } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
 import { NativeToast, type ToastMessage } from './error-notice';
@@ -62,7 +63,7 @@ function desktopCommitScrimGradient(height: number): string {
   const total = Math.max(48, height) + 14;
   const bg = p.dark ? p.card : p.workspaceSurface;
   const at = (offset: number) => `${Math.min(100, (offset / total) * 100).toFixed(2)}%`;
-  if (platform.os === 'macos') {
+  if (hasMacGlass()) {
     if (!p.dark) {
       return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.24)} ${at(16)}, ${desktopColorWithAlpha(bg, 0.64)} 76%, ${desktopColorWithAlpha(bg, 0.94)} 100%)`;
     }
@@ -73,14 +74,14 @@ function desktopCommitScrimGradient(height: number): string {
 
 function desktopCommitCardStyle(focused: boolean): ViewStyle {
   const p = desktopPalette();
-  const macFocusTint = platform.os === 'macos' && focused
+  const macFocusTint = hasMacGlass() && focused
     ? {
         glassTintColor: p.dark
           ? desktopColorWithAlpha(p.composerSurface, 0.36)
           : 'rgba(255, 255, 255, 0.98)',
       }
     : {};
-  const fallbackFocusBorder = platform.os !== 'macos' && focused
+  const fallbackFocusBorder = !hasMacGlass() && focused
     ? {
         borderWidth: 0.5,
         borderColor: desktopColorWithAlpha(p.foreground, p.dark ? 0.16 : 0.12),

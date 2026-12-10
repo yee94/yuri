@@ -4,6 +4,13 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.58] - 2026-12-10
+
+- 🌐 **Linux 服务端与托管 SSH 支持 Private Relay 连接**：放开 Linux CLI/Portable（`yuri serve`、`yuri serve --relay-host`）的 Relay Host 能力，修复 `yuri connect-url --relay` 立即唤醒运行中实例，并支持桌面端托管 SSH 连接自动升级旧版 `web` 守护进程至 `ssh-remote` 运行时。
+- 📸 **移动端图片与视频直接保存到系统相册**：iOS 与 Android 10+ 预览保存图片及兼容视频时直接写入系统相册并在失败时弹出提示，音频、SVG 与文档继续走文件选择器。
+- 🔧 **完善多网关共享 OpenCode 自动策略与旧版助理数据迁移**：共享同一 OpenCode 服务时按单主锁协调自动审批与代答策略，并升级历史数据迁移以兼容 WAL 读取及助理工作区/渠道回填。
+- 🎨 **修复移动端 OTA 重复更新提示与低版本 macOS 玻璃兼容**：移动端忽略已由当前热更覆盖的壳更新提示，低版本 macOS 玻璃表面按系统能力优雅降级。
+
 ## [0.4.0-beta.57] - 2026-12-10
 
 - 📦 **缩小 macOS 安装包**：清除 DMG 内的打包残留数据并改用更高压缩率格式，下载体积约减少六成。

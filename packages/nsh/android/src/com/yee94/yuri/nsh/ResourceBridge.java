@@ -2,6 +2,7 @@ package com.yee94.yuri.nsh;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -20,9 +21,11 @@ import android.media.MediaExtractor;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
@@ -733,7 +736,11 @@ public final class ResourceBridge {
         presented = key;
         try {
             if ("save".equals(action)) {
-                saveDocument(lease, pending);
+                if (shouldSaveToGallery(lease.kind, Build.VERSION.SDK_INT)) {
+                    saveGalleryPresentation(lease, pending);
+                } else {
+                    saveDocument(lease, pending);
+                }
             } else if ("share".equals(action)) {
                 shareDocument(lease, pending);
             } else {
@@ -746,6 +753,118 @@ public final class ResourceBridge {
             if (error == null) reply.resolve(value);
             else reply.reject(messageOf(error));
         });
+    }
+
+    private void saveGalleryPresentation(Lease lease, CompletableFuture<Object> pending) {
+        if (executor.isShutdown()) {
+            finishPresentation(ResourceWebPreviewScope.unchecked(ResourceFailure.stale()));
+            return;
+        }
+        CompletableFuture.runAsync(() -> {
+            try {
+                saveToGallery(lease, () -> completion == pending && lease.current());
+            } catch (Exception error) {
+                main.post(() -> { if (completion == pending) finishPresentation(ResourceWebPreviewScope.unchecked(error)); });
+                return;
+            }
+            main.post(() -> { if (completion == pending) finishPresentation(null, completed(true)); });
+        }, executor);
+    }
+
+    private void saveToGallery(Lease lease, java.util.function.BooleanSupplier active) throws Exception {
+        if (!active.getAsBoolean()) throw ResourceFailure.stale();
+        if (!lease.file.isFile()) {
+            throw new ResourceFailure("response", isChineseLocale() ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.");
+        }
+        boolean video = "video".equals(lease.kind);
+        String mime = galleryMimeType(lease.kind, lease.mime, lease.file.getName());
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, lease.file.getName());
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES) + "/Yuri");
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        var resolver = activity.getContentResolver();
+        Uri collection = video
+                ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        Uri target;
+        try {
+            target = resolver.insert(collection, values);
+        } catch (RuntimeException failure) {
+            throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+        }
+        if (target == null) {
+            throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+        }
+        try {
+            copyFileToUri(lease.file, target, active);
+            if (!active.getAsBoolean()) throw ResourceFailure.stale();
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (resolver.update(target, done, null, null) != 1) {
+                throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+            }
+        } catch (Exception failure) {
+            deleteDestination(target);
+            if (failure instanceof RuntimeException) {
+                throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+            }
+            throw failure;
+        }
+    }
+
+    static boolean shouldSaveToGallery(String kind, int sdkInt) {
+        return sdkInt >= Build.VERSION_CODES.Q && ("image".equals(kind) || "video".equals(kind));
+    }
+
+    static String galleryMimeType(String kind, String mime, String fileName) {
+        String base = normalizedMimeBase(mime);
+        if ("image".equals(kind) && base != null && base.startsWith("image/") && !"image/svg+xml".equals(base)) {
+            return base;
+        }
+        if ("video".equals(kind) && base != null && base.startsWith("video/")) {
+            return base;
+        }
+        String ext = ResourceMediaPolicy.extension(fileName == null ? "" : fileName);
+        if ("image".equals(kind)) {
+            switch (ext) {
+                case "jpg":
+                case "jpeg":
+                    return "image/jpeg";
+                case "png":
+                    return "image/png";
+                case "gif":
+                    return "image/gif";
+                case "webp":
+                    return "image/webp";
+                case "heic":
+                    return "image/heic";
+                case "heif":
+                    return "image/heif";
+                case "bmp":
+                    return "image/bmp";
+                case "tiff":
+                case "tif":
+                    return "image/tiff";
+                default:
+                    return "image/png";
+            }
+        }
+        switch (ext) {
+            case "mp4":
+            case "m4v":
+                return "video/mp4";
+            case "mov":
+                return "video/quicktime";
+            case "webm":
+                return "video/webm";
+            case "ogv":
+            case "ogg":
+                return "video/ogg";
+            default:
+                return "video/mp4";
+        }
     }
 
     private void saveDocument(Lease lease, CompletableFuture<Object> pending) {
@@ -1036,6 +1155,17 @@ public final class ResourceBridge {
                 }
                 if (!lease.file.isFile()) {
                     throw new ResourceFailure("response", isChineseLocale() ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.");
+                }
+                if (shouldSaveToGallery(lease.kind, Build.VERSION.SDK_INT)) {
+                    saveToGallery(lease, () -> completion == pending && mediaAction == token && presentationCurrent(lease, scope, revision));
+                    main.post(() -> {
+                        if (completion != pending || mediaAction != token) return;
+                        mediaAction = null;
+                        main.removeCallbacks(spinTick);
+                        saveHit.setEnabled(false);
+                        drawable.setSaved();
+                    });
+                    return;
                 }
                 main.post(() -> {
                     if (completion != pending || mediaAction != token || !presentationCurrent(lease, scope, revision)) {

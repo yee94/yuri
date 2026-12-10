@@ -11,6 +11,7 @@ import {
 } from 'nsh';
 import { Button } from 'nsh/base';
 import type { NativeAttachmentSource } from './attachment-presentation';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createStore } from './kit/store';
@@ -94,6 +95,7 @@ export function NativeMediaSaveButton(props: NativeMediaSaveButtonProps) {
   const [st, setSt] = createStore({
     status: 'idle' as NativeMediaSaveStatus,
     progress: null as NativeMediaSaveProgress,
+    notice: null as ToastMessage | null,
   });
 
   let activeAbort: (() => void) | null = null;
@@ -117,7 +119,7 @@ export function NativeMediaSaveButton(props: NativeMediaSaveButtonProps) {
       if (key !== lastKey) {
         lastKey = key;
         cancelPending();
-        setSt({ status: 'idle', progress: null });
+        setSt({ status: 'idle', progress: null, notice: null });
       }
     });
   });
@@ -127,7 +129,7 @@ export function NativeMediaSaveButton(props: NativeMediaSaveButtonProps) {
     const keyAtStart = props.mediaKey;
     const controller = createSaveAbortController();
     activeAbort = controller.abort;
-    setSt({ status: 'saving', progress: null });
+    setSt({ status: 'saving', progress: null, notice: null });
     void props.save({
       signal: controller.signal,
       onProgress: percent => {
@@ -146,7 +148,13 @@ export function NativeMediaSaveButton(props: NativeMediaSaveButtonProps) {
       () => {
         if (activeAbort === controller.abort) activeAbort = null;
         if (!alive || controller.signal.aborted || props.mediaKey !== keyAtStart) return;
-        setSt({ status: 'error', progress: null });
+        setSt({
+          status: 'error',
+          progress: null,
+          notice: props.variant === 'mobile'
+            ? { kind: 'error', title: t(isMediaFile() ? 'mobile.files.error.readUnavailable' : 'chat.image.actions.saveFailed') }
+            : null,
+        });
       },
     );
   };
@@ -159,7 +167,7 @@ export function NativeMediaSaveButton(props: NativeMediaSaveButtonProps) {
       ? t('chat.image.actions.saving')
       : saved()
         ? t('filesView.editor.saved')
-        : t(isMediaFile() ? 'filesView.editor.saveFile' : 'chat.image.actions.saveImage')
+        : t(isMediaFile() ? 'filesView.editor.saveFile' : props.variant === 'mobile' ? 'chat.image.actions.saveToPhotos' : 'chat.image.actions.saveImage')
   );
 
   const iconSize = () => (props.variant === 'mobile' ? 15 : 16);
@@ -195,34 +203,37 @@ export function NativeMediaSaveButton(props: NativeMediaSaveButtonProps) {
 
   if (props.variant === 'mobile') {
     return (
-      <Button
-        testID={props.testID ?? 'image-preview-save'}
-        accessibilityLabel={label()}
-        disabled={saving() || saved()}
-        class="items-center justify-center"
-        style={{
-          width: MOBILE_MEDIA_HIT_SIZE,
-          height: MOBILE_MEDIA_HIT_SIZE,
-          borderRadius: MOBILE_MEDIA_HIT_SIZE / 2,
-          backgroundColor: 'transparent',
-          ...buttonTransition,
-        }}
-        activeStyle={{ transform: [{ scale: 0.94 }] }}
-        onPress={handlePress}
-      >
-        <View
+      <>
+        <NativeToast testID={props.testID ? `${props.testID}-toast` : 'media-save-toast'} message={st.notice()} />
+        <Button
+          testID={props.testID ?? 'image-preview-save'}
+          accessibilityLabel={label()}
+          disabled={saving() || saved()}
+          class="items-center justify-center"
           style={{
-            width: MOBILE_MEDIA_CIRCLE_SIZE,
-            height: MOBILE_MEDIA_CIRCLE_SIZE,
-            borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
-            backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
-            alignItems: 'center',
-            justifyContent: 'center',
+            width: MOBILE_MEDIA_HIT_SIZE,
+            height: MOBILE_MEDIA_HIT_SIZE,
+            borderRadius: MOBILE_MEDIA_HIT_SIZE / 2,
+            backgroundColor: 'transparent',
+            ...buttonTransition,
           }}
+          activeStyle={{ transform: [{ scale: 0.94 }] }}
+          onPress={handlePress}
         >
-          {renderGlyph()}
-        </View>
-      </Button>
+          <View
+            style={{
+              width: MOBILE_MEDIA_CIRCLE_SIZE,
+              height: MOBILE_MEDIA_CIRCLE_SIZE,
+              borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+              backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            {renderGlyph()}
+          </View>
+        </Button>
+      </>
     );
   }
 

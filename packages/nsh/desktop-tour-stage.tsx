@@ -15,6 +15,7 @@ import {
   type JSX,
   type ViewStyle,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button, Tab, Tabs } from 'nsh/base';
 import claudeIcon from './assets/model-icons/claude.svg';
 import deepseekIcon from './assets/model-icons/deepseek.svg';
@@ -188,7 +189,7 @@ export function desktopTourGlassCardStyle(options?: {
           ? tp.borderStrong
           : tp.border;
 
-  return platform.os !== 'android' && platform.os === 'macos'
+  return hasMacGlass()
     ? {
         borderRadius: radius,
         borderCurve: 'continuous',
@@ -221,7 +222,7 @@ export function desktopTourGlassCapsuleStyle(options?: {
   const radius = options?.radius ?? 999;
   const variant = options?.variant ?? 'clear';
 
-  return platform.os !== 'android' && platform.os === 'macos'
+  return hasMacGlass()
     ? {
         borderRadius: radius,
         ...(radius < 999 ? { borderCurve: 'continuous' as const } : {}),
@@ -245,7 +246,7 @@ export function desktopTourGlassCapsuleStyle(options?: {
 /** Hover highlight for interactive Liquid Glass tour cards (preserves native refracted rim on macOS without transform op-list snap). */
 export function desktopTourGlassCardHoverStyle(selected = false): ViewStyle {
   const tp = desktopTourPalette();
-  if (platform.os === 'macos') {
+  if (hasMacGlass()) {
     return {
       glassTintColor: selected ? tp.glassTintSelected : tp.glassTintHover,
     };
@@ -1247,7 +1248,7 @@ export function DesktopTourEmblem(props: {
           width: size,
           height: size,
           borderRadius: size / 2,
-          ...(platform.os !== 'android' && platform.os === 'macos'
+          ...(hasMacGlass()
             ? {
                 borderWidth: 0,
                 backgroundColor: 'transparent',
@@ -2471,7 +2472,7 @@ export function DesktopTourGhostCta(props: {
       hoverStyle={
         props.disabled
           ? undefined
-          : props.bordered && platform.os === 'macos'
+          : props.bordered && hasMacGlass()
             ? {
                 glassTintColor: tp().glassTintHover,
               }

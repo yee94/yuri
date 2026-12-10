@@ -12,12 +12,13 @@ import { createRelayHostLock, createRelayIdentityLoader } from './identity.ts';
 
 export const DEFAULT_RELAY_URL = 'wss://relay.useyuri.top/ws';
 export const RELAY_HOST_UNAVAILABLE_MESSAGE =
-  'Relay host is only available in the Yuri desktop app or an SSH-managed remote server';
+  'Relay host is not available in development or test mode';
 const CLAIM_WATCH_INTERVAL_MS = 30_000;
 
 /** Dev instances share the data dir with the installed app and must never take over its relay. */
 export const isRelayHostRuntime = (config: Pick<GatewayConfigData, 'runtime' | 'devMode'>): boolean =>
-  config.runtime === 'ssh-remote' || (config.runtime === 'desktop' && !config.devMode);
+  config.runtime === 'ssh-remote'
+  || ((config.runtime === 'desktop' || config.runtime === 'web') && !config.devMode);
 
 /** `ws(s)://host[:port]/path` only; userinfo is rejected, query and fragment are dropped. */
 export function canonicalizeRelayUrl(value: unknown): string | null {
@@ -316,12 +317,16 @@ export function registerRelayRoutes(router: GatewayRouter, service: RelayHost, a
     getServerId: service.getServerId,
   });
 
-  /** A UI session or the local desktop shell; never a paired remote client or relayed request. */
+  /** A UI session, local desktop shell, or password-authenticated SSH desktop operator; never a paired remote client or relayed request. */
   const isOwner = async (ctx: RouteContext) => {
     if (ctx.headers.has('x-yuri-relay-connection')) return false;
     const identity = await auth.authenticate(ctx.request, { allowUrlToken: false });
     if (!identity) return false;
-    if (identity.clientId) return (await auth.clients.get(identity.clientId))?.clientKind === 'desktop-local';
+    if (identity.clientId) {
+      const client = await auth.clients.get(identity.clientId);
+      return client?.clientKind === 'desktop-local'
+        || (client?.clientKind === 'desktop' && client.authMethod === 'password');
+    }
     return identity.method === 'cookie' || identity.method === 'loopback';
   };
 

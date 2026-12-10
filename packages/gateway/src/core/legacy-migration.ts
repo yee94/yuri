@@ -8,7 +8,7 @@ import type { GatewayConfigData } from './config.ts';
 import { openSqliteDb, type SqliteDb } from './sqlite.ts';
 import { errorMessage, isRecord, trimTrailingSlashes } from './values.ts';
 
-export const LEGACY_MIGRATION_VERSION = 5;
+export const LEGACY_MIGRATION_VERSION = 6;
 /** Highest version reachable without the production-only assistant migration added in v4. */
 const PRE_ASSISTANT_MIGRATION_VERSION = 3;
 const MARKER_FILENAME = '.yuri-legacy-migration-v1.json';
@@ -51,6 +51,7 @@ export interface LegacyMigrationSummary {
   readonly contentSearchMessagesMigrated: number;
   readonly auxFilesCopied: string[];
   readonly assistantDbMerged?: boolean;
+  readonly assistantMergedSources?: string[];
   readonly assistantAttachmentsCopied?: boolean;
   readonly remoteHostsMigrated?: boolean;
   readonly remoteProjectsMigrated?: number;
@@ -372,26 +373,168 @@ const ASSISTANT_TRANSCRIPT_TABLES = new Set<string>([
   'assistant_contact_attachment',
 ]);
 
+function normalizeSourceKey(targetPath: string): string {
+  try {
+    return path.resolve(targetPath);
+  } catch {
+    return targetPath;
+  }
+}
+
+function hasSourceKey(keys: ReadonlySet<string>, targetPath: string): boolean {
+  const normalized = normalizeSourceKey(targetPath);
+  if (keys.has(normalized)) return true;
+  for (const existing of keys) {
+    if (sameResolvedPath(existing, normalized)) return true;
+  }
+  return false;
+}
+
+function hasNonEmptyWalSidecar(dbPath: string): boolean {
+  try {
+    return fs.statSync(`${dbPath}-wal`).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function toImmutableSqliteUri(dbPath: string): string {
+  const resolved = path.resolve(dbPath).replace(/\\/g, '/');
+  const prefixed = resolved.startsWith('/') ? resolved : `/${resolved}`;
+  return `file:${encodeURI(prefixed).replace(/\?/g, '%3F').replace(/#/g, '%23')}?immutable=1`;
+}
+
 /**
- * Merges every legacy assistant table into the gateway DB in one transaction. Existing gateway rows
- * always win, and assistants deleted or reset in the gateway do not get their legacy data back.
- * Returns the number of assistants added, or null when the merge failed and must be retried.
+ * Opens a legacy SQLite database without mutating user tables.
+ *
+ * SQLite WAL-mode databases cleanly closed by older hosts remove `-wal`/`-shm` while keeping WAL
+ * format bytes in the header. `bun:sqlite` rejects `{ readonly: true }` on such files with
+ * `SQLITE_CANTOPEN` because SQLite cannot create `-shm` read-only. In that case we reopen with
+ * `readwrite + create: false + PRAGMA query_only = ON` (preserving any uncheckpointed `-wal`),
+ * and only fall back to `?immutable=1` when the path is non-writable and no non-empty `-wal` exists.
+ */
+async function openLegacySourceSqlite(dbPath: string): Promise<SqliteDb> {
+  try {
+    const db = await openSqliteDb(dbPath, { readonly: true, foreignKeys: false });
+    try {
+      // Force SQLite to open the header/WAL index immediately so WAL-without-shm fails here.
+      db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+      return db;
+    } catch (err) {
+      db.close();
+      throw err;
+    }
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    const msg = errorMessage(err);
+    const isCantOpen =
+      code === 'SQLITE_CANTOPEN' ||
+      code === 'SQLITE_READONLY' ||
+      msg.includes('unable to open database file');
+    if (!isCantOpen) throw err;
+
+    try {
+      const db = await openSqliteDb(dbPath, {
+        readonly: false,
+        create: false,
+        foreignKeys: false,
+        wal: false,
+      });
+      try {
+        db.exec('PRAGMA query_only = ON');
+        db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+        return db;
+      } catch (retryErr) {
+        db.close();
+        throw retryErr;
+      }
+    } catch (rwErr) {
+      if (!hasNonEmptyWalSidecar(dbPath)) {
+        const db = await openSqliteDb(toImmutableSqliteUri(dbPath), {
+          readonly: true,
+          foreignKeys: false,
+        });
+        try {
+          db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+          return db;
+        } catch (immutableErr) {
+          db.close();
+          throw immutableErr;
+        }
+      }
+      throw rwErr;
+    }
+  }
+}
+
+/**
+ * Merges every legacy assistant table from one or more source DBs into the gateway DB in one
+ * transaction. Existing gateway rows always win, and assistants deleted or reset in the gateway
+ * do not get their legacy data back. When multiple candidate sources contain assistants, the most
+ * recently updated source is merged first so fresher rows win INSERT OR IGNORE.
  */
 async function migrateAssistants(
-  srcAssistantsDbPath: string,
+  srcAssistantsDbPaths: readonly string[],
   dstAssistantsDbPath: string,
-): Promise<number | null> {
-  if (!fs.existsSync(srcAssistantsDbPath)) return 0;
+): Promise<{ assistantsMigrated: number; mergedSources: string[]; failed: boolean }> {
+  const uniqueSources = srcAssistantsDbPaths.filter(
+    (candidate, idx, arr) =>
+      !sameResolvedPath(candidate, dstAssistantsDbPath) &&
+      arr.findIndex((p) => sameResolvedPath(p, candidate)) === idx,
+  );
+  if (uniqueSources.length === 0) {
+    return { assistantsMigrated: 0, mergedSources: [], failed: false };
+  }
 
-  let srcDb: SqliteDb | null = null;
+  const mergedSources: string[] = [];
+  const openedSources: Array<{ path: string; db: SqliteDb; maxUpdated: number }> = [];
+  let failed = false;
+
+  for (const srcPath of uniqueSources) {
+    const key = normalizeSourceKey(srcPath);
+    if (!fs.existsSync(srcPath)) {
+      mergedSources.push(key);
+      continue;
+    }
+    let srcDb: SqliteDb | null = null;
+    try {
+      srcDb = await openLegacySourceSqlite(srcPath);
+      if (!tableExists(srcDb, 'assistant_v2')) {
+        srcDb.close();
+        mergedSources.push(key);
+        continue;
+      }
+      const stats = srcDb
+        .prepare('SELECT COUNT(*) AS count, COALESCE(MAX(updated_at), 0) AS maxUpdated FROM assistant_v2')
+        .get<{ count: number; maxUpdated: number }>();
+      if (!stats || Number(stats.count ?? 0) === 0) {
+        srcDb.close();
+        mergedSources.push(key);
+        continue;
+      }
+      openedSources.push({ path: key, db: srcDb, maxUpdated: Number(stats.maxUpdated ?? 0) });
+      srcDb = null;
+    } catch (error) {
+      srcDb?.close();
+      failed = true;
+      console.warn(
+        `[legacy-migration] assistants merge failed (${srcPath}):`,
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
+  if (openedSources.length === 0) {
+    return { assistantsMigrated: 0, mergedSources, failed };
+  }
+
+  // Merge fresher legacy sources first so INSERT OR IGNORE preserves the latest user edits.
+  openedSources.sort((a, b) => b.maxUpdated - a.maxUpdated);
+
   let dstDb: SqliteDb | null = null;
   try {
-    srcDb = await openSqliteDb(srcAssistantsDbPath, { readonly: true, foreignKeys: false });
-    if (!tableExists(srcDb, 'assistant_v2')) return 0;
-
     dstDb = await openSqliteDb(dstAssistantsDbPath, { foreignKeys: false });
     ensureAssistantSchema(dstDb, Date.now());
-    const source = srcDb;
     const target = dstDb;
 
     const added = target.transaction(() => {
@@ -411,86 +554,167 @@ async function migrateAssistants(
 
       let assistantsCopied = 0;
       let rowsCopied = 0;
-      for (const table of ASSISTANT_TABLES) {
-        const copied = copyCommonRows(source, target, table, {
-          orderBy:
-            table === 'assistant_v2' && tableColumns(source, table).includes('pinned_at')
-              ? 'pinned_at DESC'
-              : table === 'assistant_project_watch_delivery'
-                ? 'id'
-                : undefined,
-          mapRow: (row) => {
-            const assistantID = String(row.assistant_id ?? '');
-            if (table === 'assistant_v2') {
-              // Only one live pin is allowed; an unpinned copy beats a silently ignored assistant.
-              if (row.pinned_at == null || row.tombstone_at || assistantExists.get(assistantID)) return row;
-              if (pinned) return { ...row, pinned_at: null };
-              pinned = true;
+      let maxLegacyRevision = 0;
+
+      for (const { db: source } of openedSources) {
+        if (tableExists(source, 'assistant_meta')) {
+          const rev =
+            Number(
+              source.prepare("SELECT value FROM assistant_meta WHERE key = 'revision'").get<{ value: string }>()?.value,
+            ) || 0;
+          if (rev > maxLegacyRevision) maxLegacyRevision = rev;
+        }
+        for (const table of ASSISTANT_TABLES) {
+          const copied = copyCommonRows(source, target, table, {
+            orderBy:
+              table === 'assistant_v2' && tableColumns(source, table).includes('pinned_at')
+                ? 'pinned_at DESC'
+                : table === 'assistant_project_watch_delivery'
+                  ? 'id'
+                  : undefined,
+            mapRow: (row) => {
+              const assistantID = String(row.assistant_id ?? '');
+              if (table === 'assistant_v2') {
+                // Only one live pin is allowed; an unpinned copy beats a silently ignored assistant.
+                if (row.pinned_at == null || row.tombstone_at || assistantExists.get(assistantID)) return row;
+                if (pinned) return { ...row, pinned_at: null };
+                pinned = true;
+                return row;
+              }
+              if (deleted.has(assistantID)) return null;
+              if (ASSISTANT_TRANSCRIPT_TABLES.has(table) && reset.has(assistantID)) return null;
+              if (table === 'assistant_contact_part') {
+                const messageID = String(row.message_id);
+                return !messagesWithParts.has(messageID) && messageExists.get(messageID) ? row : null;
+              }
+              if (table === 'assistant_project_watch_delivery') {
+                if (!watchExists.get(row.watch_id)) return null;
+                return deliveryIdTaken.get(row.id) ? { ...row, id: null } : row;
+              }
               return row;
-            }
-            if (deleted.has(assistantID)) return null;
-            if (ASSISTANT_TRANSCRIPT_TABLES.has(table) && reset.has(assistantID)) return null;
-            if (table === 'assistant_contact_part') {
-              const messageID = String(row.message_id);
-              return !messagesWithParts.has(messageID) && messageExists.get(messageID) ? row : null;
-            }
-            if (table === 'assistant_project_watch_delivery') {
-              if (!watchExists.get(row.watch_id)) return null;
-              return deliveryIdTaken.get(row.id) ? { ...row, id: null } : row;
-            }
-            return row;
-          },
-        });
-        rowsCopied += copied;
-        if (table === 'assistant_v2') assistantsCopied = copied;
+            },
+          });
+          rowsCopied += copied;
+          if (table === 'assistant_v2') assistantsCopied += copied;
+        }
       }
 
       if (rowsCopied > 0) {
         // Keep the snapshot revision monotonic so clients holding the old one refetch.
-        const legacyRevision = tableExists(source, 'assistant_meta')
-          ? Number(
-              source.prepare("SELECT value FROM assistant_meta WHERE key = 'revision'").get<{ value: string }>()?.value,
-            ) || 0
-          : 0;
         target
           .prepare(
             `UPDATE assistant_meta SET value = MAX(CAST(value AS INTEGER), CAST(? AS INTEGER)) + CAST(? AS INTEGER)
              WHERE key = 'revision'`,
           )
-          .run(legacyRevision, hadAssistants ? 1 : 0);
+          .run(maxLegacyRevision, hadAssistants ? 1 : 0);
       }
       // Remove errors superseded by merged rows atomically in the same transaction.
       cleanupSupersededContactErrors(target);
       return assistantsCopied;
     });
-    return added;
+
+    for (const entry of openedSources) {
+      mergedSources.push(entry.path);
+    }
+    return { assistantsMigrated: added, mergedSources, failed };
   } catch (error) {
     console.warn('[legacy-migration] assistants merge failed:', error instanceof Error ? error.message : error);
-    return null;
+    return { assistantsMigrated: 0, mergedSources, failed: true };
   } finally {
-    srcDb?.close();
+    for (const entry of openedSources) entry.db.close();
     dstDb?.close();
   }
 }
 
+function dirHasEntries(dirPath: string): boolean {
+  try {
+    return fs.existsSync(dirPath) && fs.readdirSync(dirPath).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function copyDirFromSourcesIfMissing(
+  sourceDirs: readonly string[],
+  dirName: string,
+  dstDir: string,
+  requiredEntry?: string,
+): boolean {
+  if (fs.existsSync(dstDir)) {
+    if (!requiredEntry || fs.existsSync(path.join(dstDir, requiredEntry))) return false;
+  }
+  const candidates = sourceDirs.map((dir) => path.join(dir, dirName));
+  const hasEntry = (src: string) =>
+    requiredEntry ? fs.existsSync(path.join(src, requiredEntry)) : dirHasEntries(src);
+  const chosen =
+    candidates.find(hasEntry) ??
+    candidates.find(dirHasEntries) ??
+    candidates.find((src) => fs.existsSync(src));
+  if (!chosen) return false;
+  if (!fs.existsSync(dstDir)) {
+    return copyDirIfMissing(chosen, dstDir);
+  }
+  return copyMissingFiles(chosen, dstDir).copied > 0;
+}
+
 /**
- * Assistant rows plus the attachment bytes they reference. Production only.
- * A merged DB is never merged again: its copied generations would read as gateway resets, and rows
+ * Assistant rows plus the attachment bytes, workspaces, and channel DBs they reference. Production only.
+ * A merged DB source is never merged again: its copied generations would read as gateway resets, and rows
  * deleted in the gateway since then would come back.
  */
-async function migrateAssistantData(yuriConfigDir: string, config: GatewayConfigData, dbAlreadyMerged = false) {
-  const assistants = dbAlreadyMerged
-    ? 0
-    : await migrateAssistants(path.join(yuriConfigDir, 'assistants.sqlite'), config.assistantsDbPath);
-  const attachments = copyMissingFiles(
-    path.join(yuriConfigDir, 'prompt-attachments'),
-    path.join(config.dataDir, 'prompt-attachments'),
+async function migrateAssistantData(
+  sourceDirs: readonly string[],
+  config: GatewayConfigData,
+  alreadyMergedSources: ReadonlySet<string> = new Set(),
+) {
+  const distinctDirs = sourceDirs.filter(
+    (dir, idx, arr) =>
+      !sameResolvedPath(dir, config.dataDir) && arr.findIndex((p) => sameResolvedPath(p, dir)) === idx,
   );
+  const pendingDbPaths = distinctDirs
+    .map((dir) => path.join(dir, 'assistants.sqlite'))
+    .filter((dbPath) => !hasSourceKey(alreadyMergedSources, dbPath));
+
+  const dbResult = await migrateAssistants(pendingDbPaths, config.assistantsDbPath);
+  const mergedSources = [...alreadyMergedSources];
+  for (const source of dbResult.mergedSources) {
+    if (!mergedSources.some((existing) => sameResolvedPath(existing, source))) {
+      mergedSources.push(source);
+    }
+  }
+
+  let attachmentsCopied = 0;
+  let attachmentsFailed = false;
+  for (const dir of distinctDirs) {
+    const res = copyMissingFiles(path.join(dir, 'prompt-attachments'), path.join(config.dataDir, 'prompt-attachments'));
+    attachmentsCopied += res.copied;
+    if (res.failed) attachmentsFailed = true;
+  }
+
+  let workspacesCopied = 0;
+  for (const dir of distinctDirs) {
+    const res = copyMissingFiles(
+      path.join(dir, 'assistant-workspaces'),
+      path.join(config.dataDir, 'assistant-workspaces'),
+    );
+    workspacesCopied += res.copied;
+  }
+
+  const copiedDirs: string[] = [];
+  if (workspacesCopied > 0) copiedDirs.push('assistant-workspaces/');
+  for (const dirName of ['channels', 'weixin'] as const) {
+    if (copyDirFromSourcesIfMissing(distinctDirs, dirName, path.join(config.dataDir, dirName), 'channel.sqlite')) {
+      copiedDirs.push(`${dirName}/`);
+    }
+  }
+
   return {
-    assistantsMigrated: assistants ?? 0,
-    attachmentsCopied: attachments.copied,
-    assistantDbMerged: assistants !== null,
-    assistantAttachmentsCopied: !attachments.failed,
+    assistantsMigrated: dbResult.assistantsMigrated,
+    attachmentsCopied,
+    copiedDirs,
+    assistantDbMerged: !dbResult.failed,
+    assistantMergedSources: mergedSources,
+    assistantAttachmentsCopied: !attachmentsFailed,
   };
 }
 
@@ -607,40 +831,6 @@ async function migrateScheduledTasks(
     return 0;
   } finally {
     dstDb?.close();
-  }
-}
-
-async function openLegacySourceSqlite(dbPath: string): Promise<SqliteDb> {
-  try {
-    const db = await openSqliteDb(dbPath, { readonly: true, foreignKeys: false });
-    try {
-      // Force SQLite to open the header/WAL index immediately so WAL-without-shm fails here.
-      db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
-      return db;
-    } catch (err) {
-      db.close();
-      throw err;
-    }
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    const msg = errorMessage(err);
-    if (code === 'SQLITE_CANTOPEN' || msg.includes('unable to open database file')) {
-      const db = await openSqliteDb(dbPath, {
-        readonly: false,
-        create: false,
-        foreignKeys: false,
-        wal: false,
-      });
-      try {
-        db.exec('PRAGMA query_only = ON');
-        db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
-        return db;
-      } catch (retryErr) {
-        db.close();
-        throw retryErr;
-      }
-    }
-    throw err;
   }
 }
 
@@ -824,7 +1014,7 @@ async function migrateSessionIndexState(
   let dstDb: SqliteDb | null = null;
   try {
     dstDb = await openSqliteDb(dstSessionIndexDbPath, { foreignKeys: false });
-    srcDb = inPlace ? dstDb : await openSqliteDb(srcSessionIndexDbPath, { readonly: true, foreignKeys: false });
+    srcDb = inPlace ? dstDb : await openLegacySourceSqlite(srcSessionIndexDbPath);
     if (!tableExists(srcDb, 'session_summary')) return { migrated: false, indexedSessionIds: [] };
 
     const activeRuntime = inPlace
@@ -986,7 +1176,7 @@ async function migrateOpenCodeSessions(
   let srcDb: SqliteDb | null = null;
   let dstDb: SqliteDb | null = null;
   try {
-    srcDb = await openSqliteDb(opencodeDbPath, { readonly: true, foreignKeys: false });
+    srcDb = await openLegacySourceSqlite(opencodeDbPath);
     if (!tableExists(srcDb, 'session_v2')) return 0;
 
     dstDb = await openSqliteDb(builtinDbPath, { foreignKeys: false });
@@ -1101,7 +1291,7 @@ async function pickActiveContentSearchSource(
     const inPlace = sameResolvedPath(candidate, dstContentSearchDbPath);
     let db: SqliteDb | null = null;
     try {
-      db = await openSqliteDb(candidate, { readonly: true, foreignKeys: false });
+      db = await openLegacySourceSqlite(candidate);
       if (!tableExists(db, 'search_session') || !tableExists(db, 'search_message')) continue;
       const row = inPlace
         ? db
@@ -1151,7 +1341,7 @@ async function migrateContentSearch(
   let builtinDb: SqliteDb | null = null;
   try {
     dstDb = await openSqliteDb(dstContentSearchDbPath, { foreignKeys: false });
-    srcDb = inPlace ? dstDb : await openSqliteDb(chosen.dbPath, { readonly: true, foreignKeys: false });
+    srcDb = inPlace ? dstDb : await openLegacySourceSqlite(chosen.dbPath);
     dstDb.exec(`
       CREATE TABLE IF NOT EXISTS search_session(runtime TEXT, id TEXT, directory TEXT, title TEXT, updated REAL, since REAL, indexed_at REAL, PRIMARY KEY(runtime,id));
       CREATE TABLE IF NOT EXISTS search_message(id INTEGER PRIMARY KEY, runtime TEXT, session TEXT, message TEXT, role TEXT, created REAL, body TEXT, UNIQUE(runtime,session,message));
@@ -1327,7 +1517,7 @@ async function migrateSessionUnread(srcUnreadDbPath: string, dstUnreadDbPath: st
   let srcDb: SqliteDb | null = null;
   let dstDb: SqliteDb | null = null;
   try {
-    srcDb = await openSqliteDb(srcUnreadDbPath, { readonly: true, foreignKeys: false });
+    srcDb = await openLegacySourceSqlite(srcUnreadDbPath);
     if (!tableExists(srcDb, 'session_unread')) return false;
     dstDb = await openSqliteDb(dstUnreadDbPath, { foreignKeys: false });
     if (tableExists(dstDb, 'session_unread')) {
@@ -1464,11 +1654,16 @@ export async function runLegacyMigration(
     path.join(sources.yuriConfigDir, 'remote-hosts.sqlite'),
     path.join(sources.electronAppDataDir, 'remote-hosts.sqlite'),
   ];
+  const assistantSourceDirs = [sources.electronAppDataDir, sources.yuriConfigDir].filter(
+    (dir, idx, arr) => !sameResolvedPath(dir, config.dataDir) && arr.findIndex((p) => sameResolvedPath(p, dir)) === idx,
+  );
 
   // Upgrade path for installations that completed v1/v2 migration before newer assets existed:
   // v1 -> v2: backfill missing 30-day sessions and migrate Electron content-search.sqlite via INSERT OR IGNORE.
   // v2 -> v3: backfill legacy speech/ (TTS + ASR settings and Volcengine config) without overwriting existing files.
   // v3 -> v4 (production only): merge all assistant tables and prompt-attachments/ without overwriting gateway data.
+  // v5 -> v6 (production only): support WAL-without-shm sources under bun:sqlite, inspect electronAppDataDir,
+  //   and backfill missing assistant-workspaces/channels/weixin without re-merging already-merged DB sources.
   if (priorMarker) {
     let sessionsMigrated = 0;
     let contentSearchResult = {
@@ -1516,13 +1711,33 @@ export async function runLegacyMigration(
       if (!auxFilesCopied.includes('speech/')) auxFilesCopied.push('speech/');
     }
 
+    const prevMergedSources = new Set<string>();
+    if (Array.isArray(prev.assistantMergedSources)) {
+      for (const s of prev.assistantMergedSources) {
+        if (typeof s === 'string' && s.trim()) prevMergedSources.add(normalizeSourceKey(s));
+      }
+    } else if (prev.assistantDbMerged === true) {
+      // Earlier v4/v5 markers merged only yuriConfigDir/assistants.sqlite without listing sources.
+      prevMergedSources.add(normalizeSourceKey(path.join(sources.yuriConfigDir, 'assistants.sqlite')));
+    }
+
     const assistantData = !config.devMode
-      ? sameAsYuriConfig
-        ? { assistantsMigrated: 0, attachmentsCopied: 0, assistantDbMerged: true, assistantAttachmentsCopied: true }
-        : await migrateAssistantData(sources.yuriConfigDir, config, prev.assistantDbMerged === true)
+      ? assistantSourceDirs.length === 0
+        ? {
+            assistantsMigrated: 0,
+            attachmentsCopied: 0,
+            copiedDirs: [],
+            assistantDbMerged: true,
+            assistantMergedSources: [...prevMergedSources],
+            assistantAttachmentsCopied: true,
+          }
+        : await migrateAssistantData(assistantSourceDirs, config, prevMergedSources)
       : undefined;
     if (assistantData?.attachmentsCopied && !auxFilesCopied.includes('prompt-attachments/')) {
       auxFilesCopied.push('prompt-attachments/');
+    }
+    for (const dir of assistantData?.copiedDirs ?? []) {
+      if (!auxFilesCopied.includes(dir)) auxFilesCopied.push(dir);
     }
 
     const remoteHostsResult =
@@ -1553,6 +1768,11 @@ export async function runLegacyMigration(
       contentSearchMessagesMigrated: contentSearchResult.messages,
       auxFilesCopied,
       assistantDbMerged: assistantData?.assistantDbMerged ?? prev.assistantDbMerged ?? false,
+      ...(assistantData?.assistantMergedSources
+        ? { assistantMergedSources: assistantData.assistantMergedSources }
+        : Array.isArray(prev.assistantMergedSources)
+          ? { assistantMergedSources: prev.assistantMergedSources }
+          : {}),
       assistantAttachmentsCopied:
         assistantData?.assistantAttachmentsCopied ?? prev.assistantAttachmentsCopied ?? false,
       remoteHostsMigrated: remoteHostsResult.migrated,
@@ -1614,19 +1834,6 @@ export async function runLegacyMigration(
     // Live IM channel credentials, auth artifacts, assistants, and scheduled tasks are ONLY migrated
     // in production mode so dev mode keeps isolated assistant & scheduled-task DBs while sharing OpenCode sessions.
     if (!config.devMode) {
-      if (
-        copyDirIfMissing(
-          path.join(sources.yuriConfigDir, 'assistant-workspaces'),
-          path.join(config.dataDir, 'assistant-workspaces'),
-        )
-      ) {
-        auxFilesCopied.push('assistant-workspaces/');
-      }
-      for (const dirName of ['channels', 'weixin']) {
-        if (copyDirIfMissing(path.join(sources.yuriConfigDir, dirName), path.join(config.dataDir, dirName))) {
-          auxFilesCopied.push(`${dirName}/`);
-        }
-      }
       for (const fileName of ['ui-passkeys.json', 'apns-tokens.json', 'remote-clients.json']) {
         if (copyFileIfMissing(path.join(sources.yuriConfigDir, fileName), path.join(config.dataDir, fileName), 0o600)) {
           auxFilesCopied.push(fileName);
@@ -1643,14 +1850,24 @@ export async function runLegacyMigration(
     auxFilesCopied.push('session-unread.sqlite');
   }
 
-  // 4. Assistants DB + contact attachments (production only; dev mode keeps an isolated assistants.sqlite)
+  // 4. Assistants DB + contact attachments + workspaces + IM channels (production only; dev mode stays isolated)
   const assistantData = !config.devMode
-    ? sameAsYuriConfig
-      ? { assistantsMigrated: 0, attachmentsCopied: 0, assistantDbMerged: true, assistantAttachmentsCopied: true }
-      : await migrateAssistantData(sources.yuriConfigDir, config)
+    ? assistantSourceDirs.length === 0
+      ? {
+          assistantsMigrated: 0,
+          attachmentsCopied: 0,
+          copiedDirs: [],
+          assistantDbMerged: true,
+          assistantMergedSources: [],
+          assistantAttachmentsCopied: true,
+        }
+      : await migrateAssistantData(assistantSourceDirs, config)
     : undefined;
   const assistantsMigrated = assistantData?.assistantsMigrated ?? 0;
   if (assistantData?.attachmentsCopied) auxFilesCopied.push('prompt-attachments/');
+  for (const dir of assistantData?.copiedDirs ?? []) {
+    if (!auxFilesCopied.includes(dir)) auxFilesCopied.push(dir);
+  }
 
   // 5. Scheduled tasks (production only; dev mode keeps an isolated scheduled-tasks.sqlite)
   const scheduledTasksMigrated = !config.devMode
@@ -1734,6 +1951,7 @@ export async function runLegacyMigration(
     contentSearchMessagesMigrated: contentSearchResult.messages,
     auxFilesCopied,
     assistantDbMerged: assistantData?.assistantDbMerged ?? false,
+    ...(assistantData?.assistantMergedSources ? { assistantMergedSources: assistantData.assistantMergedSources } : {}),
     assistantAttachmentsCopied: assistantData?.assistantAttachmentsCopied ?? false,
     remoteHostsMigrated: remoteHostsResult.migrated,
     remoteProjectsMigrated: remoteHostsResult.remoteProjectsMigrated,

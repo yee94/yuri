@@ -128,6 +128,7 @@ function loadDesktopMotion(reduced: () => boolean) {
       if (id === 'nsh') return nsh;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './glass-surface') return { hasMacGlass: () => nsh.platform.os === 'macos' };
       if (id === './error-notice') return {
         UndoCountdown: 'UndoCountdown',
         createSwipeNotice: errorNoticeExports.createSwipeNotice,

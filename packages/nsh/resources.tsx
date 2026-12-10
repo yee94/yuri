@@ -311,8 +311,13 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     const presenter = owner ? presentationKey(owner) : sheetAnchored() ? sheet.owner : undefined;
     if (owner ? (state.presenterReady() !== presenter || htmlController?.state().dialog?.generation !== owner.generation || !htmlController.state().dialog?.open) : (!!presenter && !sheet.ready())) return;
     void htmlController?.setPresentationPending(true);
+    const contentKind = state.content()?.kind;
     const args = { lease: state.content()?.lease, action, ...(presenter ? { presentationOwner: presenter } : {}) };
-    await runFenced(() => (playback() || sheetMarkdown() ? native('resources.present', args, { timeout: 0 }) : native('resources.present', args)).then(() => {}), cause => { if (playback() || sheetMarkdown()) notifyError(); else setState('error', String(cause)); }, () => { void htmlController?.setPresentationPending(false); });
+    await runFenced(() => (playback() || sheetMarkdown() ? native<{ completed?: boolean } | null>('resources.present', args, { timeout: 0 }) : native<{ completed?: boolean } | null>('resources.present', args)).then(res => {
+      if (action === 'save' && !platform.desktop && (contentKind === 'image' || contentKind === 'video') && res && res.completed === true && active()) {
+        setState('speechNotice', { kind: 'success', title: t(contentKind === 'image' ? 'chat.image.actions.saveSuccess' : 'filesView.editor.saved') });
+      }
+    }), cause => { if (playback() || sheetMarkdown()) notifyError(); else setState('error', String(cause)); }, () => { void htmlController?.setPresentationPending(false); });
   }
   const previewHTML = (href?: string) => { const file = fs(); if (file && webPreview && active() && !state.busy()) void runFenced(() => webPreview.present({ directory: file.directory, ...(href === undefined ? { path: file.path } : { href }) }).then(() => {}), () => setState('error', t('mobile.files.error.readUnavailable'))); };
   async function openMarkdownMedia(media: { path: string } | NativeMediaSource) {

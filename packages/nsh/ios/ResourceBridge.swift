@@ -183,18 +183,50 @@ struct LinkedMedia {
 enum ResourceMediaPolicy {
     static let binaryLimit = ResourceTransport.binaryLimit
     static let textLimit = 1_000_000
+    private static let imageTypes: Set<String> = [
+        "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+        "image/heic", "image/heif", "image/bmp", "image/tiff",
+    ]
     static func kind(path: String, mime: String = "", binary: Bool = false, containsNull: Bool = false) -> String {
         let ext = (path as NSString).pathExtension.lowercased()
         let type = mime.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ["m3u", "m3u8", "pls", "mpd"].contains(ext) || ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "application/dash+xml"].contains(type) { return "binary" }
-        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff"].contains(ext) { return "image" }
         if ext == "svg" || type == "image/svg+xml" { return "svg" }
+        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff"].contains(ext) || imageTypes.contains(type) { return "image" }
         if ext == "pdf" { return "pdf" }
         if type.hasPrefix("video/") { return "video" }
         if type.hasPrefix("audio/") { return "audio" }
         if ["mp4", "m4v", "webm", "mov", "ogv", "ogg"].contains(ext) { return "video" }
         if ["mp3", "m4a", "aac", "wav", "wave", "aif", "aiff", "caf", "flac", "oga", "opus"].contains(ext) { return "audio" }
         return binary || containsNull ? "binary" : "text"
+    }
+    static func prefersPhotoLibrarySave(kind: String) -> Bool {
+        kind == "image" || kind == "video"
+    }
+    static func preferredPhotoFilename(name: String, mime: String, isVideo: Bool) -> String {
+        let cleaned = name.isEmpty ? (isVideo ? "video" : "image") : name
+        if !(cleaned as NSString).pathExtension.isEmpty { return cleaned }
+        let type = mime.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ext: String
+        if isVideo {
+            switch type {
+            case "video/quicktime": ext = "mov"
+            case "video/x-m4v": ext = "m4v"
+            default: ext = "mp4"
+            }
+        } else {
+            switch type {
+            case "image/jpeg", "image/jpg": ext = "jpg"
+            case "image/gif": ext = "gif"
+            case "image/webp": ext = "webp"
+            case "image/heic": ext = "heic"
+            case "image/heif": ext = "heif"
+            case "image/bmp": ext = "bmp"
+            case "image/tiff": ext = "tiff"
+            default: ext = "png"
+            }
+        }
+        return "\(cleaned).\(ext)"
     }
 }
 
@@ -246,6 +278,7 @@ import QuickLook
 import ImageIO
 import AVKit
 import AVFoundation
+import Photos
 import UniformTypeIdentifiers
 import NativeShell
 
@@ -285,6 +318,8 @@ import NativeShell
     private var mediaShareButton: UIBarButtonItem?
     private var mediaActionTask: Task<Void, Never>?
     private var mediaFeedbackTask: Task<Void, Never>?
+    private var photoLibrarySaveTask: Task<Void, Never>?
+    private var photoLibrarySaveActive = false
     private var player: AVPlayer?
     private var mediaLoader: ResourceMediaLoader?
     private var exports: [String: Task<Void, Error>] = [:]
@@ -304,7 +339,8 @@ import NativeShell
         self.imageCache = imageCache
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("resources-" + UUID().uuidString, isDirectory: true)
         super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -354,6 +390,11 @@ import NativeShell
         suspend()
         presenters.removeAll()
         for key in Array(leases.keys) { release(key) }
+    }
+    /// System photo-library permission prompts briefly resign active without entering background.
+    @objc private func willResignActive() {
+        if photoLibrarySaveActive { return }
+        suspend()
     }
     /// Background stops playback and pending reads, but a valid foreground lease can reopen.
     @objc private func suspend() {
@@ -760,7 +801,8 @@ import NativeShell
                   let exact = registration.controller, !exact.isBeingDismissed, exact.viewIfLoaded?.window != nil else { throw failure("请先关闭当前系统窗口") }
             owner = requested; presenter = exact
         } else { owner = nil; presenter = controller }
-        guard let controller = presenter, controller.presentedViewController == nil, completion == nil else { throw failure("请先关闭当前系统窗口") }
+        let directPhotoSave = action == "save" && ResourceMediaPolicy.prefersPhotoLibrarySave(kind: lease.kind)
+        guard let controller = presenter, (directPhotoSave || controller.presentedViewController == nil), completion == nil else { throw failure("请先关闭当前系统窗口") }
         guard action != "preview" || lease.preview != "unsupported" else { throw failure("此格式或编码没有可用的原生预览；可保存或分享原文件") }
         try Task.checkCancellation()
         let id = UUID()
@@ -778,6 +820,10 @@ import NativeShell
             self.completion = continuation; self.presented = key; self.presentationID = id
             let sheet: UIViewController
             if action == "save" {
+                if ResourceMediaPolicy.prefersPhotoLibrarySave(kind: lease.kind) {
+                    self.saveMediaToPhotoLibraryOrPicker(key: key, lease: lease, controller: controller, id: id)
+                    return
+                }
                 let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
                 picker.shouldShowFileExtensions = true
                 picker.delegate = self; sheet = picker
@@ -845,6 +891,121 @@ import NativeShell
     private static var isChineseLocale: Bool {
         Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
     }
+    private func topmostPresenter(from root: UIViewController) -> UIViewController {
+        var current = root
+        while let next = current.presentedViewController, !next.isBeingDismissed {
+            current = next
+        }
+        return current
+    }
+    private func presentDocumentPickerForSave(url: URL, controller: UIViewController, id: UUID) {
+        let target = topmostPresenter(from: controller)
+        guard target.presentedViewController == nil, !target.isBeingDismissed else {
+            finish(.failure(failure("请先关闭当前系统窗口")), id: id)
+            return
+        }
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.shouldShowFileExtensions = true
+        picker.delegate = self
+        self.sheet = picker
+        picker.presentationController?.delegate = self
+        target.present(picker, animated: true)
+        picker.presentationController?.delegate = self
+    }
+    private func saveMediaToPhotoLibraryOrPicker(key: String, lease: Lease, controller: UIViewController, id: UUID) {
+        let url = lease.url
+        let kind = lease.kind
+        let mime = lease.mime
+        let revision = lease.presentationRevision
+        photoLibrarySaveTask?.cancel()
+        photoLibrarySaveTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.presentationID == id {
+                    self.photoLibrarySaveTask = nil
+                }
+            }
+            guard let self, self.presentationID == id, !self.presentationClosing else { return }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                self.finish(.failure(self.failure(Self.isChineseLocale ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.")), id: id)
+                return
+            }
+            let isVideo = kind == "video"
+            if isVideo {
+                let compatible = await Task.detached(priority: .userInitiated) {
+                    UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(url.path)
+                }.value
+                guard self.presentationID == id, !self.presentationClosing else { return }
+                if !compatible {
+                    // Unsupported video container (e.g. WebM/OGV): fall back to Files document picker.
+                    self.presentDocumentPickerForSave(url: url, controller: controller, id: id)
+                    return
+                }
+            }
+            do {
+                try await self.performPhotoLibrarySave(url: url, isVideo: isVideo, mime: mime, checkStillActive: { [weak self] in
+                    guard let self else { return false }
+                    return self.presentationID == id && !self.presentationClosing && self.leases[key]?.presentationRevision == revision && lease.current()
+                })
+                guard self.presentationID == id, !self.presentationClosing else { return }
+                self.finish(.success(["completed": true]), id: id)
+            } catch {
+                guard self.presentationID == id, !self.presentationClosing else { return }
+                self.finish(.failure(error), id: id)
+            }
+        }
+    }
+    private func performPhotoLibrarySave(url: URL, isVideo: Bool, mime: String, checkStillActive: @escaping @MainActor () -> Bool) async throws {
+        guard Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") is String else {
+            throw failure(Self.isChineseLocale ? "缺少相册写入权限配置" : "Photo library permission description is missing.")
+        }
+        let isChinese = Self.isChineseLocale
+        photoLibrarySaveActive = true
+        defer { photoLibrarySaveActive = false }
+        let status = await withCheckedContinuation { (continuation: CheckedContinuation<PHAuthorizationStatus, Never>) in
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                continuation.resume(returning: status)
+            }
+        }
+        try Task.checkCancellation()
+        guard checkStillActive() else { throw CancellationError() }
+        guard status == .authorized || status == .limited else {
+            throw failure(isChinese ? "没有相册写入权限，请在系统设置中允许 Yuri 添加照片" : "Photo library access denied. Allow Yuri to add photos in Settings.")
+        }
+        // Stage a hard link (copy fallback) with a canonical extension so Photos keeps reading the inode
+        // safely even if the caller releases the lease while performChanges is finishing.
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("photos-save-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+        let stagedName = ResourceMediaPolicy.preferredPhotoFilename(name: url.lastPathComponent, mime: mime, isVideo: isVideo)
+        let stagedURL = stagingDir.appendingPathComponent(stagedName)
+        do {
+            try FileManager.default.linkItem(at: url, to: stagedURL)
+        } catch {
+            try FileManager.default.copyItem(at: url, to: stagedURL)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHPhotoLibrary.shared().performChanges({
+                if isVideo {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: stagedURL)
+                } else {
+                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: stagedURL)
+                }
+            }) { saved, error in
+                if saved {
+                    continuation.resume(returning: ())
+                } else {
+                    let detail = error?.localizedDescription
+                    let message: String
+                    if let detail, !detail.isEmpty {
+                        message = isChinese ? "保存到相册失败：\(detail)" : "Failed to save to Photos: \(detail)"
+                    } else {
+                        message = isChinese ? "保存到相册失败" : "Failed to save to Photos"
+                    }
+                    continuation.resume(throwing: NSError(domain: "Yuri.Resources", code: 1, userInfo: [NSLocalizedDescriptionKey: message]))
+                }
+            }
+        }
+    }
     @objc private func savePresentedMedia() { performMediaAction("save") }
     @objc private func sharePresentedMedia() { performMediaAction("share") }
     private func performMediaAction(_ action: String) {
@@ -880,16 +1041,42 @@ import NativeShell
                 guard FileManager.default.fileExists(atPath: lease.url.path) else {
                     throw self.failure(Self.isChineseLocale ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.")
                 }
-                self.player?.pause()
                 if action == "save" {
-                    let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
-                    picker.shouldShowFileExtensions = true
-                    picker.delegate = self
-                    picker.presentationController?.delegate = self
-                    self.embeddedSheet = picker
-                    navigation.present(picker, animated: true)
-                    picker.presentationController?.delegate = self
+                    let isVideo = lease.kind == "video"
+                    let saveToPhotos: Bool
+                    if isVideo {
+                        let path = lease.url.path
+                        saveToPhotos = await Task.detached(priority: .userInitiated) {
+                            UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(path)
+                        }.value
+                    } else {
+                        saveToPhotos = false
+                    }
+                    try Task.checkCancellation()
+                    guard self.presentationID == id, !self.presentationClosing, self.generation == scope,
+                          self.leases[key]?.presentationRevision == revision, lease.current(),
+                          let navigation = self.sheet as? UINavigationController,
+                          navigation.presentedViewController == nil else { return }
+                    if saveToPhotos {
+                        try await self.performPhotoLibrarySave(url: lease.url, isVideo: true, mime: lease.mime, checkStillActive: { [weak self] in
+                            guard let self else { return false }
+                            return self.presentationID == id && !self.presentationClosing && self.generation == scope &&
+                                self.leases[key]?.presentationRevision == revision && lease.current()
+                        })
+                        guard self.presentationID == id, !self.presentationClosing else { return }
+                        self.showMediaSaveFeedback()
+                    } else {
+                        self.player?.pause()
+                        let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
+                        picker.shouldShowFileExtensions = true
+                        picker.delegate = self
+                        picker.presentationController?.delegate = self
+                        self.embeddedSheet = picker
+                        navigation.present(picker, animated: true)
+                        picker.presentationController?.delegate = self
+                    }
                 } else {
+                    self.player?.pause()
                     let share = UIActivityViewController(activityItems: [lease.url], applicationActivities: nil)
                     share.completionWithItemsHandler = { [weak self, weak share] _, _, _, _ in
                         Task { @MainActor [weak self] in
@@ -953,6 +1140,7 @@ import NativeShell
         presentationClosing = true
         mediaActionTask?.cancel(); mediaActionTask = nil
         mediaFeedbackTask?.cancel(); mediaFeedbackTask = nil
+        photoLibrarySaveTask?.cancel(); photoLibrarySaveTask = nil
         if let key = presented { exports[key]?.cancel() }
         embeddedSheet = nil
         let currentSheet = sheet
@@ -966,6 +1154,7 @@ import NativeShell
         if let id, presentationID != id { return }
         mediaActionTask?.cancel(); mediaActionTask = nil
         mediaFeedbackTask?.cancel(); mediaFeedbackTask = nil
+        photoLibrarySaveTask?.cancel(); photoLibrarySaveTask = nil
         embeddedSheet = nil; mediaViewController = nil; mediaSaveButton = nil; mediaShareButton = nil
         playerStatus?.invalidate(); playerStatus = nil
         if let playbackFailureObserver { NotificationCenter.default.removeObserver(playbackFailureObserver) }

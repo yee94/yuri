@@ -24,6 +24,7 @@ import {
   type PasteEvent,
   type ViewRef,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button, Input, Popover } from 'nsh/base';
 import {
   clampPasteSelection,
@@ -38,7 +39,7 @@ import {
 } from './desktop-paste';
 import { collectTurnWorkspaceToolChanges } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
 import { isRestartNotice } from '../ui/src/components/chat/message/assistantErrorPresentation';
-import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
+import { getAgentDisplayName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import {
   buildSessionWorkspaceMetadataPatch,
@@ -99,7 +100,7 @@ import {
   NativeGoalObjectiveCounter,
   NativeGoalRow,
 } from './chat-goal';
-import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
+import { AGENT_CYCLE_LABEL_HOLD_MS, NativeAgentAvatar, NativeAgentCycleLabel, NativeModelLogo } from './chat-identity';
 import { compactVariantLabel, modelRefs, pickerPreferences, preferenceUpdate, wireModelOf, type ModelRef } from './chat-models-helpers';
 import { NativeChatQueue } from './chat-queue';
 import {
@@ -864,6 +865,8 @@ export function DesktopChat(props: DesktopChatProps) {
   const composerFocusTimer = createTimeout();
   const skeletonTimer = createTimeout();
   const revealFallbackTimer = createTimeout();
+  // Armed only by an explicit cycle, so session meta hydration never reveals the name.
+  const agentLabelTimer = createTimeout();
 
   const contentRevealMotion = createDesktopSessionEntranceMotion({
     animate: props.animateEntrance === true && !initialFirstSend,
@@ -2345,7 +2348,7 @@ export function DesktopChat(props: DesktopChatProps) {
           },
         }
       : undefined,
-    queryFn: async ({ request, signal, current: queryCurrent }) => {
+    queryFn: async ({ request, signal, current: queryCurrent, previous }) => {
       const sessionId = props.target.id;
       const dir = props.target.directory;
       const scopeKey = untracked(hostScope);
@@ -2361,7 +2364,8 @@ export function DesktopChat(props: DesktopChatProps) {
       }
 
       const [sessionRes, agentsRes, catalogRes] = await Promise.allSettled([
-        !forceFresh && chat.readSessionRecord
+        // Only the first load may share history's recent record; a refetch must not roll back a newer selection.
+        !forceFresh && !previous && chat.readSessionRecord
           ? chat.readSessionRecord(5_000).catch(() => request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`))
           : request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`),
         cachedAgents && cachedAgents.length > 0
@@ -2689,6 +2693,7 @@ export function DesktopChat(props: DesktopChatProps) {
     const idx = agents.indexOf(currentAgent);
     const nextAgent = agents[((idx >= 0 ? idx : 0) + dir + agents.length) % agents.length];
     if (!nextAgent || nextAgent === currentAgent) return;
+    agentLabelTimer.schedule(() => {}, AGENT_CYCLE_LABEL_HOLD_MS);
     await agentMutation.mutateAsync(nextAgent);
   }
 
@@ -5072,7 +5077,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   ? (p().dark ? p().card : p().workspaceSurface)
                   : desktopStageOpaqueColor();
                 const at = (o: number) => `${Math.min(100, (o / total) * 100).toFixed(2)}%`;
-                if (platform.os === 'macos') {
+                if (hasMacGlass()) {
                   if (!p().dark) {
                     return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.22)} ${at(18)}, ${desktopColorWithAlpha(bg, 0.62)} 76%, ${desktopColorWithAlpha(bg, 0.96)} 100%)`;
                   }
@@ -5432,10 +5437,12 @@ export function DesktopChat(props: DesktopChatProps) {
                               role="button"
                               accessibilityLabel={t('chat.modelControls.selectAgent')}
                               style={{
-                                width: 28,
+                                minWidth: 28,
                                 height: 28,
+                                paddingHorizontal: 4,
                                 borderRadius: 7,
                                 borderWidth: 0,
+                                flexDirection: 'row',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 flexShrink: 0,
@@ -5446,6 +5453,12 @@ export function DesktopChat(props: DesktopChatProps) {
                               activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                             >
                               <NativeAgentAvatar name={meta.modelInfo().agentLabel || 'build'} size={20} />
+                              <NativeAgentCycleLabel
+                                testID="desktop-composer-agent-cycle-label"
+                                agent={meta.modelInfo().agentLabel || 'build'}
+                                label={getAgentDisplayName([], meta.modelInfo().agentLabel || 'build') ?? ''}
+                                visible={agentLabelTimer.active()}
+                              />
                             </View>
                           }
                         />

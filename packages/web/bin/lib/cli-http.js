@@ -23,14 +23,14 @@ async function resolveUiPasswordForPort(port, options = {}) {
     : null;
 }
 
-async function createUiSessionCookie(port, password, timeoutMs) {
+async function createUiSessionCookie(port, password, timeoutMs, hostOverride) {
   if (typeof password !== 'string' || password.length === 0) {
     return null;
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(buildLocalUrl(port, '/auth/session'), {
+    const response = await fetch(buildLocalUrl(port, '/auth/session', hostOverride), {
       method: 'POST',
       headers: {
         Accept: 'application/json',
@@ -71,14 +71,18 @@ async function requestJson(port, endpoint, options = {}) {
   const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? Math.trunc(options.timeoutMs)
     : 4000;
+  const hostOverride = typeof options.host === 'string' && options.host.trim().length > 0
+    ? options.host.trim()
+    : undefined;
   const fetchOptions = { ...options };
   delete fetchOptions.timeoutMs;
   delete fetchOptions.uiPassword;
+  delete fetchOptions.host;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const requestUrl = buildLocalUrl(port, endpoint);
+    const requestUrl = buildLocalUrl(port, endpoint, hostOverride);
     const requestHeaders = {
       Accept: 'application/json',
       ...(fetchOptions.body ? { 'Content-Type': 'application/json' } : {}),
@@ -92,7 +96,7 @@ async function requestJson(port, endpoint, options = {}) {
     const body = await response.json().catch(() => null);
     if (response.status === 401 && body?.error === 'UI authentication required') {
       const uiPassword = await resolveUiPasswordForPort(port, options);
-      const cookie = await createUiSessionCookie(port, uiPassword, timeoutMs);
+      const cookie = await createUiSessionCookie(port, uiPassword, timeoutMs, hostOverride);
       if (cookie) {
         const retryResponse = await fetch(requestUrl, {
           ...fetchOptions,

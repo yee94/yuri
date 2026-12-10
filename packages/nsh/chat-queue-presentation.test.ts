@@ -205,6 +205,7 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
       module: { exports: themeExports },
       require(id: string) {
         if (id === 'nsh') return nshStub;
+        if (id === './glass-surface') return { hasMacGlass: () => plat.os === 'macos' };
         if (id === '../ui/src/lib/theme/baseTextColors') return { withBaseTextFloor: (c: string) => c };
         if (id === './appearance') return { nativeAgentPaletteTokens: () => ({}), nativeAppearance: { current: () => null } };
         throw new Error(`Unexpected desktop-theme import: ${id}`);
@@ -229,6 +230,7 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
       If: 'If',
       Each: 'Each',
       require(id: string) {
+        if (id === './glass-surface') return { hasMacGlass: () => plat.os === 'macos' };
         if (id === 'nsh') return nshStub;
         if (id === 'nsh/base') return { Button: 'Button' };
         if (id === 'nsh/mobile') return { Haptics: { impact: hapticsImpact } };

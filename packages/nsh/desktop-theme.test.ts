@@ -26,6 +26,7 @@ const compiledSource = ts.transpileModule(
 function loadDesktopTheme(options: {
   scheme?: 'light' | 'dark';
   os?: 'macos' | 'windows';
+  version?: string;
   systemScheme?: 'light' | 'dark';
   mode?: 'light' | 'dark' | 'system';
   themeIDs?: { light: string; dark: string };
@@ -56,12 +57,17 @@ function loadDesktopTheme(options: {
     nsh: {
       colorScheme: () => currentScheme,
       computed: <T,>(fn: () => T) => fn,
-      platform: { os: options.os ?? 'macos', desktop: true },
+      platform: { os: options.os ?? 'macos', version: options.version ?? '26.5', desktop: true },
       setColorScheme: (next: 'light' | 'dark' | 'system') => {
         appliedSchemes.push(next);
         currentScheme = next === 'system' ? systemScheme : next;
       },
       token: () => '',
+    },
+    './glass-surface': {
+      hasMacGlass: () =>
+        (options.os ?? 'macos') === 'macos' &&
+        !(Number.parseInt(options.version ?? '26.5', 10) < 26),
     },
     '../ui/src/lib/theme/baseTextColors': { withBaseTextFloor },
     './appearance': {

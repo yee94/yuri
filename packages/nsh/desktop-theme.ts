@@ -1,4 +1,5 @@
 import { colorScheme, computed, platform, setColorScheme, token, type ViewStyle } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import type { Theme } from '../ui/src/types/theme';
 import * as appearanceModule from './appearance';
@@ -431,7 +432,7 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
   const dark = colorScheme() === 'dark';
   return platform.os === 'android'
     ? { borderRadius: radius }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderCurve: 'continuous' as const,
@@ -482,7 +483,7 @@ export function desktopGlassModalStyle(radius = 20): ViewStyle {
   const dark = colorScheme() === 'dark';
   return platform.os === 'android'
     ? { borderRadius: radius }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderCurve: 'continuous' as const,
@@ -515,7 +516,7 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
   const dark = colorScheme() === 'dark';
   return platform.os === 'android'
     ? { borderRadius: radius }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderWidth: dark ? 0 : 0.5,
@@ -663,7 +664,7 @@ export function desktopSidebarSurfaceStyle(): ViewStyle {
  */
 export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
   const p = desktopPalette();
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -706,7 +707,7 @@ export function desktopGlassToolbarCapsuleStyle(
 ): ViewStyle {
   const p = desktopPalette();
   const active = options?.active === true;
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -750,7 +751,7 @@ export function desktopGlassToolbarCapsuleStyle(
 /** Hover style for native Liquid Glass capsules (modulates `glassTintColor` on macOS without painting flat gray). */
 export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle {
   const dark = colorScheme() === 'dark';
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       glassTintColor: dark
         ? active
@@ -767,7 +768,7 @@ export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle 
 /** Press/active style for native Liquid Glass capsules (keeps native `NSGlassEffectView` intact). */
 export function desktopGlassToolbarCapsuleActiveStyle(): ViewStyle {
   const dark = colorScheme() === 'dark';
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       glassEffect: 'regular',
       glassTintColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.54)',
@@ -790,7 +791,7 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
       backgroundColor: 'transparent',
     };
   }
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -812,7 +813,7 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
  */
 export function desktopGlassComposerStyle(radius: number = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
   const p = desktopPalette();
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -1030,7 +1031,7 @@ export function desktopIconButtonStyle(
       alignItems: 'center',
       justifyContent: 'center',
     };
-    if (isMacDesktop()) {
+    if (hasMacGlass()) {
       return {
         ...circleBase,
         borderWidth: 0,
@@ -1061,7 +1062,7 @@ export function desktopIconButtonStyle(
         : dark
           ? 'rgba(255, 255, 255, 0.08)'
           : 'rgba(255, 255, 255, 0.88)',
-      backdropFilter: 'blur(20px)',
+      ...(isMacDesktop() ? {} : { backdropFilter: 'blur(20px)' }),
       ...(platform.os === 'android'
         ? {}
         : {
@@ -1117,7 +1118,7 @@ export function desktopIconButtonHoverStyle(
   const dark = colorScheme() === 'dark';
   const active = options?.active === true;
   if (variant === 'glass') {
-    if (isMacDesktop()) {
+    if (hasMacGlass()) {
       return {
         glassTintColor: dark
           ? active
@@ -1155,7 +1156,7 @@ export function desktopInspectorPanelStyle(radius = 20): ViewStyle {
         borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.07)',
         backgroundColor: dark ? '#202024' : '#FFFFFF',
       }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderCurve: 'continuous' as const,

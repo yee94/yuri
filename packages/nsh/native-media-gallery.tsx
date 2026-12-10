@@ -14,6 +14,7 @@ import {
   type VideoRef,
   type ViewStyle,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import type { JSX } from 'nsh/types';
 import { Button } from 'nsh/base';
 import { createActive, createStore } from './kit';
@@ -68,7 +69,7 @@ const releaseLease = (lease: string | undefined) => {
 };
 
 function videoStageGlassStyle(radius: number): ViewStyle {
-  const isApple = platform.os === 'macos' || platform.os === 'ios';
+  const isApple = hasMacGlass() || platform.os === 'ios';
   return platform.os !== 'android'
     ? isApple
       ? {

@@ -548,6 +548,23 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
+  test('mobile restarted into an OTA package does not offer the same version again as an app install', async () => {
+    const env = loadReactiveClientUpdate({
+      checkForPackage: async () => null,
+      checkForUpdate: async () => ({ version: '0.4.0-beta.16', url: 'https://example.com/install', canInstall: false, shell: true }),
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    const client = env.mod.createSettingsClientUpdate(active, () => {});
+    await ticks();
+
+    expect(client.offer()).toBeNull();
+    expect(client.phase()).toBe('current');
+    expect(env.getToast()).toBeNull();
+    env.reactive.dispose();
+  });
+
   test('desktop silently auto-downloads OTA updates on both beta and stable channels without popping toasts, tracking progress to ready', async () => {
     for (const shellVersion of ['0.4.0-beta.16', '0.4.0']) {
       let emitProgress!: (p: { received: number; total?: number }) => void;

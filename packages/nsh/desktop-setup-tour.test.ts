@@ -82,6 +82,7 @@ function loadPureSetupTourHelpers() {
       desktopOpenNewSession: () => {},
       desktopState: { setupTourOpen: Object.assign(() => false, { set: () => {} }) },
     },
+    './glass-surface': { hasMacGlass: () => true },
     './desktop-theme': {
       desktopGlassActiveFill: () => '',
       desktopGlassDividerColor: () => '',
@@ -175,6 +176,7 @@ function loadTourStageFx() {
       desktopIconSpringHoverStyle: () => ({}),
       desktopSpringTransition: () => ({}),
     },
+    './glass-surface': { hasMacGlass: () => true },
     './desktop-theme': {
       desktopGlassActiveFill: () => '',
       desktopGlassDividerColor: () => '',

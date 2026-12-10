@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { shake, sleep } from 'radashi';
 import { Context, Effect, Layer, Stream } from 'effect';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
@@ -13,6 +15,7 @@ const QUESTION_KEY = 'questionAutoDelegateEnabled';
 const RETRY_DELAYS_MS = [0, 250, 1000];
 const SESSION_CACHE_LIMIT = 10_000;
 const REQUEST_CACHE_LIMIT = 1000;
+const STALE_PAUSE_MARKER_MS = 24 * 60 * 60 * 1000;
 
 export const QUESTION_AUTO_DELEGATE_DELAY_MS = 30_000;
 export const QUESTION_AUTO_DELEGATE_ANSWER = '当前用户暂未响应，请根据任务目标和已有上下文自行判断，选择合理方案并继续执行。';
@@ -24,14 +27,169 @@ const trim = <T>(map: Map<string, T>, limit: number) => {
   if (map.size > limit) map.delete(map.keys().next().value!);
 };
 
+const isProcessAlive = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+interface OwnerClaim {
+  pid: number;
+  ownerId: string;
+  devMode: boolean;
+  questionEnabled?: boolean;
+  claimedAt: string;
+}
+
+export interface AutoPolicyOwner {
+  readonly ownerId: string;
+  tryClaim(questionEnabled?: boolean): boolean;
+  holdsClaim(): boolean;
+  updateQuestionEnabled(enabled: boolean): void;
+  readOwnerQuestionEnabled(): boolean | null;
+  release(): void;
+}
+
+/**
+ * Cooperative single-owner lock per OpenCode service: only one Yuri gateway arms question timers
+ * or auto-accepts permissions for a shared OpenCode service. Non-dev gateways preempt dev gateways.
+ */
+export function createAutoPolicyOwnerLock(
+  config: Pick<GatewayConfigData, 'autoPolicyStateDir' | 'devMode'>,
+  options: { ownerId?: string; pid?: number; isAlive?: (pid: number) => boolean } = {},
+): AutoPolicyOwner {
+  const lockPath = path.join(config.autoPolicyStateDir, 'owner.lock');
+  const ownerId = options.ownerId ?? crypto.randomUUID();
+  const pid = options.pid ?? process.pid;
+  const alive = options.isAlive ?? isProcessAlive;
+  const devMode = config.devMode === true;
+
+  const readClaim = (): OwnerClaim | null => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<OwnerClaim>;
+      if (
+        typeof parsed.ownerId !== 'string' ||
+        !parsed.ownerId ||
+        typeof parsed.pid !== 'number' ||
+        !Number.isInteger(parsed.pid) ||
+        parsed.pid <= 0 ||
+        !alive(parsed.pid)
+      ) {
+        return null;
+      }
+      return {
+        pid: parsed.pid,
+        ownerId: parsed.ownerId,
+        devMode: parsed.devMode === true,
+        ...(typeof parsed.questionEnabled === 'boolean' ? { questionEnabled: parsed.questionEnabled } : {}),
+        claimedAt: typeof parsed.claimedAt === 'string' ? parsed.claimedAt : '',
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const writeClaim = (questionEnabled: boolean | undefined, exclusive: boolean): boolean => {
+    const payload = JSON.stringify({
+      pid,
+      ownerId,
+      devMode,
+      ...(typeof questionEnabled === 'boolean' ? { questionEnabled } : {}),
+      claimedAt: new Date().toISOString(),
+    });
+    const tmpPath = path.join(config.autoPolicyStateDir, `.owner.${ownerId}.${crypto.randomUUID()}.tmp`);
+    try {
+      fs.mkdirSync(config.autoPolicyStateDir, { recursive: true });
+      fs.writeFileSync(tmpPath, payload, { mode: 0o600 });
+      if (exclusive) {
+        try {
+          fs.linkSync(tmpPath, lockPath);
+          return true;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') return false;
+          if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
+            const fd = fs.openSync(lockPath, 'wx', 0o600);
+            try {
+              fs.writeSync(fd, payload);
+            } finally {
+              fs.closeSync(fd);
+            }
+            return true;
+          }
+          throw error;
+        }
+      }
+      fs.renameSync(tmpPath, lockPath);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      fs.rmSync(tmpPath, { force: true });
+    }
+  };
+
+  const holdsClaim = () => readClaim()?.ownerId === ownerId;
+
+  const tryClaim = (questionEnabled?: boolean): boolean => {
+    const current = readClaim();
+    if (current) {
+      if (current.ownerId === ownerId) {
+        if (typeof questionEnabled === 'boolean' && current.questionEnabled !== questionEnabled) {
+          writeClaim(questionEnabled, false);
+        }
+        return true;
+      }
+      // Production gateways preempt dev gateways on the same shared OpenCode service.
+      if (!devMode && current.devMode) {
+        writeClaim(questionEnabled, false);
+        return holdsClaim();
+      }
+      return false;
+    }
+    const hadStaleFile = fs.existsSync(lockPath);
+    writeClaim(questionEnabled, !hadStaleFile);
+    return holdsClaim();
+  };
+
+  const updateQuestionEnabled = (enabled: boolean) => {
+    if (!holdsClaim()) return;
+    writeClaim(enabled, false);
+  };
+
+  const readOwnerQuestionEnabled = (): boolean | null => {
+    const current = readClaim();
+    return typeof current?.questionEnabled === 'boolean' ? current.questionEnabled : null;
+  };
+
+  const release = () => {
+    if (readClaim()?.ownerId !== ownerId) return;
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // already gone
+    }
+  };
+
+  return { ownerId, tryClaim, holdsClaim, updateQuestionEnabled, readOwnerQuestionEnabled, release };
+}
+
 interface AutoPolicyOptions {
   config: GatewayConfigData;
   bus: CanonicalEventBusService;
   ports?: AutomationPortsData;
+  owner?: AutoPolicyOwner;
 }
 
 export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDelaysMs?: number[] }) {
   const { config, bus, ports = {}, retryDelaysMs = RETRY_DELAYS_MS } = options;
+  const ownsLock = !options.owner;
+  const owner = options.owner ?? createAutoPolicyOwnerLock(config);
+  owner.tryClaim();
   const settings = createSettingsStore(config);
   const lineage = new Map<string, { parentID: string | null; directory?: string }>();
   const inFlight = new Map<string, Promise<boolean>>();
@@ -73,12 +231,14 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
     const sessionID = str(permission.sessionID);
     const upstream = ports.upstream;
     if (!id || !sessionID || !upstream) return Promise.resolve(false);
+    if (!owner.tryClaim()) return Promise.resolve(false);
     const existing = inFlight.get(id);
     if (existing) return existing;
     const work = (async () => {
       for (const delay of retryDelaysMs) {
         if (delay > 0) await sleep(delay);
         try {
+          if (!owner.holdsClaim()) return false;
           if (!(await isAutoAccepting(sessionID, directory))) return false;
           const result = await upstream(
             `/session/${encodeURIComponent(sessionID)}/permission/${encodeURIComponent(id)}/reply`,
@@ -96,7 +256,7 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
   };
 
   const reconcilePending = async (directory?: string) => {
-    if (!ports.upstream) return;
+    if (!ports.upstream || !owner.tryClaim()) return;
     for (const scope of new Set([undefined, directory])) {
       const result = await ports.upstream('/permission/request', { directory: scope }).catch(() => null);
       if (!result?.ok) continue;
@@ -121,7 +281,7 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
     await Effect.runPromise(
       bus.publish({ type: 'yuri:permission-auto-accept.updated', properties: next, persist: false }),
     );
-    if (enabled) await reconcilePending(directory);
+    if (enabled && owner.tryClaim()) await reconcilePending(directory);
     return next;
   };
 
@@ -136,11 +296,21 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
       event.type === 'permission.asked' ||
       (event.type === 'runtime.request.created' && properties.kind === 'permission')
     ) {
+      if (!owner.tryClaim()) return;
       await process({ sessionID: event.sessionId, ...properties }, directory);
     }
   };
 
-  return { snapshot, setSessionPolicy, isAutoAccepting, reconcilePending, handleEvent };
+  return {
+    snapshot,
+    setSessionPolicy,
+    isAutoAccepting,
+    reconcilePending,
+    handleEvent,
+    dispose: () => {
+      if (ownsLock) owner.release();
+    },
+  };
 }
 
 type QuestionState = 'counting' | 'paused' | 'disabled' | 'submitting' | 'uncertain' | 'settled';
@@ -178,6 +348,9 @@ export interface QuestionPauseInput {
 
 export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?: number; clock?: () => number }) {
   const { config, bus, ports = {}, delayMs = QUESTION_AUTO_DELEGATE_DELAY_MS, clock = Date.now } = options;
+  const ownsLock = !options.owner;
+  const owner = options.owner ?? createAutoPolicyOwnerLock(config);
+  const pauseDir = path.join(config.autoPolicyStateDir, 'pauses');
   const settings = createSettingsStore(config);
   const requests = new Map<string, QuestionEntry>();
   const epoch = `qad-${crypto.randomUUID()}`;
@@ -185,13 +358,20 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
   let ready = false;
   let revision = 0;
   let disposed = false;
+  let pauseWatcher: fs.FSWatcher | null = null;
+
+  const effectiveEnabled = () => {
+    if (owner.holdsClaim()) return ready && enabled;
+    const ownerEnabled = owner.readOwnerQuestionEnabled();
+    return ownerEnabled !== null ? ownerEnabled : ready && enabled;
+  };
 
   const publicEntry = ({ timer: _timer, ...entry }: QuestionEntry) => entry;
   const snapshot = () => ({
     epoch,
     revision,
     serverNow: clock(),
-    enabled: ready && enabled,
+    enabled: effectiveEnabled(),
     delayMs,
     coverage: { state: 'ready' as const, failedDirectories: [] as string[] },
     requests: [...requests.values()].map(publicEntry),
@@ -202,27 +382,149 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
       bus.publish({ type: 'yuri:question-auto-delegate-changed', properties: { epoch, revision }, persist: false }),
     );
   };
+  const closePauseWatcher = () => {
+    if (!pauseWatcher) return;
+    try {
+      pauseWatcher.close();
+    } catch {
+      // ignore watcher close errors
+    }
+    pauseWatcher = null;
+  };
   const disarm = (entry: QuestionEntry) => {
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = null;
     entry.deadlineAt = null;
   };
 
-  /** A timer is armed only with ready settings and an authoritative directory. */
+  const pauseMarker = (requestID: string) =>
+    path.join(pauseDir, crypto.createHash('sha256').update(requestID).digest('hex'));
+  const hasPauseMarker = (requestID: string) => {
+    try {
+      return fs.existsSync(pauseMarker(requestID));
+    } catch {
+      return false;
+    }
+  };
+  const markPaused = (requestID: string) => {
+    try {
+      fs.mkdirSync(pauseDir, { recursive: true });
+      fs.writeFileSync(pauseMarker(requestID), '');
+    } catch {
+      console.warn('[question-auto-delegate] failed to share the pause with other gateways');
+    }
+  };
+  const clearPauseMarker = (requestID: string) => {
+    try {
+      fs.rmSync(pauseMarker(requestID), { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+  };
+  const pruneStalePauseMarkers = () => {
+    try {
+      if (!fs.existsSync(pauseDir)) return;
+      const cutoff = Date.now() - STALE_PAUSE_MARKER_MS;
+      for (const name of fs.readdirSync(pauseDir)) {
+        const fullPath = path.join(pauseDir, name);
+        try {
+          const stat = fs.statSync(fullPath);
+          if (stat.isFile() && stat.mtimeMs < cutoff) fs.rmSync(fullPath, { force: true });
+        } catch {
+          // ignore individual file errors
+        }
+      }
+    } catch {
+      // ignore directory errors
+    }
+  };
+
+  const syncExternalPauses = () => {
+    if (disposed) return;
+    let changed = false;
+    for (const entry of requests.values()) {
+      if (entry.state === 'counting' && hasPauseMarker(entry.requestID)) {
+        disarm(entry);
+        entry.state = 'paused';
+        entry.pauseReason = 'interaction';
+        changed = true;
+      }
+    }
+    if (changed) {
+      ensurePauseWatcher();
+      bump();
+    }
+  };
+
+  const ensurePauseWatcher = () => {
+    if (disposed) {
+      closePauseWatcher();
+      return;
+    }
+    let hasActiveTimer = false;
+    for (const entry of requests.values()) {
+      if (entry.timer !== null) {
+        hasActiveTimer = true;
+        break;
+      }
+    }
+    if (!hasActiveTimer || !owner.holdsClaim()) {
+      closePauseWatcher();
+      return;
+    }
+    if (pauseWatcher) return;
+    try {
+      fs.mkdirSync(pauseDir, { recursive: true });
+      pauseWatcher = fs.watch(pauseDir, { persistent: false }, () => {
+        syncExternalPauses();
+      });
+      pauseWatcher.on('error', () => {
+        closePauseWatcher();
+      });
+    } catch {
+      pauseWatcher = null;
+    }
+  };
+
+  /** A timer is armed only by the single owner for this OpenCode service with ready settings and an authoritative directory. */
   const arm = (entry: QuestionEntry) => {
     disarm(entry);
-    if (entry.state !== 'counting' && entry.state !== 'disabled') return;
+    if (entry.state !== 'counting' && entry.state !== 'disabled') {
+      ensurePauseWatcher();
+      return;
+    }
+    if (hasPauseMarker(entry.requestID)) {
+      entry.state = 'paused';
+      entry.pauseReason = 'interaction';
+      ensurePauseWatcher();
+      return;
+    }
+    const isOwner = owner.tryClaim(ready ? enabled : undefined);
+    const activeEnabled = isOwner ? ready && enabled : effectiveEnabled();
     entry.pauseReason = null;
-    entry.state = ready && !enabled ? 'disabled' : 'counting';
-    if (disposed || !ready || !enabled || !entry.directory || !ports.upstream) return;
+    entry.state = activeEnabled ? 'counting' : 'disabled';
+    if (disposed || !activeEnabled || !entry.directory || !ports.upstream) {
+      ensurePauseWatcher();
+      return;
+    }
     entry.deadlineAt = clock() + delayMs;
+    if (!isOwner) {
+      ensurePauseWatcher();
+      return;
+    }
     entry.timer = setTimeout(() => {
       entry.timer = null;
+      ensurePauseWatcher();
+      if (!owner.holdsClaim()) {
+        entry.deadlineAt = null;
+        return;
+      }
       void submit({ requestID: entry.requestID, kind: 'reply', authority: 'auto' }).catch(() => {
         console.warn('[question-auto-delegate] automatic reply failed');
       });
     }, delayMs);
     entry.timer.unref?.();
+    ensurePauseWatcher();
   };
 
   const entryFor = (requestID: string, sessionID: string, directory: string, questionCount: number) => {
@@ -262,6 +564,7 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     disarm(entry);
     entry.state = 'settled';
     if (!entry.resolution && resolution) entry.resolution = resolution;
+    ensurePauseWatcher();
   };
 
   const pause = (input: QuestionPauseInput) => {
@@ -270,6 +573,8 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
       input.reason === 'user' || input.reason === 'goal' || input.reason === 'interaction'
         ? input.reason
         : 'interaction';
+    // Written even when this gateway is standby or has not seen the form yet: the owner may still be counting.
+    markPaused(requestID);
     const entry = requests.get(requestID);
     if (!entry) return { outcome: 'not_found' as const, snapshot: snapshot() };
     if (entry.state === 'submitting' || entry.state === 'uncertain') {
@@ -277,12 +582,13 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     }
     if (entry.state === 'settled') return { outcome: 'settled' as const, snapshot: snapshot() };
     if (entry.state === 'paused') return { outcome: 'paused' as const, snapshot: snapshot() };
-    if (!ready || !enabled || entry.state === 'disabled') {
+    if (!effectiveEnabled() || entry.state === 'disabled') {
       return { outcome: 'disabled' as const, snapshot: snapshot() };
     }
     disarm(entry);
     entry.state = 'paused';
     entry.pauseReason = reason;
+    ensurePauseWatcher();
     bump();
     return { outcome: 'paused' as const, snapshot: snapshot() };
   };
@@ -339,8 +645,25 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     const directory = str(input.directory);
     if (input.authority === 'manual' && !sessionID && !requests.has(requestID)) await recover(requestID, directory);
     let entry = requests.get(requestID);
-    if (input.authority === 'auto' && (!entry || entry.state !== 'counting' || !ready || !enabled || !entry.directory)) {
-      return { status: 409, body: { error: 'Question is not eligible for automatic reply' } };
+    if (input.authority === 'auto') {
+      if (!owner.holdsClaim()) {
+        if (entry) disarm(entry);
+        ensurePauseWatcher();
+        return { status: 409, body: { error: 'Gateway does not own automatic question replies' } };
+      }
+      if (!entry || entry.state !== 'counting' || !ready || !enabled || !entry.directory) {
+        return { status: 409, body: { error: 'Question is not eligible for automatic reply' } };
+      }
+      if (hasPauseMarker(requestID)) {
+        disarm(entry);
+        entry.state = 'paused';
+        entry.pauseReason = 'interaction';
+        ensurePauseWatcher();
+        bump();
+        return { status: 409, body: { error: 'Question was paused by another gateway' } };
+      }
+    } else {
+      markPaused(requestID);
     }
     if (!entry && !sessionID) return { status: 404, body: { error: 'Question not found' } };
     if (entry?.state === 'submitting' || entry?.state === 'uncertain' || entry?.state === 'settled') {
@@ -360,6 +683,7 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     disarm(entry);
     entry.state = 'submitting';
     entry.submittedBy = input.authority;
+    ensurePauseWatcher();
     bump();
 
     let result: UpstreamResult;
@@ -398,12 +722,14 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
   const applyEnabled = (value: boolean) => {
     enabled = value;
     ready = true;
+    if (owner.tryClaim(value)) owner.updateQuestionEnabled(value);
     for (const entry of requests.values()) arm(entry);
     bump();
   };
 
   /** Defaults to enabled; unreadable settings leave the feature off. */
   const load = async () => {
+    pruneStalePauseMarkers();
     try {
       applyEnabled((await settings.read())[QUESTION_KEY] !== false);
     } catch {
@@ -437,7 +763,9 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
       event.type === 'question.replied' ||
       event.type === 'question.rejected';
     if (!resolved) return;
-    const entry = requests.get(str(properties.requestID) || str(properties.formID) || str(properties.id));
+    const requestID = str(properties.requestID) || str(properties.formID) || str(properties.id);
+    if (requestID) clearPauseMarker(requestID);
+    const entry = requests.get(requestID);
     if (!entry) return;
     const resolution: QuestionResolution =
       event.type === 'form.cancelled' || event.type === 'question.rejected' ? 'rejected' : 'replied';
@@ -455,7 +783,9 @@ export function makeQuestionAutoDelegate(options: AutoPolicyOptions & { delayMs?
     handleEvent,
     dispose: () => {
       disposed = true;
+      closePauseWatcher();
       for (const entry of requests.values()) disarm(entry);
+      if (ownsLock) owner.release();
     },
   };
 }
@@ -475,9 +805,17 @@ export const AutoPoliciesServiceLive = Layer.effect(
     const config = yield* GatewayConfig;
     const bus = yield* CanonicalEventBus;
     const ports = yield* AutomationPorts;
-    const permission = makePermissionAutoAccept({ config, bus, ports });
+    const owner = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const lock = createAutoPolicyOwnerLock(config);
+        lock.tryClaim();
+        return lock;
+      }),
+      (lock) => Effect.sync(() => lock.release()),
+    );
+    const permission = makePermissionAutoAccept({ config, bus, ports, owner });
     const question = yield* Effect.acquireRelease(
-      Effect.sync(() => makeQuestionAutoDelegate({ config, bus, ports })),
+      Effect.sync(() => makeQuestionAutoDelegate({ config, bus, ports, owner })),
       (service) => Effect.sync(() => service.dispose()),
     );
     yield* Effect.promise(() => question.load());

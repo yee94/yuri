@@ -797,7 +797,7 @@ describe('automatic policies', () => {
       return { ok: true, status: 200, body: { data: form } };
     };
     const question = makeQuestionAutoDelegate({
-      config: buildGatewayConfig({ dataDir: dir }),
+      config: buildGatewayConfig({ dataDir: dir, runtime: 'test' }),
       bus: trackingBus,
       ports: { upstream },
     });
@@ -876,7 +876,7 @@ describe('automatic policies', () => {
   it('recovers an untracked question from the pending list before a manual reply', async () => {
     const posts: string[] = [];
     const question = makeQuestionAutoDelegate({
-      config: buildGatewayConfig({ dataDir: dir }),
+      config: buildGatewayConfig({ dataDir: dir, runtime: 'test' }),
       bus,
       ports: {
         upstream: async (url, options) => {
@@ -911,5 +911,236 @@ describe('automatic policies', () => {
     expect((await call('PUT', '/api/question-auto-delegate', { enabled: false })).body.enabled).toBe(false);
     expect((await call('GET', '/api/question-auto-delegate/requests')).body.requests).toEqual([]);
     expect((await call('POST', '/api/question/q1/reply', {})).status).toBe(400);
+  });
+
+  it('registers only one gateway as the auto-delegate owner on a shared OpenCode service and honors pauses across gateways', async () => {
+    const sharedStateDir = path.join(dir, 'shared-auto-policies');
+    const dirA = path.join(dir, 'gw-a');
+    const dirB = path.join(dir, 'gw-b');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    const postsA: unknown[] = [];
+    const postsB: unknown[] = [];
+    const makeUpstream = (bucket: unknown[]) => async (_url: string, options?: { method?: string; body?: unknown }): Promise<UpstreamResult> => {
+      if (options?.method === 'POST') bucket.push(options.body);
+      return { ok: true, status: 200, body: { data: form } };
+    };
+
+    const gwA = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: { upstream: makeUpstream(postsA) },
+    });
+    const gwB = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirB, devMode: true, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: { upstream: makeUpstream(postsB) },
+    });
+    cleanups.push(async () => {
+      gwB.dispose();
+      gwA.dispose();
+    });
+    await gwA.load();
+    await gwB.load();
+
+    vi.useFakeTimers();
+    try {
+      // 1. Both gateways see the same question, user pauses on Owner (gwA): neither auto-replies.
+      await gwA.handleEvent(event('form.created', { form }));
+      await gwB.handleEvent(event('form.created', { form }));
+      expect(gwA.pause({ requestID: 'q1', sessionID: 's1', directory: '/work', reason: 'interaction' }).outcome).toBe('paused');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(postsA).toEqual([]);
+      expect(postsB).toEqual([]);
+
+      // 2. Next question, neither pauses: only Owner (gwA) submits ONE auto-reply (standby gwB does not arm a timer).
+      const form2 = { ...form, id: 'q2' };
+      const postsA2: unknown[] = [];
+      const postsB2: unknown[] = [];
+      const gwA2 = makeQuestionAutoDelegate({
+        config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: sharedStateDir + '-2' }),
+        bus,
+        ports: {
+          upstream: async (_url, options) => {
+            if (options?.method === 'POST') postsA2.push(options.body);
+            return { ok: true, status: 200, body: { data: form2 } };
+          },
+        },
+      });
+      const gwB2 = makeQuestionAutoDelegate({
+        config: buildGatewayConfig({ dataDir: dirB, devMode: true, autoPolicyStateDir: sharedStateDir + '-2' }),
+        bus,
+        ports: {
+          upstream: async (_url, options) => {
+            if (options?.method === 'POST') postsB2.push(options.body);
+            return { ok: true, status: 200, body: { data: form2 } };
+          },
+        },
+      });
+      cleanups.push(async () => {
+        gwB2.dispose();
+        gwA2.dispose();
+      });
+      await gwA2.load();
+      await gwB2.load();
+      await gwA2.handleEvent(event('form.created', { form: form2 }));
+      await gwB2.handleEvent(event('form.created', { form: form2 }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(postsA2).toHaveLength(1);
+      expect(postsB2).toHaveLength(0);
+
+      // 3. User clicks option in Standby (gwB2): Owner (gwA2) must NOT auto-reply.
+      const form3 = { ...form, id: 'q3' };
+      await gwA2.handleEvent(event('form.created', { form: form3 }));
+      await gwB2.handleEvent(event('form.created', { form: form3 }));
+      expect(gwB2.pause({ requestID: 'q3', sessionID: 's1', directory: '/work', reason: 'interaction' }).outcome).toBe('paused');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(postsA2).toHaveLength(1);
+      expect(postsB2).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preempts a dev owner when a non-dev gateway starts and fails over when the owner disposes', async () => {
+    const sharedStateDir = path.join(dir, 'shared-preempt');
+    const dirDev = path.join(dir, 'gw-dev');
+    const dirProd = path.join(dir, 'gw-prod');
+    fs.mkdirSync(dirDev, { recursive: true });
+    fs.mkdirSync(dirProd, { recursive: true });
+    const devPosts: unknown[] = [];
+    const prodPosts: unknown[] = [];
+    const devForm = { ...form, id: 'q_dev' };
+
+    const devGw = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirDev, devMode: true, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: {
+        upstream: async (_url, options) => {
+          if (options?.method === 'POST') devPosts.push(options.body);
+          return { ok: true, status: 200, body: { data: devForm } };
+        },
+      },
+    });
+    const prodGw = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirProd, devMode: false, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: {
+        upstream: async (_url, options) => {
+          if (options?.method === 'POST') prodPosts.push(options.body);
+          return { ok: true, status: 200, body: { data: devForm } };
+        },
+      },
+    });
+    cleanups.push(async () => {
+      prodGw.dispose();
+      devGw.dispose();
+    });
+
+    vi.useFakeTimers();
+    try {
+      await devGw.load();
+      await devGw.handleEvent(event('form.created', { form: devForm }));
+      // Production starts while dev is counting: production preempts ownership, so dev's timer yields.
+      await prodGw.load();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(devPosts).toEqual([]);
+
+      // After production disposes, dev can reclaim ownership for a new question.
+      prodGw.dispose();
+      const afterForm = { ...form, id: 'q_after' };
+      const devPostsAfter: unknown[] = [];
+      const devGw2 = makeQuestionAutoDelegate({
+        config: buildGatewayConfig({ dataDir: dirDev, devMode: true, autoPolicyStateDir: sharedStateDir }),
+        bus,
+        ports: {
+          upstream: async (_url, options) => {
+            if (options?.method === 'POST') devPostsAfter.push(options.body);
+            return { ok: true, status: 200, body: { data: afterForm } };
+          },
+        },
+      });
+      cleanups.push(async () => devGw2.dispose());
+      await devGw2.load();
+      await devGw2.handleEvent(event('form.created', { form: afterForm }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(devPostsAfter).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps pause state when interaction arrives before form.created and isolates permission auto-accept to the single owner', async () => {
+    const sharedStateDir = path.join(dir, 'shared-early-pause');
+    const dirA = path.join(dir, 'perm-a');
+    const dirB = path.join(dir, 'perm-b');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+
+    // Early pause before form.created prevents arming when form.created arrives.
+    const earlyForm = { ...form, id: 'q_early' };
+    const earlyPosts: unknown[] = [];
+    const q = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: {
+        upstream: async (_url, options) => {
+          if (options?.method === 'POST') earlyPosts.push(options.body);
+          return { ok: true, status: 200, body: { data: earlyForm } };
+        },
+      },
+    });
+    cleanups.push(async () => q.dispose());
+    await q.load();
+    vi.useFakeTimers();
+    try {
+      expect(q.pause({ requestID: 'q_early', reason: 'interaction' }).outcome).toBe('not_found');
+      await q.handleEvent(event('form.created', { form: earlyForm }));
+      expect(q.snapshot().requests.find((r) => r.requestID === 'q_early')).toMatchObject({
+        state: 'paused',
+        pauseReason: 'interaction',
+        deadlineAt: null,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(earlyPosts).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Permission auto-accept: Owner disables session s1; Standby (default allow) must NOT auto-accept.
+    const permStateDir = path.join(dir, 'shared-perm-owner');
+    const postsA: string[] = [];
+    const postsB: string[] = [];
+    const permA = makePermissionAutoAccept({
+      config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: permStateDir }),
+      bus,
+      retryDelaysMs: [0],
+      ports: {
+        upstream: async (url, options) => {
+          if (options?.method === 'POST') postsA.push(url);
+          return { ok: true, status: 200, body: { data: [] } };
+        },
+      },
+    });
+    const permB = makePermissionAutoAccept({
+      config: buildGatewayConfig({ dataDir: dirB, devMode: true, autoPolicyStateDir: permStateDir }),
+      bus,
+      retryDelaysMs: [0],
+      ports: {
+        upstream: async (url, options) => {
+          if (options?.method === 'POST') postsB.push(url);
+          return { ok: true, status: 200, body: { data: [] } };
+        },
+      },
+    });
+    cleanups.push(async () => {
+      permB.dispose();
+      permA.dispose();
+    });
+    await permA.setSessionPolicy('s_perm', false);
+    await permA.handleEvent(event('permission.asked', { id: 'p1', sessionID: 's_perm' }));
+    await permB.handleEvent(event('permission.asked', { id: 'p1', sessionID: 's_perm' }));
+    expect(postsA).toEqual([]);
+    expect(postsB).toEqual([]);
   });
 });

@@ -18,6 +18,9 @@ final class ResourceMediaPolicy {
     private static final Set<String> PLAYLIST_TYPES = new HashSet<>(Arrays.asList(
             "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "application/dash+xml"));
     private static final Set<String> IMAGES = new HashSet<>(Arrays.asList("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff"));
+    private static final Set<String> IMAGE_TYPES = new HashSet<>(Arrays.asList(
+            "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+            "image/heic", "image/heif", "image/bmp", "image/tiff"));
     private static final Set<String> VIDEOS = new HashSet<>(Arrays.asList("mp4", "m4v", "webm", "mov", "ogv", "ogg"));
     private static final Set<String> AUDIOS = new HashSet<>(Arrays.asList("mp3", "m4a", "aac", "wav", "wave", "aif", "aiff", "caf", "flac", "oga", "opus"));
 
@@ -36,8 +39,8 @@ final class ResourceMediaPolicy {
         String ext = extension(path);
         String type = mime == null ? "" : mime.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
         if (PLAYLISTS.contains(ext) || PLAYLIST_TYPES.contains(type)) return "binary";
-        if (IMAGES.contains(ext)) return "image";
         if (ext.equals("svg") || type.equals("image/svg+xml")) return "svg";
+        if (IMAGES.contains(ext) || IMAGE_TYPES.contains(type)) return "image";
         if (ext.equals("pdf")) return "pdf";
         if (type.startsWith("video/")) return "video";
         if (type.startsWith("audio/")) return "audio";

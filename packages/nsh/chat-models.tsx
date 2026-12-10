@@ -41,6 +41,9 @@ function DesktopGlassSearch(props: {
   accessibilityLabel: string;
   onClear: () => void;
 }) {
+  // AppKit's single-line field editor belongs to its window. Use a view-owned editor
+  // so the search keeps keyboard focus when NSH moves the popover into its panel.
+  const useTextView = platform.os === 'macos';
   return (
     <View
       style={{
@@ -61,10 +64,11 @@ function DesktopGlassSearch(props: {
         }}
         testID={props.testID}
         autoFocus={props.autoFocus}
+        multiline={useTextView}
         value={props.value}
         readonly={props.readonly}
         submitBehavior="submit"
-        onChange={props.onChange}
+        onChange={event => props.onChange(useTextView ? { value: event.value.replace(/[\r\n]+/g, ' ') } : event)}
         onSubmit={props.onSubmit}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
@@ -74,6 +78,8 @@ function DesktopGlassSearch(props: {
           fontSize: 12.5,
           placeholderColor: token('muted-foreground'),
           paddingHorizontal: 0,
+          // The macOS text view lays out its first line from the top of the content box.
+          paddingTop: useTextView ? 8 : 0,
           borderWidth: 0,
         }}
         returnKeyType="search"

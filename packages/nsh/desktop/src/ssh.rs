@@ -455,12 +455,16 @@ fn parse_managed_ui_password_json(raw: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Reads the ephemeral `uiPassword` from the remote managed Yuri daemon's
-/// owner-only (0600) run metadata file (`yuri-<port>.json`) over the already
-/// authorized SSH channel. Used purely in memory to mint a long-lived
-/// `clientToken` over the local tunnel when stored tokens are missing or stale;
-/// never logged or persisted.
-fn read_remote_managed_ui_password(cfg: &SshHostConfig, remote_port: u16) -> Option<String> {
+fn parse_managed_launch_mode_json(raw: &[u8]) -> Option<String> {
+    let val = serde_json::from_slice::<Value>(raw).ok()?;
+    val.get("launchMode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn read_remote_managed_meta_raw(cfg: &SshHostConfig, remote_port: u16) -> Option<Vec<u8>> {
     if remote_port == 0 {
         return None;
     }
@@ -483,7 +487,40 @@ fn read_remote_managed_ui_password(cfg: &SshHostConfig, remote_port: u16) -> Opt
     if !output.status.success() || output.stdout.is_empty() {
         return None;
     }
-    parse_managed_ui_password_json(&output.stdout)
+    Some(output.stdout)
+}
+
+/// Reads the ephemeral `uiPassword` from the remote managed Yuri daemon's
+/// owner-only (0600) run metadata file (`yuri-<port>.json`) over the already
+/// authorized SSH channel. Used purely in memory to mint a long-lived
+/// `clientToken` over the local tunnel when stored tokens are missing or stale;
+/// never logged or persisted.
+fn read_remote_managed_ui_password(cfg: &SshHostConfig, remote_port: u16) -> Option<String> {
+    let raw = read_remote_managed_meta_raw(cfg, remote_port)?;
+    parse_managed_ui_password_json(&raw)
+}
+
+fn read_remote_managed_launch_mode(cfg: &SshHostConfig, remote_port: u16) -> Option<String> {
+    let raw = read_remote_managed_meta_raw(cfg, remote_port)?;
+    parse_managed_launch_mode_json(&raw)
+}
+
+fn should_promote_managed_remote_for_relay(
+    is_external: bool,
+    relay_status: Option<&Value>,
+    system_info: Option<&Value>,
+    launch_mode: Option<&str>,
+) -> bool {
+    if is_external {
+        return false;
+    }
+    if relay_status.and_then(|v| v.get("hostAllowed")).and_then(Value::as_bool) != Some(false) {
+        return false;
+    }
+    if system_info.and_then(|v| v.get("runtime")).and_then(Value::as_str) != Some("web") {
+        return false;
+    }
+    !matches!(launch_mode, Some("foreground"))
 }
 
 pub fn build_ssh_exec_args(cfg: &SshHostConfig, remote_cmd: &str) -> Result<Vec<String>, String> {
@@ -1505,19 +1542,21 @@ BIND_HOST="127.0.0.1"
 UI_PASS=""
 API_ONLY=""
 META_FILE="$DATA_DIR/run/yuri-$PORT.json"
-if [ -r "$META_FILE" ]; then
+run_js() {{
   if command -v bun >/dev/null 2>&1; then
-    JS_BIN="bun"
+    bun "$@"
   elif command -v node >/dev/null 2>&1; then
-    JS_BIN="node"
+    node "$@"
+  elif [ -x "$HOME/.local/share/yuri/current/runtime/node" ]; then
+    LD_LIBRARY_PATH="$HOME/.local/share/yuri/current/runtime/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" "$HOME/.local/share/yuri/current/runtime/node" "$@"
   else
-    JS_BIN=""
+    return 1
   fi
-  if [ -n "$JS_BIN" ]; then
-    BIND_HOST="$("$JS_BIN" -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.host==="string"&&d.host.trim())process.stdout.write(d.host.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
-    UI_PASS="$("$JS_BIN" -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.uiPassword==="string"&&d.uiPassword.trim())process.stdout.write(d.uiPassword.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
-    API_ONLY="$("$JS_BIN" -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(d.apiOnly===true)process.stdout.write("1");}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
-  fi
+}}
+if [ -r "$META_FILE" ]; then
+  BIND_HOST="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.host==="string"&&d.host.trim())process.stdout.write(d.host.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
+  UI_PASS="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.uiPassword==="string"&&d.uiPassword.trim())process.stdout.write(d.uiPassword.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
+  API_ONLY="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(d.apiOnly===true)process.stdout.write("1");}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
 fi
 [ -n "$BIND_HOST" ] || BIND_HOST="127.0.0.1"
 
@@ -1663,17 +1702,19 @@ fi
 
 UI_PASS=""
 META_FILE="$DATA_DIR/run/yuri-$PORT.json"
-if [ -r "$META_FILE" ]; then
+run_js() {{
   if command -v bun >/dev/null 2>&1; then
-    JS_BIN="bun"
+    bun "$@"
   elif command -v node >/dev/null 2>&1; then
-    JS_BIN="node"
+    node "$@"
+  elif [ -x "$PORTABLE_DIR/current/runtime/node" ]; then
+    LD_LIBRARY_PATH="$PORTABLE_DIR/current/runtime/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" "$PORTABLE_DIR/current/runtime/node" "$@"
   else
-    JS_BIN=""
+    return 1
   fi
-  if [ -n "$JS_BIN" ]; then
-    UI_PASS="$("$JS_BIN" -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.uiPassword==="string"&&d.uiPassword.trim())process.stdout.write(d.uiPassword.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
-  fi
+}}
+if [ -r "$META_FILE" ]; then
+  UI_PASS="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.uiPassword==="string"&&d.uiPassword.trim())process.stdout.write(d.uiPassword.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
 fi
 if [ -z "$UI_PASS" ] && [ -n "$BOOTSTRAP_PASS" ]; then
   UI_PASS="$BOOTSTRAP_PASS"
@@ -2660,7 +2701,118 @@ impl SshManager {
         .and_then(|r| r);
 
         match probe_res {
-            Ok((token, remote_version)) => {
+            Ok((mut token, mut remote_version)) => {
+                if !is_external {
+                    let check_url = local_url.clone();
+                    let check_token = token.clone();
+                    let check_cfg = cfg.clone();
+                    let needs_promote = tokio::task::spawn_blocking(move || {
+                        let relay_status = http_get_json(
+                            &format!("{check_url}/api/yuri/relay/status"),
+                            &check_token,
+                            4,
+                        )
+                        .ok()
+                        .and_then(|(status, body)| if status == 200 { body } else { None });
+                        if relay_status
+                            .as_ref()
+                            .and_then(|v| v.get("hostAllowed"))
+                            .and_then(Value::as_bool)
+                            != Some(false)
+                        {
+                            return false;
+                        }
+                        let sys_info = http_get_json(
+                            &format!("{check_url}/api/system/info"),
+                            &check_token,
+                            4,
+                        )
+                        .ok()
+                        .and_then(|(status, body)| if status == 200 { body } else { None });
+                        let launch_mode =
+                            read_remote_managed_launch_mode(&check_cfg, effective_remote_port);
+                        should_promote_managed_remote_for_relay(
+                            false,
+                            relay_status.as_ref(),
+                            sys_info.as_ref(),
+                            launch_mode.as_deref(),
+                        )
+                    })
+                    .await
+                    .unwrap_or(false);
+
+                    if needs_promote {
+                        self.append_log(
+                            id,
+                            "Managed remote Yuri is running in web runtime without relay support; restarting as ssh-remote",
+                        );
+                        if let Ok(restart_script) = build_ssh_restart_script(effective_remote_port) {
+                            let restart_cfg = cfg.clone();
+                            let restart_res = tokio::task::spawn_blocking(move || {
+                                run_ssh_exec_script(&restart_cfg, &restart_script)
+                            })
+                            .await
+                            .map_err(|e| format!("ssh_restart_join: {e}"))
+                            .and_then(|r| r);
+
+                            match restart_res {
+                                Ok(_) => {
+                                    let reprobe_url = local_url.clone();
+                                    let reprobe_pwd = password.map(str::to_owned);
+                                    let mut reprobe_tokens = vec![token.clone()];
+                                    for tok in candidate_tokens {
+                                        if !reprobe_tokens.contains(tok) {
+                                            reprobe_tokens.push(tok.clone());
+                                        }
+                                    }
+                                    let reprobe_cfg = cfg.clone();
+                                    let reprobe_res = tokio::task::spawn_blocking(move || {
+                                        probe_and_authenticate_tunnel(
+                                            &reprobe_url,
+                                            reprobe_pwd.as_deref(),
+                                            &reprobe_tokens,
+                                            || {
+                                                read_remote_managed_ui_password(
+                                                    &reprobe_cfg,
+                                                    effective_remote_port,
+                                                )
+                                            },
+                                        )
+                                    })
+                                    .await
+                                    .map_err(|e| format!("ssh_reprobe_join: {e}"))
+                                    .and_then(|r| r);
+
+                                    match reprobe_res {
+                                        Ok((new_token, new_ver)) => {
+                                            token = new_token;
+                                            if new_ver.is_some() {
+                                                remote_version = new_ver;
+                                            }
+                                            self.append_log(
+                                                id,
+                                                "Promoted managed remote Yuri to ssh-remote runtime (relay host enabled)",
+                                            );
+                                        }
+                                        Err(err) => {
+                                            let _ = self.stop_tunnel_internal(id, false);
+                                            self.set_error_status(id, &err);
+                                            return Err(err);
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    self.append_log(
+                                        id,
+                                        &format!(
+                                            "Could not promote managed remote Yuri to ssh-remote runtime: {err}"
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 self.append_log(
                     id,
                     &format!(
@@ -4056,6 +4208,7 @@ Host devbox
         assert!(restart_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
         assert!(restart_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
         assert!(restart_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
+        assert!(restart_script.contains("current/runtime/node"));
         assert!(!restart_script.contains("echo \"$UI_PASS\""));
         assert!(restart_script.contains("setopt nonomatch nullglob"));
         assert!(restart_script.contains("/codev/opt/nodejs"));
@@ -4073,7 +4226,51 @@ Host devbox
         assert!(boot_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
         assert!(boot_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
         assert!(boot_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
+        assert!(boot_script.contains("current/runtime/node"));
         assert!(boot_script.contains("\"$YURI_BIN\" serve --port \"$PORT\" --host 127.0.0.1 --json"));
+
+        // Managed SSH promotes an already-running web daemon lacking relay support,
+        // while leaving external hosts, already-allowed hosts, and foreground services untouched.
+        let relay_disallowed = json!({ "hostAllowed": false, "state": "unavailable" });
+        let relay_allowed = json!({ "hostAllowed": true, "state": "disabled" });
+        let web_info = json!({ "runtime": "web" });
+        let ssh_info = json!({ "runtime": "ssh-remote" });
+        assert!(should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            Some("daemon"),
+        ));
+        assert!(should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            None,
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            true,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_allowed),
+            Some(&web_info),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&ssh_info),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            Some("foreground"),
+        ));
         assert!(boot_script.contains("setopt nonomatch nullglob"));
         assert!(boot_script.contains("/codev/opt/nodejs"));
         assert!(boot_script.contains("npm prefix -g"));

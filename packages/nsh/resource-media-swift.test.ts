@@ -59,6 +59,13 @@ it('guards native-only local media, bounded captured transport and lifecycle wir
   expect(source).toContain('guard response.status == 200');
   expect(source).toContain('if key == presented { closePresentation');
   expect(source).toContain('UIApplication.willResignActiveNotification');
+  expect(source).toContain('UIApplication.didEnterBackgroundNotification');
+  expect(source).toContain('if photoLibrarySaveActive { return }');
+  expect(source).toContain('NSPhotoLibraryAddUsageDescription');
+  expect(source).toContain('PHPhotoLibrary.requestAuthorization(for: .addOnly)');
+  expect(source).toContain('UIVideoAtPathIsCompatibleWithSavedPhotosAlbum');
+  expect(source).toContain('PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: stagedURL)');
+  expect(source).toContain('PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: stagedURL)');
   expect(source).toContain('for task in reads.values { task.cancel() }');
   expect(source).toContain('player?.replaceCurrentItem(with: nil)');
   expect(source).toContain('AVPlayerItem.failedToPlayToEndTimeNotification');

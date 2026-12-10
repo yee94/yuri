@@ -17,6 +17,7 @@ import {
   type ViewRef,
   type ViewStyle,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button } from 'nsh/base';
 import { createSwipeNotice, UndoCountdown } from './error-notice';
 import { Icon } from './Icon';
@@ -259,7 +260,7 @@ export const DESKTOP_SEND_ACTIVE_STYLE: ViewStyle = Object.freeze({
  * `NSGlassEffectView` material with an opaque layer and flatten the pill on hover.
  */
 export function desktopFloatingPillHoverStyle(): ViewStyle {
-  if (platform.os === 'macos') {
+  if (hasMacGlass()) {
     const dark = desktopPalette().dark;
     return {
       glassTintColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.62)',
