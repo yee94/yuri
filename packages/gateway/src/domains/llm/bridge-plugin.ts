@@ -50,6 +50,26 @@ const bundledEvent = (event: any) => {
 
 const modelValue = (value: any, model: any): any => typeof value === 'function' ? value(model.id) : value;
 
+// OpenCode 2.5 shows models a read-only API view and keeps the record and the
+// custom auth handler behind package-private symbols.
+const hidden = (value: any, description: string): any => {
+  if (!value) return undefined;
+  const key = Object.getOwnPropertySymbols(value).find(symbol => symbol.description === description);
+  return key ? value[key] : undefined;
+};
+
+// OpenCode 2.5 moved the credential source from the API onto the model.
+const sourceAuth = (apiAuth: any, source: any): any => {
+  if (source.type === 'custom') return hidden(source, 'opencode.ai.auth');
+  if (source.type === 'none') return Auth.none;
+  const format = apiAuth?.type === 'api-key' ? apiAuth : { type: 'api-key', env: [], header: 'authorization', prefix: 'Bearer ' };
+  if (source.type === 'env') return { ...format, env: source.vars };
+  if (source.type !== 'key') return undefined;
+  // The host's Secret class is the only reader of its private value.
+  const secret = source.key.constructor.value(source.key);
+  return Auth.custom(({ headers }: any) => Effect.succeed(Headers.set(headers, format.header, `${format.prefix}${secret}`)));
+};
+
 // OpenCode 2.4.5 hosts expose the protocol and transport on model.api. Reuse them
 // through the bundled driver's route constructor and keep its stream validation.
 const routeFromHostApi = (model: any, baseURL: any, decodeUnknownEffect: any): any => {
@@ -175,7 +195,11 @@ export const generateBridgeResponse = (input: any, options: { resolveRetry?: Bri
     options.resolveRetry,
   );
   if (!model) return yield* Effect.fail(modelNotFound(input.providerID, input.modelID));
-  const selected = model.model;
+  const resolvedModel = model.model;
+  const record = hidden(resolvedModel.api, 'opencode.ai.api');
+  const auth = record && resolvedModel.auth ? sourceAuth(record.auth, resolvedModel.auth) : undefined;
+  if (record && resolvedModel.auth && !auth) return yield* Effect.fail(runtimeIncompatible());
+  const selected = record ? { ...resolvedModel, api: auth ? { ...record, auth } : record } : resolvedModel;
   const hostRoute = selected.route;
   const api = hostRoute ? undefined : selected.api;
   if ([selected.defaults?.http?.body, hostRoute?.defaults?.http?.body, selected.options?.http?.body,
@@ -214,6 +238,7 @@ export const generateBridgeResponse = (input: any, options: { resolveRetry?: Bri
   let bridgedRoute: any;
   if (api) {
     const hostModel = effectiveBaseURL === api.baseURL ? selected
+      : record ? { ...selected, api: { ...api, baseURL: effectiveBaseURL } }
       : selected.constructor.update(selected, { api: api.with({ baseURL: effectiveBaseURL }) });
     // The host's schema AST must be decoded by the same Effect runtime that built it.
     const { decodeUnknownEffect }: any = yield* Effect.tryPromise({ try: () => import('effect/Schema'), catch: runtimeIncompatible });

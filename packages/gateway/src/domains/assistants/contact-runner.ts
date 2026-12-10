@@ -2432,7 +2432,7 @@ export function executeHarnessContactTurn(
     );
 
     const traceEnabled = process.env.YURI_ASSISTANT_TRACE === '1' || Boolean(deps.ports.onContactTurnTrace);
-    const runResult = yield* Effect.tryPromise((fiberSignal) =>
+    const runResult = yield* Effect.tryPromise({ catch: (cause) => cause, try: (fiberSignal) =>
       runContactTurn({
         assistant: snapshot,
         history,
@@ -2466,7 +2466,7 @@ export function executeHarnessContactTurn(
           emitBubbleDelta(bubbleIndex, delta, done, spokenByIndex);
         },
       }),
-    ).pipe(
+    }).pipe(
       Effect.map((value) => ({ ok: true as const, value })),
       Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
     );

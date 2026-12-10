@@ -344,4 +344,4 @@ global configuration discovery layer.
 
 ## License
 
-MIT
+Elastic License 2.0 (ELv2)

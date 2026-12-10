@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, Image, keymap, openUrl, Overlay, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
 import {
   Button,
   DiffView,
@@ -21,6 +21,7 @@ import {
   findMatchingDiffFile,
   hasUsableDiffBody,
   isCompleteTurnSource,
+  isEmptyDiffContent,
   matchesDiffFilePath,
   relativeDiffPath,
 } from './desktop-diff-core';
@@ -33,6 +34,7 @@ import {
   HistoricalDiffUnavailable,
   nativeChangeLocation,
   nativeSourceHunks,
+  sameChangesSnapshot,
   type ChangesSnapshot,
   type HistoricalChange,
 } from './chat-changes-model';
@@ -43,8 +45,10 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import {
   createActive,
+  createInterval,
   createMutation,
   createQuery,
+  createRuntimeEvent,
   createScopeLane,
   createStore,
   queryClient,
@@ -53,7 +57,7 @@ import {
 import { NativeMessageText } from './message-text';
 import { id as generateId, list, nameOf, record, text, unwrap } from './model';
 import { NativeContentImage } from './native-image-preview';
-import { createChangesOwner } from './chat-changes-owner';
+import { createChangesOwner, matchGitRelevantRuntimeEvent } from './chat-changes-owner';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
 import { resolveResourceLink } from './resources';
 import { type ResourceContent } from './resources-model';
@@ -147,7 +151,7 @@ import {
   desktopGlassToolbarCapsuleStyle,
   desktopPalette,
 } from './desktop-theme';
-import { DesktopFilePreviewError } from './desktop-illustrations';
+import { DesktopFilePreviewError, DesktopGitCleanEmpty } from './desktop-illustrations';
 import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
@@ -306,11 +310,112 @@ function desktopRemoteTargetKey(remote?: RemoteRuntimeTarget): string {
     : '';
 }
 
-export function DesktopGitDirectoryChanges(props: { directory: string; remote?: RemoteRuntimeTarget }) {
+const DESKTOP_GIT_LOCAL_POLL_MS = 5_000;
+const DESKTOP_GIT_REMOTE_POLL_MS = 10_000;
+
+function desktopGitPollIntervalMs(remote?: RemoteRuntimeTarget): number {
+  if (remote) return DESKTOP_GIT_REMOTE_POLL_MS;
+  return isDesktopLocalMachineConnection(app.connection(), remote)
+    ? DESKTOP_GIT_LOCAL_POLL_MS
+    : DESKTOP_GIT_REMOTE_POLL_MS;
+}
+
+export function DesktopGitDirectoryChanges(props: {
+  directory: string;
+  remote?: RemoteRuntimeTarget;
+  visible?: () => boolean;
+}) {
   const alive = createActive(undefined, false);
+  const isVisible = () => (props.visible ? props.visible() : true);
+  const desktopWindow = useDesktopWindowState();
+  const isForegroundFocused = () =>
+    alive() && isVisible() && desktopWindow.windowFocused() && lifecycle() === 'active';
   const owner = createChangesOwner(
     { kind: 'workspace', directory: props.directory, ...(props.remote ? { remote: props.remote } : {}) },
     alive,
+  );
+
+  // Track external gitStatusRevision bumps vs. self-initiated bumps so we never
+  // double-refetch our own reader, and defer hidden refreshes until visible again.
+  let lastSeenGitRev = untracked(desktopState.gitStatusRevision);
+  let lastSeenRevalidateRev = untracked(desktopState.gitRevalidateRevision);
+  let wasVisible = untracked(isVisible);
+  let pendingExternalRefresh = false;
+  let pendingSilentRevalidate = false;
+  const externalRefreshRev = signal(0);
+
+  const bumpSiblingGitStatus = () => {
+    desktopBumpGitStatus();
+    lastSeenGitRev = untracked(desktopState.gitStatusRevision);
+  };
+
+  const revalidateSilently = () => {
+    const reader = owner.reader;
+    if (!reader.current() || reader.state().loading) return;
+    void reader.refresh({ silent: true }).then(changed => {
+      if (changed && untracked(alive)) {
+        bumpSiblingGitStatus();
+      }
+    });
+  };
+
+  effect(() => {
+    const rev = desktopState.gitStatusRevision();
+    const visibleNow = isVisible();
+    const revealed = !wasVisible && visibleNow;
+    wasVisible = visibleNow;
+    if (rev !== lastSeenGitRev) {
+      lastSeenGitRev = rev;
+      pendingExternalRefresh = true;
+    }
+    if (!visibleNow) return;
+    if (pendingExternalRefresh) {
+      pendingExternalRefresh = false;
+      pendingSilentRevalidate = false;
+      untracked(() => externalRefreshRev.set(externalRefreshRev() + 1));
+      return;
+    }
+    if (revealed || pendingSilentRevalidate) {
+      pendingSilentRevalidate = false;
+      untracked(revalidateSilently);
+    }
+  });
+
+  effect(() => {
+    const rev = desktopState.gitRevalidateRevision();
+    if (rev === lastSeenRevalidateRev) return;
+    lastSeenRevalidateRev = rev;
+    if (untracked(isVisible)) {
+      untracked(revalidateSilently);
+    } else {
+      pendingSilentRevalidate = true;
+    }
+  });
+
+  createRuntimeEvent(
+    {
+      key: 'global',
+      remote: props.remote,
+      debounceMs: 200,
+      active: alive,
+      match: event => matchGitRelevantRuntimeEvent(event, [props.directory], props.directory).matched,
+      onConnected: () => {
+        if (untracked(isVisible)) revalidateSilently();
+        else pendingSilentRevalidate = true;
+      },
+    },
+    () => {
+      if (untracked(isVisible)) revalidateSilently();
+      else pendingSilentRevalidate = true;
+    },
+  );
+
+  // Lightweight conditional (?since=<rev>) background check while visibly focused
+  // so external commits (e.g. side-by-side or integrated terminal) refresh reliably.
+  createInterval(
+    revalidateSilently,
+    () => (isForegroundFocused() ? desktopGitPollIntervalMs(props.remote) : false),
+    { active: isForegroundFocused },
   );
 
   return (
@@ -326,10 +431,11 @@ export function DesktopGitDirectoryChanges(props: { directory: string; remote?: 
           return (
             <NativeWorkspaceChanges
               owner={owner}
-              active
+              active={isVisible()}
               compact
               bottomInset={12}
-              refreshRevision={() => desktopState.gitStatusRevision()}
+              refreshRevision={externalRefreshRev}
+              onMutationComplete={bumpSiblingGitStatus}
               onSelectFile={(filePath, staged) => {
                 desktopOpenFileDiff(props.directory, filePath, staged, props.remote);
               }}
@@ -341,7 +447,11 @@ export function DesktopGitDirectoryChanges(props: { directory: string; remote?: 
   );
 }
 
-function DesktopGitSidebarPane(props: { directory: string; remote?: RemoteRuntimeTarget }) {
+function DesktopGitSidebarPane(props: {
+  directory: string;
+  remote?: RemoteRuntimeTarget;
+  visible: () => boolean;
+}) {
   const scopeKey = () => `${desktopConnKey()}:${desktopRemoteTargetKey(props.remote)}:${props.directory}`;
   return (
     <View testID="desktop-git-sidebar" style={{ flex: 1, flexDirection: 'column' }}>
@@ -350,7 +460,13 @@ function DesktopGitSidebarPane(props: { directory: string; remote?: RemoteRuntim
         else={() => <WorkbenchCenterState text={t('diffView.state.selectSessionDirectory')} padding={16} fontSize={12} />}
       >
         <Each of={props.directory ? [scopeKey()] : []} key={k => k}>
-          {() => <DesktopGitDirectoryChanges directory={props.directory} remote={props.remote} />}
+          {() => (
+            <DesktopGitDirectoryChanges
+              directory={props.directory}
+              remote={props.remote}
+              visible={props.visible}
+            />
+          )}
         </Each>
       </If>
     </View>
@@ -556,6 +672,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       lastSyncedBaseline = saved;
       fileQuery.setData({ kind: 'text', content: saved });
       setSt('original', saved);
+      desktopBumpGitStatus();
     },
   });
 
@@ -2295,33 +2412,9 @@ function sameDiffBodyResult(
   return next.kind === 'ok' && sameHistoricalDiff(prev.data, next.data);
 }
 
-function sameChangesSnapshot(prev: ChangesSnapshot | null | undefined, next: ChangesSnapshot | null): boolean {
-  if (prev === next) return true;
-  if (!prev || !next) return false;
-  if (
-    prev.isClean !== next.isClean ||
-    prev.current !== next.current ||
-    prev.ahead !== next.ahead ||
-    prev.behind !== next.behind ||
-    prev.files.length !== next.files.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < prev.files.length; i++) {
-    const a = prev.files[i]!;
-    const b = next.files[i]!;
-    if (a.path !== b.path || a.index !== b.index || a.working_dir !== b.working_dir) return false;
-    const sa = prev.diffStats?.[a.path];
-    const sb = next.diffStats?.[b.path];
-    if ((sa?.insertions ?? 0) !== (sb?.insertions ?? 0) || (sa?.deletions ?? 0) !== (sb?.deletions ?? 0)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () => boolean }) {
   const p = () => desktopPalette();
+  const desktopWindow = useDesktopWindowState();
   const isSingleFileView = () => props.tab.mode === 'file-diff';
   const activeScope = (): DesktopDiffScope =>
     props.tab.scope ?? (props.tab.staged ? 'staged' : 'working');
@@ -2522,7 +2615,43 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
   // Refresh Git status and invalidate cached Git diffs whenever gitStatusRevision bumps.
   // Retained background diff tabs defer the refetch until they become visible again.
   let lastGitRev = untracked(desktopState.gitStatusRevision);
+  let lastRevalidateRev = untracked(desktopState.gitRevalidateRevision);
   let pendingGitRefresh = false;
+  let pendingGitRevalidate = false;
+  let silentChecking = false;
+
+  const silentRevalidateDiff = async () => {
+    if (silentChecking || !props.tab.directory || untracked(activeScope) === 'turn') return;
+    const curLane = untracked(lane.lane);
+    if (!curLane?.current()) return;
+    silentChecking = true;
+    try {
+      const prev = untracked(statusQuery.data);
+      const since = prev?.revision ? `&since=${encodeURIComponent(prev.revision)}` : '';
+      const raw = await curLane.request(`/api/git/status?${query(props.tab.directory)}${since}`);
+      if (!curLane.current()) return;
+      if (since && record(raw).unchanged === true) return;
+      const next = changesSnapshot(raw);
+      if (sameChangesSnapshot(prev, next)) {
+        if (prev && next.revision && next.revision !== prev.revision) {
+          statusQuery.setData({ ...prev, revision: next.revision });
+        }
+        return;
+      }
+      statusQuery.setData(next);
+      queryClient.invalidateQueries([lane.identityKey, 'desktop-diff-body', 'git', props.tab.directory]);
+      if (untracked(activeFileItem) && !untracked(inlineTurnDiff)) {
+        void bodyQuery.refetch(true);
+      }
+      desktopBumpGitStatus();
+      lastGitRev = untracked(desktopState.gitStatusRevision);
+    } catch {
+      // Preserve prior diff & status on transient background check errors.
+    } finally {
+      silentChecking = false;
+    }
+  };
+
   effect(() => {
     const rev = desktopState.gitStatusRevision();
     const visible = props.active();
@@ -2530,15 +2659,72 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
       lastGitRev = rev;
       pendingGitRefresh = true;
     }
-    if (!pendingGitRefresh || !visible) return;
-    pendingGitRefresh = false;
-    untracked(() => {
-      void statusQuery.refetch(true);
-      if (props.tab.directory) {
-        queryClient.invalidateQueries([lane.identityKey, 'desktop-diff-body', 'git', props.tab.directory]);
-      }
-    });
+    if (!visible) return;
+    if (pendingGitRefresh) {
+      pendingGitRefresh = false;
+      pendingGitRevalidate = false;
+      untracked(() => {
+        void statusQuery.refetch(true);
+        if (props.tab.directory) {
+          queryClient.invalidateQueries([lane.identityKey, 'desktop-diff-body', 'git', props.tab.directory]);
+        }
+      });
+      return;
+    }
+    if (pendingGitRevalidate) {
+      pendingGitRevalidate = false;
+      untracked(() => { void silentRevalidateDiff(); });
+    }
   });
+
+  effect(() => {
+    const rev = desktopState.gitRevalidateRevision();
+    if (rev === lastRevalidateRev) return;
+    lastRevalidateRev = rev;
+    if (untracked(activeScope) === 'turn') return;
+    if (untracked(props.active)) {
+      untracked(() => { void silentRevalidateDiff(); });
+    } else {
+      pendingGitRevalidate = true;
+    }
+  });
+
+  createRuntimeEvent(
+    {
+      key: 'global',
+      remote: props.tab.remote ?? props.tab.turnSource?.remote,
+      debounceMs: 200,
+      active: () => Boolean(props.tab.directory) && activeScope() !== 'turn',
+      match: event =>
+        Boolean(props.tab.directory) &&
+        matchGitRelevantRuntimeEvent(event, [props.tab.directory], props.tab.directory).matched,
+      onConnected: () => {
+        if (untracked(props.active)) void silentRevalidateDiff();
+        else pendingGitRevalidate = true;
+      },
+    },
+    () => {
+      if (untracked(props.active)) void silentRevalidateDiff();
+      else pendingGitRevalidate = true;
+    },
+  );
+
+  // Only poll from the Diff tab when the Git sidebar isn't already polling this directory.
+  const shouldDiffPoll = () => {
+    if (!props.active() || activeScope() === 'turn' || !props.tab.directory) return false;
+    if (!desktopWindow.windowFocused() || lifecycle() !== 'active') return false;
+    const sidebarPollingSameDir =
+      desktopState.contextPanelOpen() &&
+      desktopState.rightSidebarOpen() &&
+      desktopState.rightSidebarTab() === 'git' &&
+      desktopCurrentDirectory(app.projects()) === props.tab.directory;
+    return !sidebarPollingSameDir;
+  };
+  createInterval(
+    () => { void silentRevalidateDiff(); },
+    () => (shouldDiffPoll() ? desktopGitPollIntervalMs(props.tab.remote) : false),
+    { active: shouldDiffPoll },
+  );
 
   const fileActionMutation = createMutation<
     { item: DesktopDiffFileItem; action: 'stage' | 'unstage' | 'discard' },
@@ -2642,7 +2828,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
     const isUnavailable = () => !inlineTurnDiff() && bodyQuery.data()?.kind === 'unavailable';
     const isBodyLoading = () => !diff() && !isUnavailable() && bodyQuery.isFetching();
     const isBodyError = () => !diff() && !bodyQuery.isFetching() && (isUnavailable() || !!bodyQuery.error());
-    const showActions = () => scope() !== 'turn' && !isBodyLoading() && !!diff();
+    const showActions = () => scope() !== 'turn' && !isBodyLoading() && !!diff() && !isEmptyDiffContent(diff());
 
     return (
       <View style={{ flex: 1, position: 'relative', flexDirection: 'column' }}>
@@ -2667,24 +2853,17 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
           <Each of={diff() ? [diff()!] : []} key={d => d}>
             {diffAccessor => {
               const diffData = () => diffAccessor();
-              const isEmptyPatch = () =>
-                diffData().isBinary !== true &&
-                typeof diffData().patch === 'string' &&
-                !diffData().patch!.trim() &&
-                diffData().before === undefined &&
-                diffData().after === undefined;
+              const isEmptyPatch = () => isEmptyDiffContent(diffData());
               return (
                 <If
                   when={!isEmptyPatch()}
                   else={() => (
-                    <WorkbenchCenterState
-                      padding={20}
-                      text={t(
-                        scope() === 'turn'
-                          ? 'diffView.state.noLastTurnChanges'
-                          : 'diffView.state.cleanWorkingTree',
-                      )}
-                    />
+                    <If
+                      when={scope() === 'turn'}
+                      else={() => <DesktopGitCleanEmpty testID="desktop-diff-clean-empty" />}
+                    >
+                      <WorkbenchCenterState padding={20} text={t('diffView.state.noLastTurnChanges')} />
+                    </If>
                   )}
                 >
                   <DesktopNativeDiffCanvas
@@ -3082,14 +3261,12 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
         <If
           when={statusQuery.isFetching() || turnQuery.isFetching()}
           else={() => (
-            <WorkbenchCenterState
-              padding={20}
-              text={t(
-                activeScope() === 'turn'
-                  ? 'diffView.state.noLastTurnChanges'
-                  : 'diffView.state.cleanWorkingTree',
-              )}
-            />
+            <If
+              when={activeScope() === 'turn'}
+              else={() => <DesktopGitCleanEmpty testID="desktop-diff-clean-empty" />}
+            >
+              <WorkbenchCenterState padding={20} text={t('diffView.state.noLastTurnChanges')} />
+            </If>
           )}
         >
           <WorkbenchCenterState spinner />
@@ -3949,7 +4126,15 @@ export function DesktopWorkbench() {
                 </View>
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'git' ? 'flex' : 'none' }}>
                   <If when={gitMounted()}>
-                    <DesktopGitSidebarPane directory={directory()} remote={activeRemote()} />
+                    <DesktopGitSidebarPane
+                      directory={directory()}
+                      remote={activeRemote()}
+                      visible={() =>
+                        desktopState.contextPanelOpen() &&
+                        desktopState.rightSidebarOpen() &&
+                        desktopState.rightSidebarTab() === 'git'
+                      }
+                    />
                   </If>
                 </View>
               </View>

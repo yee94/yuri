@@ -20,6 +20,21 @@ export function hasUsableDiffBody(file?: HistoricalChange | null): file is Histo
   return false;
 }
 
+/**
+ * True when a non-binary diff payload represents zero actual changes (empty
+ * unified patch, or identical before/after text after an external commit).
+ */
+export function isEmptyDiffContent(file?: HistoricalChange | null): boolean {
+  if (!file || file.isBinary === true) return false;
+  if (typeof file.patch === 'string') {
+    return !file.patch.trim() && file.before === undefined && file.after === undefined;
+  }
+  if (typeof file.before === 'string' && typeof file.after === 'string') {
+    return file.before === file.after;
+  }
+  return false;
+}
+
 export function isCompleteTurnSource(
   src: Pick<DesktopTurnSource, 'files'> | null | undefined,
 ): boolean {

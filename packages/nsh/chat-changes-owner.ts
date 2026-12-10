@@ -1,7 +1,8 @@
 import { cleanup, computed, effect, host, signal, untracked } from 'nsh';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
+import * as runtimeState from './state';
 import { app, captureHostRequest } from './state';
-import { record, runtimeEventFrom, text, type RuntimeEvent } from './model';
+import { record, runtimeEventDataFrom, runtimeEventFrom, text, type RuntimeEvent } from './model';
 import { runtimeScopeFrom, sameRuntimeScope } from './runtime-scope';
 import { createScopeLane } from './kit/scope';
 import { createChangesReader, type ChangesSnapshot, type ChangesSource } from './chat-changes-model';
@@ -69,29 +70,87 @@ export function workspaceChangesDirectories(directory: string, members?: readonl
   return directories.length > 1 ? directories : [directory];
 }
 
+export function matchGitRelevantRuntimeEvent(
+  event: RuntimeEvent,
+  directories: readonly string[],
+  primaryDirectory?: string,
+): { matched: boolean; targetDirectories: readonly string[] } {
+  const type = event.type === 'yuri:session-work' ? text(event.body.type) : event.type;
+  const terminal = /^session\.(execution\.(succeeded|failed|interrupted)|idle)$/.test(type);
+  const topology = type === 'yuri:worktree-topology-changed' || type.startsWith('worktree.');
+  const reconnect = type === 'reconnected' || type === 'yuri:session-work-ready';
+  const gitOrFs = /^(vcs\.|yuri:git-|yuri:workspace-|file\.watcher\.)/.test(type) || type === 'session.diff';
+  if (!terminal && !topology && !reconnect && !gitOrFs) {
+    return { matched: false, targetDirectories: [] };
+  }
+  const byEventDirectory = new Map(directories.map(d => [normalizeDirectoryKey(d), d]));
+  const rawDir = topology
+    ? text(event.body.projectDirectory) || event.directory
+    : event.directory || text(event.body.directory);
+  const eventDir = normalizeDirectoryKey(rawDir);
+  const dir = byEventDirectory.get(eventDir);
+  const primaryKey = primaryDirectory ? normalizeDirectoryKey(primaryDirectory) : '';
+  if (eventDir && !dir && !(terminal && primaryKey && eventDir === primaryKey)) {
+    return { matched: false, targetDirectories: [] };
+  }
+  const targetDirectories = !dir || terminal || topology ? directories : [dir];
+  return { matched: true, targetDirectories };
+}
+
 export function createWorkspaceChangesOwners(source: Extract<ChangesSource, { kind: 'workspace' }>, current: () => boolean, options?: ChangesOwnerOptions) {
   const directories = workspaceChangesDirectories(source.directory, source.workspaceDirectories);
   const requestedDirectory = directories.find(d => normalizeDirectoryKey(d) === normalizeDirectoryKey(source.directory)), initialDirectory = requestedDirectory ?? directories[0];
   const owners = new Map(directories.map(directory => [directory, createChangesOwner({ kind: 'workspace', directory, ...(source.remote ? { remote: source.remote } : {}), ...(directory === requestedDirectory ? { path: source.path, staged: source.staged, targetLine: source.targetLine } : {}) }, current, options)]));
-  const byEventDirectory = new Map(directories.map(d => [normalizeDirectoryKey(d), d])), pending = new Set<ReturnType<typeof createChangesOwner>['reader']>();
+  const pending = new Set<ReturnType<typeof createChangesOwner>['reader']>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refreshFromEvent = (event: RuntimeEvent) => {
-    const type = event.type === 'yuri:session-work' ? text(event.body.type) : event.type, multi = directories.length > 1;
-    const terminal = multi && /^session\.(execution\.(succeeded|failed|interrupted)|idle)$/.test(type);
-    const topology = multi && (type === 'yuri:worktree-topology-changed' || type.startsWith('worktree.'));
-    const reconnect = type === 'reconnected' || (multi && type === 'yuri:session-work-ready');
-    if (!terminal && !topology && !reconnect && !/^(vcs\.|yuri:git-|yuri:workspace-)/.test(type)) return;
-    const eventDir = normalizeDirectoryKey(topology ? text(event.body.projectDirectory) || event.directory : event.directory), dir = byEventDirectory.get(eventDir);
-    if (eventDir && !dir && !(terminal && eventDir === normalizeDirectoryKey(source.directory))) return;
-    for (const target of !dir || terminal || topology ? directories : [dir]) { const r = owners.get(target)!.reader; if (r.current()) pending.add(r); }
+    const match = matchGitRelevantRuntimeEvent(event, directories, source.directory);
+    if (!match.matched) return;
+    for (const target of match.targetDirectories) { const r = owners.get(target)!.reader; if (r.current()) pending.add(r); }
     if (!timer && pending.size) timer = setTimeout(() => { timer = undefined; for (const r of pending) void r.refresh(); pending.clear(); }, 120);
   };
-  const unsubscribe = source.remote ? () => {} : host.on('runtime.event', payload => {
-    if (!current()) return;
-    try { if (!sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), app.runtimeScope())) return; } catch { return; }
-    const event = runtimeEventFrom(payload);
-    if (event?.key === 'global') refreshFromEvent(event);
-  });
+  let unsubscribe = () => {};
+  if (!source.remote) {
+    const hasSub = Object.prototype.hasOwnProperty.call(runtimeState, 'subscribeRuntimeEvents')
+      && typeof runtimeState.subscribeRuntimeEvents === 'function';
+    if (hasSub) {
+      const isPooled = Object.prototype.hasOwnProperty.call(runtimeState, 'hasActiveHostRuntime')
+        && typeof runtimeState.hasActiveHostRuntime === 'function'
+        ? runtimeState.hasActiveHostRuntime
+        : null;
+      effect(() => {
+        app.runtimeScope();
+        const pooled = isPooled ? isPooled() : false;
+        cleanup(runtimeState.subscribeRuntimeEvents((event, envelope) => {
+          if (!current() || event.key !== 'global') return;
+          if (!pooled) {
+            try { if (!sameRuntimeScope(runtimeScopeFrom(envelope.expectedHost), app.runtimeScope())) return; } catch { return; }
+          }
+          refreshFromEvent(event);
+        }));
+      });
+    } else {
+      const accepts = (payload: unknown) => {
+        try { return sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), app.runtimeScope()); } catch { return false; }
+      };
+      const offSingle = host.on('runtime.event', payload => {
+        if (!current() || !accepts(payload)) return;
+        const event = runtimeEventFrom(payload);
+        if (event?.key === 'global') refreshFromEvent(event);
+      });
+      const offBatch = host.on('runtime.events', payload => {
+        if (!current() || !accepts(payload)) return;
+        const env = record(payload);
+        if (env.key !== 'global' || !Array.isArray(env.items)) return;
+        for (const item of env.items) {
+          if (typeof item !== 'string') continue;
+          const event = runtimeEventDataFrom('global', item);
+          if (event) refreshFromEvent(event);
+        }
+      });
+      unsubscribe = () => { offSingle(); offBatch(); };
+    }
+  }
   if (source.remote) effect(() => {
     const scope = app.runtimeScope();
     if (!scope || !current()) return;

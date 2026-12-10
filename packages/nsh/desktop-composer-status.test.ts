@@ -99,3 +99,18 @@ test('desktop composer status insets horizontally while the docked queue tray is
     'await app.waitUntil(() => app.layout("id:desktop-composer-changes").x - app.layout("id:desktop-composer-status-row").x === 8);',
   ]);
 }, 75_000);
+
+test('Git sidebar and composer status refresh cleanly after an external commit and render the clean illustration', () => {
+  run([
+    'await app.waitFor("id:desktop-composer-changes >> text:2 files");',
+    'await app.press("id:fixture-git-sidebar");',
+    'await app.waitUntil(() => app.shows("id:changes-stage-same.ts"));',
+    'await app.press("id:fixture-commit-external");',
+    'await app.press("id:fixture-revalidate");',
+    'await app.waitUntil(() => !app.shows("id:desktop-composer-changes"));',
+    'await app.waitFor("id:changes-clean-empty");',
+    'expect(app.shows("id:changes-clean-empty-artwork")).toBe(true);',
+    'await app.waitFor("id:changes-clean-empty >> text:Working tree clean");',
+    'await app.waitFor("id:changes-clean-empty >> text:All changes have been committed");',
+  ]);
+}, 75_000);

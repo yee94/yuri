@@ -173,6 +173,7 @@ async function main() {
     await fs.copyFile(path.join(here, 'verify.mjs'), path.join(root, 'verify.mjs'));
     await fs.copyFile(path.join(webRoot, 'bin/install-portable.sh'), path.join(root, 'install.sh'));
     await fs.copyFile(path.resolve(webRoot, '../../LICENSE'), path.join(root, 'LICENSE'));
+    await fs.copyFile(path.resolve(webRoot, '../../NOTICE'), path.join(root, 'NOTICE'));
     await fs.writeFile(path.join(root, 'portable.json'), JSON.stringify({
       format: 1, version: pkg.version, platform: process.platform, arch: process.arch,
       nodeVersion: process.versions.node, nodeAbi: process.versions.modules, opencodeVersion: version,

@@ -15,6 +15,7 @@ import { bindRemoteRequest } from './runtime';
 import { changeGroups, type ChangesReader } from './chat-changes-model';
 import { changesWriteJournal, createChangesActions } from './chat-changes-actions';
 import { createChangesGeneration, type createChangesDraft, type ChangesGenerationContext } from './chat-changes-generation';
+import { DesktopGitCleanEmpty } from './desktop-illustrations';
 import {
   DESKTOP_GLASS_PILL_ACTIVE_STYLE,
   DESKTOP_SEND_ACTIVE_STYLE,
@@ -201,7 +202,7 @@ function desktopCommitPushStyle(enabled: boolean): ViewStyle {
   };
 }
 
-export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; compact?: boolean; bottomInset: number; generationContext?: ChangesGenerationContext; onOpenDiff?: () => void; onSelectFile?: (path: string, staged: boolean) => void; refreshRevision?: () => number }) {
+export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; compact?: boolean; bottomInset: number; generationContext?: ChangesGenerationContext; onOpenDiff?: () => void; onSelectFile?: (path: string, staged: boolean) => void; refreshRevision?: () => number; onMutationComplete?: () => void }) {
   const desktop = typeof platform !== 'undefined' && platform?.desktop === true;
   const compact = props.compact === true;
   const { reader, state } = props.owner, remote = reader.source.remote;
@@ -221,6 +222,16 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
   }
   const current = () => alive() && props.active !== false && reader.current(), changed = () => untracked(() => setUi('version', ui.version() + 1));
   const hostID = app.runtimeScope()?.hostID ?? '', journal = changesWriteJournal(remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID, reader.source.directory, Storage);
+  if (props.onMutationComplete) {
+    let wasPending = journal.pending;
+    const onJournal = () => {
+      const settled = wasPending && !journal.pending;
+      wasPending = journal.pending;
+      if (settled) props.onMutationComplete?.();
+    };
+    (journal.listeners ??= new Set()).add(onJournal);
+    cleanup(() => { journal.listeners?.delete(onJournal); });
+  }
   const actions = createChangesActions(reader, request, current, changed, journal), generation = createChangesGeneration(reader, request, current, changed, () => props.generationContext ?? {}, props.owner.draft);
   const generated = () => { ui.version(); return generation.state(); }, message = () => generated().message, status = () => { ui.version(); state().statusAuthorityRevision; return actions.state(); };
   async function refreshRemotes() {
@@ -334,14 +345,44 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
     <If when={compact && !deferred() && !state().loading && !state().error && state().snapshot !== null && groups().length === 0}>
       <View class="flex-1">
         <View testID="changes-compact-clean-header" class="h-7 px-2 flex-row items-center gap-0">
-          <Text class="flex-1 text-xs font-semibold text-foreground" style={{ numberOfLines: 1 }}>{t('gitView.empty.cleanTitle')}</Text>
+          <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+            <Text class="text-xs font-semibold text-foreground" style={{ numberOfLines: 1 }}>{t('gitView.changes.title')}</Text>
+            <Text class="text-xs font-mono text-muted-foreground" style={{ fontVariant: ['tabular-nums'] }}>0</Text>
+          </View>
           <If when={showSync()}><Button testID="changes-sync" class="h-6 px-1.5 flex-row items-center gap-0.5 rounded hover:bg-accent active:bg-accent disabled:opacity-40" hitSlop={2} disabled={disabled() || dirtyBehind() || !!ui.remoteError()} accessibilityLabel={syncLabel()} onPress={() => { void actions.sync(); }}><View class={spin(status().pending)}><Icon name={status().pending ? 'loader-4' : 'arrow-left-right'} size={13} color={token('muted-foreground')} /></View><If when={(snapshot()?.ahead ?? 0) > 0}><Text class="text-xs font-mono text-foreground" style={{ fontVariant: ['tabular-nums'] }}>↑{snapshot()?.ahead}</Text></If><If when={(snapshot()?.behind ?? 0) > 0}><Text class="text-xs font-mono text-foreground" style={{ fontVariant: ['tabular-nums'] }}>↓{snapshot()?.behind}</Text></If></Button></If>
           <Button testID="changes-refresh" class={iconAction(true)} hitSlop={2} disabled={state().loading || status().pending} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => { void reader.refresh(); void refreshRemotes(); }}><View class={spin(state().loading)}><Icon name={state().loading ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} /></View></Button>
         </View>
-        <Text class="px-2 py-2 text-xs text-muted-foreground">{t('diffView.state.cleanWorkingTree')}</Text>
+        <DesktopGitCleanEmpty
+          testID="changes-clean-empty"
+          artworkTestID="changes-clean-empty-artwork"
+          compact
+          palette={desktop
+            ? desktopPalette()
+            : {
+                foreground: String(token('foreground')),
+                mutedForeground: String(token('muted-foreground')),
+                card: String(token('card')),
+                border: String(token('border')),
+                success: String(token('success')),
+              }}
+        />
       </View>
     </If>
-    <If when={!compact && !deferred() && !state().loading && !state().error && state().snapshot !== null && groups().length === 0}><Text class={desktop ? 'px-3 py-2 text-xs text-muted-foreground' : 'px-4 py-3 text-sm text-muted-foreground'}>{t('diffView.state.cleanWorkingTree')}</Text></If>
+    <If when={!compact && !deferred() && !state().loading && !state().error && state().snapshot !== null && groups().length === 0}>
+      <DesktopGitCleanEmpty
+        testID="changes-clean-empty"
+        artworkTestID="changes-clean-empty-artwork"
+        palette={desktop
+          ? desktopPalette()
+          : {
+              foreground: String(token('foreground')),
+              mutedForeground: String(token('muted-foreground')),
+              card: String(token('card')),
+              border: String(token('border')),
+              success: String(token('success')),
+            }}
+      />
+    </If>
     <If when={desktop && groups().length > 0}>
       <View
         testID="changes-commit-dock"

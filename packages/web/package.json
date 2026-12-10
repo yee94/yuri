@@ -1,8 +1,9 @@
 {
   "name": "@yuriai/web",
-  "version": "0.4.0-beta.55",
+  "version": "0.4.0-beta.56",
   "private": false,
   "type": "module",
+  "license": "Elastic-2.0",
   "main": "./dist-gateway/index.mjs",
   "exports": {
     ".": "./dist-gateway/index.mjs",
@@ -56,11 +57,11 @@
     "yaml": "^2.8.1"
   },
   "optionalDependencies": {
-    "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.55",
-    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.55",
-    "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.55",
-    "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.55",
-    "@yuriai/gateway-native-win32-x64": "0.4.0-beta.55"
+    "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.56",
+    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.56",
+    "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.56",
+    "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.56",
+    "@yuriai/gateway-native-win32-x64": "0.4.0-beta.56"
   },
   "devDependencies": {
     "@opencode/ai": "2.2.1",

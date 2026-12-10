@@ -5,6 +5,7 @@ import {
   findMatchingDiffFile,
   hasUsableDiffBody,
   isCompleteTurnSource,
+  isEmptyDiffContent,
   matchesDiffFilePath,
   relativeDiffPath,
 } from './desktop-diff-core';
@@ -124,5 +125,15 @@ describe('desktop-diff-core', () => {
     expect(findMatchingDiffFile(files, 'src/b.ts', '/repo')?.path).toBe(
       'packages/gateway/src/b.ts',
     );
+  });
+
+  it('detects empty diffs both for empty unified patches and identical before/after file pairs', () => {
+    expect(isEmptyDiffContent({ path: 'a.ts', before: 'same\nlines', after: 'same\nlines' })).toBe(true);
+    expect(isEmptyDiffContent({ path: 'a.ts', before: '', after: '' })).toBe(true);
+    expect(isEmptyDiffContent({ path: 'a.ts', before: 'old', after: 'new' })).toBe(false);
+    expect(isEmptyDiffContent({ path: 'a.ts', patch: '   ' })).toBe(true);
+    expect(isEmptyDiffContent({ path: 'a.ts', patch: '@@ -1 +1 @@\n-a\n+b' })).toBe(false);
+    expect(isEmptyDiffContent({ path: 'img.png', before: '', after: '', isBinary: true })).toBe(false);
+    expect(isEmptyDiffContent(null)).toBe(false);
   });
 });

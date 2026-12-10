@@ -78,7 +78,7 @@ for (const plat of PLATFORMS) {
     name: plat.pkgName,
     version,
     description: `Prebuilt Rust native binaries (yuri-relay, yuri-push-relay) for @yuriai/relay-native (${plat.key})`,
-    license: mainPkg.license || 'MIT',
+    license: mainPkg.license || 'Elastic-2.0',
     repository: mainPkg.repository,
     publishConfig: { access: 'public' },
     os: plat.os,

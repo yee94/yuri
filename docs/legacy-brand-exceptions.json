@@ -113,7 +113,17 @@
     },
     {
       "kind": "content",
-      "path": "LICENSE",
+      "path": "NOTICE",
+      "line": "Portions of this project were originally derived from OpenChamber (https://github.com/openchamber/openchamber), licensed under the MIT License:",
+      "count": 1,
+      "category": "license",
+      "reason": "Upstream attribution accompanying the retained MIT license notice",
+      "owner": "Legal / repository maintainer",
+      "exitCondition": "Retain while the covered work is distributed"
+    },
+    {
+      "kind": "content",
+      "path": "NOTICE",
       "line": "Copyright (c) 2025 Bohdan Triapitsyn",
       "count": 1,
       "category": "license",

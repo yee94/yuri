@@ -222,12 +222,25 @@ export function DesktopWorkStatusPanel(props: {
     },
   });
 
-  // Refresh Git diff stats when Git status bumps or a busy session turn finishes.
+  // Refresh Git diff stats when Git status bumps, window refocuses, or a busy session turn finishes.
   let lastGitRev = untracked(desktopState.gitStatusRevision);
+  let lastGitRevalidateRev = untracked(() =>
+    typeof desktopState.gitRevalidateRevision === 'function' ? desktopState.gitRevalidateRevision() : 0,
+  );
   effect(() => {
     const rev = desktopState.gitStatusRevision();
     if (rev !== lastGitRev) {
       lastGitRev = rev;
+      if (untracked(visible) && props.target.directory) {
+        void dirStatusQuery.refetch(true);
+      }
+    }
+  });
+  effect(() => {
+    const rev =
+      typeof desktopState.gitRevalidateRevision === 'function' ? desktopState.gitRevalidateRevision() : 0;
+    if (rev !== lastGitRevalidateRev) {
+      lastGitRevalidateRev = rev;
       if (untracked(visible) && props.target.directory) {
         void dirStatusQuery.refetch(true);
       }

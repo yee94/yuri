@@ -19,6 +19,7 @@ import {
 } from './desktop-motion';
 import {
   desktopCurrentDirectory,
+  desktopRevalidateGitStatus,
   desktopShowToast,
   desktopState,
   desktopTerminalScopeKey,
@@ -1242,6 +1243,7 @@ export function DesktopTerminalDock() {
       onFocusOut={() => {
         if (reclaimingFocus) return;
         setDesktopTerminalFocused(false, ownerWindowId);
+        desktopRevalidateGitStatus(ownerWindowId);
       }}
       style={{
         flex: 1,

@@ -187,6 +187,7 @@ import {
   desktopRequestComposerFocus,
   desktopResetForHostSwitch,
   desktopResetZoom,
+  desktopRevalidateGitStatus,
   desktopSetNavPreviewChat,
   desktopShowToast,
   desktopState,
@@ -771,9 +772,15 @@ function YuriDesktopShell(props: {
     cleanup(
       win.on('focusChange', e => {
         const focused = Boolean(e.focused);
-        getDesktopWindowState(props.windowId)?.windowFocused.set(focused);
-        if (focused) setFocusedDesktopWindowId(props.windowId);
-        else cancelDesktopQuitShortcut(props.windowId);
+        const target = getDesktopWindowState(props.windowId);
+        const wasFocused = target ? untracked(target.windowFocused) : false;
+        target?.windowFocused.set(focused);
+        if (focused) {
+          setFocusedDesktopWindowId(props.windowId);
+          if (!wasFocused) desktopRevalidateGitStatus(props.windowId);
+        } else {
+          cancelDesktopQuitShortcut(props.windowId);
+        }
       }),
     );
     cleanup(
@@ -1125,13 +1132,19 @@ function YuriDesktopShell(props: {
       setBoot({ error: '', sshPhase: null, phase: 'ready' });
     }
   });
+  let wasLifecycleActive = untracked(() => lifecycle() === 'active');
   effect(() => {
     const active = lifecycle() === 'active';
+    const resumed = !wasLifecycleActive && active;
+    wasLifecycleActive = active;
     if (!active) {
       clearDesktopModHints();
       desktopLeaderKey.clear();
       void flushAllDrafts().catch(() => {});
       return;
+    }
+    if (resumed && untracked(winState.windowFocused)) {
+      desktopRevalidateGitStatus(props.windowId);
     }
     if (desktopHasOpenModal() || desktopState.activeMainTab() !== 'chat') {
       desktopLeaderKey.clear();
@@ -2796,9 +2809,15 @@ export function YuriDesktopApp() {
                 }}
                 onFocusChange={e => {
                   const focused = Boolean(e.focused);
-                  getDesktopWindowState(id)?.windowFocused.set(focused);
-                  if (focused) setFocusedDesktopWindowId(id);
-                  else cancelDesktopQuitShortcut(id);
+                  const target = getDesktopWindowState(id);
+                  const wasFocused = target ? untracked(target.windowFocused) : false;
+                  target?.windowFocused.set(focused);
+                  if (focused) {
+                    setFocusedDesktopWindowId(id);
+                    if (!wasFocused) desktopRevalidateGitStatus(id);
+                  } else {
+                    cancelDesktopQuitShortcut(id);
+                  }
                 }}
                 onBoundsChange={() => {
                   syncDesktopWindowPlacement(id);

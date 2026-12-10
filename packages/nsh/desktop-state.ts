@@ -543,6 +543,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     rightSidebarWidth: inherited?.rightSidebarWidth ?? (DESKTOP_GEOMETRY.rightSidebarDefaultWidth as number),
     latestTurnChanges: null as Extract<ChangesSource, { kind: 'turn' }> | null,
     gitStatusRevision: 0,
+    gitRevalidateRevision: 0,
 
     // Bottom Terminal Dock
     bottomTerminalOpen: false,
@@ -1123,6 +1124,7 @@ export function disposeDesktopWindowState(windowId: string): void {
   }
   existing.dispose();
   windowRegistry.delete(windowId);
+  lastGitRevalidateByWindow.delete(windowId);
   if (focusedDesktopWindowId === windowId) {
     focusedDesktopWindowId = windowRegistry.has(MAIN_WINDOW_ID)
       ? MAIN_WINDOW_ID
@@ -1822,11 +1824,38 @@ function diffBasename(filePath: string): string {
   return idx >= 0 ? norm.slice(idx + 1) : norm;
 }
 
+const DESKTOP_GIT_REVALIDATE_MIN_INTERVAL_MS = 1_200;
+const lastGitRevalidateByWindow = new Map<string, number>();
+
 export function desktopBumpGitStatus() {
   setDesktopState('gitStatusRevision', prev => prev + 1);
   invalidateDesktopQueries(key =>
-    key.some(part => part === 'git' || part === 'git-status' || part === 'desktop-git' || part === 'desktop-work-status' || part === 'changes'),
+    key.some(
+      part =>
+        part === 'git' ||
+        part === 'git-status' ||
+        part === 'desktop-git' ||
+        part === 'desktop-git-status' ||
+        part === 'desktop-work-status' ||
+        part === 'desktop-work-status-dir' ||
+        part === 'changes',
+    ),
   );
+}
+
+/**
+ * Signal visible Git surfaces in the target window to silently revalidate their
+ * working-tree status (e.g. after window refocus, app resume, or leaving the
+ * integrated terminal). Throttled per window so focus flickers stay cheap.
+ */
+export function desktopRevalidateGitStatus(windowId?: string, force = false) {
+  const win = windowId ? getDesktopWindowState(windowId) : resolveDesktopWindowState();
+  if (!win) return;
+  const now = Date.now();
+  const prev = lastGitRevalidateByWindow.get(win.windowId) ?? 0;
+  if (!force && now - prev < DESKTOP_GIT_REVALIDATE_MIN_INTERVAL_MS) return;
+  lastGitRevalidateByWindow.set(win.windowId, now);
+  win.setState('gitRevalidateRevision', count => count + 1);
 }
 
 export function desktopOpenFileDiff(

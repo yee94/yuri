@@ -4,7 +4,7 @@
   "description": "High-performance Rust native Relay & Push server (Docker, standalone binaries, npm platform packages, and Cloudflare Workers WASM)",
   "private": false,
   "type": "module",
-  "license": "MIT",
+  "license": "Elastic-2.0",
   "publishConfig": {
     "access": "public"
   },

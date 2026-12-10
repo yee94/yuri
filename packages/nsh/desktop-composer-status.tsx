@@ -131,6 +131,7 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
     expanded: changesOpen,
     busy: () => props.liveWorking,
     writeRevision: () => desktopState.gitStatusRevision(),
+    revalidateRevision: () => desktopState.gitRevalidateRevision(),
   });
   const tasks = computed(() => summarizeTasks(props.todos, props.liveWorking));
   const activeTask = () => tasks().visible[tasks().activeIndex]?.content ?? '';

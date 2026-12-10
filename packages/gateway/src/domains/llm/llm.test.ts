@@ -603,6 +603,36 @@ describe('bridge plugin', () => {
       await expect(run(input)).rejects.toMatchObject({ reason: { _tag: 'InvalidProviderOutput' } });
     });
 
+    it.each([
+      ['key', { type: 'key', key: new (class FixtureSecret { static value() { return 'fixture-key'; } })() }],
+      ['custom', { type: 'custom', [Symbol('opencode.ai.auth')]: { apply: () => Effect.succeed({}) } }],
+    ])('unwraps a 2.5 API view and carries its %s model auth', async (_type, auth) => {
+      const { input, resolve, trigger, run } = await fixture({ role: 'assistant', content: 'unused' });
+      const events = [{ type: 'text-end', id: 'text', text: 'host view' }, { type: 'finish', reason: 'stop' }];
+      const record = {
+        name: 'fixture', kind: 'language', baseURL: 'https://fixture.example/v1', path: '/chat/completions',
+        protocol: {
+          id: 'openai-compatible',
+          body: { schema: Schema.Unknown, from: vi.fn(() => Effect.succeed({ fixture: true })) },
+          stream: { event: Schema.Number, initial: () => 0, step: (state, frame) => Effect.succeed([state + 1, [events[frame]]]) },
+        },
+        transport: {
+          id: 'fixture', prepare: vi.fn(args => Effect.succeed(args)),
+          execute: () => Effect.succeed({ frames: Stream.fromIterable(events.keys()) }),
+        },
+      };
+      const view = { name: record.name, kind: record.kind, baseURL: record.baseURL, with() {}, [Symbol('opencode.ai.api')]: record };
+      resolve.mockImplementation(ref => Effect.succeed({ ref, model: { id: 'fixture', provider: 'fixture', api: view, auth } }));
+      trigger.mockImplementation((_domain, name, event) => Effect.succeed(name === 'model.request'
+        ? { ...event, baseURL: 'https://alternate.example/v1' }
+        : event));
+      expect(await run(input)).toMatchObject({ text: 'host view', finishReason: 'stop' });
+      expect(record.transport.prepare).toHaveBeenCalledWith(expect.objectContaining({
+        endpoint: expect.objectContaining({ baseURL: 'https://alternate.example/v1' }),
+        auth: expect.objectContaining({ apply: expect.any(Function) }),
+      }));
+    });
+
     it.each(['model', 'api'])('rejects context injection in 2.4.5 %s options', async (owner) => {
       const { input, resolve, trigger, run } = await fixture({ role: 'assistant', content: 'unused' });
       const options = { http: { body: { instructions: 'foreign context' } } };

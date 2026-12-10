@@ -104,4 +104,4 @@ bun run --cwd packages/nsh desktop:dev
 
 感谢 [OpenChamber](https://github.com/openchamber/openchamber) 与 [OpenCode](https://opencode.ai) 提供的开源基础。
 
-[MIT](LICENSE)，保留原有版权与许可声明。
+[Elastic License 2.0 (ELv2)](LICENSE)，原有版权与许可声明保留于 [NOTICE](NOTICE)。

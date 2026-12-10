@@ -206,6 +206,117 @@ function createPreviewLinePulse(delayMs: number) {
 }
 
 /**
+ * Clean Git working-tree illustration SVG (120×120): a calm repository card
+ * with a settled commit-branch graph and an emerald-accented check seal,
+ * matching Yuri's geometric line-art aesthetic across light and dark themes.
+ */
+export function buildDesktopGitCleanArtworkUri(
+  palette: Pick<DesktopPalette, 'mutedForeground' | 'card' | 'border' | 'success'>,
+): string {
+  const fg = palette.mutedForeground;
+  const card = palette.card;
+  const border = palette.border;
+  const success = palette.success;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" fill="none">` +
+    // Soft ambient backdrop & delicate dashed orbital halo
+    `<circle cx="60" cy="60" r="44" fill="${fg}" fill-opacity="0.06"/>` +
+    `<circle cx="60" cy="60" r="51" stroke="${fg}" stroke-opacity="0.11" stroke-width="1" stroke-dasharray="3 5"/>` +
+    // Slightly tilted repository card with minimalist Git branch/merge graph
+    `<g transform="rotate(-4 56 58)">` +
+    `<rect x="28" y="26" width="56" height="64" rx="10" fill="${card}" fill-opacity="0.92" stroke="${border}" stroke-width="1.5"/>` +
+    `<path d="M44 41v34" stroke="${fg}" stroke-opacity="0.45" stroke-width="1.8" stroke-linecap="round"/>` +
+    `<path d="M64 49c0 9-20 7-20 17" stroke="${fg}" stroke-opacity="0.4" stroke-width="1.8" stroke-linecap="round"/>` +
+    `<circle cx="44" cy="41" r="4" fill="${card}" stroke="${fg}" stroke-opacity="0.7" stroke-width="1.8"/>` +
+    `<circle cx="44" cy="75" r="4" fill="${card}" stroke="${fg}" stroke-opacity="0.55" stroke-width="1.8"/>` +
+    `<circle cx="64" cy="49" r="3.6" fill="${card}" stroke="${fg}" stroke-opacity="0.6" stroke-width="1.8"/>` +
+    `<path d="M55 72h16" stroke="${fg}" stroke-opacity="0.26" stroke-width="1.8" stroke-linecap="round"/>` +
+    `<path d="M55 78h11" stroke="${fg}" stroke-opacity="0.18" stroke-width="1.8" stroke-linecap="round"/>` +
+    `</g>` +
+    // Bottom-right clean check seal badge
+    `<circle cx="82" cy="80" r="19" fill="${success}" fill-opacity="0.08"/>` +
+    `<circle cx="82" cy="80" r="15" fill="${card}" stroke="${success}" stroke-opacity="0.48" stroke-width="1.5"/>` +
+    `<path d="M75.5 80.5l4.2 4.2 8.8-9.2" stroke="${success}" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>` +
+    // Delicate sparkle & dot accents echoing tasksAllDoneArtwork
+    `<path d="M21 31q0 4.5-4.5 4.5q4.5 0 4.5 4.5q0-4.5 4.5-4.5q-4.5 0-4.5-4.5z" fill="${fg}" fill-opacity="0.5"/>` +
+    `<path d="M97 26q0 3.2-3.2 3.2q3.2 0 3.2 3.2q0-3.2 3.2-3.2q-3.2 0-3.2-3.2z" fill="${fg}" fill-opacity="0.38"/>` +
+    `<circle cx="16" cy="72" r="2" fill="${fg}" fill-opacity="0.32"/>` +
+    `<circle cx="104" cy="54" r="1.8" fill="${fg}" fill-opacity="0.28"/>` +
+    '</svg>';
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+
+/**
+ * Centered clean-working-tree empty state with Git branch-check SVG illustration,
+ * primary heading, and descriptive subtitle. Shared by Git sidebar, Changes sheet,
+ * and Diff workbench empty views.
+ */
+export function DesktopGitCleanEmpty(props: {
+  testID?: string;
+  artworkTestID?: string;
+  title?: string;
+  description?: string;
+  compact?: boolean;
+  size?: number;
+  palette?: Pick<DesktopPalette, 'foreground' | 'mutedForeground' | 'card' | 'border' | 'success'>;
+  style?: ViewStyle;
+}) {
+  const p = () => props.palette ?? desktopPalette();
+  const compact = () => props.compact === true;
+  const dim = () => props.size ?? (compact() ? 92 : 108);
+  const titleText = () => props.title ?? t('gitView.empty.cleanTitle');
+  const descText = () => props.description ?? t('gitView.empty.cleanDescription');
+  return (
+    <View
+      testID={props.testID ?? 'git-clean-empty-state'}
+      style={{
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: compact() ? 20 : 28,
+        paddingTop: compact() ? 20 : 28,
+        paddingBottom: compact() ? 40 : 48,
+        ...props.style,
+      }}
+    >
+      <View style={{ width: '100%', maxWidth: compact() ? 220 : 280, alignItems: 'center' }}>
+        <Image
+          testID={props.artworkTestID ?? 'git-clean-empty-artwork'}
+          accessible={false}
+          src={buildDesktopGitCleanArtworkUri(p())}
+          style={{ width: dim(), height: dim() }}
+        />
+        <Text
+          style={{
+            marginTop: compact() ? 10 : 14,
+            fontSize: compact() ? 13 : 14,
+            lineHeight: compact() ? 18 : 20,
+            fontWeight: '600',
+            color: p().foreground,
+            textAlign: 'center',
+          }}
+        >
+          {titleText()}
+        </Text>
+        <If when={!!descText()}>
+          <Text
+            style={{
+              marginTop: 5,
+              fontSize: 12,
+              lineHeight: 17,
+              color: p().mutedForeground,
+              textAlign: 'center',
+            }}
+          >
+            {descText()}
+          </Text>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+/**
  * Electron `SidebarTaskList` empty-tasks illustration (`size-20` clipboard with check seal).
  */
 export function DesktopTasksAllDoneEmpty(props: {

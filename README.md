@@ -104,4 +104,4 @@ Architecture overview:
 
 Built on the open-source foundations of [OpenChamber](https://github.com/openchamber/openchamber) and [OpenCode](https://opencode.ai).
 
-[MIT](LICENSE). Original copyright and license notices are retained.
+[Elastic License 2.0 (ELv2)](LICENSE). Original copyright and license notices are retained in [NOTICE](NOTICE).

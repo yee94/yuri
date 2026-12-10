@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { changeGroups, changesSnapshot, createChangesReader, nativeChangeLocation, nativeSourceHunks, patchLines } from './chat-changes-model';
+import { changeGroups, changesSnapshot, createChangesReader, nativeChangeLocation, nativeSourceHunks, patchLines, sameChangesSnapshot } from './chat-changes-model';
 import { buildChangesTree, flattenChangesTree } from './chat-changes-tree.js';
 import { nativeToolDetails } from './transcript-tools-model';
 
@@ -208,5 +208,61 @@ describe('native Changes authority', () => {
       reader.back();
       expect(reader.state().diffTooLarge).toBe(false);
     }
+  });
+
+  test('silent refresh uses conditional since revision, skips no-op re-renders, and detects external commits cleanly', async () => {
+    const calls: string[] = [];
+    const notifications: Array<{ loading: boolean; isClean: boolean | undefined; error: string }> = [];
+    let phase: 'dirty' | 'unchanged' | 'offline' | 'committed' = 'dirty';
+    const reader = createChangesReader(
+      { kind: 'workspace', directory: '/fixture' },
+      async route => {
+        calls.push(route);
+        if (phase === 'dirty') {
+          return {
+            isClean: false,
+            current: 'main',
+            revision: 'full:rev1',
+            files: [{ path: 'src/a.ts', index: 'M', working_dir: ' ' }],
+            diffStats: { 'src/a.ts': { insertions: 10, deletions: 2 } },
+          };
+        }
+        if (phase === 'unchanged') return { unchanged: true, revision: 'full:rev1' };
+        if (phase === 'offline') throw new Error('transient');
+        return { isClean: true, current: 'main', revision: 'full:rev2', files: [], diffStats: {} };
+      },
+      () => true,
+      () => {
+        const s = reader.state();
+        notifications.push({ loading: s.loading, isClean: s.snapshot?.isClean, error: s.error });
+      },
+    );
+
+    expect(await reader.refresh()).toBe(true);
+    expect(reader.state().snapshot?.revision).toBe('full:rev1');
+    expect(calls).toEqual(['/api/git/status?directory=%2Ffixture']);
+    notifications.length = 0;
+
+    // Silent check with unchanged revision emits zero notifications and does not toggle loading.
+    phase = 'unchanged';
+    expect(await reader.refresh({ silent: true })).toBe(false);
+    expect(calls.at(-1)).toBe('/api/git/status?directory=%2Ffixture&since=full%3Arev1');
+    expect(notifications).toEqual([]);
+
+    // Transient silent poll failure preserves prior snapshot without surfacing error toast spam.
+    phase = 'offline';
+    expect(await reader.refresh({ silent: true })).toBe(false);
+    expect(reader.state().snapshot?.files).toHaveLength(1);
+    expect(reader.state().error).toBe('');
+    expect(notifications).toEqual([]);
+
+    // External git commit clears staged files immediately without flashing loading=true.
+    phase = 'committed';
+    expect(await reader.refresh({ silent: true })).toBe(true);
+    expect(reader.state().snapshot?.isClean).toBe(true);
+    expect(reader.state().snapshot?.files).toEqual([]);
+    expect(reader.state().snapshot?.revision).toBe('full:rev2');
+    expect(notifications).toEqual([{ loading: false, isClean: true, error: '' }]);
+    expect(sameChangesSnapshot(reader.state().snapshot, { isClean: true, current: 'main', revision: 'full:rev2', files: [], diffStats: {} })).toBe(true);
   });
 });

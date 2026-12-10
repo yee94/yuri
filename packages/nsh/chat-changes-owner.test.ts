@@ -59,7 +59,7 @@ vi.mock('nsh', () => ({ ...reactive, cleanup: (work: () => void) => reactive.cle
 vi.mock('./state', () => ({ app: { connection: root.connection, runtimeScope: root.scope }, epoch: root.epoch,
   captureHostOperation: root.captureHostOperation, captureHostRequest: () => root.captureHostOperation().request }));
 
-import { clearWorkspaceStatusCache, createChangesOwner, createWorkspaceChangesOwners } from './chat-changes-owner';
+import { clearWorkspaceStatusCache, createChangesOwner, createWorkspaceChangesOwners, matchGitRelevantRuntimeEvent } from './chat-changes-owner';
 const flush = async () => { for (let index = 0; index < 30; index++) await Promise.resolve(); };
 afterEach(() => { reactive.dispose(); clearWorkspaceStatusCache(); root.read.mockReset(); root.ready.set(true); root.connection.set({ id: 'fixture', url: 'https://fixture.example', authorizationID: 'fixture' }); root.scope.set({ hostID: 'fixture', lease: 'fixture-lease' }); });
 
@@ -313,4 +313,35 @@ test('reuseFreshOnResume reuses fresh workspace status under the same Host lease
   await flush();
   expect(root.read).toHaveBeenCalledTimes(2);
   expect(owner.state().snapshot?.current).toBe('branch-2');
+});
+
+test('matchGitRelevantRuntimeEvent matches single-repo file watcher, vcs, session diff, and terminal events scoped by directory', () => {
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'file.watcher.updated', directory: '/repo', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: true, targetDirectories: ['/repo'] });
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'session.execution.succeeded', directory: '/repo/', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: true, targetDirectories: ['/repo'] });
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'session.diff', directory: '/other', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: false, targetDirectories: [] });
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'session.text.delta', directory: '/repo', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: false, targetDirectories: [] });
 });

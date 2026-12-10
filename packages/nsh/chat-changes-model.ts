@@ -1,7 +1,7 @@
 import { isImageFile } from '../ui/src/lib/toolHelpers';
 import { errMsg, record } from './model';
 
-export type ChangesSnapshot = { isClean: boolean; current?: string; tracking?: string | null; ahead?: number; behind?: number; oversized?: boolean; files: Array<{ path: string; index: string; working_dir: string }>; diffStats?: Record<string, { insertions: number; deletions: number }> };
+export type ChangesSnapshot = { isClean: boolean; current?: string; tracking?: string | null; ahead?: number; behind?: number; oversized?: boolean; revision?: string; files: Array<{ path: string; index: string; working_dir: string }>; diffStats?: Record<string, { insertions: number; deletions: number }> };
 export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type ChangesSource = ({ kind: 'workspace'; directory: string; workspaceDirectories?: readonly string[]; path?: string; staged?: boolean; targetLine?: number } | { kind: 'turn'; directory: string; sessionID: string; messageID: string; files: HistoricalChange[]; path?: string; targetLine?: number; revision?: string | number; loadFile?: (path: string) => Promise<HistoricalChange | undefined> }) & { remote?: import('./runtime').RemoteRuntimeTarget };
 export type ChangesRead = (path: string) => Promise<unknown>;
@@ -95,7 +95,35 @@ export function changesSnapshot(value: unknown): ChangesSnapshot {
       diffStats[path] = { insertions: s.insertions, deletions: s.deletions };
     }
   }
-  return { isClean: body.isClean, files, diffStats, ...(typeof body.current === 'string' ? { current: body.current } : {}), ...(typeof body.tracking === 'string' || body.tracking === null ? { tracking: body.tracking } : {}), ...(typeof body.ahead === 'number' ? { ahead: body.ahead } : {}), ...(typeof body.behind === 'number' ? { behind: body.behind } : {}), ...(typeof body.oversized === 'boolean' ? { oversized: body.oversized } : {}) };
+  return { isClean: body.isClean, files, diffStats, ...(typeof body.current === 'string' ? { current: body.current } : {}), ...(typeof body.tracking === 'string' || body.tracking === null ? { tracking: body.tracking } : {}), ...(typeof body.ahead === 'number' ? { ahead: body.ahead } : {}), ...(typeof body.behind === 'number' ? { behind: body.behind } : {}), ...(typeof body.oversized === 'boolean' ? { oversized: body.oversized } : {}), ...(typeof body.revision === 'string' && body.revision ? { revision: body.revision } : {}) };
+}
+
+export function sameChangesSnapshot(prev: ChangesSnapshot | null | undefined, next: ChangesSnapshot | null): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  if (prev.revision && next.revision && prev.revision === next.revision) return true;
+  if (
+    prev.isClean !== next.isClean ||
+    prev.current !== next.current ||
+    prev.tracking !== next.tracking ||
+    prev.ahead !== next.ahead ||
+    prev.behind !== next.behind ||
+    prev.oversized !== next.oversized ||
+    prev.files.length !== next.files.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.files.length; i++) {
+    const a = prev.files[i]!;
+    const b = next.files[i]!;
+    if (a.path !== b.path || a.index !== b.index || a.working_dir !== b.working_dir) return false;
+    const sa = prev.diffStats?.[a.path];
+    const sb = next.diffStats?.[b.path];
+    if ((sa?.insertions ?? 0) !== (sb?.insertions ?? 0) || (sa?.deletions ?? 0) !== (sb?.deletions ?? 0)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function changeGroups(snapshot: ChangesSnapshot | null) {
@@ -123,20 +151,44 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
   const update = (next: Partial<ChangesState>) => { state = { ...state, ...next }; notify(); };
   // A Host that rejects the historical request (400) or no longer has it (404) answers the same on retry.
   const unavailable = (cause: unknown) => source.kind === 'turn' && (cause instanceof HistoricalDiffUnavailable || [400, 404].includes(Number(record(cause).status)));
-  async function refresh() {
-    if (!current() || source.kind === 'turn') return;
+  async function refresh(options?: { silent?: boolean }): Promise<boolean> {
+    if (!current() || source.kind === 'turn') return false;
+    const silent = options?.silent === true && state.snapshot !== null && state.gitRepository !== false;
+    if (silent && state.loading) return false;
     const serial = ++statusSerial, readRevision = nextChangesAuthorityRevision(), valid = () => current() && serial === statusSerial;
-    update({ loading: true });
+    const previous = state.snapshot;
+    const since = silent && previous?.revision ? `&since=${enc(previous.revision)}` : '';
+    if (!silent) update({ loading: true });
     try {
-      const snapshot = changesSnapshot(await read(`/api/git/status?directory=${enc(source.directory)}`));
-      if (valid()) update({ snapshot, statusAuthorityRevision: readRevision, gitRepository: true, error: '' });
+      const raw = await read(`/api/git/status?directory=${enc(source.directory)}${since}`);
+      if (!valid()) return false;
+      const body = record(raw);
+      if (since && body.unchanged === true) {
+        // Authoritative unchanged check: advance revision without replacing snapshot or re-rendering rows.
+        if (state.error) update({ statusAuthorityRevision: readRevision, error: '' });
+        else state = { ...state, statusAuthorityRevision: readRevision };
+        return false;
+      }
+      const snapshot = changesSnapshot(raw);
+      const changed = !sameChangesSnapshot(previous, snapshot);
+      if (silent && !changed) {
+        const synced = snapshot.revision && snapshot.revision !== previous?.revision
+          ? { ...previous!, revision: snapshot.revision }
+          : previous!;
+        if (state.error) update({ snapshot: synced, statusAuthorityRevision: readRevision, gitRepository: true, error: '' });
+        else state = { ...state, snapshot: synced, statusAuthorityRevision: readRevision, gitRepository: true };
+        return false;
+      }
+      update({ snapshot, statusAuthorityRevision: readRevision, gitRepository: true, error: '' });
+      return changed;
     } catch (cause) {
-      if (valid()) {
+      if (valid() && !silent) {
         update({ error: errMsg(cause) });
         // A status error alone never means "not Git" or an empty working tree.
         try { if (record(await read(`/api/git/check?directory=${enc(source.directory)}`)).isGitRepository === false && valid()) update({ gitRepository: false, snapshot: null, error: '' }); } catch { /* Preserve the original failed status and its prior snapshot. */ }
       }
-    } finally { if (valid()) update({ loading: false }); }
+      return false;
+    } finally { if (valid() && !silent) update({ loading: false }); }
   }
   async function select(path: string, staged = false) {
     if (!current()) return;

@@ -340,6 +340,7 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
       './chat-changes-model': model,
       './chat-changes-actions': await import('./chat-changes-actions'),
       './chat-changes-generation': await import('./chat-changes-generation'),
+      './desktop-illustrations': { DesktopGitCleanEmpty: 'DesktopGitCleanEmpty' },
       './desktop-motion': {
         DESKTOP_GLASS_PILL_ACTIVE_STYLE: { transform: [{ scale: 0.97 }] },
         DESKTOP_SEND_ACTIVE_STYLE: { transform: [{ scale: 0.96 }] },
@@ -520,6 +521,11 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
     expect(compactClean.nodes.some(node => node.props.testID === 'changes-compact-clean-header')).toBe(true);
     expect(compactClean.nodes.filter(node => node.props.testID === 'changes-refresh')).toHaveLength(1);
     expect(compactClean.nodes.some(node => node.type === 'Icon' && node.props.name === 'git-branch')).toBe(false);
+    const emptyState = compactClean.nodes.find(node => node.type === 'DesktopGitCleanEmpty');
+    expect(emptyState).toBeDefined();
+    expect(emptyState?.props.testID).toBe('changes-clean-empty');
+    expect(emptyState?.props.artworkTestID).toBe('changes-clean-empty-artwork');
+    expect(emptyState?.props.compact).toBe(true);
   } finally { compactClean.dispose(); }
 
   const desktopUnstaged = await buildWorkspace({

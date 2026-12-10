@@ -182,7 +182,7 @@ const zh = {
   'auto.alt': 'Yuri 定时任务列表',
 
   'cta.secondary': '从源码运行',
-  'footer.license': 'MIT',
+  'footer.license': 'Elastic License 2.0',
   'footer.built': '基于 OpenCode',
 };
 
@@ -370,7 +370,7 @@ const en = {
   'auto.alt': 'Yuri scheduled jobs page',
 
   'cta.secondary': 'Run from source',
-  'footer.license': 'MIT',
+  'footer.license': 'Elastic License 2.0',
   'footer.built': 'Built on OpenCode',
 };
 

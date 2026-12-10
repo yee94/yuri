@@ -9,7 +9,7 @@ members = [
 [workspace.package]
 version = "0.4.0-beta.35"
 edition = "2024"
-license = "MIT"
+license = "Elastic-2.0"
 repository = "https://github.com/yee94/yuri"
 
 [workspace.dependencies]
