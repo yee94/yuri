@@ -13,7 +13,7 @@ for (const name of Object.keys(web.optionalDependencies ?? {})) {
 
 try {
   writeFileSync(manifest, JSON.stringify(web, null, 2) + '\n');
-  const install = spawnSync('bun', ['install', '--no-save'], { stdio: 'inherit' });
+  const install = spawnSync('bun', ['install', '--no-save', ...process.argv.slice(2)], { stdio: 'inherit' });
   if (install.error) throw install.error;
   process.exitCode = install.status ?? 1;
 } finally {

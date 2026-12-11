@@ -11,10 +11,16 @@ function release(version, overrides = {}) {
   return {
     tag_name: `v${version}`, prerelease: version.includes('-'), draft: false,
     published_at: '2026-10-26T00:00:00Z',
-    assets: ['mac-arm64.dmg', 'win-x64.exe', 'linux-x86_64.AppImage', 'linux-arm64.AppImage', 'app-release.apk'].map((suffix) => {
-      const name = suffix === 'app-release.apk' ? suffix : `Yuri-${version}-${suffix}`;
-      return { name, browser_download_url: `https://github.com/yee94/yuri/releases/download/v${version}/${name}` };
-    }),
+    assets: [
+      `Yuri-${version}-mac-arm64.dmg`,
+      `Yuri-${version}-win-x64.exe`,
+      `yuri-${version}-linux-x64.tar.gz`,
+      `yuri-${version}-linux-arm64.tar.gz`,
+      `YuriNative-${version}-android.apk`,
+    ].map((name) => ({
+      name,
+      browser_download_url: `https://github.com/yee94/yuri/releases/download/v${version}/${name}`,
+    })),
     ...overrides,
   };
 }

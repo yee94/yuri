@@ -186,6 +186,11 @@ describe("idle prompt + interrupt (ticket 06)", () => {
     expect(call.url.searchParams.get("resume")).toBe(resume === undefined ? null : String(resume))
   })
 
+  test("abortSession interrupts with resume=true so steering input continues like official clients", () => {
+    const client = readHere("../lib/opencode/client.ts")
+    expect(client).toMatch(/postSessionInterrupt\(\{[^}]*resume: true/)
+  })
+
   test("send and STOP wire to v2 prompt / interrupt, not prompt_async / abort", async () => {
     const client = readHere("../lib/opencode/client.ts")
     expect(client).toContain("postSessionPrompt")

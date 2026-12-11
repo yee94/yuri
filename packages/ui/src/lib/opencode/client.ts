@@ -1813,6 +1813,7 @@ class OpencodeService {
       scope: this.hostEntry,
       sessionID: id,
       directory: this.currentDirectory,
+      resume: true,
     });
     return true;
   }

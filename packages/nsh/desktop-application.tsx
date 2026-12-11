@@ -2527,7 +2527,7 @@ export function YuriDesktopApp() {
   ensureDesktopModifierMonitor();
   installDesktopNotifications();
   if (isDesktopAvailable) cleanup(installDesktopHostUpdateObserver());
-  const pendingLink = signal<{ intent: NonNullable<ReturnType<typeof parseNativeDeepLink>>; pairingUrl?: string } | null>(null);
+  const pendingLink = signal<{ intent: NonNullable<ReturnType<typeof parseNativeDeepLink>>; pairingUrl?: string; localWindow?: boolean } | null>(null);
   let linkRevision = 0;
   cleanup(() => { linkRevision++; });
   cleanup(UrlScheme.on('open', ({ url }) => {
@@ -2540,6 +2540,21 @@ export function YuriDesktopApp() {
   effect(() => {
     const pending = pendingLink();
     if (!pending || !app.connectionsReady() || lifecycle() !== 'active') return;
+    if (!pending.localWindow && (pending.intent.type === 'new-session' || pending.intent.type === 'open-project')) {
+      untracked(() => {
+        const selected = desktopHostPool.selectedConnectionId();
+        const isLocal = (id: string) => (getDesktopWindowState(id)?.boundConnectionId() ?? selected) === 'local';
+        const focused = getFocusedDesktopWindowId();
+        const targetId = (focused && isLocal(focused) ? focused : listDesktopWindowIds().find(isLocal))
+          ?? openNewDesktopWindow({ connectionId: 'local' });
+        const ref = getDesktopWindowRef(targetId);
+        ref?.show();
+        ref?.focus();
+        setFocusedDesktopWindowId(targetId);
+        pendingLink.set({ ...pending, localWindow: true });
+      });
+      return;
+    }
     runInFocusedDesktopWindow(() => {
       const window = useDesktopWindowState();
       if (!window.state.deepLinkReady()) return;
@@ -2611,9 +2626,17 @@ export function YuriDesktopApp() {
             break;
           }
           case 'new-session': {
+            const target = link.directory ? normalizePath(link.directory) : '';
             const project = (link.projectId ? projects.find(p => p.id === link.projectId) : undefined)
-              ?? projects.find(p => link.directory && (p.path === link.directory || p.paths?.includes(link.directory)));
-            desktopOpenNewSession(project, link.directory, link.prompt);
+              ?? projects.find(p => target && [p.path, ...(p.paths ?? [])].some(path => normalizePath(path) === target));
+            if (project || !link.directory) {
+              desktopOpenNewSession(project, link.directory, link.prompt);
+              break;
+            }
+            const directory = link.directory;
+            void operation.request('/api/projects', 'POST', { path: directory }).then(payload => projectsFrom({ projects: [record(unwrap(payload)).project] })[0])
+              .catch(() => undefined)
+              .then(created => { if (current()) inWindow(() => desktopOpenNewSession(created, directory, link.prompt)); });
             break;
           }
           case 'sessions':

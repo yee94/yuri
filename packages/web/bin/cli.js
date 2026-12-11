@@ -144,10 +144,8 @@ async function checkOpenCodeCLI(onNotice, options = {}) {
     }
   } catch (error) {
     if (error?.code === 'OPENCODE_CLI_MISSING') {
-      throw new Error(
-        `Unable to locate the opencode CLI on PATH (${process.env.PATH || '<empty>'}). ` +
-        'Ensure OpenCode v2 is installed and reachable, or set OPENCODE_BINARY to its full path.'
-      );
+      // vNext Yuri Gateway embeds OpenCode 2 in-process; external CLI is optional.
+      return '';
     }
     throw error;
   }

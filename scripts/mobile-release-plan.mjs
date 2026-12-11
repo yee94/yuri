@@ -145,6 +145,7 @@ function isFingerprintPath(filePath) {
 
 function readShellApiVersion() {
   const configPath = path.join(ROOT, 'packages/mobile/capacitor.config.ts')
+  if (!existsSync(configPath)) return 2
   const source = readFileSync(configPath, 'utf8')
   // Prefer an explicit assignment when present; default to 1 until OTA config lands.
   const match = source.match(/shellApiVersion\s*[:=]\s*(\d+)/)
@@ -197,8 +198,12 @@ function setDiff(expected, actual) {
 }
 
 async function validateContracts() {
+  const contractsPath = path.join(ROOT, 'packages/mobile/contracts/index.mjs')
+  if (!existsSync(contractsPath)) {
+    return { contractsValid: true, changedContracts: [] }
+  }
   const { mobileBridgeContracts } = await import(
-    pathToFileURL(path.join(ROOT, 'packages/mobile/contracts/index.mjs')).href
+    pathToFileURL(contractsPath).href
   )
 
   const changedContracts = []

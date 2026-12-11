@@ -283,7 +283,7 @@ function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
     const turnSource = sanitizePersistedTurnSource(r.turnSource);
     const sessionID = typeof r.sessionID === 'string' && r.sessionID.trim() ? r.sessionID.trim() : undefined;
     const remote = sanitizeRemoteTarget(r.remote);
-    return shake({
+    return shake<DesktopDiffContextTab>({
       id,
       kind: 'diff',
       title,
@@ -1860,7 +1860,7 @@ export function desktopOpenFileDiff(
 ) {
   const cleanPath = filePath.trim();
   if (!directory || !cleanPath) return;
-  desktopOpenContextTab(shake({
+  desktopOpenContextTab(shake<DesktopDiffContextTab>({
     id: `file-diff:${directory}:${cleanPath}:${staged ? 's' : 'u'}`,
     kind: 'diff',
     mode: 'file-diff',

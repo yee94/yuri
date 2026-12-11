@@ -61,29 +61,39 @@ test('HTTP and transport failures fail closed, hide the hook and never blindly r
   });
 });
 
-test.each([
-  ['release.yml', 'mobile-native-targets'],
-  ['mobile-beta-ota.yml', 'deploy'],
-  ['mobile-beta-rollout.yml', 'rollout'],
-])('%s validates hook configuration before publication and explicitly triggers before verification', async (file, jobName) => {
-  const workflow = parse(await readFile(path.join(root, '.github/workflows', file), 'utf8'));
-  const job = workflow.jobs[jobName];
-  assert.equal(job.env.EDGEONE_DEPLOY_HOOK, '${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}');
-  const preflight = job.steps.findIndex(step => step.run?.includes('trigger-edgeone-deploy.mjs --check'));
-  const publish = job.steps.findIndex(step => step.run?.includes('publish-bundle-release.sh'));
-  const trigger = job.steps.findIndex(step => step.run?.includes('commit-edgeone-manifests.sh'));
-  const verify = job.steps.findIndex(step => step.run?.includes('verify-distribution.mjs'));
+test('update-service.yml and nsh-ota.yml validate EdgeOne hook before publication and explicitly trigger before verification', async () => {
+  const updateService = parse(await readFile(path.join(root, '.github/workflows/update-service.yml'), 'utf8'));
+  const deploy = updateService.jobs.deploy;
+  assert.equal(deploy.env.EDGEONE_DEPLOY_HOOK, '${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}');
+  const preflight = deploy.steps.findIndex(step => step.run?.includes('trigger-edgeone-deploy.mjs --check'));
+  const publish = deploy.steps.findIndex(step => step.run?.includes('publish-bundle-release.sh'));
+  const trigger = deploy.steps.findIndex(step => step.run?.includes('commit-edgeone-manifests.sh'));
+  const verify = deploy.steps.findIndex(step => step.run?.includes('verify-distribution.mjs'));
   assert.ok(preflight >= 0 && preflight < publish);
   assert.ok(publish < trigger && trigger < verify);
-  assert.ok(job.steps[verify].run.includes('--require-local'));
+  assert.ok(deploy.steps[verify].run.includes('--require-local'));
+  assert.ok(deploy.steps[verify].run.includes('--require-current-code'));
+
+  const nshOta = parse(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const nshSteps = nshOta.jobs.release.steps;
+  const nshPreflight = nshSteps.findIndex(step => step.run?.includes('trigger-edgeone-deploy.mjs --check'));
+  const nshPublish = nshSteps.findIndex(step => step.run?.includes('verify-ota-distribution.mjs'));
+  assert.ok(nshPreflight >= 0 && nshPreflight < nshPublish);
+  assert.equal(nshSteps[nshPreflight].env.EDGEONE_DEPLOY_HOOK, '${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}');
+  assert.equal(nshSteps[nshPublish].env.EDGEONE_DEPLOY_HOOK, '${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}');
+  const publishRun = nshSteps[nshPublish].run;
+  assert.ok(publishRun.indexOf('trigger-edgeone-deploy.mjs') >= 0);
+  assert.ok(publishRun.indexOf('trigger-edgeone-deploy.mjs') < publishRun.indexOf('verify-ota-distribution.mjs'));
 });
 
-test('service changes test the hook and inherit its secret without recursive manifest-only deployment', async () => {
+test('service changes test the hook and serialize EdgeOne refresh without recursive manifest-only deployment', async () => {
   const workflow = parse(await readFile(path.join(root, '.github/workflows/update-service.yml'), 'utf8'));
   assert.ok(workflow.on.push.paths.includes('scripts/mobile-ota/trigger-edgeone-deploy.mjs'));
   assert.ok(workflow.on.push.paths.includes('!deploy/update-service/ota/channels/**'));
-  assert.equal(workflow.jobs.deploy.secrets, 'inherit');
-  assert.equal(workflow.jobs.deploy.with.verify_current_code, true);
+  assert.ok(workflow.on.push.paths.includes('!deploy/update-service/nsh-ota/**'));
+  assert.equal(workflow.jobs.deploy.needs, 'verify');
+  assert.equal(workflow.jobs.deploy.concurrency.group, 'mobile-ota-production');
+  assert.equal(workflow.jobs.deploy.concurrency['cancel-in-progress'], false);
 });
 
 test.each(['changed', 'unchanged', 'push-failed', 'missing-hook', 'hook-failed'])('manifest publication uses an explicit hook for %s without invoking real git', async scenario => {

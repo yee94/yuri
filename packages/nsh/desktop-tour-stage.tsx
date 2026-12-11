@@ -2155,8 +2155,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(true)}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(0)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(0)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => props.onOpenPairing()}
         >
           {/* Mini Phone Bezel */}
@@ -2217,8 +2217,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('channels'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(2)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(2)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => routeIdx.set(2)}
         >
           <View
@@ -2298,8 +2298,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('local'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(0)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(0)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => routeIdx.set(0)}
         >
           <View
@@ -2339,8 +2339,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('ssh'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(1)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(1)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => routeIdx.set(1)}
         >
           <View

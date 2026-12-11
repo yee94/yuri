@@ -27,7 +27,6 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
     ['build-portable-linux (', 2],
     ['publish-portable-linux', 1],
     ['Publish npm packages', 1],
-    ['mobile-release / Android signed release', 1],
   ];
   for (const [prefix, count] of requiredJobs) {
     const matches = jobs.filter(job => job.name.startsWith(prefix));
@@ -40,20 +39,6 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
   const windowsDesktopPending = windowsDesktop[0].conclusion !== 'success';
   if (windowsDesktopPending && release.draft !== true) {
     throw new Error('Cannot rebuild Windows desktop for an already-published release.');
-  }
-  const ios = jobs.filter(job => job.name === 'mobile-release / iOS TestFlight upload');
-  if (ios.length > 1 || (!version.includes('-') && ios.length !== 1)) {
-    throw new Error('Missing or ambiguous iOS upload evidence.');
-  }
-  for (const job of ios) {
-    if (job.conclusion === 'skipped' && version.includes('-')) continue;
-    const upload = job.steps?.find(step => step.name === 'Upload to TestFlight');
-    if (upload?.conclusion !== 'success') throw new Error('iOS upload did not succeed.');
-    if (job.conclusion === 'success') continue;
-    const failed = job.steps.filter(step => step.conclusion === 'failure');
-    if (job.conclusion !== 'failure' || failed.length !== 1 || failed[0].name !== 'Publish build to external TestFlight group') {
-      throw new Error('Only the legacy external-review failure can be recovered without rebuilding iOS.');
-    }
   }
   const nshAndroid = jobs.filter(job => job.name === 'nsh-native-beta / android');
   if (nshAndroid.length > 1) throw new Error('Ambiguous NSH Android build evidence.');

@@ -31,25 +31,28 @@ export function resolveRelease(releases) {
 
   const version = release.tag_name.replace(/^v/, '');
   const names = {
-    mac: `Yuri-${version}-mac-arm64.dmg`,
-    windows: `Yuri-${version}-win-x64.exe`,
-    linux: `Yuri-${version}-linux-x86_64.AppImage`,
-    linuxArm: `Yuri-${version}-linux-arm64.AppImage`,
-    android: 'app-release.apk',
+    mac: [`Yuri-${version}-mac-arm64.dmg`],
+    windows: [`Yuri-${version}-win-x64.exe`],
+    linux: [`yuri-${version}-linux-x64.tar.gz`, `Yuri-${version}-linux-x86_64.AppImage`],
+    linuxArm: [`yuri-${version}-linux-arm64.tar.gz`, `Yuri-${version}-linux-arm64.AppImage`],
+    android: [`YuriNative-${version}-android.apk`, 'app-release.apk'],
   };
   const targets = { mac: null, windows: null, linux: null, linuxArm: null, android: null, ios: snapshot.targets.ios };
-  for (const [platform, name] of Object.entries(names)) {
-    const asset = release.assets.find((item) => item?.name === name);
-    if (typeof asset?.browser_download_url !== 'string') continue;
-    try {
-      const url = new URL(asset.browser_download_url);
-      const expectedPath = `/yee94/yuri/releases/download/${release.tag_name}/${name}`;
-      if (url.origin === 'https://github.com' && !url.username && !url.password
-        && decodeURIComponent(url.pathname) === expectedPath && !url.search && !url.hash) {
-        targets[platform] = asset.browser_download_url;
+  for (const [platform, candidates] of Object.entries(names)) {
+    for (const name of candidates) {
+      const asset = release.assets.find((item) => item?.name === name);
+      if (typeof asset?.browser_download_url !== 'string') continue;
+      try {
+        const url = new URL(asset.browser_download_url);
+        const expectedPath = `/yee94/yuri/releases/download/${release.tag_name}/${name}`;
+        if (url.origin === 'https://github.com' && !url.username && !url.password
+          && decodeURIComponent(url.pathname) === expectedPath && !url.search && !url.hash) {
+          targets[platform] = asset.browser_download_url;
+          break;
+        }
+      } catch {
+        // Malformed asset metadata is unavailable, not a reason to synthesize a URL.
       }
-    } catch {
-      // Malformed asset metadata is unavailable, not a reason to synthesize a URL.
     }
   }
   return { version, prerelease: false, targets };

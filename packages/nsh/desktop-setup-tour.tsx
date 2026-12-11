@@ -276,8 +276,8 @@ export function DesktopOpenCodeReadyCelebration(props: { active?: () => boolean 
     if (!reduceMotion()) {
       void barMotion
         .play(
-          [{ scaleX: 0 }, { scaleX: 1 }],
-          { duration: 960, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          { keyframes: [{ offset: 0, scaleX: 0 }, { offset: 1, scaleX: 1 }] },
+          { duration: 960, easing: [0.22, 1, 0.36, 1] },
         )
         .catch(() => {});
     } else {
@@ -718,8 +718,8 @@ function DesktopTourPairingPanel(props: {
                 {t('tour.pairRelayToggle')}
               </Text>
               <Switch
-                value={st.includeRelay()}
-                onChange={next => setSt('includeRelay', next)}
+                checked={st.includeRelay()}
+                onChange={e => setSt('includeRelay', e.checked)}
               />
             </View>
           </If>
@@ -762,7 +762,7 @@ function DesktopTourPairingPanel(props: {
               >
                 <DesktopConfirmPop active={() => st.copied()}>
                   <Icon
-                    name={st.copied() ? 'check' : 'copy'}
+                    name={st.copied() ? 'check' : 'file-copy'}
                     size={13}
                     color={st.copied() ? tp().emerald : tp().fgMuted}
                   />
@@ -1216,6 +1216,7 @@ export function DesktopSetupTour(props?: {
                       active={isOpen() && tour.page() === 'providers'}
                       onBack={() => setTour({ providerDetailEntity: undefined })}
                       onOpen={route => setTour('providerDetailEntity', route.entity)}
+                      onConnect={() => {}}
                     />
                   </SettingsCompactPaneProvider>
                 </DesktopNavPageProvider>
@@ -1306,6 +1307,7 @@ export function DesktopSetupTour(props?: {
                         active={isOpen() && (tour.page() === 'asr' || tour.page() === 'tts')}
                         onBack={() => setTour('page', 'tour')}
                         onOpen={() => {}}
+                        onConnect={() => {}}
                       />
                     </SettingsCompactPaneProvider>
                   </DesktopNavPageProvider>

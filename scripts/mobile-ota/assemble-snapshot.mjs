@@ -131,7 +131,9 @@ function parseArgs(argv) {
 }
 
 function readShellApiVersion() {
-  const source = readFileSync(path.join(ROOT, 'packages/mobile/capacitor.config.ts'), 'utf8')
+  const configPath = path.join(ROOT, 'packages/mobile/capacitor.config.ts')
+  if (!existsSync(configPath)) return 2
+  const source = readFileSync(configPath, 'utf8')
   const match = source.match(/shellApiVersion\s*[:=]\s*(\d+)/)
   if (!match || Number(match[1]) < 2) throw new Error('Yuri publishing requires native shellApiVersion >= 2')
   return Number(match[1])

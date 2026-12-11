@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 RUN npm install -g bun@1.3.14
 WORKDIR /source
 COPY . .
-RUN bun install --frozen-lockfile
+RUN node scripts/install-release-dependencies.mjs
 RUN bun run build:web
 RUN bun run pack:portable -- /out
 

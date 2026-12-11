@@ -428,8 +428,9 @@ export function createGuiPluginPreview(input: {
     finally { if (fresh()) { refreshing = false; flight = undefined; if (source) publish(); else reconcile(); } else if (!ended && !input.isCurrent(expectedHost)) close(); }
     if (intent.kind !== 'catalog' || !fresh()) return;
     const snap = input.host.getSnapshot();
-    const failedPlugin = failure === 'bundle' || failure === 'plugin' || snap.plugins.some(p => p.status === 'failed');
-    ensure(failure !== 'inventory' && failure !== 'invalid-inventory' && snap.pages && (input.desktopCatalog || (!failure && !failedPlugin)), 'GUI_PLUGIN_UNAVAILABLE');
+    const currentFailure = ((): GuiPluginPreviewState['failure'] => failure)();
+    const failedPlugin = currentFailure === 'bundle' || currentFailure === 'plugin' || snap.plugins.some(p => p.status === 'failed');
+    ensure(currentFailure !== 'inventory' && currentFailure !== 'invalid-inventory' && snap.pages && (input.desktopCatalog || (!currentFailure && !failedPlugin)), 'GUI_PLUGIN_UNAVAILABLE');
     const apps = snap.pages!.map(({ key, pluginId, title, icon }) => ({ key, pluginId, title, ...(icon === undefined ? {} : { icon }) })), fileExtensions = input.host.fileExtensions?.();
     return readGuiAppCatalog({ apps, enabledPluginCount, ...(fileExtensions?.length ? { fileExtensions } : {}) });
   }
