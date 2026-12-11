@@ -137,6 +137,7 @@ import { consumeDesktopSelectionShortcut } from './desktop-selection';
 import {
   DESKTOP_SHORTCUT_ACTIONS,
   desktopShortcutOverrides,
+  getDesktopShortcutAction,
   getEffectiveDesktopShortcutCombo,
   getEffectiveDesktopShortcutCombos,
   hydrateDesktopShortcutOverridesLocal,
@@ -144,6 +145,7 @@ import {
   shortcutComboToNshKeystroke,
   syncDesktopShortcutOverridesFromHost,
 } from './desktop-shortcut-registry';
+import { resolveDesktopGuiCommandBindings } from './desktop-gui-command-shortcuts';
 import { DesktopSidebar } from './desktop-sidebar';
 import {
   createDesktopWindowState,
@@ -183,6 +185,7 @@ import {
   isDesktopLayoutHydrating,
   listDesktopWindowIds,
   persistDesktopWindowSession,
+  desktopRunGuiPluginCommand,
   runWithDesktopWindowState,
   schedulePersistDesktopLayout,
   setDesktopState,
@@ -1135,6 +1138,7 @@ function YuriDesktopShell(props: {
       desktopState.bottomTerminalOpen() &&
       isDesktopTerminalFocused(props.windowId);
     const unbinds: Array<() => void> = [];
+    const guiCommands = resolveDesktopGuiCommandBindings(desktopState.guiCommandShortcuts(), overrides);
 
     const isThisWindowFocused = () => {
       if (!isDesktopAvailable) return true;
@@ -1151,7 +1155,9 @@ function YuriDesktopShell(props: {
       options: KeyBindingOptions = { when: 'always' },
     ) => {
       const boundOptions = scopedOptions(options);
+      const shadowable = getDesktopShortcutAction(actionId)?.context !== 'terminal';
       for (const combo of getEffectiveDesktopShortcutCombos(actionId, overrides)) {
+        if (shadowable && guiCommands.shadowedBuiltinCombos.has(combo)) continue;
         unbinds.push(
           safeBindDesktopKeymap(
             shortcutComboToNshKeystroke(combo),
@@ -1460,6 +1466,25 @@ function YuriDesktopShell(props: {
           { when: 'always', overFocused: true },
         );
       }
+    }
+
+    // GUI plugin `Command.bind` shortcuts (web parity: `useGuiPluginKeyboardShortcuts`). The command runs in a
+    // short-lived hidden GUI document because the plugin host is not resident in the native shell.
+    for (const binding of guiCommands.bindings) {
+      const { command } = binding;
+      unbinds.push(
+        safeBindDesktopKeymap(
+          binding.keystroke,
+          () => {
+            if (!isThisWindowFocused()) return;
+            clearDesktopModHints();
+            if (!app.connection() || desktopHasOpenModal() || desktopLeaderKey.pending()) return;
+            if (isDesktopTerminalFocused(props.windowId)) return;
+            desktopRunGuiPluginCommand(command.pluginId, command.commandId);
+          },
+          scopedOptions(binding.requiresModifier || command.editable ? { when: 'always' } : {}),
+        ),
+      );
     }
 
     cleanup(() => {

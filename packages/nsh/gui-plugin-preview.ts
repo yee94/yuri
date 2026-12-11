@@ -2,9 +2,13 @@ import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import { validateGuiPluginNativeContext, type GuiPluginNativeContext } from './gui-plugin-native-context';
 
 export type GuiPluginPreviewIntent = { kind?: 'file'; sessionId?: string; directory: string; path: string };
-type GuiAppsIntent = { kind: 'catalog'; inventoryOnly: boolean; directory?: string } | { kind: 'page'; key: string; directory?: string };
+type GuiAppsIntent = { kind: 'catalog'; inventoryOnly: boolean; directory?: string } | { kind: 'page'; key: string; directory?: string } | { kind: 'command'; pluginId: string; commandId: string; directory?: string };
 export type GuiPluginDocumentIntent = GuiPluginPreviewIntent | GuiAppsIntent | { kind: 'work-status'; directory?: string; pluginIds?: readonly string[] };
 export type GuiApp = { key: string; pluginId: string; title: string; icon?: string };
+/** Serializable subset of `GuiCommandShortcut` reported by the catalog WebView so the native shell can bind `Command.bind`. */
+export type GuiCommandShortcutWire = {
+  id: string; pluginId: string; commandId: string; label: string; defaultCombo: string; priority: number; scope?: string; editable?: true;
+};
 export type GuiWorkStatusWireInput = {
   sessionId: string | null;
   directory: string | null;
@@ -54,6 +58,8 @@ export type GuiPluginPreviewHost = {
   workStatus?: { subscribe(listener: () => void): () => void; getSnapshot(): readonly { key: string; pluginId: string; revision: string; generation: number; order: number }[] };
   mountWorkStatus?(entry: unknown, element: HTMLElement, input: unknown): { update(next: unknown): void; dispose(): void };
   fileExtensions?(): readonly string[]; dispose(): void;
+  getCommandShortcuts?(): readonly { id: string; pluginId: string; commandId: string; label: string; defaultCombo: string; priority?: number; scope?: string; editable?: boolean }[];
+  runShortcutCommand?(pluginId: string, commandId: string): boolean;
 };
 type BridgeCall = (name: string, input: Record<string, unknown>) => Promise<unknown>;
 class InvalidInventory extends Error {}
@@ -99,6 +105,29 @@ export function readGuiAppCatalog(value: unknown): GuiAppCatalog {
     ensure(!list.length || count > 0, 'GUI_PLUGIN_INVALID_OUTPUT'); fileExtensions = Object.freeze(list);
   }
   return Object.freeze({ apps: Object.freeze(apps), enabledPluginCount: count, ...(fileExtensions ? { fileExtensions } : {}) });
+}
+
+const COMMAND_SHORTCUT_LIMIT = 256;
+
+/** Drops malformed rows individually so one bad plugin command never hides other plugins' shortcuts. */
+export function readGuiCommandShortcuts(value: unknown): readonly GuiCommandShortcutWire[] {
+  if (!Array.isArray(value)) return Object.freeze([]);
+  const seen = new Set<string>(), out: GuiCommandShortcutWire[] = [];
+  for (const raw of value) {
+    if (out.length >= COMMAND_SHORTCUT_LIMIT) break;
+    if (!record(raw) || !safeStr(raw.pluginId, 1024) || !safeStr(raw.commandId, 1024) || !safeStr(raw.id, 4096)) continue;
+    if (raw.id !== `gui-plugin:${JSON.stringify([raw.pluginId, raw.commandId])}` || seen.has(raw.id)) continue;
+    if (typeof raw.defaultCombo !== 'string' || raw.defaultCombo.length > 128 || CTRL.test(raw.defaultCombo)) continue;
+    if (raw.scope !== undefined && !safeStr(raw.scope, 1024)) continue;
+    const priority = typeof raw.priority === 'number' && Number.isFinite(raw.priority) ? raw.priority : 0;
+    const label = typeof raw.label === 'string' ? raw.label.slice(0, 256) : '';
+    seen.add(raw.id);
+    out.push(Object.freeze({
+      id: raw.id, pluginId: raw.pluginId, commandId: raw.commandId, label, defaultCombo: raw.defaultCombo, priority,
+      ...(typeof raw.scope === 'string' ? { scope: raw.scope } : {}), ...(raw.editable === true ? { editable: true as const } : {}),
+    }));
+  }
+  return Object.freeze(out);
 }
 
 const ACTION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -166,11 +195,12 @@ export function validateGuiPluginPreviewIntent(value: GuiPluginPreviewIntent): G
 export function readGuiPluginDocumentIntent(value: unknown): GuiPluginDocumentIntent {
   ensure(record(value), 'GUI_PLUGIN_INVALID_INPUT');
   const v = value as Record<string, unknown>;
-  if (v.kind === 'catalog' || v.kind === 'page' || v.kind === 'work-status') {
+  if (v.kind === 'catalog' || v.kind === 'page' || v.kind === 'work-status' || v.kind === 'command') {
     const dir = v.directory; ensure(!Object.hasOwn(v, 'directory') || (validPath(dir) && new TextEncoder().encode(dir).length <= 8192), 'GUI_PLUGIN_INVALID_INPUT');
     const ws = typeof dir === 'string' ? { directory: dir } : {};
     if (v.kind === 'catalog' && onlyKeys(v, ['kind', 'inventoryOnly', 'directory']) && typeof v.inventoryOnly === 'boolean') return { kind: 'catalog', inventoryOnly: v.inventoryOnly, ...ws };
     if (v.kind === 'page' && onlyKeys(v, ['kind', 'key', 'directory']) && typeof v.key === 'string' && pagePluginId(v.key)) return { kind: 'page', key: v.key, ...ws };
+    if (v.kind === 'command' && onlyKeys(v, ['kind', 'pluginId', 'commandId', 'directory']) && safeStr(v.pluginId, 1024) && safeStr(v.commandId, 1024)) return { kind: 'command', pluginId: v.pluginId, commandId: v.commandId, ...ws };
     if (v.kind === 'work-status' && onlyKeys(v, ['kind', 'directory', 'pluginIds'])) {
       let pluginIds: readonly string[] | undefined;
       if (Object.hasOwn(v, 'pluginIds')) {
@@ -269,7 +299,7 @@ export function createGuiPluginPreview(input: {
   const mount = (idKey: string, fn: () => () => void) => (idKey === mounted ? false : (clearMount(), mounted = idKey, unmount = fn(), true));
   function reconcile() {
     if (!current()) { close(); return; }
-    if (source || intent.kind === 'catalog') return;
+    if (source || intent.kind === 'catalog' || intent.kind === 'command') return;
     const snap = input.host.getSnapshot();
     try {
       if (intent.kind === 'work-status') {
@@ -301,7 +331,7 @@ export function createGuiPluginPreview(input: {
   input.host.setSession(initialSession);
   if (intent.kind === 'work-status') {
     if (input.host.workStatus) stops.push(input.host.workStatus.subscribe(schedule));
-  } else if (intent.kind !== 'catalog') {
+  } else if (intent.kind !== 'catalog' && intent.kind !== 'command') {
     stops.push(input.host.subscribe(schedule));
   }
   async function refresh(): Promise<GuiAppCatalog | undefined> {
@@ -313,7 +343,8 @@ export function createGuiPluginPreview(input: {
       ensure(intent.kind !== 'page' || input.networkReady, 'GUI_PLUGIN_UNAVAILABLE');
       const inventory = readGuiPluginInventory(await input.list(controller.signal, expectedHost)); if (!fresh()) return;
       const workStatusFilter = intent.kind === 'work-status' && intent.pluginIds?.length ? new Set(intent.pluginIds) : null;
-      const eligible = inventory.filter(i => i.features.gui && (intent.kind === 'catalog' || i.state.status === 'active') && (!workStatusFilter || workStatusFilter.has(i.id)) && input.enabled(i.id));
+      const commandPluginId = intent.kind === 'command' ? intent.pluginId : undefined;
+      const eligible = inventory.filter(i => i.features.gui && (intent.kind === 'catalog' || i.state.status === 'active') && (!workStatusFilter || workStatusFilter.has(i.id)) && (commandPluginId === undefined || i.id === commandPluginId) && input.enabled(i.id));
       enabledPluginCount = eligible.length;
       if (intent.kind === 'catalog') { if (intent.inventoryOnly) return readGuiAppCatalog({ apps: [], enabledPluginCount }); if (eligible.some(i => i.state.status === 'failed')) failure = 'plugin'; }
       const active = eligible.filter(i => i.state.status === 'active'), wanted = new Set(active.map(i => i.id));
@@ -332,6 +363,8 @@ export function createGuiPluginPreview(input: {
   publish();
   return {
     refresh, close,
+    commandShortcuts: (): readonly GuiCommandShortcutWire[] => readGuiCommandShortcuts(input.host.getCommandShortcuts?.() ?? []),
+    runCommand: (): boolean => intent.kind === 'command' && current() ? input.host.runShortcutCommand?.(intent.pluginId, intent.commandId) === true : false,
     hasWorkStatus: () => (input.host.workStatus?.getSnapshot().length ?? 0) > 0,
     workStatusPluginIds: () => {
       const seen = new Set<string>();

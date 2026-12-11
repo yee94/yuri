@@ -301,6 +301,75 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(desktopStorage('yuri.gui.storage.v1', '{}')).toBeNull();
   });
 
+  it('forwards validated Command.bind shortcuts from the catalog and bootstraps a command intent', async () => {
+    const scope = { hostID: 'host-desktop', lease: 'lease-1' };
+    const catalogs: Array<{ commandShortcuts: readonly unknown[] }> = [];
+    const makeHandler = (intent: Parameters<typeof createDesktopGuiPluginBridgeHandler>[0]['intent']) =>
+      createDesktopGuiPluginBridgeHandler({
+        scope,
+        owner: 'desktop_command_1',
+        intent,
+        getThemeContext: () => ({ locale: 'en', mode: 'light', themeCSS: ':root {}' }),
+        getLabels: () => ({ loading: 'L', failed: 'F', retry: 'R', source: 'S', preview: 'P' }),
+        sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+        onCatalog: cat => catalogs.push(cat),
+      });
+    const send = async (handler: ReturnType<typeof makeHandler>, payload: Record<string, unknown>) =>
+      JSON.parse((await handler.handleEnvelope(JSON.stringify({ __yuriGuiPort: 1, callId: 1, payload })))!) as {
+        ok: boolean;
+        value?: unknown;
+        error?: string;
+      };
+
+    const catalogHandler = makeHandler({ kind: 'catalog' });
+    const good = {
+      id: `gui-plugin:${JSON.stringify(['memo', 'open'])}`,
+      pluginId: 'memo',
+      commandId: 'open',
+      label: 'Open memo',
+      defaultCombo: 'mod+m',
+      priority: 2,
+      editable: true,
+    };
+    const reply = await send(catalogHandler, {
+      name: 'catalog',
+      expectedHost: scope,
+      apps: [],
+      enabledPluginCount: 1,
+      commandShortcuts: [
+        good,
+        { ...good, id: 'gui-plugin:forged' },
+        { id: 'x', pluginId: 'memo' },
+        'not-an-object',
+      ],
+    });
+    expect(reply.ok).toBe(true);
+    expect(catalogs[0]!.commandShortcuts).toEqual([good]);
+
+    const none = await send(catalogHandler, {
+      name: 'catalog',
+      expectedHost: scope,
+      apps: [],
+      enabledPluginCount: 0,
+      commandShortcuts: [good],
+    });
+    expect(none.ok).toBe(true);
+    expect(catalogs[1]!.commandShortcuts).toEqual([]);
+
+    const commandHandler = makeHandler({ kind: 'command', pluginId: 'memo', commandId: 'open', directory: '/ws' });
+    const boot = await send(commandHandler, { name: 'bootstrap' });
+    expect((boot.value as { intent: unknown }).intent).toEqual({
+      expectedHost: scope,
+      owner: 'desktop_command_1',
+      kind: 'command',
+      pluginId: 'memo',
+      commandId: 'open',
+      directory: '/ws',
+    });
+    // Only catalog documents may publish shortcuts.
+    expect((await send(commandHandler, { name: 'catalog', expectedHost: scope, apps: [], enabledPluginCount: 1 })).ok).toBe(false);
+  });
+
   it('handles bootstrap, request, cancel, catalog, state, and device messages end-to-end with nativeGuiPluginPort', async () => {
     const scope = { hostID: 'host-desktop', lease: 'lease-1' };
     const states: string[] = [];
@@ -407,6 +476,7 @@ describe('Desktop GUI plugin port and bridge', () => {
         enabledPluginCount: 1,
         hasWorkStatus: true,
         workStatusPluginIds: ['agent-tracker'],
+        commandShortcuts: [],
       },
     ]);
 

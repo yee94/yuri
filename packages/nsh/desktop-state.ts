@@ -4,7 +4,7 @@ import { createKeySet, createStore, type StoreUpdater } from './kit/store';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { nativeGuiRuntimeKey } from './gui-plugin-native-context';
-import { readGuiAppCatalog, readGuiPreviewActions, type GuiApp, type GuiPreviewActionWire, type GuiWorkStatusWireInput } from './gui-plugin-preview';
+import { readGuiAppCatalog, readGuiCommandShortcuts, readGuiPreviewActions, type GuiApp, type GuiCommandShortcutWire, type GuiPreviewActionWire, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import {
   validateGuiPluginWireRequest,
   type GuiPluginWireRequest,
@@ -276,6 +276,8 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     guiPluginsLoading: false,
     guiWorkStatusScope: null as RuntimeScope | null,
     guiWorkStatusPluginIds: [] as readonly string[],
+    guiCommandShortcuts: [] as readonly GuiCommandShortcutWire[],
+    guiCommandRequest: null as { id: number; pluginId: string; commandId: string } | null,
     usageInsightsTab: 'overview' as UsageInsightsSegment,
     selectedAssistantId: null as string | null,
     selectedScheduleTask: null as Row | null,
@@ -1357,6 +1359,13 @@ export function desktopOpenMainTab(tab: DesktopMainTab) {
   });
 }
 
+let guiCommandRequestSeq = 0;
+
+/** Asks the window's GUI catalog host to run a plugin `Command` (e.g. from its keyboard shortcut) in a short-lived hidden WebView. */
+export function desktopRunGuiPluginCommand(pluginId: string, commandId: string) {
+  setDesktopState('guiCommandRequest', { id: ++guiCommandRequestSeq, pluginId, commandId });
+}
+
 export function desktopOpenPluginPage(pageKey: string) {
   setDesktopState({
     activePluginPageKey: pageKey,
@@ -1960,6 +1969,8 @@ export function desktopResetForHostSwitch() {
     guiPluginsLoading: false,
     guiWorkStatusScope: null,
     guiWorkStatusPluginIds: [],
+    guiCommandShortcuts: [],
+    guiCommandRequest: null,
     selectedAssistantId: null,
     selectedScheduleTask: null,
     editingScheduleTask: null,
@@ -1991,6 +2002,7 @@ export type DesktopGuiPluginBridgeIntent =
   | { kind: 'catalog'; directory?: string }
   | { kind: 'work-status'; directory?: string; pluginIds?: readonly string[] }
   | { kind: 'page'; pageKey: string; directory?: string }
+  | { kind: 'command'; pluginId: string; commandId: string; directory?: string }
   | { kind: 'file'; path: string; directory: string; sessionId?: string };
 
 export type DesktopGuiWireResponse = Readonly<{
@@ -2039,7 +2051,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     scope: RuntimeScope,
   ): Promise<DesktopGuiWireResponse>;
   onState?(phase: DesktopGuiPluginPhase): void;
-  onCatalog?(catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; hasWorkStatus: boolean; workStatusPluginIds: readonly string[] }): void;
+  onCatalog?(catalog: { apps: readonly GuiApp[]; enabledPluginCount: number; hasWorkStatus: boolean; workStatusPluginIds: readonly string[]; commandShortcuts: readonly GuiCommandShortcutWire[] }): void;
   onResize?(height: number): void;
   nativePreviewControls?: boolean;
   onPreviewActions?(actions: GuiPreviewActionWire[]): void;
@@ -2071,6 +2083,16 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         kind: options.intent.kind,
         ...(options.intent.directory ? { directory: options.intent.directory } : {}),
         ...(options.intent.pluginIds?.length ? { pluginIds: [...options.intent.pluginIds] } : {}),
+      };
+    }
+    if (options.intent.kind === 'command') {
+      return {
+        expectedHost: scope,
+        owner: options.owner,
+        kind: 'command',
+        pluginId: options.intent.pluginId,
+        commandId: options.intent.commandId,
+        ...(options.intent.directory ? { directory: options.intent.directory } : {}),
       };
     }
     if (options.intent.kind === 'page') {
@@ -2192,7 +2214,12 @@ export function createDesktopGuiPluginBridgeHandler(options: {
       });
       const hasWorkStatus = parsed.enabledPluginCount > 0 && payload.hasWorkStatus === true;
       if (!hasWorkStatus) workStatusPluginIds = [];
-      options.onCatalog?.({ ...parsed, hasWorkStatus, workStatusPluginIds });
+      options.onCatalog?.({
+        ...parsed,
+        hasWorkStatus,
+        workStatusPluginIds,
+        commandShortcuts: parsed.enabledPluginCount > 0 ? readGuiCommandShortcuts(payload.commandShortcuts) : [],
+      });
       return true;
     }
 
