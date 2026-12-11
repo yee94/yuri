@@ -86,6 +86,7 @@ enum YuriLiveActivityManager {
     static let errorDismissal: TimeInterval = 60 * 60
 
     typealias PushTokenListener = (_ activityId: String, _ sessionId: String, _ token: String) -> Void
+    typealias StateListener = (_ activityId: String, _ sessionId: String, _ dismissed: Bool) -> Void
 
     /// Process-scoped: a user-dismissed Activity is not rebuilt for the same task.
     private static var dismissedSessionIDs = Set<String>()
@@ -93,9 +94,18 @@ enum YuriLiveActivityManager {
     private static var pushTokenTasks: [String: Task<Void, Never>] = [:]
     private static var activityStateTasks: [String: Task<Void, Never>] = [:]
     private static var pushTokenListener: PushTokenListener?
+    private static var stateListener: StateListener?
 
     static func setPushTokenListener(_ listener: PushTokenListener?) {
         pushTokenListener = listener
+    }
+
+    static func setStateListener(_ listener: StateListener?) {
+        stateListener = listener
+    }
+
+    static func clearDismissal(for sessionId: String) {
+        clearTask(for: sessionId)
     }
 
     static func retireScopedActivities(except sessionId: String?) async {
@@ -383,9 +393,11 @@ private extension YuriLiveActivityManager {
             for await state in activity.activityStateUpdates {
                 if Task.isCancelled { break }
                 if state == .ended || state == .dismissed {
-                    if state == .ended { clearTask(for: sessionId) }
-                    else { markDismissed(sessionId) }
+                    let dismissed = state == .dismissed
+                    if dismissed { markDismissed(sessionId) }
+                    else { clearTask(for: sessionId) }
                     cancelPushTokenTask(for: activityId)
+                    emitActivityEnded(activityId: activityId, sessionId: sessionId, dismissed: dismissed)
                     break
                 }
             }
@@ -403,6 +415,13 @@ private extension YuriLiveActivityManager {
         let listener = pushTokenListener
         DispatchQueue.main.async {
             listener?(activityId, sessionId, token)
+        }
+    }
+
+    static func emitActivityEnded(activityId: String, sessionId: String, dismissed: Bool) {
+        let listener = stateListener
+        DispatchQueue.main.async {
+            listener?(activityId, sessionId, dismissed)
         }
     }
 

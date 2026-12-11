@@ -1,4 +1,4 @@
-import { signal } from 'nsh';
+import { signal, untracked } from 'nsh';
 import { runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
 import {
   desktopOpenNewSession,
@@ -13,7 +13,7 @@ import {
 import { t } from './i18n';
 import type { ScopeLane } from './kit';
 import { query } from './runtime';
-import { app, refresh, sessionIndexSupportsTaskSettle } from './state';
+import { app, refresh, sessionIndexPins, sessionIndexSupportsTaskSettle } from './state';
 import type { Session } from './model';
 
 /** Matches Electron `SESSION_DELETE_UNDO_MS`. */
@@ -43,6 +43,7 @@ type DeleteBatch = MutationScope & {
 const pendingDeletedIds = signal<ReadonlySet<string>>(new Set<string>());
 const archiveBatches = new WeakMap<DesktopWindowState, ArchiveBatch>();
 const deleteBatches = new WeakMap<DesktopWindowState, DeleteBatch>();
+const pendingPinWrites = new WeakMap<object, Set<string>>();
 const sidebarOrders = new WeakMap<DesktopWindowState, () => readonly Session[]>();
 
 /** Sessions removed optimistically while their delete is pending or done; a refresh must not revive them. */
@@ -337,4 +338,72 @@ export function deleteDesktopSessionsWithUndo(lane: MutationLane, sessions: read
       action: { label: t('sessions.sidebar.undo'), onPress: () => undoDelete(batch) },
     },
   );
+}
+
+function applySessionIndexPin(sessionId: string, pinned: boolean) {
+  const prev = untracked(sessionIndexPins);
+  const next = pinned
+    ? [sessionId, ...prev.filter(item => item !== sessionId)]
+    : prev.filter(item => item !== sessionId);
+  if (next.length !== prev.length || next.some((item, index) => prev[index] !== item)) {
+    sessionIndexPins.set(next);
+  }
+}
+
+/**
+ * Toggles a local session's server-persisted pin state (`POST`/`DELETE /api/yuri/session-index/session/:id/pin`)
+ * with optimistic `sessionIndexPins` projection (shared across same-Host windows), 404 idempotent unpin handling,
+ * rollback on error, and authoritative refresh for cross-device sync.
+ */
+export async function toggleDesktopSessionPinned(
+  lane: MutationLane,
+  sessionId: string,
+  currentlyPinned?: boolean,
+): Promise<void> {
+  const id = sessionId.trim();
+  if (!id || !lane.current()) return;
+  const host = useHostRuntime();
+  const scope = captureScope(lane);
+  const guardKey: object = host ?? scope.window;
+  let inFlight = pendingPinWrites.get(guardKey);
+  if (!inFlight) {
+    inFlight = new Set<string>();
+    pendingPinWrites.set(guardKey, inFlight);
+  }
+  if (inFlight.has(id)) return;
+  inFlight.add(id);
+
+  let wasPinned = false;
+  let nextPinned = true;
+  scope.run(() => {
+    wasPinned = currentlyPinned ?? untracked(sessionIndexPins).includes(id);
+    nextPinned = !wasPinned;
+    applySessionIndexPin(id, nextPinned);
+  });
+
+  try {
+    await lane.request(
+      `/api/yuri/session-index/session/${encodeURIComponent(id)}/pin`,
+      nextPinned ? 'POST' : 'DELETE',
+    );
+    if (!lane.current()) return;
+    scope.run(refreshQuietly);
+  } catch (error) {
+    if (!lane.current()) return;
+    const status = (error as { status?: number } | null)?.status;
+    if (!nextPinned && status === 404) {
+      // Another client already unpinned this session; keep unpinned state and reconcile from Host.
+      scope.run(refreshQuietly);
+      return;
+    }
+    scope.run(() => {
+      applySessionIndexPin(id, wasPinned);
+      desktopShowToast(
+        t(nextPinned ? 'sessions.sidebar.session.pin.error' : 'sessions.sidebar.session.unpin.error'),
+        'error',
+      );
+    });
+  } finally {
+    inFlight.delete(id);
+  }
 }

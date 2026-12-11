@@ -10,6 +10,7 @@ import {
   projectsFrom,
   record,
   runtimeEventDataFrom,
+  sessionsFrom,
   sessionWorkLifecycleEvent,
   text,
   unwrap,
@@ -25,7 +26,7 @@ import { createProjectsAttention, createProjectsAttentionSource, isProjectsAtten
 import { onQuestionDelegateEvent } from './question-delegate-store';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, mergeDirectoryPagedSessions, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
 import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
@@ -736,6 +737,9 @@ function createDesktopHostPool() {
           const stabilized = stabilizeSessions(prevSessions, mergedSessions);
           const finalSessions = stabilized === prevSessions ? prevSessions : [...stabilized];
           const indexRecord = record(raw);
+          const nextPins = Array.isArray(indexRecord.pinnedSessionIds)
+            ? indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+            : null;
           batch(() => {
             const prevCheckouts = untracked(sessionIndexCheckoutsSig);
             const dirEntries = list(indexRecord.directories);
@@ -754,8 +758,7 @@ function createDesktopHostPool() {
             if (nextDirectories !== prevDirectories) {
               sessionIndexDirectoriesSig.set(nextDirectories);
             }
-            if (Array.isArray(indexRecord.pinnedSessionIds)) {
-              const nextPins = indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string');
+            if (nextPins) {
               const prevPins = untracked(sessionIndexPinsSig);
               if (nextPins.length !== prevPins.length || nextPins.some((v, idx) => prevPins[idx] !== v)) {
                 sessionIndexPinsSig.set(nextPins);
@@ -773,6 +776,34 @@ function createDesktopHostPool() {
           }
           catalogSources.sessions = finalSessions;
           sessionIssues = value.issues;
+          if (nextPins && nextPins.length > 0) {
+            const knownIds = new Set(finalSessions.map(s => s.id));
+            const missingPins = nextPins.filter(id => !knownIds.has(id));
+            if (missingPins.length > 0) {
+              const fetchedResults = await Promise.allSettled(
+                missingPins.map(async id => {
+                  const res = record(await request(`/api/yuri/session-index/session/${encodeURIComponent(id)}`));
+                  const rawSession = record(res.session);
+                  const dir = text(record(rawSession.location).directory) || text(rawSession.directory);
+                  if (!text(rawSession.id) || !dir) return null;
+                  return sessionsFrom({ available: true, directories: [{ directory: dir, sessions: [rawSession] }] })[0] ?? null;
+                }),
+              );
+              if (catalogCurrent()) {
+                const fetched = fetchedResults.flatMap(r => (r.status === 'fulfilled' && r.value ? [r.value] : []));
+                if (fetched.length > 0) {
+                  const currentSessions = untracked(sessionsSig);
+                  const merged = mergeDirectoryPagedSessions(currentSessions, fetched);
+                  if (merged !== currentSessions) {
+                    const nextSessions = [...merged];
+                    sessionsSig.set(nextSessions);
+                    activeWork?.setCatalog(nextSessions);
+                    catalogSources.sessions = nextSessions;
+                  }
+                }
+              }
+            }
+          }
           return value.complete;
         },
         bots: async () => {

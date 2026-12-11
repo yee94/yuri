@@ -766,6 +766,54 @@ describe('notifications', () => {
     }
   });
 
+  it('derives the Push Relay from paired privateRelay settings and refreshes card titles on session.updated', async () => {
+    const requests: Array<{ path: string; body: Record<string, any> }> = [];
+    const activityToken = 'd'.repeat(64);
+    const relay = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push({ path: req.url!, body });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(body.tokens ? { results: body.tokens.map((token: string) => ({ token, ok: true })) } : { ok: true }));
+    });
+    await new Promise<void>((resolve) => relay.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>((resolve) => relay.close(() => resolve())));
+    const address = relay.address();
+    if (typeof address !== 'object' || !address) throw new Error('Missing test relay listener');
+    vi.stubEnv('YURI_PUSH_RELAY_URL', '');
+    cleanups.push(() => vi.unstubAllEnvs());
+
+    const h = await harness({ notifications: { loadSession } });
+    await h.auth.settings.update((current) => ({
+      ...current,
+      privateRelay: { enabled: true, relayUrl: `ws://127.0.0.1:${address.port}/ws` },
+    }));
+
+    const startedAt = Math.floor(Date.now() / 1000) - 10;
+    const reg = await h.call('/api/push/live-activity-token', {
+      method: 'POST',
+      body: {
+        token: activityToken, activityId: 'card2', sessionId: 'live', eventVersion: Date.now(),
+        bundleId: 'com.example.native',
+        items: [{ sessionId: 'root', title: '', status: 'working', startedAt }],
+      },
+    });
+    expect(await reg.json()).toEqual({ ok: true, deliveryConfigured: true });
+
+    await h.publish({ type: 'session.updated', properties: { info: { id: 'root', title: 'Auto generated title' } } });
+    await h.notifications.liveActivity.flush();
+    const update = requests.find((entry) => entry.path === '/v1/push/live-activity')?.body;
+    expect(update).toMatchObject({
+      event: 'update',
+      contentState: {
+        status: 'working',
+        title: 'Auto generated title',
+        items: [{ sessionID: 'root', title: 'Auto generated title', status: 'working', startedAt }],
+      },
+    });
+  });
+
   it('serves /api/sessions/:id/delivery with upstream inbox items and tracked compactionRunning phase', async () => {
     const inboxCalls: Array<{ id: string; directory?: string }> = [];
     let inboxItems: Array<Record<string, unknown>> = [

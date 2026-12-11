@@ -66,6 +66,7 @@ function loadReactiveClientUpdate(options: {
   runtimeReload?: boolean;
   desktop?: boolean;
   shellVersion?: string;
+  runningPackageVersion?: string | null;
   updaterChannels?: Record<string, string>;
   checkForPackage?: () => Promise<unknown>;
   discoverPublicRelease?: (current: string, channel: string) => Promise<{ version: string; notes: string | null } | null>;
@@ -148,7 +149,9 @@ function loadReactiveClientUpdate(options: {
       installAndRestart,
       downloadPackage,
       restartToPackage,
-      runningPackage: () => ({ version: options.shellVersion ?? '0.4.0-beta.16', build: 16 }),
+      runningPackage: () => options.runningPackageVersion === null
+        ? null
+        : ({ version: options.runningPackageVersion ?? options.shellVersion ?? '0.4.0-beta.16', build: 16 }),
       shellInfo: () => ({ version: options.shellVersion ?? '0.4.0-beta.16', build: 16, nshVersion: '0.8.0', packages: true }),
     },
     './i18n': {
@@ -647,6 +650,59 @@ describe('settings-client-update restart & notification flow', () => {
     expect(client.offer()).toBeNull();
     expect(client.phase()).toBe('current');
     expect(env.getToast()).toBeNull();
+    env.reactive.dispose();
+  });
+
+  test.each(['0.4.0-beta.66', '0.4.0'])('mobile running a beta OTA package still offers a newer same-core native installer (%s) even when NSH flags shell: true', async offeredVersion => {
+    const installUrl = `https://github.com/yee94/yuri/releases/tag/v${offeredVersion}`;
+    const notifications: ToastMessage[] = [];
+    const env = loadReactiveClientUpdate({
+      shellVersion: '0.4.0-beta.58',
+      runningPackageVersion: '0.4.0-beta.60',
+      checkForPackage: async () => null,
+      checkForUpdate: async () => ({ version: offeredVersion, url: installUrl, canInstall: false, shell: true }),
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, msg => notifications.push(msg));
+    client.dialog();
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(client.phase()).toBe('idle');
+    expect(client.offer()).toEqual({
+      kind: 'installer',
+      update: { version: offeredVersion, url: installUrl, canInstall: false, shell: true },
+    });
+    expect(notifications).toEqual([]);
+
+    await client.pressUpdate();
+    await ticks();
+    const action = env.getSheet()?.action as { press(): void };
+    action.press();
+    await ticks();
+    expect(env.openUrl).toHaveBeenCalledExactlyOnceWith(installUrl);
+    expect(env.downloadPackage).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('mobile running a newer beta OTA package ignores an older installer flagged shell: true', async () => {
+    const notifications: ToastMessage[] = [];
+    const env = loadReactiveClientUpdate({
+      shellVersion: '0.4.0-beta.58',
+      runningPackageVersion: '0.4.0-beta.66',
+      checkForPackage: async () => null,
+      checkForUpdate: async () => ({ version: '0.4.0-beta.65', url: 'https://example.com/install', canInstall: false, shell: true }),
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, msg => notifications.push(msg));
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(client.offer()).toBeNull();
+    expect(client.phase()).toBe('current');
+    expect(notifications).toEqual([{ kind: 'success', title: 'settings.yuri.about.toast.latestVersion' }]);
     env.reactive.dispose();
   });
 

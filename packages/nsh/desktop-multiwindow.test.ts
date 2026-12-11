@@ -99,14 +99,12 @@ import {
   desktopOpenSettings,
   desktopOpenSubagentTab,
   desktopOpenTurnDiff,
-  desktopPinnedSessionKeys,
   desktopResetForHostSwitch,
   desktopSelectContextTab,
   desktopState,
   desktopToggleBrowserTab,
   desktopToggleContextUsageTab,
   desktopToggleProjectCollapsed,
-  desktopToggleSessionPinned,
   desktopUpdateBrowserTabUrl,
   DesktopWindowStateProvider,
   desktopZoomIn,
@@ -167,14 +165,13 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
       desktopOpenContextTab({ id: 'file:a', kind: 'file', title: 'a.ts', directory: '/local/repo', path: 'a.ts' });
       desktopZoomIn();
       desktopToggleProjectCollapsed('proj-1');
-      desktopToggleSessionPinned('ses-local');
     });
 
     runWithDesktopWindowState('main-2', () => {
       desktopOpenMainTab('usage');
       desktopOpenSettings({ page: 'providers' });
       desktopZoomOut();
-      desktopToggleSessionPinned('ses-relay');
+      desktopToggleProjectCollapsed('proj-2');
     });
 
     runWithDesktopWindowState('main-3', () => {
@@ -190,8 +187,7 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
     expect(winMain.state.commandPaletteOpen()).toBe(false);
     expect(winMain.state.zoomFactor()).toBe(1.1);
     expect(winMain.collapsedProjectKeys.has('proj-1')).toBe(true);
-    expect(winMain.pinnedSessionKeys.has('ses-local')).toBe(true);
-    expect(winMain.pinnedSessionKeys.has('ses-relay')).toBe(false);
+    expect(winMain.collapsedProjectKeys.has('proj-2')).toBe(false);
 
     // Window 2 state
     expect(win2.state.activeChat()).toBeNull();
@@ -199,9 +195,8 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
     expect(win2.state.contextTabs()).toEqual([]);
     expect(win2.state.settingsOpen()).toBe(true);
     expect(win2.state.zoomFactor()).toBe(0.9);
+    expect(win2.collapsedProjectKeys.has('proj-2')).toBe(true);
     expect(win2.collapsedProjectKeys.has('proj-1')).toBe(false);
-    expect(win2.pinnedSessionKeys.has('ses-relay')).toBe(true);
-    expect(win2.pinnedSessionKeys.has('ses-local')).toBe(false);
 
     // Window 3 state
     expect(win3.state.activeChat()?.id).toBe('ses-ssh');
@@ -240,7 +235,7 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
       value: win3,
       children: () => {
         const viaContext = useDesktopWindowState().windowId;
-        desktopToggleSessionPinned('ses-ctx-3');
+        desktopToggleProjectCollapsed('proj-ctx-3');
         // 1. Explicit runWithDesktopWindowState overrides NSH Context Provider
         const viaStack = runWithDesktopWindowState('main', () => {
           desktopToggleProjectCollapsed('proj-main-stack');
@@ -251,8 +246,8 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
     }) as unknown as { viaContext: string; viaStack: string };
 
     expect(observed).toEqual({ viaContext: 'main-3', viaStack: 'main' });
-    expect(win3.pinnedSessionKeys.has('ses-ctx-3')).toBe(true);
-    expect(win2.pinnedSessionKeys.has('ses-ctx-3')).toBe(false);
+    expect(win3.collapsedProjectKeys.has('proj-ctx-3')).toBe(true);
+    expect(win2.collapsedProjectKeys.has('proj-ctx-3')).toBe(false);
     expect(winMain.collapsedProjectKeys.has('proj-main-stack')).toBe(true);
 
     // Focused window disposal falls back cleanly to 'main'
@@ -262,7 +257,7 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
     expect(getFocusedDesktopWindowId()).toBe('main');
     expect(useDesktopWindowState().windowId).toBe('main');
     expect(desktopCollapsedProjectKeys.has('proj-main-stack')).toBe(true);
-    expect(desktopPinnedSessionKeys.has('ses-ctx-3')).toBe(false);
+    expect(desktopCollapsedProjectKeys.has('proj-ctx-3')).toBe(false);
   });
 
   it('preserves legacy main storage key and inherits main layout defaults for new windows', async () => {

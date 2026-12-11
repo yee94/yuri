@@ -1220,4 +1220,86 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
 
     releaseSsh();
   });
+
+  it('syncs sessionIndexPins across yuri:session-index-changed events and hydrates older pinned sessions missing from directory heads', async () => {
+    const baseMock = createMultiHostMock();
+    let serverPins = ['ses-local-1'];
+    let revision = 1;
+
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request') {
+        const expectedHost = body.expectedHost as { hostID?: string } | undefined;
+        const reqPath = String(body.path ?? '');
+        if (expectedHost?.hostID === 'local' && reqPath.startsWith('/api/yuri/session-index')) {
+          if (reqPath === '/api/yuri/session-index/session/ses-old-mobile-pin') {
+            return {
+              status: 200,
+              body: {
+                available: true,
+                session: {
+                  id: 'ses-old-mobile-pin',
+                  title: 'Older Mobile Pinned Session',
+                  directory: '/Users/dev/local-repo',
+                  time: { created: 100, updated: 200 },
+                },
+              },
+            };
+          }
+          if (reqPath === '/api/yuri/session-index' || reqPath.startsWith('/api/yuri/session-index?')) {
+            return {
+              status: 200,
+              body: {
+                available: true,
+                contentTag: `tag-v${revision}`,
+                supportsTaskSettle: true,
+                pinnedSessionIds: serverPins,
+                directories: [
+                  {
+                    directory: '/Users/dev/local-repo',
+                    sessions: [{ id: 'ses-local-1', title: 'Local Session', time: { updated: 1000 } }],
+                  },
+                ],
+              },
+            };
+          }
+        }
+      }
+      return baseMock.handler(name, body);
+    });
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const release = localRt.acquire();
+    await flushMicrotasks(24);
+    expect(localRt.sessionIndexPins()).toEqual(['ses-local-1']);
+
+    // Another client (e.g. mobile) pins an older session outside the head page and unpins ses-local-1.
+    serverPins = ['ses-old-mobile-pin'];
+    revision = 2;
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({ type: 'yuri:session-index-changed', properties: { revision: 2, occurredAt: 2000 } }),
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await flushMicrotasks(24);
+
+    expect(localRt.sessionIndexPins()).toEqual(['ses-old-mobile-pin']);
+    expect(localRt.sessions().map(s => s.id)).toContain('ses-old-mobile-pin');
+    expect(localRt.sessions().find(s => s.id === 'ses-old-mobile-pin')?.title).toBe('Older Mobile Pinned Session');
+
+    // Mobile unpins it; desktop clears it on the next index event without local resurrection.
+    serverPins = [];
+    revision = 3;
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local',
+      expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({ type: 'yuri:session-index-changed', properties: { revision: 3, occurredAt: 3000 } }),
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await flushMicrotasks(24);
+
+    expect(localRt.sessionIndexPins()).toEqual([]);
+
+    release();
+  });
 });

@@ -538,6 +538,10 @@ describe('native projects authority', () => {
     handle = () => null; await controller.mutate(session, 'pin');
     expect(request).toHaveBeenCalledWith('/api/yuri/session-index/session/head/pin', 'POST');
     expect(controller.pins()).toEqual(['head']);
+    handle = () => { throw Object.assign(new Error('not found'), { status: 404 }); }; await controller.mutate(session, 'pin');
+    expect(request).toHaveBeenLastCalledWith('/api/yuri/session-index/session/head/pin', 'DELETE');
+    expect(controller.pins()).toEqual([]);
+    expect(controller.error()).toBe('');
     handle = () => { throw new Error('offline'); }; await controller.mutate(session, 'archive');
     expect(controller.sessions()).toHaveLength(1);
     handle = path => path.startsWith('/api/session?') ? { data: [], cursor: {} } : { session: { ...row('head'), time: { updated: 10, archived: 1 } } }; await controller.mutate(session, 'archive');

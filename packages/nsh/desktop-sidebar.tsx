@@ -58,7 +58,6 @@ import {
   desktopOpenShortcutsHelp,
   desktopShowToast,
   desktopState,
-  desktopToggleSessionPinned,
   schedulePersistDesktopLayout,
   useDesktopWindowState,
 } from './desktop-state';
@@ -162,6 +161,7 @@ import {
   collectDesktopSessionDescendants,
   deleteDesktopSessionsWithUndo,
   desktopPendingDeletedSessionIds,
+  toggleDesktopSessionPinned,
   unarchiveDesktopSession,
 } from './desktop-session-mutations';
 import { projectChevronStyle } from './projects-collapsible';
@@ -1809,11 +1809,10 @@ export function DesktopSidebar(props: {
 
   let prevPinnedSet = new Set<string>();
   const allPinnedSessionIds = computed(() => {
-    const merged = new Set<string>(desktopState.pinnedSessionIds());
-    for (const id of sessionIndexPins()) merged.add(id);
-    if (sameStringSet(merged, prevPinnedSet)) return prevPinnedSet;
-    prevPinnedSet = merged;
-    return merged;
+    const next = new Set<string>(sessionIndexPins());
+    if (sameStringSet(next, prevPinnedSet)) return prevPinnedSet;
+    prevPinnedSet = next;
+    return next;
   });
 
   effect(() => renamingSessionFlags.syncSingle(desktopState.renamingSessionId()));
@@ -3559,6 +3558,12 @@ export function DesktopSidebar(props: {
     }
   }
 
+  async function toggleLocalSessionPinned(sessionId: string, currentlyPinned?: boolean) {
+    const lane = hostLane.lane();
+    if (!lane?.current()) return;
+    await toggleDesktopSessionPinned(lane, sessionId, currentlyPinned);
+  }
+
   function showSessionContextMenu(
     session: Session,
     at?: Point,
@@ -3568,7 +3573,7 @@ export function DesktopSidebar(props: {
     if (!isDesktopAvailable) return;
     const isSettledRow = options?.settled === true;
     const isTaskView = options?.taskView === true || isSettledRow;
-    const pinned = desktopState.pinnedSessionIds().has(session.id);
+    const pinned = untracked(allPinnedSessionIds).has(session.id);
     const scopeKey = attentionScopeKey();
     const att = attentionStore();
     const unread = scopeKey ? (att.snapshot(scopeKey).unseenBySession[session.id] ?? 0) > 0 : false;
@@ -3603,7 +3608,7 @@ export function DesktopSidebar(props: {
       {
         label: pinned ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin'),
         icon: menuIcon(pinned ? 'unpin' : 'pushpin'),
-        onSelect: () => desktopToggleSessionPinned(session.id),
+        onSelect: () => { void toggleLocalSessionPinned(session.id, pinned); },
       },
       !session.parentID && {
         label: unread ? t('sessions.sidebar.session.menu.markRead') : t('sessions.sidebar.session.menu.markUnread'),
@@ -4074,7 +4079,7 @@ export function DesktopSidebar(props: {
             hoverStyle={{ backgroundColor: p().selection }}
             onPress={() => {
               actionProps.onAction?.();
-              desktopToggleSessionPinned(actionProps.session().id);
+              void toggleLocalSessionPinned(actionProps.session().id, actionProps.pinned());
             }}
           >
             <Icon
@@ -4499,7 +4504,7 @@ export function DesktopSidebar(props: {
     },
     onToggleSessionPin: (item, pinned) => {
       const origin = item.origin;
-      if (origin.kind === 'local') desktopToggleSessionPinned(origin.session.id);
+      if (origin.kind === 'local') void toggleLocalSessionPinned(origin.session.id, pinned);
       else void remoteSidebar.togglePin(origin.entry, origin.row, pinned);
     },
     onArchiveSession: (item, options) => {

@@ -74,6 +74,19 @@ export function canonicalizePushRelayUrl(value: unknown): string | null {
 
 export const parseApnsEnv = (value: unknown): ApnsEnv => (value === 'sandbox' ? 'sandbox' : 'production');
 
+/** Derives the HTTP(S) push origin from a paired `ws(s)://` Private Relay URL. */
+export function pushRelayUrlFromRelayUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if ((url.protocol !== 'ws:' && url.protocol !== 'wss:') || url.username || url.password) return null;
+    const protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+    return canonicalizePushRelayUrl(`${protocol}//${url.host}`);
+  } catch {
+    return null;
+  }
+}
+
 const sortedTokens = (tokens: readonly string[]) => [...tokens].sort().join(',');
 
 /** Mirrors `register_sign_message` / `unregister_live_activity_sign_message`. */

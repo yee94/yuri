@@ -58,6 +58,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const remoteTarget = { hubId: 'fixture-hub', hostId: 'remote-host', instanceId: 'remote-instance', scopeGeneration: 'remote-scope' };
       let remoteTitleRequestedAt;
       let remoteTitleReads = 0;
+      let serverPinnedSessionIds = pinnedSessions ? ['ses_pin_yuri', 'ses_pin_tools'] : [];
       const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
       const qadSnapshot = () => {
         const now = Date.now();
@@ -206,7 +207,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p === '/api/yuri/session-index') {
             body = {
               available: true,
-              ...(pinnedSessions ? { pinnedSessionIds: ['ses_pin_yuri', 'ses_pin_tools'] } : {}),
+              ...(serverPinnedSessionIds.length > 0 || pinnedSessions ? { pinnedSessionIds: [...serverPinnedSessionIds] } : {}),
               directories: [{
                 directory: '/workspace/yuri',
                 ...(pagedSessions ? { hasMore: true, nextCursor: 'cur_page_2' } : {}),
@@ -227,6 +228,24 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                 sessions: [{ id: 'ses_pin_tools', title: 'Review changes', time: { created: Date.now() - 2000, updated: Date.now() - 2000 } }],
               }] : [])],
             };
+          } else if (p.startsWith('/api/yuri/session-index/session/') && p.endsWith('/pin')) {
+            const sid = decodeURIComponent(p.slice('/api/yuri/session-index/session/'.length, -'/pin'.length));
+            if (input.method === 'POST') {
+              serverPinnedSessionIds = [sid, ...serverPinnedSessionIds.filter(id => id !== sid)];
+              body = {};
+            } else if (input.method === 'DELETE') {
+              const existed = serverPinnedSessionIds.includes(sid);
+              serverPinnedSessionIds = serverPinnedSessionIds.filter(id => id !== sid);
+              if (!existed) return { status: 404, body: { error: 'not found' } };
+              body = {};
+            }
+            if (globalStream) {
+              player.hostEvent('runtime.event', {
+                key: globalStream.key,
+                expectedHost: runtimeScope,
+                data: JSON.stringify({ type: 'yuri:session-index-changed', properties: { revision: Date.now(), occurredAt: Date.now() } }),
+              });
+            }
           } else if (p === '/api/session-folders/order') {
             body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
           } else if (p === '/api/yuri/assistants/capability') {
@@ -1726,6 +1745,16 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(app.shows("id:desktop-pinned-session-checkout-ses_pin_tools")).toBe(false);
       expect(app.layout(yuriBranch).x).toBeGreaterThan(app.layout(yuriProject).x);
       expect(app.layout(toolsProject).y).toBeGreaterThan(app.layout(yuriProject).y);
+
+      // Unpinning a server-pinned session via context menu sends DELETE /pin and removes it from Pinned.
+      await app.rightClick("id:desktop-session-pin-ses_pin_yuri");
+      await app.chooseMenuItem("Unpin");
+      await app.waitUntil(() => !app.shows("id:desktop-session-pin-ses_pin_yuri"), { timeout: 5000 });
+
+      // Pinning a regular session via context menu sends POST /pin and shows it in Pinned.
+      await app.rightClick("id:desktop-session-row-ses_desk_1");
+      await app.chooseMenuItem("Pin");
+      await app.waitFor("id:desktop-session-pin-ses_desk_1", { timeout: 5000 });
     `, { platform: 'macos', pinnedSessions: true });
   }, 60_000);
 

@@ -79,8 +79,10 @@ public final class RelayTunnel {
 
         public static Inbox sessionStream() { return new Inbox(1024 * 1024, 4096, 8L * 1024 * 1024); }
 
-        // Six preview TCP streams can return data and credit before the socket pump is scheduled.
-        static Inbox remotePreview() { return new Inbox(16 * 1024 + 4, 1024, 1024 * 1024); }
+        // GUI TCP egress frames are at most one 16 KiB chunk plus the 4-byte stream ID.
+        // The 5 MiB / 4096 budget matches iOS NativeSocketInbox.guiNetwork() and covers
+        // 32 concurrent streams at 128 KiB credit without widening other domains.
+        public static Inbox remotePreview() { return new Inbox(16 * 1024 + 4, 4096, 5L * 1024 * 1024); }
 
         // Initial WebRTC ready/offer/ICE candidates burst before fallback crosses the Relay.
         static Inbox remoteDesktop() { return new Inbox(512 * 1024, 32, 1024 * 1024); }

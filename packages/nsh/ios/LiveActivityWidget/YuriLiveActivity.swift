@@ -130,7 +130,15 @@ private struct LiveActivityRowGlyph: View {
 
     var body: some View {
         Group {
-            if status.isWorking {
+            if status == .permission {
+                Image(systemName: "hand.raised")
+                    .font(.system(size: size * 0.72, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.85))
+            } else if status == .input {
+                Image(systemName: "questionmark")
+                    .font(.system(size: size * 0.72, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.85))
+            } else if status.isWorking {
                 LiveActivityWorkingGlyph(size: size)
             } else if status == .error {
                 Image(systemName: "exclamationmark")
@@ -256,9 +264,22 @@ private struct LiveActivitySessionList: View {
     let compact: Bool
     let scope: String
 
+    private var headerText: String {
+        if rows.contains(where: { $0.status == .permission }) {
+            return workingCount > 1 ? "\(workingCount) working · Needs permission" : "Needs permission"
+        }
+        if rows.contains(where: { $0.status == .input }) {
+            return workingCount > 1 ? "\(workingCount) working · Needs input" : "Needs input"
+        }
+        if workingCount == 0 {
+            return rows.contains(where: { $0.status == .error }) ? "Error" : "Done"
+        }
+        return "\(workingCount) working"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 7 : 9) {
-            Text("\(workingCount) working")
+            Text(headerText)
                 .font(.system(size: compact ? 13 : 15, weight: .regular))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

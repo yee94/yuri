@@ -160,7 +160,6 @@ type PersistedDesktopLayout = {
   workStatusPanelEnabled?: boolean;
   promptNavigatorEnabled?: boolean;
   collapsedProjects?: string[];
-  pinnedSessionIds?: string[];
   zoomFactor?: number;
 };
 
@@ -529,7 +528,6 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     sidebarFocusProjectId: null as string | null,
     remoteCatalogSyncRevision: 0,
     collapsedProjects: new Set<string>(),
-    pinnedSessionIds: new Set<string>(),
     settledShelfOpen: false,
 
     // Right workbench (ContextPanel + inner RightSidebar)
@@ -727,7 +725,6 @@ export type DesktopWindowState = Readonly<{
   setState: StoreUpdater<DesktopStateFields>;
   sessionWorkspaceSnapshots: Map<string, DesktopSessionWorkspaceSnapshot>;
   collapsedProjectKeys: MirroredKeySet;
-  pinnedSessionKeys: MirroredKeySet;
   layoutStorageKey: string;
   draftTargetStorageKey: string;
   schedulePersistLayout: () => void;
@@ -818,12 +815,10 @@ export function createDesktopWindowState(
   );
   const rawSignals = rawState as unknown as SignalStore<DesktopStateFields>;
   const collapsedMirror = createMirroredKeySet(rawSignals.collapsedProjects);
-  const pinnedMirror = createMirroredKeySet(rawSignals.pinnedSessionIds);
 
   const state: SignalStore<DesktopStateFields> = {
     ...rawSignals,
     collapsedProjects: collapsedMirror.signal,
-    pinnedSessionIds: pinnedMirror.signal,
   };
 
   const setState = ((
@@ -834,21 +829,17 @@ export function createDesktopWindowState(
     value?: unknown,
   ) => {
     const prevCollapsed = untracked(rawState.collapsedProjects);
-    const prevPinned = untracked(rawState.pinnedSessionIds);
     if (typeof keyOrPartial === 'string') {
       (setRawState as (k: keyof DesktopStateFields, v: unknown) => void)(keyOrPartial, value);
     } else {
       setRawState(keyOrPartial);
     }
     const nextCollapsed = untracked(rawState.collapsedProjects);
-    const nextPinned = untracked(rawState.pinnedSessionIds);
     if (nextCollapsed !== prevCollapsed) collapsedMirror.syncFromExternal(nextCollapsed);
-    if (nextPinned !== prevPinned) pinnedMirror.syncFromExternal(nextPinned);
   }) as StoreUpdater<DesktopStateFields>;
   setState.reset = (next?: Partial<DesktopStateFields>) => {
     setRawState.reset(next);
     collapsedMirror.syncFromExternal(untracked(rawState.collapsedProjects));
-    pinnedMirror.syncFromExternal(untracked(rawState.pinnedSessionIds));
   };
   setState.peek = setRawState.peek;
 
@@ -885,7 +876,6 @@ export function createDesktopWindowState(
       workStatusPanelEnabled: s.workStatusPanelEnabled,
       promptNavigatorEnabled: s.promptNavigatorEnabled,
       collapsedProjects: [...untracked(collapsedMirror.keySet.values)],
-      pinnedSessionIds: [...untracked(pinnedMirror.keySet.values)],
       zoomFactor: s.zoomFactor,
     });
   };
@@ -1006,9 +996,6 @@ export function createDesktopWindowState(
         if (Array.isArray(data.collapsedProjects)) {
           patch.collapsedProjects = new Set(data.collapsedProjects.filter((v): v is string => typeof v === 'string'));
         }
-        if (Array.isArray(data.pinnedSessionIds)) {
-          patch.pinnedSessionIds = new Set(data.pinnedSessionIds.filter((v): v is string => typeof v === 'string'));
-        }
         if (typeof data.zoomFactor === 'number') {
           patch.zoomFactor = clampDesktopZoomFactor(data.zoomFactor);
         }
@@ -1065,7 +1052,6 @@ export function createDesktopWindowState(
     setState,
     sessionWorkspaceSnapshots,
     collapsedProjectKeys: collapsedMirror.keySet,
-    pinnedSessionKeys: pinnedMirror.keySet,
     layoutStorageKey,
     draftTargetStorageKey,
     schedulePersistLayout: persistLayout.run,
@@ -1203,7 +1189,6 @@ function createRoutedWindowKeySet(pick: (win: DesktopWindowState) => MirroredKey
 }
 
 export const desktopCollapsedProjectKeys: MirroredKeySet = createRoutedWindowKeySet(w => w.collapsedProjectKeys);
-export const desktopPinnedSessionKeys: MirroredKeySet = createRoutedWindowKeySet(w => w.pinnedSessionKeys);
 
 const DESKTOP_STATE_KEYS = Object.keys(createDefaultDesktopStateFields()) as Array<keyof DesktopStateFields>;
 
@@ -2399,11 +2384,6 @@ export function desktopToggleContextUsageTab(sessionId: string, directory: strin
 export function desktopToggleProjectCollapsed(projectId: string) {
   desktopConfigureDisclosureLayout(200);
   desktopCollapsedProjectKeys.toggle(projectId);
-  schedulePersistDesktopLayout();
-}
-
-export function desktopToggleSessionPinned(sessionId: string) {
-  desktopPinnedSessionKeys.toggle(sessionId);
   schedulePersistDesktopLayout();
 }
 

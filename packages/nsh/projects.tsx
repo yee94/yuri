@@ -640,7 +640,15 @@ export function createProjectsController(active: () => boolean = () => true, tra
   }
   const mutate = (row: ProjectSession, kind: 'pin' | 'archive' | 'stop' | 'delete' | 'rename', title?: string) =>
     kind === 'archive' ? archiveTree(row) : kind === 'delete' ? scheduleDelete(row) : withPending(row.id, async (req, valid) => {
-      if (kind === 'pin') { const pinned = pins().includes(row.id); await req(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/pin`, pinned ? 'DELETE' : 'POST'); if (valid()) pins.set(pinned ? pins().filter(id => id !== row.id) : [...pins(), row.id]); }
+      if (kind === 'pin') {
+        const pinned = pins().includes(row.id);
+        try {
+          await req(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/pin`, pinned ? 'DELETE' : 'POST');
+        } catch (err) {
+          if (!pinned || record(err).status !== 404) throw err;
+        }
+        if (valid()) pins.set(pinned ? pins().filter(id => id !== row.id) : [...pins(), row.id]);
+      }
       else if (kind === 'stop') { await req(`${sessionPath(row.id, 'interrupt')}?${query(row.directory)}`, 'POST', {}); if (valid()) await refresh(); }
       else if (kind === 'rename' && title?.trim()) {
         const trimmed = title.trim();

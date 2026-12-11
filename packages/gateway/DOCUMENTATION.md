@@ -70,7 +70,7 @@ Unread snapshots require the global revision to be at least as high as every ses
 
 ### iOS notifications and Live Activities
 
-Set `YURI_PUSH_RELAY_URL` in the Host process to the HTTPS origin of the configured Push Relay. The Host also accepts loopback HTTP. Set `YURI_PUSH_APNS_ENV=sandbox` for development-signed apps. The default is `production` for TestFlight and App Store builds. The Push Relay owns the APNs key and allowed app bundle IDs. The Host signs requests with its existing Relay signing identity.
+When Private Relay is enabled in Host settings, the Host derives the Push Relay HTTPS origin (or loopback HTTP) from the paired Relay URL automatically. Set `YURI_PUSH_RELAY_URL` only when overriding it with a separate Push Relay. Set `YURI_PUSH_APNS_ENV=sandbox` for development-signed apps; the default is `production` for TestFlight and App Store builds. The Push Relay owns the APNs key and allowed app bundle IDs, and the Host signs requests with its existing Relay signing identity.
 
 iOS starts a Live Activity and registers its token with the current rows. After the Push Relay accepts registration, the Host owns updates and dismissal. It uses live session events to update visible root-session rows and ends the card when the last session finishes. A transient Relay or APNs failure keeps the last confirmed state and retries delivery. An accepted end or a permanent APNs rejection clears the token. The same Relay delivers iOS alerts from the existing notification fan-out.
 

@@ -779,8 +779,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 RelayTunnel tunnel = new RelayTunnel(relay.relayUrl, relay.serverId, relay.hostEncPubJwk);
                 cancel.accept(tunnel::close);
                 try {
-                    SessionMessageStream.UrlToken token = mintUrlToken(connection, tunnel, 10000);
-                    String tokenValue = token.value(System.nanoTime() / 1_000_000L);
+                    String tokenValue = mintSocketUrlToken(connection, tunnel, 15000);
                     RelayTunnel.WebSocket opened;
                     if (target != null) {
                         Request wire = remoteWire(target, GuiNetworkGateway.PATH, "GET", connection, null);
@@ -1053,11 +1052,11 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 RelayTunnel tunnel = new RelayTunnel(relay.relayUrl, relay.serverId, relay.hostEncPubJwk);
                 cancel.accept(tunnel::close);
                 try {
-                    SessionMessageStream.UrlToken token = mintUrlToken(connection, tunnel, 10000);
+                    String tokenValue = mintSocketUrlToken(connection, tunnel, 15000);
                     RelayTunnel.WebSocket opened = tunnel.openRemotePreviewNetwork(route(wire),
-                            token.value(System.nanoTime() / 1_000_000L), target.instanceId, target.scopeGeneration);
+                            tokenValue, target.instanceId, target.scopeGeneration);
                     bridge.check();
-                    return new RelaySocket(opened, bridge, leaseGeneration);
+                    return new RelaySocket(opened, bridge, leaseGeneration, tunnel::close);
                 } catch (Exception failure) {
                     tunnel.close();
                     throw failure;
@@ -1331,9 +1330,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             };
             bridge.listener = listener;
             if (connection.relay != null) {
-                SessionMessageStream.UrlToken token = mintUrlToken(connection, tunnelFor(connection.relay), 10000);
+                String tokenValue = mintSocketUrlToken(connection, tunnelFor(connection.relay), 10000);
                 RelayTunnel.WebSocket socket = tunnelFor(connection.relay)
-                    .openWebSocket(path, token.value(System.nanoTime() / 1_000_000L), 20);
+                    .openWebSocket(path, tokenValue, 20);
                 return new RelaySocket(socket, bridge, leaseGeneration);
             }
             var headers = new LinkedHashMap<String, String>();
@@ -2912,6 +2911,23 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
         long now = System.nanoTime() / 1_000_000L;
         return SessionMessageStream.urlToken(response.status, response.headers, body, connection.token, started, now);
+    }
+
+    private String mintSocketUrlToken(ConnectionEditorConnection connection, RelayTunnel tunnel,
+                                      long timeoutMs) throws Exception {
+        Request mint = makeRequest("/auth/url-token", connection, "POST", null, true);
+        long started = System.nanoTime() / 1_000_000L;
+        RelayTunnel.Response response = tunnel.request("/auth/url-token", "POST", mint.headers, null,
+            Math.max(1, timeoutMs / 1000));
+        Object body;
+        try {
+            body = RuntimeBridgeJson.parse(new String(response.body, java.nio.charset.StandardCharsets.UTF_8));
+        } catch (RuntimeBridgeFailure failure) {
+            throw new RuntimeBridgeFailure("token_failed");
+        }
+        long now = System.nanoTime() / 1_000_000L;
+        return SessionMessageStream.socketUrlToken(response.status, response.headers, body, connection.token,
+            started, now, System.currentTimeMillis());
     }
 
     private HostLease.JsonResponse executeJSON(Request request, ConnectionEditorConnection connection,

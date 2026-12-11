@@ -145,6 +145,7 @@ export function createHostLiveActivity(deps: HostLiveActivityDeps) {
   let flushing: Promise<void> | null = null;
   let again = false;
   let disposed = false;
+  let knownEmpty = false;
 
   const sessionOf = (id: string): LiveSession => {
     let session = sessions.get(id);
@@ -162,7 +163,7 @@ export function createHostLiveActivity(deps: HostLiveActivityDeps) {
   };
 
   const schedule = (delay = deps.flushDelayMs ?? FLUSH_DELAY_MS) => {
-    if (disposed) return;
+    if (disposed || (knownEmpty && !tokens.size)) return;
     const deadline = now() + delay;
     if (timer && scheduledAt <= deadline) return;
     if (timer) clearTimeout(timer);
@@ -284,6 +285,7 @@ export function createHostLiveActivity(deps: HostLiveActivityDeps) {
     if (!relay || disposed) return;
     const registered = await deps.tokens().catch(() => null);
     if (!registered) return;
+    knownEmpty = registered.length === 0;
     const current = new Set(registered.map((entry) => entry.token));
     for (const token of tokens.keys()) if (!current.has(token)) tokens.delete(token);
     for (const entry of registered) {
@@ -362,6 +364,7 @@ export function createHostLiveActivity(deps: HostLiveActivityDeps) {
     },
     /** The device just reported what it shows; that is the baseline, not something to resend. */
     registered(token: string, items: unknown, eventVersion?: number) {
+      knownEmpty = false;
       const rows = parseRegisteredRows(items);
       const previous = tokens.get(token);
       if (previous && eventVersion !== undefined && eventVersion <= previous.eventVersion) return;
@@ -372,6 +375,14 @@ export function createHostLiveActivity(deps: HostLiveActivityDeps) {
         retries: 0,
       });
       schedule();
+    },
+    hasTokens: () => tokens.size > 0,
+    tracks(id: string): boolean {
+      if (sessions.has(id)) return true;
+      for (const state of tokens.values()) {
+        if (state.rows.some((row) => row.sessionID === id)) return true;
+      }
+      return false;
     },
     unregistered(token: string) {
       tokens.delete(token);

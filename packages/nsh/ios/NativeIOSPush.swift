@@ -59,6 +59,17 @@ import UserNotifications
             self.activityToken = (id, token)
             self.registerActivity()
         }
+        YuriLiveActivityManager.setStateListener { [weak self] id, scope, dismissed in
+            guard let self, let binding = self.activityBinding, scope == "live.\(binding)" else { return }
+            let token = self.activityToken?.id == id ? self.activityToken?.token : nil
+            if self.hostOwnedActivityID == id { self.hostOwnedActivityID = nil }
+            if self.activityToken?.id == id { self.activityToken = nil }
+            if dismissed, let token, let transport = try? self.runtime?.iosPushTransport(), transport.binding == binding {
+                Task { @MainActor in
+                    _ = try? await transport.request("DELETE", "/api/push/live-activity-token", ["token": token])
+                }
+            }
+        }
     }
 
     func configure(_ value: NativeNotificationConfiguration) {
@@ -195,7 +206,13 @@ import UserNotifications
             guard transport.current() else { throw CancellationError() }
             activityItems = items; activityVersion = request.eventVersion; registerActivity()
         case "end":
-            if hostOwnedActivityID != nil { return nil }
+            if hostOwnedActivityID != nil {
+                YuriLiveActivityManager.clearDismissal(for: sessionId)
+                if YuriLiveActivityManager.activeID(for: sessionId) == nil {
+                    hostOwnedActivityID = nil
+                }
+                return nil
+            }
             try await YuriLiveActivityManager.end(request)
             guard transport.current() else { throw CancellationError() }
             let token = activityToken?.token
