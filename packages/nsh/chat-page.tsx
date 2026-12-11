@@ -172,7 +172,7 @@ export function Chat(props: ChatPageProps) {
     },
     ...(session ? {
       beforeInboxDelivery: item => dispatch.animateInboxDelivery(item), loadLatestUser: true,
-      disableInitialContextFill: !!props.route.firstSend || !!props.messageID,
+      disableInitialContextFill: !!props.route.firstSend || !!props.messageID, createdRootSession: !!props.handoff,
       beforeOlderHistoryCommit: () => scroll.holdReadingPosition(),
       onLiveContent: (e, prev) => { if (isRouteOnTop() && !overlays.liveContentBlocked()) chatStreamFeedback(e, prev, nativeAppearance.showReasoningTraces); },
     } : {}),

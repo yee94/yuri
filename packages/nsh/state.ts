@@ -994,6 +994,8 @@ export function createChat(target: ChatTarget, dependencies: {
   pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void;
   onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; onQueueError?: (kind: 'failed' | 'unknown') => void;
   loadLatestUser?: boolean; disableInitialContextFill?: boolean; detachedFirstSend?: boolean;
+  /** The target was just created by this client without a parent; skips the first-send session read. */
+  createdRootSession?: boolean;
 } = {}) {
   const detached = dependencies.detachedFirstSend === true, isSession = target.kind === 'session', isAssistant = !isSession;
   const remote = target.remote === undefined ? undefined : Object.freeze({ ...target.remote });
@@ -1051,7 +1053,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const pub = rawPub as unknown as SignalStore<ReturnType<typeof setPub.peek>>;
   const [rawInt, setInt] = createStore({
     laneRevision: 0, resolvedAuthority: false, streamingIDs: emptyStreamingIDs, initialHistoryReadyGeneration: -1,
-    parentAuthority: { parentID: null as string | null, fresh: false }, syncDemand: !detached,
+    parentAuthority: { parentID: null as string | null, fresh: isSession && dependencies.createdRootSession === true }, syncDemand: !detached,
     revertSource: null as NativeRevert | null, compactionInbox: [] as Row[], goalRevision: 0, taskSnapshot: [] as readonly NativeTask[], activityRevision: 0,
   });
   const priv = rawInt as unknown as SignalStore<ReturnType<typeof setInt.peek>>;
@@ -2170,6 +2172,8 @@ export function createChat(target: ChatTarget, dependencies: {
       if (!curr() || !pending || pub.sending()) return false;
       const references = submissionReferences(pending); assertRefScope(references);
       if (pending.command || pending.inputMode === 'shell') { if (pending.uncertain) pub.error.set('上次命令结果未知，请核对会话；不会自动重复执行'); return false; }
+      // send() persists uncertain:true before every dispatch, so a certain pending never reached the Host.
+      if (!pending.uncertain && inboxTerminals.get(pending.id) !== 'delivered') return false;
       const rev = durable.draftRevision();
       let found = false;
       try { found = await reconcile(pending, lane); } catch (f) { if (record(f).status !== 404) throw f; }

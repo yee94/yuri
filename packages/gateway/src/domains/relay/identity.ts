@@ -34,6 +34,47 @@ export const canonicalPublicJwkString = (jwk: JsonWebKey): string =>
 export const deriveServerId = (jwk: JsonWebKey): string =>
   crypto.createHash('sha256').update(canonicalPublicJwkString(jwk)).digest('base64url');
 
+const generateSigningPair = (): JwkPair => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  return { privateJwk: privateKey.export({ format: 'jwk' }), publicJwk: publicKey.export({ format: 'jwk' }) };
+};
+
+export interface PushRelaySigner {
+  readonly serverId: string;
+  /** Exactly `{ crv, kty, x, y }`; the push relay rejects any other JWK shape. */
+  readonly publicKeyJwk: { crv: string; kty: string; x: string; y: string };
+  readonly sign: (message: string) => string;
+}
+
+/**
+ * Signs push relay requests with the relay signing key, so APNs tokens are owned by the same
+ * `serverId` the Private Relay knows. Creates the key when this host has never paired.
+ */
+export function createPushRelaySignerLoader(settings: SettingsFile) {
+  let cached: Promise<PushRelaySigner> | null = null;
+  const load = async (): Promise<PushRelaySigner> => {
+    const stored = await settings.update((current) =>
+      pair(current, 'relaySigningKey') ? current : { ...current, relaySigningKey: generateSigningPair() },
+    );
+    const signing = pair(stored, 'relaySigningKey')!;
+    const privateKey = crypto.createPrivateKey({ key: signing.privateJwk as crypto.JsonWebKey, format: 'jwk' });
+    const { crv, kty, x, y } = signing.publicJwk;
+    return {
+      serverId: deriveServerId(signing.publicJwk),
+      publicKeyJwk: { crv: String(crv), kty: String(kty), x: String(x), y: String(y) },
+      sign: (message) =>
+        crypto.sign('SHA256', Buffer.from(message, 'utf8'), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url'),
+    };
+  };
+  return () => {
+    cached ??= load().catch((error) => {
+      cached = null;
+      throw error;
+    });
+    return cached;
+  };
+}
+
 export function createRelayIdentityLoader(settings: SettingsFile, engine: NativeEngineService) {
   let cached: Promise<RelayIdentity> | null = null;
 
@@ -42,10 +83,7 @@ export function createRelayIdentityLoader(settings: SettingsFile, engine: Native
     const encryption = pair(await settings.read(), 'relayEncryptionKey') ?? (await Effect.runPromise(engine.generateRelayKeyPair()));
     const stored = await settings.update((current) => {
       const next = { ...current };
-      if (!pair(next, 'relaySigningKey')) {
-        const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-        next.relaySigningKey = { privateJwk: privateKey.export({ format: 'jwk' }), publicJwk: publicKey.export({ format: 'jwk' }) };
-      }
+      if (!pair(next, 'relaySigningKey')) next.relaySigningKey = generateSigningPair();
       if (!pair(next, 'relayEncryptionKey')) {
         next.relayEncryptionKey = { privateJwk: encryption.privateJwk, publicJwk: encryption.publicJwk };
       }

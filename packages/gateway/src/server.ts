@@ -1216,6 +1216,7 @@ export async function startGatewayServer(
         id: sessionId,
         parentID: typeof sess.parentID === 'string' ? sess.parentID : null,
         title: typeof sess.title === 'string' ? sess.title : undefined,
+        metadata: sess.metadata && typeof sess.metadata === 'object' ? sess.metadata as Record<string, unknown> : undefined,
         directory:
           typeof sess.directory === 'string'
             ? sess.directory

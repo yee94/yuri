@@ -14,8 +14,18 @@ import { app, captureHostRequest, epoch, isCurrentHostScope, type createChat, ty
 
 export type NativeNewSessionSelection = { model?: { providerID: string; id: string; variant?: string }; agent?: string };
 type Receipt = { version: 1; revision: number; selection: NativeNewSessionSelection; workspaceId?: string; workspaceContext?: string; admission?: 'preparing' | 'unknown' | 'acknowledged'; configuration?: { model?: 'unknown' | 'acknowledged'; agent?: 'unknown' | 'acknowledged' } } & (
-  | { phase: 'draft'; createRejected?: true } | { phase: 'creating'; inputID: string } | { phase: 'created' | 'installed'; inputID: string; target: ChatTarget }
+  | { phase: 'draft'; createRejected?: true } | { phase: 'creating'; inputID: string; sessionID?: string } | { phase: 'created' | 'installed'; inputID: string; target: ChatTarget }
 );
+const base62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+let sessionIDStamp = 0, sessionIDCounter = 0;
+/** OpenCode `SessionID.create()`: `ses_` + 48-bit descending time/counter hex + 14 base62 chars. */
+export function newSessionID(now = Date.now()) {
+  if (now !== sessionIDStamp) { sessionIDStamp = now; sessionIDCounter = 0; }
+  const low48 = 2 ** 48, value = (now * 0x1000 + ++sessionIDCounter) % low48;
+  let suffix = '';
+  for (let i = 0; i < 14; i++) suffix += base62[Math.floor(Math.random() * 62)];
+  return `ses_${(low48 - 1 - value).toString(16).padStart(12, '0')}${suffix}`;
+}
 type Lane = { tail: Promise<unknown>; owner: number; submission?: Promise<void> };
 type DraftLocation = { project?: Project; directory?: string; remote?: RemoteProjectDraftTarget };
 const lanes = new Map<string, Lane>();
@@ -51,7 +61,10 @@ function receiptFrom(raw: string | null, directory: string, remoteProject?: Remo
   const base = { version: 1 as const, revision: Number(row.revision), selection: selectionFrom(row.selection), ...(typeof row.workspaceId === 'string' ? { workspaceId: row.workspaceId } : {}), ...(typeof row.workspaceContext === 'string' ? { workspaceContext: row.workspaceContext } : {}), ...(row.admission ? { admission: row.admission as Receipt['admission'] } : {}), ...(row.configuration !== undefined ? { configuration: configuration as Receipt['configuration'] } : {}) };
   if (row.phase === 'draft') return { ...base, phase: 'draft', ...(row.createRejected === true ? { createRejected: true } : {}) };
   if (!text(row.inputID)) invalid();
-  if (row.phase === 'creating') return { ...base, phase: 'creating', inputID: text(row.inputID) };
+  if (row.phase === 'creating') {
+    if (row.sessionID !== undefined && !/^ses_\S+$/.test(text(row.sessionID))) invalid();
+    return { ...base, phase: 'creating', inputID: text(row.inputID), ...(row.sessionID !== undefined ? { sessionID: text(row.sessionID) } : {}) };
+  }
   const target = record(row.target);
   if ((row.phase !== 'created' && row.phase !== 'installed') || target.kind !== 'session' || !text(target.id) || target.directory !== directory || typeof target.title !== 'string') invalid();
   return { ...base, phase: row.phase as 'created' | 'installed', inputID: text(row.inputID), target: { kind: 'session', id: text(target.id), title: target.title as string, directory, ...(remoteProject ? { remote: remoteProject.remote, remoteProject } : {}) } };
@@ -197,7 +210,35 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
   /** The server reports an unset variant as "default"; both mean the model's default effort. */
   const variantOf = (value: unknown) => { const v = text(value); return v === 'default' ? '' : v; };
 
-  async function configure(target: ChatTarget, selection: NativeNewSessionSelection, captured: PageOperation, readOnly: boolean) {
+  /** Fields of the captured selection that the session authority already reports. */
+  const confirmedBy = (authority: Row, selection: NativeNewSessionSelection): NonNullable<Receipt['configuration']> => {
+    const model = record(authority.model);
+    return {
+      ...(selection.model && model.id === selection.model.id && model.providerID === selection.model.providerID && variantOf(model.variant) === variantOf(selection.model.variant) ? { model: 'acknowledged' as const } : {}),
+      ...(selection.agent && authority.agent === selection.agent ? { agent: 'acknowledged' as const } : {}),
+    };
+  };
+  const fullyConfirmed = (configuration: NonNullable<Receipt['configuration']>, selection: NativeNewSessionSelection) => (!selection.model || configuration.model === 'acknowledged') && (!selection.agent || configuration.agent === 'acknowledged');
+  const sessionMetadata = () => { const patch = buildSessionWorkspaceMetadataPatch(workspaceId); return patch ? { ...options.sessionMetadata, yuri: { ...record(options.sessionMetadata?.yuri), ...record(patch.yuri) } } : options.sessionMetadata; };
+  /** One create carries the client session ID and the frozen selection; older Hosts ignore unknown fields and fall back to configure(). */
+  const createBody = (sessionID: string, selection: NativeNewSessionSelection) => {
+    const metadata = sessionMetadata(), model = selection.model;
+    return { id: sessionID, location: { directory }, ...(metadata ? { metadata } : {}), ...(selection.agent ? { agent: selection.agent } : {}), ...(model ? { model: { providerID: model.providerID, id: model.id, ...(model.variant ? { variant: model.variant } : {}) } } : {}) };
+  };
+  const createdTarget = (response: Row): ChatTarget => ({ kind: 'session', id: text(response.id), title: text(response.title) || project.name, directory, ...(remoteProject ? { remote, remoteProject: { ...remoteProject, folderId: undefined } } : {}) });
+  /** Resolve an interrupted create by its client ID: adopt it when the Host has it, otherwise create it once more under the same ID. */
+  async function resumeCreate(sessionID: string, selection: NativeNewSessionSelection, captured: PageOperation): Promise<Row> {
+    try {
+      const existing = record(unwrap(await captured.request(`/api/session/${encodeURIComponent(sessionID)}?${query(directory)}`)));
+      assertCurrent(captured);
+      if (text(existing.id) === sessionID) return existing;
+    } catch (failure) { if (record(failure).status !== 404) throw failure; }
+    assertCurrent(captured);
+    return record(unwrap(await captured.request('/api/session', 'POST', createBody(sessionID, selection))));
+  }
+
+  async function configure(target: ChatTarget, selection: NativeNewSessionSelection, captured: PageOperation, readOnly: boolean, verified = false) {
+    if (verified) return;
     const apply = async (field: 'model' | 'agent', path: string, body: unknown) => {
       if (readOnly || state.receipt().configuration?.[field]) return;
       assertCurrent(captured);
@@ -239,6 +280,7 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
     firstOperation ??= assigned; submitOperation = assigned;
     const flight = (async () => {
       setState('submitting', true);
+      let createConfirmed = false;
       try {
         if (!hydrated || state.status() === 'loading' || state.error() === 'new-session-restore-failed' || durable.status() !== 'ready') await restoration;
         setState('error', '');
@@ -268,27 +310,33 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
           }
           // Persist exact text/sidecars/files before the create write-ahead record.
           await durable.flush(); assertCurrent(captured);
-          const workspacePatch = buildSessionWorkspaceMetadataPatch(workspaceId), metadata = workspacePatch ? { ...options.sessionMetadata, yuri: { ...record(options.sessionMetadata?.yuri), ...record(workspacePatch.yuri) } } : options.sessionMetadata;
-          const expectedWorkspaceId = readSessionWorkspaceId({ metadata }), workspaceContext = workspaceId ? buildWorkspacePromptContext({ ...project, label: project.name }, directory) : null;
-          value = await write({ version: 1, revision: value.revision, selection: value.selection, phase: 'creating', inputID: submission.id, ...(expectedWorkspaceId ? { workspaceId: expectedWorkspaceId } : {}), ...(workspaceContext ? { workspaceContext } : {}) }, captured);
+          const expectedWorkspaceId = readSessionWorkspaceId({ metadata: sessionMetadata() }), workspaceContext = workspaceId ? buildWorkspacePromptContext({ ...project, label: project.name }, directory) : null;
+          const sessionID = newSessionID();
+          value = await write({ version: 1, revision: value.revision, selection: value.selection, phase: 'creating', inputID: submission.id, sessionID, ...(expectedWorkspaceId ? { workspaceId: expectedWorkspaceId } : {}), ...(workspaceContext ? { workspaceContext } : {}) }, captured);
           assertCurrent(captured); setState('knownCreated', null);
-          const response = record(unwrap(await captured.request('/api/session', 'POST', { location: { directory }, ...(metadata ? { metadata } : {}) })));
+          const response = record(unwrap(await captured.request('/api/session', 'POST', createBody(sessionID, value.selection))));
           if (!text(response.id)) throw new Error('Server returned no session ID');
-          const created: ChatTarget = { kind: 'session', id: text(response.id), title: text(response.title) || project.name, directory, ...(remoteProject ? { remote, remoteProject: { ...remoteProject, folderId: undefined } } : {}) };
-          setState('knownCreated', created);
+          const created = createdTarget(response), configuration = confirmedBy(response, value.selection);
+          setState('knownCreated', created); createConfirmed = fullyConfirmed(configuration, value.selection);
           // Retain a known target even if this page was closed during creation.
-          value = await write({ ...value, phase: 'created', inputID: submission.id, target: created }, captured, true);
+          value = await write({ ...value, phase: 'created', inputID: submission.id, target: created, ...(Object.keys(configuration).length ? { configuration } : {}) }, captured, true);
         } else if (value.phase === 'creating') {
-          const created = state.knownCreated();
+          let created = state.knownCreated(), configuration: NonNullable<Receipt['configuration']> = {};
+          if (!created && value.sessionID) {
+            const response = await resumeCreate(value.sessionID, value.selection, captured);
+            if (!text(response.id)) throw new Error('Server returned no session ID');
+            created = createdTarget(response); configuration = confirmedBy(response, value.selection);
+            setState('knownCreated', created); createConfirmed = fullyConfirmed(configuration, value.selection);
+          }
           if (!created) throw new Error('new-session-restore-failed');
-          value = await write({ ...value, phase: 'created', target: created }, captured);
+          value = await write({ ...value, phase: 'created', target: created, ...(Object.keys(configuration).length ? { configuration } : {}) }, captured);
         }
         assertCurrent(captured);
         if (value.phase !== 'created' && value.phase !== 'installed') throw new Error('new-session-invalid-receipt');
         if (value.phase === 'created') {
           const submission = durable.pendingSend();
           if (!submission || submission.id !== value.inputID || !submission.references) throw new Error('new-session-snapshot-missing');
-          await configure(value.target, value.selection, captured, readOnly); assertCurrent(captured);
+          await configure(value.target, value.selection, captured, readOnly, createConfirmed); assertCurrent(captured);
           if (folderId) await assignRemoteFolder(value.target.id, captured);
           const destination = openDraft(hostID, value.target, draftOptions);
           try {
@@ -308,6 +356,8 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
         return { target: { ...value.target }, hostID, generation, inputID: value.inputID, ...(value.workspaceContext ? { workspaceContext: value.workspaceContext } : {}) };
       } catch (failure) {
         const value = state.receipt();
+        // Backgrounding only retires the operation. A create with a client ID stays resumable by that ID.
+        if (value.phase === 'creating' && value.sessionID && !captured.current() && ownsJournal()) throw failure;
         if (value.phase === 'creating' && !state.knownCreated() && ownsJournal() && state.error() !== 'new-session-restore-failed') {
           try { await abandonCreate(value); }
           catch (storageFailure) {

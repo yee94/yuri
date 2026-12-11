@@ -6,10 +6,21 @@ import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import type { CanonicalEvent } from '../../core/types.ts';
 import { httpError, optionalString, readBody, route } from '../auth/http.ts';
 import { isSafePublicHttpsUrl } from '../auth/security.ts';
+import { isClientActive } from '../auth/client-auth.ts';
 import { AuthSecurityService, type AuthSecurity } from '../auth/service.ts';
 import { isSyncReplica } from '../realtime/projection.ts';
+import { createPushRelaySignerLoader } from '../relay/identity.ts';
+import { isVisibleSession } from '../sessions/session-index.ts';
 import { createFamilyCompletionGate } from './family-gate.ts';
+import { createHostLiveActivity } from './live-activity.ts';
 import { createNativeNotificationStream, type NotificationPayload } from './native-stream.ts';
+import {
+  canonicalizePushRelayUrl,
+  createPushRelayClient,
+  isRelayApnsToken,
+  parseApnsEnv,
+  type PushRelayClient,
+} from './push-relay.ts';
 import { createPushStore } from './push-store.ts';
 import { createUnreadStore } from './unread-store.ts';
 
@@ -18,11 +29,21 @@ const ACTIVITY_COOLDOWN_MS = 2_000;
 const STATE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const STREAM_HEARTBEAT_MS = 20_000;
 const HIDDEN_TITLES = new Set(['smartfetch-secondary']);
+const RESOLVED_REQUEST_TYPES = new Set([
+  'permission.replied',
+  'question.replied',
+  'question.rejected',
+  'runtime.request.resolved',
+  'form.replied',
+  'form.cancelled',
+]);
 
 export interface SessionMeta {
   readonly parentID?: string | null;
   readonly directory?: string;
   readonly title?: string;
+  /** Session metadata; decides sidebar visibility (system-owned sessions stay out of the Live Activity). */
+  readonly metadata?: Record<string, unknown>;
 }
 
 export interface NotificationsOptions {
@@ -36,6 +57,8 @@ export interface NotificationsOptions {
   readonly loadSessionInbox?: (id: string, directory?: string) => Promise<ReadonlyArray<unknown>>;
   readonly loadActiveSessionIds?: () => Promise<Iterable<string>>;
   readonly retryMs?: number;
+  /** Test seam; production resolves the Push Relay from the Host environment. */
+  readonly pushRelay?: () => Promise<PushRelayClient | null>;
 }
 
 type Body = Record<string, unknown>;
@@ -45,7 +68,7 @@ const str = (value: unknown) => (typeof value === 'string' ? value : '');
 const sessionIdOf = (event: CanonicalEvent): string => {
   const body = event.properties;
   const info = bag(body.info);
-  return str(body.sessionID) || str(body.sessionId) || str(info.sessionID)
+  return str(body.sessionID) || str(body.sessionId) || str(info.sessionID) || str(bag(body.form).sessionID)
     || (event.type.startsWith('session.') ? str(info.id) || str(body.id) : '') || str(event.sessionId);
 };
 
@@ -59,12 +82,12 @@ const statusOf = (event: CanonicalEvent): string | null => {
       return 'retry';
     case 'turn.completed':
     case 'turn.failed':
-    case 'turn.interrupted':
     case 'session.execution.succeeded':
     case 'session.execution.failed':
     case 'session.idle':
     case 'session.error':
       return 'idle';
+    case 'turn.interrupted':
     case 'session.execution.interrupted':
       return body.reason === 'shutdown' ? 'busy' : 'idle';
     case 'session.status':
@@ -109,6 +132,132 @@ const makeNotifications = (
     const push = createPushStore(config.dataDir, auth.settings);
     const native = createNativeNotificationStream();
 
+    const signer = createPushRelaySignerLoader(auth.settings);
+    const baseUrl = canonicalizePushRelayUrl(process.env.YURI_PUSH_RELAY_URL);
+    const relayClient = baseUrl ? createPushRelayClient({ baseUrl, env: parseApnsEnv(process.env.YURI_PUSH_APNS_ENV?.trim()), signer }) : null;
+    const pushRelay = options.pushRelay ?? (async () => relayClient);
+    const pushEnabled = options.pushRelay !== undefined || relayClient !== null;
+    const canDeliver = async (session: string): Promise<boolean> => {
+      if (!session.startsWith('client:')) return !auth.enabled || auth.isSessionValid(session);
+      const client = await auth.clients.get(session.slice('client:'.length));
+      return Boolean(client && isClientActive(client));
+    };
+    /** Relay registrations confirmed in this process; the relay persists them, so a restart re-registers once. */
+    const relayRegistered = new Set<string>();
+    const ensureRelayRegistration = async (
+      relay: PushRelayClient,
+      kind: 'alert' | 'liveactivity',
+      token: string,
+      bundleId: unknown,
+    ): Promise<boolean> => {
+      const key = `${kind}:${token}`;
+      if (relayRegistered.has(key)) return true;
+      const bundle = typeof bundleId === 'string' && bundleId ? bundleId : undefined;
+      const ok = kind === 'alert'
+        ? await relay.registerToken(token, bundle)
+        : await relay.registerLiveActivityToken(token, bundle);
+      if (ok) relayRegistered.add(key);
+      return ok;
+    };
+
+    const liveActivity = createHostLiveActivity({
+      relay: async () => {
+        const relay = await pushRelay();
+        if (!relay) return null;
+        return {
+          ...relay,
+          // Tokens registered before this process started must reach the relay before their first update.
+          async liveActivity(input) {
+            const entries = await push.liveActivityTokens();
+            const ready: string[] = [];
+            for (const token of input.tokens) {
+              const stored = entries.find((item) => item.entry.token === token);
+              if (stored && await canDeliver(stored.session)
+                && await ensureRelayRegistration(relay, 'liveactivity', token, stored.entry.bundleId)) ready.push(token);
+            }
+            if (!ready.length) return null;
+            const results = await relay.liveActivity({ ...input, tokens: ready });
+            for (const result of results ?? []) {
+              if (!result.ok && !result.drop) relayRegistered.delete(`liveactivity:${result.token}`);
+            }
+            return results;
+          },
+        };
+      },
+      tokens: async () => {
+        const entries = await push.liveActivityTokens();
+        return entries.flatMap(({ entry }) => typeof entry.token === 'string' && isRelayApnsToken(entry.token)
+          ? [{ token: entry.token, items: entry.items, eventVersion: typeof entry.eventVersion === 'number' ? entry.eventVersion : undefined }]
+          : []);
+      },
+      forget: async (token) => {
+        relayRegistered.delete(`liveactivity:${token}`);
+        await push.forgetLiveActivityToken(token);
+      },
+    });
+
+    const APNS_DATA_VALUE_MAX = 256;
+    const APNS_COLLAPSE_ID_MAX = 64;
+    const sendApnsAlerts = async (payload: NotificationPayload): Promise<void> => {
+      const relay = await pushRelay();
+      if (!relay) return;
+      const groups = new Map<string, { data: Record<string, string>; tokens: string[] }>();
+      const seen = new Set<string>();
+      for (const { session, entry } of await push.apnsTokens()) {
+        const token = typeof entry.deviceToken === 'string' ? entry.deviceToken : '';
+        if (entry.platform === 'android' || !isRelayApnsToken(token) || seen.has(token)) continue;
+        if (!(await canDeliver(session).catch(() => false))) continue;
+        seen.add(token);
+        if (payload.requireHidden && visibleSession(session)) continue;
+        if (!(await ensureRelayRegistration(relay, 'alert', token, entry.bundleId).catch(() => false))) continue;
+        const binding = typeof entry.routeBinding === 'string' ? entry.routeBinding : '';
+        const group = groups.get(binding) ?? { data: alertData(payload, binding), tokens: [] };
+        group.tokens.push(token);
+        groups.set(binding, group);
+      }
+      const collapseId = payload.tag && Buffer.byteLength(payload.tag) <= APNS_COLLAPSE_ID_MAX ? payload.tag : undefined;
+      for (const { data, tokens } of groups.values()) {
+        for (let index = 0; index < tokens.length; index += 100) {
+          const results = await relay.send({
+            tokens: tokens.slice(index, index + 100),
+            title: boundUtf8(payload.title, 256),
+            body: payload.body && boundUtf8(payload.body, 1024),
+            collapseId,
+            data,
+          });
+          for (const result of results ?? []) {
+            if (!result.ok) relayRegistered.delete(`alert:${result.token}`);
+            if (result.drop) await push.forgetApnsToken(result.token);
+          }
+        }
+      }
+    };
+    /** Tap routing keys read by the iOS apps; values over the relay limit are omitted, not truncated. */
+    const alertData = (payload: NotificationPayload, routeBinding: string): Record<string, string> => {
+      const data: Record<string, string> = {};
+      const fields: Array<[string, string | undefined]> = [
+        ['kind', payload.kind],
+        ['sessionId', payload.sessionId],
+        ['assistantID', payload.assistantID],
+        ['routeBinding', routeBinding || undefined],
+      ];
+      for (const [key, value] of fields) {
+        if (value && Buffer.byteLength(value) <= APNS_DATA_VALUE_MAX) data[key] = value;
+      }
+      return data;
+    };
+    const boundUtf8 = (value: string, limit: number) => {
+      if (Buffer.byteLength(value) <= limit) return value;
+      let result = '';
+      let bytes = 0;
+      for (const char of value) {
+        bytes += Buffer.byteLength(char);
+        if (bytes > limit) break;
+        result += char;
+      }
+      return result;
+    };
+
     const meta = new Map<string, SessionMeta>();
     const states = new Map<string, { status: string; lastUpdateAt: number; metadata: Body }>();
     const attention = new Map<
@@ -122,6 +271,10 @@ const makeNotifications = (
     const visibility = new Map<string, { visible: boolean; updatedAt: number; platform?: string }>();
     const queues = new Map<string, Promise<void>>();
     let disposed = false;
+    const visibleSession = (session: string) => {
+      const state = visibility.get(session);
+      return state?.visible === true && Date.now() - state.updatedAt <= VISIBILITY_TTL_MS;
+    };
 
     const loadSession = async (id: string): Promise<SessionMeta | null> => {
       if (options.loadSession) return options.loadSession(id);
@@ -173,6 +326,25 @@ const makeNotifications = (
       if (wasBusy && status === 'idle' && state.lastUserMessageAt && state.viewers.size === 0) state.needsAttention = true;
       setActivity(id, status === 'busy' || status === 'retry' ? 'busy' : 'cooldown');
       if (previous?.status !== status) broadcastStatus(id, status, states.get(id)!.metadata);
+      if (!pushEnabled) return;
+      const liveStatus = status === 'running' ? 'busy' : status;
+      if (liveStatus === 'busy' || liveStatus === 'retry' || liveStatus === 'idle') liveActivity.status(id, liveStatus);
+      if (liveStatus === 'busy' || liveStatus === 'retry') describeLiveSession(id);
+    };
+    const liveDescribed = new Map<string, object>();
+    const liveMeta = (session: SessionMeta) => ({
+      title: session.title,
+      visible: !session.parentID && isVisibleSession({ title: session.title, metadata: session.metadata }),
+    });
+    const describeLiveSession = (id: string) => {
+      if (liveDescribed.has(id)) return;
+      const ticket = {};
+      liveDescribed.set(id, ticket);
+      void loadSession(id).catch(() => meta.get(id)).then((session) => {
+        if (disposed || liveDescribed.get(id) !== ticket) return;
+        if (session) liveActivity.describe(id, liveMeta(session));
+        else liveDescribed.delete(id);
+      });
     };
 
     /** Single fan-out point for every notification channel. */
@@ -189,6 +361,9 @@ const makeNotifications = (
         }
       }
       publish('yuri:notification', { ...payload, desktopNotificationDelivered });
+      if (settings.nativeNotificationsEnabled !== false) {
+        void sendApnsAlerts(payload).catch(() => console.warn('[push] APNs fan-out failed'));
+      }
       await push.sendToAll({ ...payload }).catch(() => console.warn('[push] fan-out failed'));
     };
 
@@ -266,11 +441,17 @@ const makeNotifications = (
       if (type === 'session.created' || type === 'session.updated') {
         const info = bag(event.properties.info);
         const previous = meta.get(id);
-        meta.set(id, {
+        const next: SessionMeta = {
           parentID: str(info.parentID) || previous?.parentID || null,
           directory: str(info.directory) || event.directory || previous?.directory,
           title: str(info.title) || previous?.title,
-        });
+          metadata: info.metadata && typeof info.metadata === 'object' ? bag(info.metadata) : previous?.metadata,
+        };
+        meta.set(id, next);
+        if (liveDescribed.has(id)) {
+          liveDescribed.set(id, next);
+          liveActivity.describe(id, liveMeta(next));
+        }
         return Promise.resolve();
       }
       if (type === 'session.compaction.started' || type === 'session.compaction.delta') {
@@ -281,9 +462,21 @@ const makeNotifications = (
         compactionRunning.delete(id);
         return Promise.resolve();
       }
-      if (type === 'permission.asked' || type === 'question.asked' || type === 'runtime.request.created') {
-        const question = type === 'question.asked' || event.properties.kind === 'question';
+      if (RESOLVED_REQUEST_TYPES.has(type)) {
+        const requestId = str(event.properties.requestID) || str(event.properties.formID) || str(event.properties.id);
+        if (pushEnabled && requestId) liveActivity.requestResolved(id, requestId);
+        return Promise.resolve();
+      }
+      const form = type === 'form.created' ? bag(event.properties.form ?? event.properties) : null;
+      const questionForm = form && bag(form.metadata).kind === 'question';
+      if (type === 'permission.asked' || type === 'question.asked' || type === 'runtime.request.created' || questionForm) {
+        const question = type === 'question.asked' || event.properties.kind === 'question' || questionForm;
         if (!question && autoAccept.has(id)) return Promise.resolve();
+        const requestId = str(form?.id) || str(event.properties.id) || str(event.properties.requestID);
+        if (pushEnabled && requestId) {
+          liveActivity.requestPending(id, requestId, question ? 'question' : 'permission');
+          describeLiveSession(id);
+        }
         return question
           ? scenario(id, 'question', 'Needs your answer', 'notifyOnQuestion')
           : scenario(id, 'permission', 'Needs permission', 'notifyOnPermission');
@@ -291,7 +484,10 @@ const makeNotifications = (
 
       const status = statusOf(event);
       if (status) {
-        if (status === 'idle') compactionRunning.delete(id);
+        if (status === 'idle') {
+          compactionRunning.delete(id);
+          liveDescribed.delete(id);
+        }
         updateStatus(id, status);
       }
       if (type === 'session.deleted') {
@@ -300,6 +496,8 @@ const makeNotifications = (
         activity.delete(id);
         compactionRunning.delete(id);
         autoAccept.delete(id);
+        liveDescribed.delete(id);
+        if (pushEnabled) liveActivity.removed(id);
       }
 
       const boundary = boundaryOf(event);
@@ -309,6 +507,7 @@ const makeNotifications = (
       else if (boundary === 'running' || boundary === 'complete' || boundary === 'error') {
         work.push(enqueue(id, () => observeUnread(id, boundary, event)));
       }
+      if (pushEnabled && boundary === 'error') liveActivity.error(id);
       work.push(gate.observe(boundary === 'error' ? 'cancel' : boundary, id, null));
       if (boundary === 'error') work.push(scenario(id, 'error', 'Something went wrong', 'notifyOnError'));
       return Promise.all(work).then(() => {});
@@ -341,6 +540,7 @@ const makeNotifications = (
       Effect.sync(() => {
         disposed = true;
         gate.dispose();
+        liveActivity.dispose();
         for (const timer of cooldowns.values()) clearTimeout(timer);
       }),
     );
@@ -360,6 +560,21 @@ const makeNotifications = (
       push,
       native,
       notify,
+      liveActivity,
+      registerLiveActivity(token: string, items: unknown, eventVersion?: number) {
+        if (pushEnabled && isRelayApnsToken(token)) liveActivity.registered(token, items, eventVersion);
+      },
+      /** Registers a device token with the Push Relay; `false` when no relay is configured or it refused. */
+      async registerRelayToken(kind: 'alert' | 'liveactivity', token: string, bundleId?: string): Promise<boolean> {
+        const relay = await pushRelay().catch(() => null);
+        if (!relay) return false;
+        return ensureRelayRegistration(relay, kind, token, bundleId).catch(() => false);
+      },
+      async unregisterRelayLiveActivityToken(token: string): Promise<void> {
+        relayRegistered.delete(`liveactivity:${token}`);
+        const relay = await pushRelay().catch(() => null);
+        if (relay) await relay.unregisterLiveActivityToken(token).catch(() => false);
+      },
       processEvent,
       loadSession,
       loadSessionInbox: (id: string, directory?: string) => {
@@ -375,10 +590,7 @@ const makeNotifications = (
       updateVisibility(session: string, visible: boolean, platform?: string) {
         visibility.set(session, { visible, updatedAt: Date.now(), platform: platform || visibility.get(session)?.platform });
       },
-      isVisible(session: string) {
-        const state = visibility.get(session);
-        return state?.visible === true && Date.now() - state.updatedAt <= VISIBILITY_TTL_MS;
-      },
+      isVisible: visibleSession,
       activitySnapshot: () => Object.fromEntries([...activity].map(([id, type]) => [id, { type }])),
       statusSnapshot: () => Object.fromEntries([...states].filter(([, s]) => fresh(s.lastUpdateAt))),
       attentionSnapshot: () =>
@@ -496,16 +708,19 @@ export function registerNotificationRoutes(router: GatewayRouter, service: Notif
     const deviceToken = required(limited(body.token, 512));
     const routeBinding = body.routeBinding;
     if (routeBinding !== undefined && !/^[a-f0-9]{64}$/.test(str(routeBinding))) throw httpError(400, 'Invalid route binding');
+    const platform = body.platform === 'android' ? 'android' : 'ios';
+    const bundleId = parseBundleId(body.bundleId);
     await service.push.addApnsToken(session, {
       deviceToken,
-      platform: body.platform === 'android' ? 'android' : 'ios',
+      platform,
       locale: limited(body.locale, 32) ?? undefined,
-      bundleId: parseBundleId(body.bundleId),
+      bundleId,
       routeBinding,
       userAgent: request.headers.get('user-agent') ?? undefined,
     });
-    // APNs delivery is not implemented here, so a bound registration never claims it is configured.
-    return ok(routeBinding ? { routeBinding, deliveryConfigured: false } : {});
+    // Delivery is only claimed once the Push Relay owns this token for this host.
+    const deliveryConfigured = platform === 'ios' && await service.registerRelayToken('alert', deviceToken, bundleId);
+    return ok(routeBinding ? { routeBinding, deliveryConfigured } : {});
   }), tier);
   router.delete('/api/push/apns-token', withSession(async ({ request }, session) => {
     await service.push.removeApnsToken(session, required(limited((await readBody(request)).token, 512)));
@@ -514,17 +729,29 @@ export function registerNotificationRoutes(router: GatewayRouter, service: Notif
 
   router.post('/api/push/live-activity-token', withSession(async ({ request }, session) => {
     const body = await readBody(request);
+    const token = required(limited(body.token, 512));
+    const items = Array.isArray(body.items) ? body.items.slice(0, 20) : undefined;
+    const bundleId = parseBundleId(body.bundleId);
+    const eventVersion = typeof body.eventVersion === 'number' && Number.isSafeInteger(body.eventVersion) && body.eventVersion >= 0
+      ? body.eventVersion : undefined;
     await service.push.addLiveActivityToken(session, {
-      token: required(limited(body.token, 512)),
+      token,
       activityId: required(limited(body.activityId, 128)),
       sessionId: required(limited(body.sessionId, 128)),
-      items: Array.isArray(body.items) ? body.items.slice(0, 20) : undefined,
-      bundleId: parseBundleId(body.bundleId),
+      items,
+      bundleId,
+      eventVersion,
     });
-    return ok();
+    const deliveryConfigured = await service.registerRelayToken('liveactivity', token, bundleId);
+    service.registerLiveActivity(token, items, eventVersion);
+    return ok({ deliveryConfigured });
   }), tier);
   router.delete('/api/push/live-activity-token', withSession(async ({ request }, session) => {
-    await service.push.removeLiveActivityToken(session, required(limited((await readBody(request)).token, 512)));
+    const token = required(limited((await readBody(request)).token, 512));
+    if (await service.push.removeLiveActivityToken(session, token)) {
+      service.liveActivity.unregistered(token);
+      await service.unregisterRelayLiveActivityToken(token);
+    }
     return ok();
   }), tier);
 

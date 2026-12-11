@@ -23,6 +23,8 @@ import UserNotifications
     private var activityToken: (id: String, token: String)?
     private var activityBinding: String?
     private var activityItems: [[String: Any]] = []
+    private var activityVersion = 0
+    private var hostOwnedActivityID: String?
     private var activityRegistration: Task<Void, Never>?
 
     static var signedForPush: Bool { Bundle.main.object(forInfoDictionaryKey: "YuriAPNSEnvironment") is String }
@@ -119,7 +121,7 @@ import UserNotifications
         alertKey = nil
         let registration = activityRegistration
         let token = activityToken?.token
-        activityBinding = nil; activityToken = nil; activityItems = []
+        activityBinding = nil; activityToken = nil; activityItems = []; hostOwnedActivityID = nil
         await YuriLiveActivityManager.retireScopedActivities(except: nil)
         await registration?.value
         if let token, let transport {
@@ -174,19 +176,26 @@ import UserNotifications
         if activityBinding != binding {
             await YuriLiveActivityManager.retireScopedActivities(except: sessionId)
             guard transport.current() else { throw CancellationError() }
-            activityToken = nil; activityBinding = binding
+            activityToken = nil; activityBinding = binding; hostOwnedActivityID = nil
         }
         switch command {
         case "start":
+            if let id = hostOwnedActivityID, YuriLiveActivityManager.activeID(for: sessionId) == id {
+                return ["activityId": id]
+            }
+            hostOwnedActivityID = nil
             let id = try await YuriLiveActivityManager.start(request, pushEnabled: Self.signedForPush)
             guard transport.current() else { throw CancellationError() }
-            activityItems = items; registerActivity()
+            if activityToken?.id != id { activityToken = nil }
+            activityItems = items; activityVersion = request.eventVersion; registerActivity()
             return ["activityId": id as Any? ?? NSNull()]
         case "update":
+            if hostOwnedActivityID != nil { return nil }
             try await YuriLiveActivityManager.update(request)
             guard transport.current() else { throw CancellationError() }
-            activityItems = items; registerActivity()
+            activityItems = items; activityVersion = request.eventVersion; registerActivity()
         case "end":
+            if hostOwnedActivityID != nil { return nil }
             try await YuriLiveActivityManager.end(request)
             guard transport.current() else { throw CancellationError() }
             let token = activityToken?.token
@@ -201,13 +210,16 @@ import UserNotifications
     private func registerActivity() {
         guard !retiring, Self.signedForPush, let activityToken, !activityItems.isEmpty, let bundleID = Bundle.main.bundleIdentifier,
               let transport = try? runtime?.iosPushTransport(), activityBinding == transport.binding else { return }
-        let previous = activityRegistration, items = activityItems
+        let previous = activityRegistration, items = activityItems, version = activityVersion
         activityRegistration = Task { @MainActor [weak self] in
             await previous?.value
             guard transport.current(), self?.activityToken?.token == activityToken.token else { return }
-            _ = try? await transport.request("POST", "/api/push/live-activity-token", [
-                "activityId": activityToken.id, "sessionId": "live", "token": activityToken.token, "bundleId": bundleID, "items": items,
-            ])
+            guard let (status, response) = try? await transport.request("POST", "/api/push/live-activity-token", [
+                "activityId": activityToken.id, "sessionId": "live", "token": activityToken.token, "bundleId": bundleID,
+                "items": items, "eventVersion": version,
+            ]), (200..<300).contains(status), (try? NativeNotificationPolicy.boolean(response["deliveryConfigured"])) == true,
+                transport.current(), self?.activityToken?.token == activityToken.token else { return }
+            self?.hostOwnedActivityID = activityToken.id
         }
     }
 }

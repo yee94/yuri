@@ -2,6 +2,13 @@
 
 首页 chips 拖拽专项的最新修后源图、红绿证据及 UIKit 待验收路径见 [NEW-SESSION-STARTERS-DRAG-VALIDATION.md](./NEW-SESSION-STARTERS-DRAG-VALIDATION.md)。该专项只改 Starters，不改变下述 durable/admission 合同；旧验证批次不覆盖新的原生手势结论。
 
+## 2026-12-11：首发往返收敛与切后台续建（本轮优先）
+
+- 创建前在 `creating` receipt 中先持久化客户端生成的 `sessionID`（OpenCode `SessionID.create()` 同格式），`POST /api/session` 一次携带 `id`、冻结的 `agent` 与 `model`。创建响应已体现的选择字段直接记为 `configuration.*: acknowledged`，全部命中时跳过 `/model`、`/agent` 写入和 GET 核验；Host 忽略这些字段时仍按原 configure 路径写入并核验。
+- 创建途中 operation 退休（切后台、被覆盖）不再清理回执：保留 `creating + sessionID` 与首发快照，页面回到前台后自动续上同一次提交。续建先 `GET /api/session/{sessionID}`，存在则直接采用，404 才用同一 ID 再 POST 一次。非退休类失败与重开草稿仍按原规则清理。
+- Chat 首发：`uncertain:false` 的 pending 从未 dispatch（`send()` 在每次 dispatch 前先持久化 `uncertain:true`），`recoverPendingSend` 不再先读 inbox 与 exact message。新会话 Chat 以 `createdRootSession` 预置无父会话的 authority，首发前不再额外读一次会话记录；挂起或换 Host 后仍会重新读取。
+- 新的 Host 往返：创建 1 次、首发 prompt 1 次（Host 支持创建时选择时）。验证：`new-session*`、`state`、`desktop-first-send`、`business-request-owner`、`chat-goal-state` 合计 809 项，失败集合与改动前基线逐项一致（71 项为既有失败，集中在 page VM、native bundle、UI/AX 源码断言，与本次改动无关），新增 3 项通过。没有做真机、模拟器或真实 Host 计时验证。
+
 ## 2026-11-07：retained source / operation-only 恢复合同（本轮优先）
 
 本轮只改 `new-session.ts`、`new-session-admission.ts`、`new-session-page.tsx`、`new-session-fixture.tsx` 及其测试和本文；未改 application、state、runtime、Swift、composer 或外部 input/selection 模块。application 由 Tour owner 独占，下面接线交 main 协调。下文历史记录中的“未知后再次 POST”不再适用：未知首次 admission 一经记账，只允许按原 target/inputID 只读核验。

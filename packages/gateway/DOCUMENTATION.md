@@ -40,7 +40,7 @@
 | `assistants/` | Effect v4 Contact Harness (`service.ts`, `contact-runner.ts`, `harness.ts`, `agent-loop.ts`, `contact-protocol.ts`, `coding-tools.ts`), three-tier memory & debounced rolling summary (`contact-store.ts`, `memory.ts`, `summary.ts`), content-addressed attachment store (`contact-attachments.ts`), 26+ contact/Yuri/OpenCode tools (`contact-tools.ts`, `yuri-tools.ts`, `opencode-tools.ts`, `assign.ts`, `cards.ts`), project & remote watch tracking (`project-session-watch.ts`, `remote-watch-reconciler.ts`, `execution-target.ts`), WeCom / Lark / DingTalk adapters (`channels.ts`, `channel-adapters.ts`), and personal WeChat (`weixin.ts`) |
 | `gui-customization/` | Shared `yuri-customization` skill (`skill/SKILL.md` + `references/*`), bundled into `packages/web/dist-gateway/skill/`, and authenticated session and assistant helpers |
 | `automation/` | Effect `Schedule` cron tasks (`scheduled-tasks.ts`, disabled in dev mode unless `YURI_SCHEDULER_ENABLED=1`) and single-owner auto-accept/auto-delegate policies (`auto-policies.ts`, one active owner lock per shared OpenCode service with non-dev preemption and cross-gateway pause markers) |
-| `notifications/` | Web Push, APNs/Live Activity token store, Android native stream, unread store, session status/delivery projection (`/api/sessions/:id/delivery`), and family completion gate |
+| `notifications/` | Web Push, iOS APNs alerts and Host-driven Live Activity updates, Android native stream, unread store, session status/delivery projection (`/api/sessions/:id/delivery`), and family completion gate |
 | `workspace/` | Rust-accelerated FS list/find/fingerprint (`fs-service.ts`), dual-track code definition navigation (`code-navigation.ts`: lazy-started bounded LRU LSP + embedded TS service + static import/Rust declaration fallback via `/api/code/definition`), read-only & mutating Git (`git-service.ts`), projects, preview proxy, and remote terminal delegation (`terminal-service.ts`) |
 | `config/` | Settings store, providers/agents/commands/MCP/skills/themes entities |
 | `ops/` | Smart Summary / Small Model service (`small-model.ts`: `/api/small-model*`, `summaryCommitPrompt`/`summarySessionTitlePrompt`, OpenCode default & catalog fallback, custom API & saved-token test/discovery, 64k prompt clamping), 20+ provider quota probes (`quota.ts`, `magpie-quota.ts`), usage analytics, config-sync, host self-update (`host-update.ts`), and cloud TTS/STT endpoints (`voice.ts`) |
@@ -67,6 +67,12 @@ Unread snapshots require the global revision to be at least as high as every ses
 `/api/system/update` uses the same authorized plan and persisted operation for direct and Relay callers. An embedded host can report the version for each update kind and defer restart verification while a signed package is on trial. The Gateway keeps the operation in `restarting` until the target host verifies it.
 
 `POST /api/session/:sessionID/generate` waits for the complete side answer. The Bun listener and outbound OpenCode HTTP drivers disable the HTTP idle deadline for this request. The Relay Host dispatches the request in-process and passes through connection cancellation.
+
+### iOS notifications and Live Activities
+
+Set `YURI_PUSH_RELAY_URL` in the Host process to the HTTPS origin of the configured Push Relay. The Host also accepts loopback HTTP. Set `YURI_PUSH_APNS_ENV=sandbox` for development-signed apps. The default is `production` for TestFlight and App Store builds. The Push Relay owns the APNs key and allowed app bundle IDs. The Host signs requests with its existing Relay signing identity.
+
+iOS starts a Live Activity and registers its token with the current rows. After the Push Relay accepts registration, the Host owns updates and dismissal. It uses live session events to update visible root-session rows and ends the card when the last session finishes. A transient Relay or APNs failure keeps the last confirmed state and retries delivery. An accepted end or a permanent APNs rejection clears the token. The same Relay delivers iOS alerts from the existing notification fan-out.
 
 ## Validation & Debugging
 

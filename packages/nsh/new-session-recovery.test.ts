@@ -109,14 +109,35 @@ describe('retained new-session production owners with dependency-tracked lifecyc
     expect(root.requests.filter(item => item.method === 'POST').map(item => item.path)).toEqual(['/api/session', '/api/session/created/agent?directory=%2Frepo']);
   });
 
-  it('an interrupted create clears the attempt without sending on the replacement operation', async () => {
+  it('an interrupted create keeps its client session ID and resumes by reading it on the replacement operation', async () => {
     const owner = await open(); owner.setDraftText('frozen'); owner.setAttachments([file]);
     const gate = deferred<unknown>(); root.respond.mockImplementation((path: string) => path === '/api/session' ? gate.promise : []);
-    const flight = owner.submit(); await flush(); fresh(); gate.resolve({ id: 'created' });
+    const flight = owner.submit(); await flush();
+    const sessionID = root.requests[0]?.body.id as string, inputID = owner.inputID();
+    expect(sessionID).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    fresh(); gate.resolve({ id: sessionID });
     await expect(flight).rejects.toThrow('scope-changed');
-    expect(owner.phase()).toBe('draft'); expect(owner.durable.pendingSend()).toBeNull();
+    expect(owner.phase()).toBe('creating'); expect(owner.durable.pendingSend()?.id).toBe(inputID);
     expect(owner.durable.attachments()).toEqual([file]); expect(owner.durable.draft()).toBe('frozen');
-    expect(root.requests.map(item => [item.path, item.method, item.generation])).toEqual([['/api/session', 'POST', 1]]);
+    root.respond.mockImplementation(async (path: string) => path.startsWith(`/api/session/${sessionID}?`) ? { id: sessionID, location: { directory: '/repo' } } : []);
+    const handoff = await owner.submit();
+    expect(handoff).toMatchObject({ inputID, target: { id: sessionID, directory: '/repo' } });
+    expect(root.requests.map(item => [item.path.split('?')[0], item.method, item.generation])).toEqual([['/api/session', 'POST', 1], [`/api/session/${sessionID}`, 'GET', 2]]);
+  });
+
+  it('an interrupted create the Host never received is created once more under the same client ID', async () => {
+    const owner = await open(); owner.setDraftText('frozen');
+    root.respond.mockImplementation(async () => { fresh(); throw new Error('suspended'); });
+    await expect(owner.submit()).rejects.toThrow();
+    const sessionID = root.requests[0]?.body.id as string;
+    expect(owner.phase()).toBe('creating');
+    root.respond.mockImplementation(async (path: string, method: string, body: any) => {
+      if (path.startsWith(`/api/session/${sessionID}?`)) throw Object.assign(new Error('missing'), { status: 404 });
+      return path === '/api/session' && method === 'POST' ? { id: body.id, location: { directory: '/repo' } } : [];
+    });
+    expect((await owner.submit())?.target.id).toBe(sessionID);
+    const creates = root.requests.filter(item => item.path === '/api/session' && item.method === 'POST');
+    expect(creates.map(item => item.body.id)).toEqual([sessionID, sessionID]);
   });
 
   it('does not replay unknown model configuration or start the next Agent write under a replacement operation', async () => {

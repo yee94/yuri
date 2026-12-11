@@ -91,6 +91,7 @@ enum YuriLiveActivityManager {
     private static var dismissedSessionIDs = Set<String>()
     private static var trackedSessionIDs = Set<String>()
     private static var pushTokenTasks: [String: Task<Void, Never>] = [:]
+    private static var activityStateTasks: [String: Task<Void, Never>] = [:]
     private static var pushTokenListener: PushTokenListener?
 
     static func setPushTokenListener(_ listener: PushTokenListener?) {
@@ -121,6 +122,17 @@ enum YuriLiveActivityManager {
         }
         #endif
         return false
+    }
+
+    static func activeID(for sessionId: String) -> String? {
+        #if canImport(ActivityKit) && os(iOS)
+        if #available(iOS 17.0, *) {
+            return matchingActivities(sessionId: sessionId).first {
+                $0.activityState == .active || $0.activityState == .stale
+            }?.id
+        }
+        #endif
+        return nil
     }
 
     static func start(_ request: YuriLiveActivityRequest, pushEnabled: Bool = true) async throws -> String? {
@@ -367,11 +379,23 @@ private extension YuriLiveActivityManager {
                 )
             }
         }
+        activityStateTasks[activityId] = Task {
+            for await state in activity.activityStateUpdates {
+                if Task.isCancelled { break }
+                if state == .ended || state == .dismissed {
+                    if state == .ended { clearTask(for: sessionId) }
+                    else { markDismissed(sessionId) }
+                    cancelPushTokenTask(for: activityId)
+                    break
+                }
+            }
+        }
     }
 
     static func cancelPushTokenTask(for activityId: String) {
         pushTokenTasks[activityId]?.cancel()
         pushTokenTasks.removeValue(forKey: activityId)
+        activityStateTasks.removeValue(forKey: activityId)?.cancel()
     }
 
     static func emitPushToken(activityId: String, sessionId: String, token: String) {

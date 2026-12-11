@@ -126,7 +126,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
 function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onOpenProviders?: NativeNewSessionPageProps['onOpenProviders']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean; deviceChatPreferences?: NativeNewSessionPageProps['deviceChatPreferences'] }) {
   const ownership = props.ownership, owner = ownership.owner, remote = owner.remoteProject?.remote;
   const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
-  const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null });
+  const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null, resume: false });
   let addProjectRequested = false, openProvidersRequested = false, editor: InputRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false, restoreModelKeyboard = false, publishedSelection: string | undefined;
   let pendingProject: { project: Project | undefined; directory: string; remote?: RemoteProjectDraftTarget } | undefined;
   const alive = createActive(() => true, false), current = () => alive() && props.active() && owner.current() && !props.switching();
@@ -233,8 +233,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       try { handoff = ownership.transfer(receipt); props.onOpenChat(receipt.target, handoff, presentation); }
       catch (failure) { if (handoff) ownership.reclaim(handoff); if (keyboardHandoff != null && current()) keyboard.focus(); cancelKeyboardHandoff(); throw failure; }
     })));
-    if (!ownership.transferred()) batch(() => { previewFlight.cancel(); setState('preview', null); });
+    if (!ownership.transferred()) batch(() => { previewFlight.cancel(); setState({ preview: null, ...(!current() && owner.phase() !== 'draft' ? { resume: true } : {}) }); });
   }
+  // Backgrounding retires the page operation mid-submit; the durable receipt continues once it returns.
+  effect(() => { if (current() && state.resume()) untracked(() => { setState('resume', false); void submit(); }); });
   const attachDisabled = () => !current() || !!state.preview() || state.attaching() || state.mode() === 'shell' || owner.durable.status() !== 'ready';
   async function attach(kind: 'images' | 'files') {
     if (attachDisabled()) return;
