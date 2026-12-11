@@ -2907,10 +2907,13 @@ export function DesktopSidebar(props: {
           row.kind === 'session-row' || row.kind === 'task-card',
       );
       const own = sessionRows.filter(row => row.item.entityKey === activeKey);
+      const preferPinned = preferredFocusScope?.sessionId === own[0]?.item.orderId &&
+        preferredFocusScope?.focusRevision === focusRev && preferredFocusScope.scope === 'pinned';
       const row =
         view === 'tasks'
           ? own[0]
-          : (own.find(r => r.dragScope.startsWith('remote-project:')) ?? own.find(r => r.dragScope === PINNED_SESSION_ORDER_SCOPE));
+          : (preferPinned ? own.find(r => r.dragScope === PINNED_SESSION_ORDER_SCOPE) : undefined) ??
+            own.find(r => r.dragScope.startsWith('remote-project:')) ?? own.find(r => r.dragScope === PINNED_SESSION_ORDER_SCOPE);
       if (!row) return;
       const scopeRows = unifiedRowsForDragScope(rows, row.dragScope);
       const scope = parseUnifiedDragScope(row.dragScope);

@@ -143,7 +143,7 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(newSessionSrc).toContain('duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS');
     expect(newSessionSrc).toContain('containerWidth={previewColumnWidth}');
     expect(newSessionSrc).toContain("overflow: 'hidden'");
-    expect(sendFlightDuration).toBe(400);
+    expect(sendFlightDuration).toBe(440);
     expect(DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS).toBe(sendFlightDuration);
     expect(DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS).toBe(sendFlightDuration);
     expect(DESKTOP_NEW_SESSION_GLIDE_DURATION_MS).toBe(sendFlightDuration);
@@ -164,10 +164,10 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(chatSrc).toContain('duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS');
     expect(chatSrc).toContain('gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}');
     expect(chatSrc).not.toContain('paddingTop: 24, opacity: sendFlight.pending()');
-    expect(chatSrc).toContain('...(composerEntryAnimating() ? composerEntryMotion.style : {})');
+    expect(chatSrc).toContain('...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {})');
     expect(chatSrc).not.toContain('...composerEntryMotion.style');
     const trayIdx = chatSrc.indexOf('<DesktopTraySlide open={composerTrayOpen}>');
-    const entryStyleIdx = chatSrc.indexOf('...(composerEntryAnimating() ? composerEntryMotion.style : {})');
+    const entryStyleIdx = chatSrc.indexOf('...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {})');
     expect(trayIdx).toBeGreaterThan(-1);
     expect(entryStyleIdx).toBeGreaterThan(trayIdx);
     expect(chatSrc).not.toMatch(/composerEntryMotion[\s\S]{0,240}scale/);

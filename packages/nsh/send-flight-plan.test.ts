@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSendFlightPlan, sendFlightDuration, sendFlightEase, sendFlightPreviousRowOffset } from './send-flight-plan';
+import { createSendFlightPlan, sendFlightDuration, sendFlightEase, sendFlightEaseX, sendFlightPreviousRowOffset, sendFlightScaleEase, sendFlightSpringDeadlineFor, sendFlightSpringXFor, sendFlightStartScaleX, sendFlightStartScaleY } from './send-flight-plan';
 
 const source = { x: 20, y: 640, width: 260, height: 38 };
 const target = { x: 100, y: 580, width: 260, height: 124 };
@@ -154,29 +154,58 @@ describe('text flight geometry', () => {
     { name: 'two wrapped lines', height: 56, y: 530 },
     { name: 'ten-line collapsed preview with disclosure control', height: 260, y: 320 },
     { name: 'unfolded long text which fits the transcript', height: 530, y: 70 },
-  ])('keeps the measured $name inside the transcript throughout a 400ms flight', ({ height, y }) => {
+  ])('keeps the measured $name inside the transcript throughout a 440ms iMessage-arc flight', ({ height, y }) => {
     const landing = { ...target, y, height };
     const visible = { ...surface, height: surface.height - sample.composerHeight };
     const { dx, dy } = textPlan(22).flightOffset(source, landing, visible);
     expect(dx).toBeLessThan(0);
     expect(dy).toBeGreaterThan(0);
-    expect(sendFlightDuration).toBe(400);
+    expect(sendFlightDuration).toBe(440);
     const [, y1, , y2] = sendFlightEase;
+    const [, x1, , x2] = sendFlightEaseX;
+    const [, s1, , s2] = sendFlightScaleEase;
+    const sampleBezier = (t: number, p1: number, p2: number) => 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3;
     let previous = Infinity;
-    for (let frame = 0; frame <= 14; frame += 1) {
-      const t = frame / 14;
-      const eased = 3 * (1 - t) ** 2 * t * y1 + 3 * (1 - t) * t ** 2 * y2 + t ** 3;
-      const remaining = 1 - eased;
-      const left = landing.x + dx * remaining;
-      const top = landing.y + dy * remaining;
+    let previousScaleX = 0;
+    let previousScaleY = 0;
+    for (let frame = 0; frame <= 20; frame += 1) {
+      const t = frame / 20;
+      const easedY = sampleBezier(t, y1, y2);
+      const easedX = sampleBezier(t, x1, x2);
+      const easedScale = sampleBezier(t, s1, s2);
+      const remainingY = 1 - easedY;
+      const remainingX = 1 - easedX;
+      const left = landing.x + dx * remainingX;
+      const top = landing.y + dy * remainingY;
+      const scaleX = sendFlightStartScaleX + (1 - sendFlightStartScaleX) * easedScale;
+      const scaleY = sendFlightStartScaleY + (1 - sendFlightStartScaleY) * easedScale;
       expect(left).toBeGreaterThanOrEqual(surface.x);
       expect(left + landing.width).toBeLessThanOrEqual(surface.x + surface.width);
       expect(top).toBeGreaterThanOrEqual(surface.y);
       expect(top + landing.height).toBeLessThanOrEqual(surface.y + surface.height - sample.composerHeight);
       expect(top).toBeLessThan(previous);
+      expect(scaleX).toBeGreaterThanOrEqual(previousScaleX);
+      expect(scaleY).toBeGreaterThanOrEqual(previousScaleY);
+      expect(scaleX).toBeLessThanOrEqual(1);
+      expect(scaleY).toBeLessThanOrEqual(1);
+      if (frame > 0 && frame < 20) expect(easedX).toBeGreaterThan(easedY);
       previous = top;
+      previousScaleX = scaleX;
+      previousScaleY = scaleY;
     }
     expect(previous).toBe(y);
+    expect(previousScaleX).toBe(1);
+    expect(previousScaleY).toBe(1);
+  });
+
+  it('relaxes horizontal spring stiffness and settle deadline for wide desktop top-left launches', () => {
+    const narrow = sendFlightSpringXFor(80);
+    const wide = sendFlightSpringXFor(680);
+    expect(narrow.stiffness).toBe(210);
+    expect(wide.stiffness).toBe(155);
+    expect(wide.stiffness).toBeLessThan(narrow.stiffness);
+    expect(sendFlightSpringDeadlineFor(80)).toBe(520);
+    expect(sendFlightSpringDeadlineFor(680)).toBe(600);
   });
 
   it('lets an over-viewport message rise from the composer with its top clipped', () => {

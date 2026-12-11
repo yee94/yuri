@@ -6,7 +6,10 @@ import * as plan from './send-flight-plan';
 function animated(value: (progress: number) => number) {
   return {
     value,
-    interpolate({ inputRange: [start, end], outputRange: [from, to] }: { inputRange: number[]; outputRange: number[] }) {
+    interpolate({ inputRange: [start, end], outputRange: [from, to] }: { inputRange: number[]; outputRange: Array<number | string> }) {
+      if (typeof from === 'string' || typeof to === 'string') {
+        return animated(progress => (value(progress) - start) / (end - start));
+      }
       return animated(progress => from + (to - from) * Math.max(0, Math.min(1, (value(progress) - start) / (end - start))));
     },
     add(offset: ReturnType<typeof animated>) { return animated(progress => value(progress) + offset.value(progress)); },
@@ -33,7 +36,11 @@ const native = {
     return Object.assign(() => value, { set(next: T) { value = next; } });
   },
   createAnimatedValue: () => animated(progress => progress),
-  Animated: { timing: () => ({ start: () => new Promise(() => {}), stop: () => {} }) },
+  Animated: {
+    timing: () => ({ start: () => new Promise(() => {}), stop: () => {} }),
+    spring: () => ({ start: () => new Promise(() => {}), stop: () => {} }),
+    parallel: () => ({ start: () => new Promise(() => {}), stop: () => {} }),
+  },
 };
 
 const kit = {
@@ -131,6 +138,8 @@ describe('the native send handoff', () => {
     expect(flight.moving()).toBe(true);
     expect(flight.hidesBubble(id)).toBe(false);
     expect(flight.composerSnapshot('', false, held)).toBe(held.text);
+    const transforms = flight.textTranslation(id) as Array<{ scaleX?: ReturnType<typeof animated>; scaleY?: ReturnType<typeof animated> }> | undefined;
+    expect(transforms?.find(item => item.scaleX || item.scaleY)).toBeUndefined();
   });
 
   it('holds the draft across the List commit and clears only when the laid-out bubble is visible', async () => {
@@ -224,21 +233,35 @@ describe('the native send handoff', () => {
     flight.destination(id, view(async () => target));
     await vi.advanceTimersByTimeAsync(0);
     expect(flight.moving()).toBe(true);
-    const transforms = flight.textTranslation(id) as Array<{ translateX?: ReturnType<typeof animated>; translateY?: ReturnType<typeof animated> }> | undefined;
+    const transforms = flight.textTranslation(id) as Array<{ translateX?: ReturnType<typeof animated>; translateY?: ReturnType<typeof animated>; scaleX?: ReturnType<typeof animated>; scaleY?: ReturnType<typeof animated> }> | undefined;
     const startX = transforms?.find(item => item.translateX)?.translateX?.value(0);
     const startY = transforms?.find(item => item.translateY)?.translateY?.value(0);
+    const startScaleX = transforms?.find(item => item.scaleX)?.scaleX?.value(0);
+    const startScaleY = transforms?.find(item => item.scaleY)?.scaleY?.value(0);
+    const endScaleX = transforms?.find(item => item.scaleX)?.scaleX?.value(1);
+    const endScaleY = transforms?.find(item => item.scaleY)?.scaleY?.value(1);
     // Launches horizontally centered on the editor and vertically aligned with its text origin, staying above the keyboard (500).
     expect(startX).toBe(24 + 342 / 2 - (240 + 126 / 2));
     expect(startY).toBe(415 + 10 - 210 - 6);
+    expect(startScaleX).toBe(plan.sendFlightStartScaleX);
+    expect(startScaleY).toBe(plan.sendFlightStartScaleY);
+    expect(endScaleX).toBe(1);
+    expect(endScaleY).toBe(1);
+    expect(flight.textOpacity(id)).toBeDefined();
+    expect(flight.hidesPostFlightChrome()).toBe(true);
     expect(target.pagePosition.y + target.bounds.size.height + startY!).toBeLessThanOrEqual(500);
     // Once posed inside the viewport, confirmReveal clears the held composer snapshot on the next frame instead of waiting for extra followToEnd polls.
     flight.confirmReveal(id, view(async () => rect(0, 246, 1, 1)));
     await vi.advanceTimersByTimeAsync(16);
     expect(flight.composerSnapshot('', false, held)).toBe('');
+    await vi.advanceTimersByTimeAsync(plan.sendFlightStatusLeadMs);
+    expect(flight.hidesPostFlightChrome()).toBe(false);
   });
 
-  it('forwards custom duration to Animated.timing and defaults to sendFlightDuration when omitted', async () => {
+  it('uses native physical Animated.spring + Animated.parallel by default and falls back to Animated.timing for custom durations', async () => {
     const timingSpy = vi.spyOn(native.Animated, 'timing');
+    const springSpy = vi.spyOn(native.Animated, 'spring');
+    const parallelSpy = vi.spyOn(native.Animated, 'parallel');
     try {
       const defaultFlight = createNativeSendFlight(false, () => 80);
       defaultFlight.transcriptRef(view(async () => rect(0, 0, 390, 800)));
@@ -246,17 +269,21 @@ describe('the native send handoff', () => {
       defaultFlight.measureRow(id, 60);
       defaultFlight.destination(id, view(async () => rect(240, 210, 126, 34)));
       await vi.advanceTimersByTimeAsync(0);
-      expect(timingSpy).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ duration: plan.sendFlightDuration }));
+      expect(parallelSpy).toHaveBeenCalledTimes(1);
+      expect(springSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 1, stiffness: plan.sendFlightSpringX.stiffness }));
+      expect(springSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 1, stiffness: plan.sendFlightSpringBloom.stiffness }));
 
-      const desktopFlight = createNativeSendFlight(false, () => 80);
-      desktopFlight.transcriptRef(view(async () => rect(0, 0, 390, 800)));
-      desktopFlight.begin(id, Promise.resolve(rect(24, 640, 342, 44)), { reserveRow: true, duration: 320 });
-      desktopFlight.measureRow(id, 60);
-      desktopFlight.destination(id, view(async () => rect(240, 210, 126, 34)));
+      const customFlight = createNativeSendFlight(false, () => 80);
+      customFlight.transcriptRef(view(async () => rect(0, 0, 390, 800)));
+      customFlight.begin(id, Promise.resolve(rect(24, 640, 342, 44)), { reserveRow: true, duration: 320 });
+      customFlight.measureRow(id, 60);
+      customFlight.destination(id, view(async () => rect(240, 210, 126, 34)));
       await vi.advanceTimersByTimeAsync(0);
       expect(timingSpy).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ duration: 320 }));
     } finally {
       timingSpy.mockRestore();
+      springSpy.mockRestore();
+      parallelSpy.mockRestore();
     }
   });
 });
@@ -321,7 +348,7 @@ describe('desktop send flight', () => {
     native.platform.desktop = false;
   });
 
-  it.each([false, true])('launches wide desktop text bubbles from composer start X and flies media without mobile snapshot capture (contact=%s)', async (contact) => {
+  it.each([false, true])('launches wide desktop text bubbles from composer top-left text origin and flies media without mobile snapshot capture (contact=%s)', async (contact) => {
     native.platform.os = 'macos';
     native.platform.desktop = true;
     const flight = createNativeSendFlight(contact, () => 124, undefined, () => ({ contentHeight: 188, viewportHeight: 800 }), () => 0);
@@ -336,7 +363,8 @@ describe('desktop send flight', () => {
     const startX = transforms?.find(item => item.translateX)?.translateX?.value(0);
     const startY = transforms?.find(item => item.translateY)?.translateY?.value(0);
     expect(startX).toBe(376 - (1080 + 12));
-    expect(startY).toBe(690 + (contact ? 5 : 0) - 260 - 6);
+    expect(startY).toBe(48 + 752 - 124 + plan.sendFlightDesktopLaunchTuck - (260 + 34));
+    expect((transforms as Array<{ scaleX?: unknown; scaleY?: unknown }>)?.find(item => item.scaleX)).toBeDefined();
 
     // Media sends on desktop skip mobile native snapshot capture and animate directly once stable.
     flight.begin('media-desktop', Promise.resolve(rect(376, 640, 200, 32)), { reserveRow: true, media: true, followToEnd: true });
@@ -345,5 +373,44 @@ describe('desktop send flight', () => {
     await vi.advanceTimersByTimeAsync(32);
     expect(flight.capture()).toBeNull();
     expect(flight.moving()).toBe(true);
+  });
+
+  it('waits for detached instant-scroll rows to enter and settle in the visible surface, survives pre-commit remounts, refreshes bottom previousRows, and launches full spring flight', async () => {
+    const flight = createNativeSendFlight(false, () => 124, undefined, () => ({ contentHeight: 1600, viewportHeight: 800 }), () => 0);
+    const scrollToEnd = vi.fn();
+    flight.transcriptRef(Object.assign(view(async () => rect(240, 48, 1040, 752)), { scrollToEnd }));
+    // Old history row mounted while detached; outgoing row briefly remounts during virtualized jump.
+    const untrackOld = flight.trackRow('old-history-row');
+    flight.begin(id, Promise.resolve(rect(376, 690, 768, 44)), { reserveRow: true, followToEnd: true, fromDetached: true });
+    untrackOld();
+    const untrackTransient = flight.trackRow(id);
+    const transientView = view(async () => rect(1080, 900, 56, 34));
+    flight.measureRow(id, 62);
+    flight.destination(id, transientView);
+    flight.detach(transientView);
+    untrackTransient();
+    expect(flight.pending()?.id).toBe(id);
+
+    // Bottom row + remounted outgoing row arrive at the bottom.
+    flight.trackRow('bottom-row');
+    flight.trackRow(id);
+    // Call 1: still offscreen below surface (y=900); Calls 2-5: inside surface settling (y=680 before commit);
+    // Call 6: post-commit before follow_end settles (y=660 -> bottom 694 > surface bottom 676);
+    // Call 7: post-commit settled inside surface (y=620 -> bottom 654 <= 676).
+    let calls = 0;
+    const measure = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return rect(1080, 900, 56, 34);
+      if (calls <= 5) return rect(1080, 680, 56, 34);
+      if (calls === 6) return rect(1080, 660, 56, 34);
+      return rect(1080, 620, 56, 34);
+    });
+    flight.destination(id, view(measure));
+    await vi.advanceTimersByTimeAsync(120);
+    expect(flight.moving()).toBe(true);
+    expect(flight.textTranslation(id)).toBeDefined();
+    expect(flight.rowOffset('bottom-row')).toBeDefined();
+    expect(flight.rowOffset('old-history-row')).toBeUndefined();
+    expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
   });
 });

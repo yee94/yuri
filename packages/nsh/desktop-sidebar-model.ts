@@ -238,7 +238,7 @@ export function toRemoteSessionRecord(input: {
     sessionId: input.row.id,
     directory: input.row.directory,
     title: input.row.title,
-    activityAt: Math.max(input.row.activity, input.row.updated),
+    activityAt: input.row.activity,
     createdAt: input.row.created ?? 0,
     metadata: input.row.metadata,
     ...(input.branch ? { branch: input.branch } : {}),
@@ -947,10 +947,6 @@ export function resolveUnifiedDragCommit(
 /** Orderable shape consumed by `buildSessionReorderMutation` for `__pinned__` / `__tasks__` commits. */
 export function unifiedOrderableItems(
   items: readonly UnifiedSessionRecord[],
-): Array<{ id: string; updated: number; metadata?: Row }> {
-  return items.map(item => ({
-    id: item.orderId,
-    updated: item.activityAt,
-    ...(item.metadata ? { metadata: item.metadata } : {}),
-  }));
+): Array<{ id: string; updated: number }> {
+  return items.map(item => ({ id: item.orderId, updated: item.activityAt }));
 }

@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -46,6 +46,9 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const extraSessionCount = ${JSON.stringify(options?.extraSessionCount ?? 0)};
       const pagedSessions = ${JSON.stringify(options?.pagedSessions === true)};
       const pinnedSessions = ${JSON.stringify(options?.pinnedSessions === true)};
+      const configSyncDemo = ${JSON.stringify(options?.configSyncDemo === true)};
+      const longHistoryCount = ${JSON.stringify(options?.longHistoryCount ?? 0)};
+      const configSyncApplies = [];
       let qadRevision = 1;
       let qadPaused = false;
       let qadAutoReplied = false;
@@ -60,6 +63,15 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       let remoteTitleReads = 0;
       let serverPinnedSessionIds = pinnedSessions ? ['ses_pin_yuri', 'ses_pin_tools'] : [];
       const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
+      const mixedTaskOrder = ${options?.mixedTaskOrder === true};
+      const remoteEnabled = mixedTaskOrder || ${options?.smartTitle === 'remote'};
+      const fixtureNow = Date.now();
+      const remoteRows = mixedTaskOrder ? [remoteSession, { ...remoteSession, id: 'ses_remote_history', title: 'Remote history' }].map((row, index) => ({
+        ...row,
+        time: { updated: fixtureNow - 10_000 - index },
+        metadata: { yuri: { titleRefresh: { activityUpdatedAt: fixtureNow - (30_000 + index * 30_000) } } },
+      })) : [remoteSession];
+      const sessionOrder = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
       const qadSnapshot = () => {
         const now = Date.now();
         return {
@@ -125,7 +137,24 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             return {
               selected: connectionId,
               runtimeScope,
-              connections: [{ id: connectionId, transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1 }],
+              connections: [
+                { id: connectionId, transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1 },
+                ...(configSyncDemo
+                  ? [{ id: 'ssh:dev-box', transportID: 'ssh-dev-box', transport: 'ssh', sshHostId: 'dev-box', label: 'Dev Box', url: 'http://127.0.0.1:43456', lastUsedAt: 2 }]
+                  : []),
+              ],
+            };
+          }
+          if (configSyncDemo && name === 'connection.activate') {
+            const id = String(input?.id ?? '');
+            return {
+              runtimeScope: { hostID: id, lease: id === 'local' ? 'desktop-lease' : 'remote-lease' },
+            };
+          }
+          if (configSyncDemo && name === 'desktop.ssh.list') {
+            return {
+              hosts: [{ id: 'dev-box', label: 'Dev Box', host: 'dev.internal', user: 'ops', port: 22, remotePort: 3456, createdAt: 1, updatedAt: 1 }],
+              statuses: { 'dev-box': { id: 'dev-box', phase: 'connected', connectionId: 'ssh:dev-box', localPort: 43456, updatedAt: 1 } },
             };
           }
           if (name === 'runtime.stream' || name === 'runtime.stop') return true;
@@ -150,13 +179,24 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             }
             return { saved: true, path: '/Users/dev/Downloads/' + input.filename };
           }
-          if (${options?.smartTitle === 'remote'} && name === 'runtime.remoteRequest') {
+          if (remoteEnabled && name === 'runtime.remoteRequest') {
             if (Object.keys(remoteTarget).some(key => input.remoteTarget?.[key] !== remoteTarget[key])) {
               return { status: 403, body: {} };
             }
             const path = input.path;
+            if (mixedTaskOrder && path === '/summaries') return { status: 200, body: { hostId: remoteTarget.hostId, stale: false, projects: [] } };
+            if (mixedTaskOrder && path === '/api/yuri/session-index') return { status: 200, body: {
+              available: true, revision: 1, pinnedSessionIds: [], directories: [{ directory: '/remote/repo', lastSyncedAt: fixtureNow,
+                sessions: [...remoteRows, { ...remoteSession, id: 'settled', time: { updated: fixtureNow, settled: fixtureNow } }] }],
+            } };
+            if (mixedTaskOrder && path.startsWith('/api/session?')) return { status: 200, body: { data: [
+              ...remoteRows, { ...remoteSession, id: 'settled', title: 'Settled remote' }, { ...remoteSession, id: 'outside-index', title: 'Historical remote' },
+            ], cursor: {} } };
+            if (mixedTaskOrder && path === '/api/session-folders/order') return { status: 200, body: {
+              revision: 2, sessionOrderByScope: { '/remote/repo': input.body?.order ?? [] }, sessionOrderActivityByScope: { '/remote/repo': input.body?.activity ?? {} },
+            } };
             if (path.startsWith('/api/git/worktrees?')) return { status: 200, body: [] };
-            if (path.startsWith('/api/session?')) return { status: 200, body: { data: [remoteSession], cursor: {} } };
+            if (path.startsWith('/api/session?')) return { status: 200, body: { data: remoteRows, cursor: {} } };
             if (path === '/api/yuri/sessions/ses_remote/metadata' && input.method === 'PUT') {
               const refresh = input.body?.patch?.yuri?.titleRefresh;
               if (input.body?.directory !== remoteSession.directory || refresh?.lastAutoTitle !== remoteSession.title || typeof refresh.requestedAt !== 'number') {
@@ -170,18 +210,58 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               remoteSession.title = 'Generated remote title';
               return { status: 200, body: { data: remoteSession } };
             }
+            if (mixedTaskOrder && path.startsWith('/api/session/ses_remote?')) return { status: 200, body: { data: remoteRows[0] } };
             return { status: 404, body: {} };
           }
           if (name !== 'runtime.request') return null;
 
           const p = input.path;
           let body = {};
-          if (${options?.smartTitle === 'remote'} && p === '/api/hosts') {
+          if (remoteEnabled && p === '/api/hosts') {
             body = {
               supported: true, hubId: remoteTarget.hubId,
               hosts: [{ id: remoteTarget.hostId, instanceId: remoteTarget.instanceId, scopeGeneration: remoteTarget.scopeGeneration, name: 'Remote Host', source: 'relay', state: 'connected' }],
               projects: [{ id: 'remote-project', hostId: remoteTarget.hostId, remoteProjectId: 'peer-project', path: '/remote/repo', remoteState: 'ok' }],
             };
+          } else if (configSyncDemo && p === '/api/yuri/config-sync/remote/dev-box/inspect') {
+            const dir = input.body?.direction === 'pull' ? 'pull' : 'push';
+            body = {
+              connectionId: 'ssh:dev-box',
+              direction: dir,
+              sourceInventory: {
+                files: [
+                  { path: dir === 'push' ? 'opencode.jsonc' : 'opencode.json', bytes: 256 },
+                  { path: 'AGENTS.md', bytes: 80 },
+                ],
+                directories: [{ path: 'skills', fileCount: 2, bytes: 1024 }],
+                agentsRoot: { fileCount: 3, bytes: 2048 },
+                providerCredentials: { count: 1, providers: ['openai'] },
+                magpie: { configured: true, fileCount: 1, bytes: 320 },
+              },
+              destinationExisting: dir === 'push' ? ['opencode.json', 'AGENTS.md'] : ['AGENTS.md'],
+              destinationAgentsRootExists: false,
+              destinationProviderCredentialsExists: false,
+              destinationMagpieExists: false,
+              runs: configSyncApplies,
+            };
+          } else if (configSyncDemo && p === '/api/yuri/config-sync/remote/dev-box/apply') {
+            const run = {
+              id: 'sync-smoke-' + (configSyncApplies.length + 1),
+              instanceId: 'ssh:dev-box',
+              direction: input.body?.direction === 'pull' ? 'pull' : 'push',
+              status: 'success',
+              startedAt: Date.now() - 50,
+              endedAt: Date.now(),
+              summary: {
+                files: Array.isArray(input.body?.selections?.files) ? input.body.selections.files.length : 0,
+                directories: Array.isArray(input.body?.selections?.directories) ? input.body.selections.directories.length : 0,
+                agentsRoot: input.body?.selections?.agentsRoot === true,
+                providerCredentials: input.body?.selections?.providerCredentials === true,
+                magpie: input.body?.selections?.magpie === true,
+              },
+            };
+            configSyncApplies.unshift(run);
+            body = { ok: true, syncRunId: run.id, run, runs: configSyncApplies };
           } else if (p === '/api/config/settings') {
             body = { projects: [
               { id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' },
@@ -213,7 +293,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                 ...(pagedSessions ? { hasMore: true, nextCursor: 'cur_page_2' } : {}),
                 sessions: [
                   ...createdSessions,
-                  { id: 'ses_desk_1', title: sessionTitle, model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon' }, time: { updated: Date.now() } },
+                  { id: 'ses_desk_1', title: sessionTitle, model: { providerID: 'magpie-agy-tui', id: 'gemini-4-neon' }, time: { updated: mixedTaskOrder ? fixtureNow : Date.now() } },
                   { id: 'ses_desk_run', title: 'Live running task', time: { updated: Date.now() - 120_000 } },
                   ...(pinnedSessions ? [{ id: 'ses_pin_yuri', title: 'Review changes', metadata: { branch: 'main' }, time: { created: Date.now() - 1000, updated: Date.now() - 1000 } }] : []),
                   ...Array.from({ length: extraSessionCount }, (_, idx) => ({
@@ -247,7 +327,13 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               });
             }
           } else if (p === '/api/session-folders/order') {
-            body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
+            if (mixedTaskOrder && input.method === 'POST') {
+              const { scopeKey, order, activity } = input.body;
+              sessionOrder.sessionOrderByScope[scopeKey] = order;
+              sessionOrder.sessionOrderActivityByScope[scopeKey] = activity;
+              sessionOrder.revision++;
+            }
+            body = sessionOrder;
           } else if (p === '/api/yuri/assistants/capability') {
             body = { supported: true, enabled: true };
           } else if (p === '/api/yuri/assistants/snapshot') {
@@ -274,6 +360,14 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               ...(pinnedSessions ? { ses_pin_yuri: { type: 'running' } } : {}),
             } };
           } else if (p.startsWith('/api/session/ses_desk_1/message')) {
+            const olderTurns = [];
+            for (let i = longHistoryCount; i >= 1; i--) {
+              const tall = Array.from({ length: 12 }, (_, k) => 'Line ' + (k + 1) + ' of older assistant reply #' + i + ' with extra prose to force tall virtualized row remeasurement.').join('\\n');
+              olderTurns.push(
+                { id: 'older_ast_' + i, type: 'assistant', parentID: 'older_usr_' + i, finish: 'stop', content: [{ type: 'text', text: tall }] },
+                { id: 'older_usr_' + i, type: 'user', text: 'Older user prompt #' + i },
+              );
+            }
             body = {
               data: [
                 ...sentSessionUsers,
@@ -291,6 +385,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                   type: 'user',
                   text: 'Update snapshot file',
                 },
+                ...olderTurns,
               ],
               complete: true,
             };
@@ -1472,7 +1567,7 @@ describe('Yuri NSH Desktop PC client', () => {
         await app.waitUntil(() => app.value("id:desktop-composer-input") === text);
         await app.clock.pause();
         await app.press("id:desktop-composer-send");
-        // Unified send-flight runs at 400ms across New Session, Session, and Assistant chats: still mid-flight after 340ms, then settles cleanly.
+        // Unified native spring send-flight runs across New Session, Session, and Assistant chats: still mid-flight after 340ms, then settles cleanly.
         await app.clock.runFor(100);
         expect(app.shows(flightId)).toBe(true);
         await app.clock.runFor(240);
@@ -1493,6 +1588,34 @@ describe('Yuri NSH Desktop PC client', () => {
       await assertFlight("id:assistant-send-flight", "hello bot flight");
       await assertFlight("id:assistant-send-flight", "second bot flight");
     `, { platform: 'macos', clock: true });
+  }, 60_000);
+
+  test('runs native send-flight animation after snapping to bottom from detached older history', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+
+      // Scroll far up into older history so scroll.following() detaches.
+      for (let i = 0; i < 20 && !app.shows("Older user prompt #1"); i++) {
+        await app.scroll("id:desktop-chat-transcript", -1200);
+      }
+      await app.waitFor("Older user prompt #1");
+
+      await app.type("id:desktop-composer-input", "detached flight check");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "detached flight check");
+      await app.clock.pause();
+      await app.press("id:desktop-composer-send");
+      await app.clock.runFor(120);
+      expect(app.shows("id:session-send-flight")).toBe(true);
+      await app.clock.runFor(240);
+      expect(app.shows("id:session-send-flight")).toBe(true);
+      await app.clock.resume();
+      await app.waitFor("id:session-send-flight", { state: "gone" });
+      await app.waitFor("detached flight check");
+      expect(app.value("id:desktop-composer-input")).toBe("");
+    `, { platform: 'macos', clock: true, longHistoryCount: 40 });
   }, 60_000);
 
   test('optimistically clears composer quotes and runs native send-flight animation on quoted sends', () => {
@@ -1657,8 +1780,8 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(app.shows("id:desktop-new-session-send-preview")).toBe(true);
       expect(app.shows("id:session-send-flight")).toBe(true);
 
-      // Advance past the 400ms flight while session creation (600ms) is still in flight so we can verify landed preview geometry.
-      await app.clock.runFor(340);
+      // Advance past the native spring flight deadline (up to 600ms on wide horizontal launches) while session creation (750ms) is still in flight so we can verify landed preview geometry.
+      await app.clock.runFor(520);
       expect(app.shows("id:session-send-flight")).toBe(false);
       await app.waitFor("id:session-user-text-bubble");
       const previewBubble = app.layout("id:session-user-text-bubble");
@@ -1693,7 +1816,7 @@ describe('Yuri NSH Desktop PC client', () => {
       const existingComposer = app.layout("id:desktop-composer-card");
       expect(existingComposer.y).toBeGreaterThan(beforeComposer.y + 100);
       expect(Math.abs(existingComposer.x - beforeComposer.x)).toBeLessThanOrEqual(2);
-    `, { platform: 'macos', clock: true, createSessionDelayMs: 600 });
+    `, { platform: 'macos', clock: true, createSessionDelayMs: 750 });
   }, 60_000);
 
   test('generates a smart title from inline rename and preserves the draft when the request fails', () => {
@@ -1725,6 +1848,38 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("Generated remote title", { timeout: 10000 });
       expect(app.shows("Remote original title")).toBe(false);
     `, { platform: 'macos', smartTitle: 'remote' });
+  }, 60_000);
+
+  test('moves local and remote tasks with the keyboard while keeping remote history in place', () => {
+    runDesktopSmoke(`
+      const local = "id:desktop-session-row-ses_desk_1";
+      const remote = "id:desktop-remote-task-remote-project-ses_remote";
+      const history = "id:desktop-remote-task-remote-project-ses_remote_history";
+      const ordered = (...rows) => rows.every((row, i) => i === 0 || app.layout(rows[i - 1]).y < app.layout(row).y);
+      await app.press("id:desktop-sidebar-view-tasks");
+      await app.waitFor(history);
+      expect(app.shows('id:desktop-remote-task-remote-project-outside-index')).toBe(false);
+      expect(app.shows('id:desktop-remote-task-remote-project-settled')).toBe(false);
+      expect(ordered(local, remote, history)).toBe(true);
+      await app.press(local);
+      await app.waitFor("id:desktop-composer-input");
+      await app.keyboard.press("mod+shift+down");
+      await app.waitUntil(() => ordered(remote, local, history));
+      await app.press("Remote original title");
+      await app.keyboard.press("mod+shift+down");
+      await app.waitUntil(() => ordered(local, remote, history));
+      await app.press('id:desktop-sidebar-view-projects');
+      const projectRemote = 'id:desktop-remote-session-remote-project-ses_remote';
+      const projectHistory = 'id:desktop-remote-session-remote-project-ses_remote_history';
+      await app.waitFor('id:desktop-remote-session-remote-project-outside-index');
+      await app.keyboard.press('mod+shift+down');
+      await app.waitUntil(() => ordered(projectHistory, projectRemote));
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor(history);
+      expect(ordered(local, remote, history)).toBe(true);
+      expect(app.shows('id:desktop-remote-task-remote-project-outside-index')).toBe(false);
+      expect(app.shows('id:desktop-remote-task-remote-project-settled')).toBe(false);
+    `, { platform: 'macos', mixedTaskOrder: true });
   }, 60_000);
 
   test('shows the pin icon, project and known branch for pinned sessions in Projects', () => {
@@ -2219,5 +2374,40 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-project-show-more-proj_1");
       await app.waitFor("id:desktop-project-show-fewer-proj_1", { state: "gone" });
     `, { platform: 'macos', extraSessionCount: 18 });
+  }, 60_000);
+
+  test('opens Config Sync dialog from Remote Instances settings, switches direction, and applies selected items', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("id:desktop-footer-settings");
+      await app.waitFor("id:desktop-settings-window");
+      await app.press("id:desktop-settings-nav-instances");
+      // SSH host appears only once (in the SSH section, never duplicated in the Instances list)
+      await app.waitFor("id:desktop-ssh-sync-config-dev-box");
+      await app.waitFor("id:desktop-settings-sync-config-ssh:dev-box", { state: "gone" });
+      await app.press("id:desktop-ssh-sync-config-dev-box");
+      await app.waitFor("id:desktop-config-sync-dialog");
+      await app.waitFor("id:desktop-config-sync-file-opencode.jsonc");
+      await app.waitFor("id:desktop-config-sync-dir-skills");
+      await app.waitFor("id:desktop-config-sync-credentials");
+      await app.waitFor("id:desktop-config-sync-magpie");
+
+      // Switch to pull direction and back to push
+      await app.press("id:desktop-config-sync-dir-pull");
+      await app.waitFor("id:desktop-config-sync-file-opencode.json");
+      await app.press("id:desktop-config-sync-dir-push");
+      await app.waitFor("id:desktop-config-sync-file-opencode.jsonc");
+
+      // Opt into provider credentials and apply sync
+      await app.press("id:desktop-config-sync-credentials");
+      await app.press("id:desktop-config-sync-apply");
+      await app.waitFor("Success");
+
+      // Close sync dialog without closing Settings window
+      await app.press("id:desktop-config-sync-close");
+      await app.waitFor("id:desktop-config-sync-dialog", { state: "gone" });
+      await app.waitFor("id:desktop-settings-window");
+    `, { platform: 'macos', localConnection: true, configSyncDemo: true });
   }, 60_000);
 });

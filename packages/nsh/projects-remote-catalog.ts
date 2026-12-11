@@ -16,7 +16,7 @@ type RemoteSession = { id: string; title: string; directory: string; updated: nu
 type DirectoryPage = { rows: RemoteSession[]; cursor: string | null };
 type RemoteWorktree = { projectDirectory: string; directory: string; path: string; branch: string };
 type Bucket = DirectoryPage & { pages: number; failed: boolean };
-type CatalogLane = { cacheKey?: string; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target) => Promise<unknown>; readLayout?: () => Promise<unknown>; archived?: boolean };
+type CatalogLane = { cacheKey?: string; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target) => Promise<unknown>; readTaskIndex?: (t: Target) => Promise<unknown>; readLayout?: () => Promise<unknown>; archived?: boolean };
 
 const dedupePaths = (paths: readonly string[]) => [...new Map(paths.map(p => [norm(p), p])).values()];
 const roots = (e: RemoteProjectEntry) => dedupePaths(e.project.paths ?? [e.project.path]);
@@ -84,6 +84,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   let supportsLayout = false, admitted = false, refreshing = false, queuedRefresh = false, ready = false;
   let buckets = new Map<string, Bucket>(), summaries = new Map<string, RemoteHostSummaries>(), worktrees = new Map<string, { trees: RemoteWorktree[]; failed: boolean }>();
   const pending = new Set<string>(), blocked = new Set<string>(), probed = new Set<string>();
+  const organizationOnly = new WeakSet<RemoteHostSummaries>();
   const swr = createReadSWR(() => lane?.cacheKey === undefined ? lane : JSON.stringify([lane.cacheKey, !!lane.archived]));
 
   const tKey = (t: Target) => JSON.stringify([t.hubId, t.hostId, t.instanceId, t.scopeGeneration]), dKey = (t: Target, dir: string) => JSON.stringify([tKey(t), norm(dir)]);
@@ -155,7 +156,19 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       changed();
       summaries = retainKeys(summaries, new Set(entries.filter(e => e.target && e.host?.state !== 'unauthorized').map(e => tKey(e.target!))));
       if (cap.readSummary) await runBatched(hostsToRead, valid, async t => {
-        try { const s = parseRemoteHostSummaries(await cap.readSummary!(t), t.hubId, t.hostId); if (valid() && readable(t)) summaries.set(tKey(t), s); }
+        try {
+          const raw = record(await cap.readSummary!(t));
+          const needsIndex = cap.readTaskIndex && raw.directories === undefined && raw.hostId === t.hostId;
+          let payload = raw;
+          if (needsIndex) {
+            const index = record(await cap.readTaskIndex!(t));
+            if (index.available !== true || !Array.isArray(index.directories)) throw new Error('Remote session index unavailable');
+            payload = { ...raw, directories: index.directories, pinnedSessionIds: raw.pinnedSessionIds ?? index.pinnedSessionIds };
+          }
+          const s = parseRemoteHostSummaries(payload, t.hubId, t.hostId);
+          if (needsIndex) organizationOnly.add(s);
+          if (valid() && readable(t)) summaries.set(tKey(t), s);
+        }
         catch (f) { if (valid() && denied(f)) revoke(t); }
       });
       await runBatched(rootsToRead, valid, ({ target, directory }) => fetchWorktrees(cap, target, directory));
@@ -166,7 +179,11 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
         if (canRead(e)) planned.set(pKey(e.target, directory, cap.archived), { target: e.target, directory });
       }
       buckets = retainKeys(buckets, retained); changed();
-      const reads = [...planned.values()].filter(({ target, directory }) => cap.archived || buckets.has(dKey(target, directory)) || !summaries.get(tKey(target))?.directories.some(r => r.lastSyncedAt > 0 && norm(r.directory) === norm(directory)));
+      const reads = [...planned.values()].filter(({ target, directory }) => {
+        const summary = summaries.get(tKey(target));
+        return cap.archived || buckets.has(dKey(target, directory)) || !summary || organizationOnly.has(summary)
+          || !summary.directories.some(r => r.lastSyncedAt > 0 && norm(r.directory) === norm(directory));
+      });
       await runBatched(reads, valid, ({ target, directory }) => fetchDirectory(cap, target, directory));
       if (idleProbes.size && valid()) { idleProbes.forEach(id => probed.add(id)); queuedRefresh = true; }
       return valid() && (!cap.readLayout || !!sv) && rootsToRead.every(({ target, directory }) => worktrees.get(dKey(target, directory))?.failed === false) && reads.every(({ target, directory }) => buckets.get(pKey(target, directory, cap.archived))?.failed === false);
@@ -184,8 +201,21 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     const covered = new Map(summary && !lane?.archived ? summary.directories.filter(r => r.lastSyncedAt > 0).map(r => [norm(r.directory), r]) : []);
     const indexedRows = summary && !lane?.archived ? summary.directories.flatMap(({ directory, sessions }) => { const b = buckets.get(dKey(target!, directory)); return b && !b.failed && !b.cursor ? [] : readRemoteSessionPage({ data: sessions }, directory).rows; }) : [];
     const moreDirectories = new Set(paths.filter((d, i) => data[i] ? !!data[i]!.cursor : covered.get(norm(d))?.hasMore === true));
+    let taskRows: RemoteSession[] = [];
+    if (entry && lane?.readTaskIndex && summary) {
+      const pinned = new Set(summary.pinnedSessionIds);
+      const activeRows = summary.directories.flatMap(({ directory, sessions }) => {
+        const active = sessions.filter(s => {
+          if (!s.time.settled || pinned.has(s.id)) return true;
+          const status = record(record(record(s.metadata).yuri).sessionStatus).type;
+          return !summary.stale && (status === 'busy' || status === 'retry');
+        });
+        return readRemoteSessionPage({ data: active }, directory).rows;
+      });
+      taskRows = select(entry, activeRows);
+    }
     return {
-      rows: entry ? select(entry, [...data.flatMap(p => p?.rows ?? []), ...indexedRows]) : [], summary, paths, moreDirectories, hasMore: moreDirectories.size > 0,
+      rows: entry ? select(entry, [...data.flatMap(p => p?.rows ?? []), ...indexedRows]) : [], taskRows, summary, paths, moreDirectories, hasMore: moreDirectories.size > 0,
       online: admitted && !!target && !!entry?.online && !blocked.has(tKey(target)), loading: (refreshing && data.some(p => !p)) || pages.some(k => pending.has(k)),
       complete: !!entry && !!target && roots(entry).every(r => worktrees.get(dKey(target, r))?.failed === false) && data.every((p, i) => p ? !p.failed && !p.cursor : !!covered.get(JSON.parse(pages[i]!)[1]) && !covered.get(JSON.parse(pages[i]!)[1])!.hasMore),
     };

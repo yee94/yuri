@@ -182,9 +182,22 @@ describe('session-order (Electron parity)', () => {
       activeId: 'a',
       overId: 'e',
     });
-    expect(projectMutation?.order).toEqual(['b', 'e', 'a', 'c', 'd']);
+    expect(projectMutation?.order).toEqual(['b', 'e', 'c', 'd', 'a']);
     expect(projectMutation?.activity).toEqual({ a: 5, b: 4, c: 3, d: 2, e: 1 });
-    expect(projectMutation?.optimistic.sessionOrderByScope['/repo']).toEqual(['b', 'e', 'a', 'c', 'd']);
+    expect(projectMutation?.optimistic.sessionOrderByScope['/repo']).toEqual(projectMutation?.order);
+  });
+
+  it('preserves local slots and baselines when only remote tasks are loaded during a move', () => {
+    const scopeKey = TASK_SESSION_ORDER_SCOPE;
+    const saved = ['local-a', 'remote-a', 'local-b', 'remote-b', 'local-c'];
+    const activity = Object.fromEntries(saved.map((id, index) => [id, 100 - index]));
+    const mutation = buildSessionReorderMutation({
+      snapshot: { revision: 3, sessionOrderByScope: { [scopeKey]: saved }, sessionOrderActivityByScope: { [scopeKey]: activity } },
+      scopeKey, visibleIds: ['remote-a', 'remote-b'], allScopeIds: ['remote-a', 'remote-b'],
+      activityById: { 'remote-a': 99, 'remote-b': 97 }, activeId: 'remote-b', overId: 'remote-a',
+    })!;
+    expect(mutation.order).toEqual(['local-a', 'remote-b', 'local-b', 'remote-a', 'local-c']);
+    expect(mutation.activity).toEqual(activity);
   });
 
   it('persists __tasks__ order while preserving attention-first natural fallback and bumping newer activity', () => {

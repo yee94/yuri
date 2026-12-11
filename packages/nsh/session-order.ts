@@ -256,7 +256,8 @@ export function buildSessionReorderMutation(input: {
 } | null {
   const { snapshot, scopeKey, visibleIds, allScopeIds, activityById, activeId, overId } = input;
   if (!scopeKey || activeId === overId) return null;
-  const nextVisible = [...visibleIds];
+  const nextVisible = [...new Set(visibleIds)];
+  const visible = [...nextVisible];
   const from = nextVisible.indexOf(activeId);
   const to = nextVisible.indexOf(overId);
   if (from < 0 || to < 0 || from === to) return null;
@@ -264,24 +265,31 @@ export function buildSessionReorderMutation(input: {
   nextVisible.splice(from, 1);
   nextVisible.splice(to, 0, activeId);
 
-  const seen = new Set(nextVisible);
-  const hidden: string[] = [];
   const previousOrder = snapshot?.sessionOrderByScope[scopeKey] ?? [];
-  for (const id of previousOrder) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      hidden.push(id);
+  const savedIds = new Set(previousOrder.length ? previousOrder : allScopeIds);
+  const visibleSet = new Set(visible);
+  const order: string[] = [];
+  let slot = 0;
+  // Fill only visible slots. Newly loaded rows occupy their current visual positions
+  // alongside the ranked rows, even if another host has not finished loading.
+  for (const id of savedIds) {
+    if (!visibleSet.has(id)) {
+      order.push(id);
+      continue;
     }
+    while (slot < visible.length && !savedIds.has(visible[slot]!)) order.push(nextVisible[slot++]!);
+    order.push(nextVisible[slot++]!);
   }
+  while (slot < nextVisible.length) order.push(nextVisible[slot++]!);
   for (const id of allScopeIds) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      hidden.push(id);
+    if (!savedIds.has(id) && !visibleSet.has(id)) {
+      savedIds.add(id);
+      order.push(id);
     }
   }
-
-  const order = [...nextVisible, ...hidden];
-  const activity = scopeKey === PINNED_SESSION_ORDER_SCOPE ? {} : { ...activityById };
+  const activity = scopeKey === PINNED_SESSION_ORDER_SCOPE ? {} : {
+    ...snapshot?.sessionOrderActivityByScope[scopeKey], ...activityById,
+  };
   const optimistic: SessionOrderSnapshot = {
     revision: snapshot?.revision ?? 0,
     sessionOrderByScope: {

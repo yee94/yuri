@@ -968,6 +968,83 @@ describe('config sync hardening', () => {
       fs.rmSync(path.join(configDir, 'skills'), { recursive: true });
     }
   });
+
+  it('packs only requested allowlisted entries when entries query is supplied', async () => {
+    fs.mkdirSync(path.join(configDir, 'skills'), { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'AGENTS.md'), 'rules');
+    fs.writeFileSync(path.join(configDir, 'opencode.json'), source);
+    fs.writeFileSync(path.join(configDir, 'skills', 's1.md'), 'skill-1');
+    try {
+      const subsetRes = await Effect.runPromise(
+        router.handle(new Request(`http://gateway.test${base}/download/config?entries=AGENTS.md,skills`)),
+      );
+      expect(subsetRes.status).toBe(200);
+      const unpacked = unpack(new Uint8Array(await subsetRes.arrayBuffer()));
+      expect(fs.readFileSync(path.join(unpacked, 'AGENTS.md'), 'utf8')).toBe('rules');
+      expect(fs.readFileSync(path.join(unpacked, 'skills', 's1.md'), 'utf8')).toBe('skill-1');
+      expect(fs.existsSync(path.join(unpacked, 'opencode.json'))).toBe(false);
+
+      const invalidRes = await Effect.runPromise(
+        router.handle(new Request(`http://gateway.test${base}/download/config?entries=../secret`)),
+      );
+      expect(invalidRes.status).toBe(400);
+    } finally {
+      fs.rmSync(path.join(configDir, 'skills'), { recursive: true, force: true });
+    }
+  });
+
+  it('transfers provider credentials and magpie config using default host transfers while preserving existing accounts', async () => {
+    const authDir = path.join(home, '.local', 'share', 'opencode');
+    const magpieDir = path.join(home, '.config', 'magpie');
+    fs.mkdirSync(authDir, { recursive: true });
+    fs.mkdirSync(magpieDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(authDir, 'auth.json'),
+      JSON.stringify({ openai: { type: 'api', key: 'sk-src-openai' }, existingOnly: { type: 'api', key: 'sk-keep' } }),
+    );
+    fs.writeFileSync(path.join(magpieDir, 'settings.json'), JSON.stringify({ port: 3425 }));
+    try {
+      const probed = await call('POST', `${base}/probe`, { plan: { providerCredentials: true, magpie: true } });
+      expect(probed.status).toBe(200);
+      expect(probed.data.inventory.providerCredentials).toEqual({ count: 2, providers: ['existingOnly', 'openai'] });
+      expect(probed.data.inventory.magpie).toMatchObject({ configured: true, fileCount: 1 });
+      // Plaintext secrets must never appear in probe responses.
+      expect(JSON.stringify(probed.data)).not.toContain('sk-src-openai');
+
+      const credPayload = await services.ops.configSync.download('credentials');
+      const magpiePayload = await services.ops.configSync.download('magpie');
+
+      // Mutate destination auth.json to simulate a peer with another account.
+      fs.writeFileSync(
+        path.join(authDir, 'auth.json'),
+        JSON.stringify({ anthropic: { type: 'api', key: 'sk-peer-anthropic' } }),
+      );
+      fs.writeFileSync(path.join(magpieDir, 'settings.json'), JSON.stringify({ port: 9999 }));
+
+      const plan = { providerCredentials: true, magpie: true };
+      await services.ops.configSync.prepare(plan, 'transfer-1');
+      await services.ops.configSync.put(
+        'transfer-1',
+        'credentials',
+        new Request(`http://gateway.test${base}`, { method: 'PUT', body: new Uint8Array(credPayload) }),
+      );
+      await services.ops.configSync.put(
+        'transfer-1',
+        'magpie',
+        new Request(`http://gateway.test${base}`, { method: 'PUT', body: new Uint8Array(magpiePayload) }),
+      );
+      const finalized = await services.ops.configSync.finalize('transfer-1');
+      expect(finalized.ok).toBe(true);
+
+      const mergedAuth = JSON.parse(fs.readFileSync(path.join(authDir, 'auth.json'), 'utf8'));
+      expect(mergedAuth.openai.key).toBe('sk-src-openai');
+      expect(mergedAuth.anthropic.key).toBe('sk-peer-anthropic');
+      expect(JSON.parse(fs.readFileSync(path.join(magpieDir, 'settings.json'), 'utf8'))).toEqual({ port: 3425 });
+    } finally {
+      fs.rmSync(authDir, { recursive: true, force: true });
+      fs.rmSync(magpieDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ops authorization', () => {

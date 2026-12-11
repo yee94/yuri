@@ -377,7 +377,7 @@ export function groupRemoteProjectsByHost(input: {
         .sort(
           (a, b) =>
             Number(flags.pinnedSessionIds.has(b.id)) - Number(flags.pinnedSessionIds.has(a.id)) ||
-            Math.max(b.activity, b.updated) - Math.max(a.activity, a.updated),
+            b.activity - a.activity,
         );
       const projectMatches =
         hostMatches ||
@@ -470,19 +470,14 @@ export function projectRemoteTaskItems(input: {
       const existing = byKey.get(dedupeKey);
       if (
         !existing ||
-        Math.max(candidate.session.activity, candidate.session.updated) >
-          Math.max(existing.session.activity, existing.session.updated)
+        candidate.session.activity > existing.session.activity
       ) {
         byKey.set(dedupeKey, candidate);
       }
     }
   }
 
-  return [...byKey.values()].sort(
-    (a, b) =>
-      Math.max(b.session.activity, b.session.updated) -
-      Math.max(a.session.activity, a.session.updated),
-  );
+  return [...byKey.values()].sort((a, b) => b.session.activity - a.session.activity);
 }
 
 export function buildRemoteSessionChatTarget(
@@ -690,6 +685,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         readLayout: () => op.request('/api/config/settings'),
         readPage: (target, path) => bindRemoteRequest(scope, target)(path),
         readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
+        readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
       });
     });
   });
@@ -787,7 +783,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       unarchived,
       remoteOrderScopeKey(entry.project),
       orderSnap,
-      r => Math.max(r.activity, r.updated),
+      r => r.activity,
     );
     const filtered = filterKey
       ? ordered.filter(
@@ -874,7 +870,11 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         projectById.set(entry.project.id, source);
       }
 
+      const taskRows = new Map(state.taskRows.map(row => [row.id, row]));
       for (const row of state.rows) {
+        if (taskRows.has(row.id) || flags.pinnedSessionIds.has(row.id)) taskRows.set(row.id, row);
+      }
+      for (const row of taskRows.values()) {
         if (row.archived) continue;
         const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
         const entityKey = remoteSessionEntityKey(identity);
@@ -895,7 +895,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
             row.directory.toLowerCase().includes(q);
           if (!matched) continue;
         }
-        const stamp = Math.max(row.activity, row.updated);
+        const stamp = row.activity;
         const existing = tasksByKey.get(identity);
         if (!existing || stamp > existing.stamp) {
           const wt = catalog.worktree(entry.key, row.directory);
@@ -1262,7 +1262,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       keyToId.set(r.id, r.id);
       keyToId.set(`${r.directory}\0${r.id}`, r.id);
       allScopeIds[i] = r.id;
-      activityById[r.id] = Math.max(r.activity, r.updated);
+      activityById[r.id] = r.activity;
     }
     const activeId = keyToId.get(activeKey);
     const overId = keyToId.get(overKey);
@@ -1308,7 +1308,6 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
             if (mySeq === (remoteOrderWriteSeqByKey.get(curEntry.key) ?? 0)) {
               setUi('orderOverrides', prev => ({ ...prev, [curEntry.key]: confirmed }));
             }
-            invalidate();
           } catch {
             if (!op.current()) return;
             if (mySeq === (remoteOrderWriteSeqByKey.get(curEntry.key) ?? 0)) {
@@ -1373,7 +1372,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     projectLabel: string,
     formatTime: (ms: number) => string,
   ) {
-    const stamp = Math.max(row.activity, row.updated);
+    const stamp = row.activity;
     const wtBranch = worktreeBranchFor(entry.key, row.directory);
     const workspacePaths = getWorkspacePaths(entry.project);
     return resolveDesktopSessionHoverModel({

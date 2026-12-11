@@ -313,7 +313,7 @@ import {
   createNativeRetainedState,
   NativeTranscriptBody,
 } from './transcript-body';
-import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
+import { nativeMessageEntry, nativeMessageRole, type NativeBodyRow } from './transcript-body-model';
 import { NativeTurnChangesCard } from './transcript-changes';
 import {
   needsTurnChangesRead,
@@ -3748,14 +3748,16 @@ export function DesktopChat(props: DesktopChatProps) {
             : (primarySource ?? fallbackSource)
           : undefined;
       const wasFollowing = untracked(scroll.following);
-      if (!wasFollowing) scroll.resumeFollowing({ animated: true });
       batch(() => {
+        // Send request fires immediately; when detached in older history, snap straight to the
+        // bottom (animated: false) instead of a slow 300ms+ animated crawl so takeoff happens immediately.
         if (source) {
           sendFlight.begin(messageID, source, {
             sourceInset: media ? 0 : assistantSurface() ? 5 : 0,
-            reserveRow: wasFollowing,
+            reserveRow: true,
             media,
             followToEnd: true,
+            fromDetached: !wasFollowing,
             duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
           });
         }
@@ -3772,6 +3774,7 @@ export function DesktopChat(props: DesktopChatProps) {
           ...(quotes.length > 0 ? { quotes } : {}),
         });
       });
+      if (!wasFollowing) scroll.pinImmediately();
     };
 
     if (isShell) scroll.pinImmediately();
@@ -4002,6 +4005,24 @@ export function DesktopChat(props: DesktopChatProps) {
       );
     });
     cleanup(() => wake?.stop());
+    const playLaunchKick = () => {
+      if (reduceMotion()) return;
+      if (!wake) {
+        wake = createMotion();
+        wakeStyle.set(wake.style);
+      }
+      void wake.play(
+        {
+          keyframes: [
+            { scale: 1, translateY: 0 },
+            { scale: 0.9, translateY: -2.5, offset: 0.35 },
+            { scale: 1.04, translateY: 0.5, offset: 0.72 },
+            { scale: 1, translateY: 0 },
+          ],
+        },
+        { duration: 200, easing: 'easeOut' },
+      );
+    };
     const sendLoading = () => chat.sending() && !sendDispatch() && !chat.pendingInboxAdmission();
     return (
       <View
@@ -4031,7 +4052,7 @@ export function DesktopChat(props: DesktopChatProps) {
           }}
           hoverStyle={canSendNow() ? desktopSendButtonHoverStyle() : undefined}
           activeStyle={canSendNow() ? DESKTOP_SEND_ACTIVE_STYLE : undefined}
-          onPress={() => { void handleSubmit(); }}
+          onPress={() => { playLaunchKick(); void handleSubmit(); }}
         >
           <If
             when={sendLoading()}
@@ -4323,8 +4344,13 @@ export function DesktopChat(props: DesktopChatProps) {
                           >
                             <If when={!!pendingTailHeader() || (statusInListFooter() && statusBelowRows())}>
                               <View
-                                style={{ opacity: sendFlight.pending() ? 0 : undefined }}
-                                accessibilityElementsHidden={!!sendFlight.pending()}
+                                style={{
+                                  opacity: sendFlight.hidesPostFlightChrome() ? 0 : 1,
+                                  ...(sendFlight.hidesPostFlightChrome() || reduceMotion()
+                                    ? {}
+                                    : { transitionProperty: 'opacity', transitionDuration: '180ms' as const, transitionTimingFunction: 'ease-out' }),
+                                }}
+                                accessibilityElementsHidden={sendFlight.hidesPostFlightChrome()}
                               >
                                 <If when={pendingTailHeader()}>
                                   {row => (
@@ -4338,7 +4364,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                 <If when={statusInListFooter()}>
                                   <NativeSessionReplyStatus
                                     presentation={replyStatusPresentation!}
-                                    current={statusCurrent}
+                                    current={() => statusCurrent() && !sendFlight.hidesPostFlightChrome()}
                                     abortPrompt={showTranscriptAbortPrompt}
                                   />
                                 </If>
@@ -4519,7 +4545,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                   motion={replyMotion}
                                   rowKey={rowID()}
                                   track={trackRow()}
-                                  translationPaused={sendFlight.media(rowID())}
+                                  translationPaused={nativeMessageRole(row().head) === 'compaction' || sendFlight.media(rowID())}
                                   entering={entering()}
                                   gap={gap()}
                                 >

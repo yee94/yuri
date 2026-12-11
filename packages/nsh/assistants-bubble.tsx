@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, Image, locale, platform, signal, Text, token, untracked, View, type JSX, type ViewRef, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, computed, effect, Image, locale, platform, signal, Text, token, untracked, View, type AnimatedNode, type JSX, type ViewRef, type ViewStyle } from 'nsh';
 import { assistantAvatarMessageColors } from '../ui/src/lib/assistant-avatar/palette';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { nativeChatTextStyle } from './appearance';
@@ -55,7 +55,7 @@ export function AssistantBubbleSurface(props: AssistantBubbleShape & { variant?:
   </View>;
 }
 
-export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; flightTranslation?: ViewStyle['transform']; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; streamFade?: boolean; streamFadeKey?: string; current?: () => boolean; children?: JSX.Element }) {
+export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; flightTranslation?: ViewStyle['transform']; flightOpacity?: AnimatedNode; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; streamFade?: boolean; streamFadeKey?: string; current?: () => boolean; children?: JSX.Element }) {
   let view: ViewRef | null = null;
   const time = computed(() => {
     if (props.media || props.createdAt === undefined) return '';
@@ -130,7 +130,7 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
     });
   });
   return <View testID="assistant-text-bubble" ref={n => { view = n; }} accessibilityElementsHidden={props.hidden}
-    style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing || (desktop && inlinePlain()) ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : (desktop ? 12 : 10), paddingTop: props.media ? 0 : (desktop ? 6 : 5), paddingBottom: props.media ? 0 : time() && !inlinePlain() ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : 1, transform: props.flightTranslation }}
+    style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing || (desktop && inlinePlain()) ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : (desktop ? 12 : 10), paddingTop: props.media ? 0 : (desktop ? 6 : 5), paddingBottom: props.media ? 0 : time() && !inlinePlain() ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : (props.flightOpacity ?? 1), ...(props.flightTranslation ? { transformOrigin: desktop ? '0% 100%' : '50% 100%' } : {}), transform: props.flightTranslation }}
     onLayout={() => { if (view && props.hidden) props.onFlightLayout?.(view); }}>
     <If when={!props.media}><AssistantBubbleSurface outgoing={props.outgoing} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter} fill={props.outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(props.seed).color).background : undefined} /></If>
     <If when={props.plainText !== undefined} else={props.children}><View selectable><Text testID={props.textID} accessibilityLabel={props.plainText} style={type()}><If when={plainFadeSegments()} else={props.plainText}>{segments => <Each of={segments()}>{seg => <Text style={seg().color ? { color: seg().color } : undefined}>{seg().text}</Text>}</Each>}</If><If when={!!time()}><View accessible={false} accessibilityElementsHidden copyText="" style={{ width: 40, height: 1 }} /></If></Text></View></If>

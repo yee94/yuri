@@ -1,6 +1,6 @@
 import {
-  cleanup, colorScheme, computed, effect, Keyboard, keyboardFrame, lifecycle, List, openUrl, Overlay, platform, safeArea, signal, Text, token, untracked, View, windowSize,
-  type InputRef, type JSX, type NativeComponentRef, type Signal, type ViewRef,
+  cleanup, colorScheme, computed, effect, Keyboard, keyboardFrame, lifecycle, List, openUrl, Overlay, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, windowSize,
+  type InputRef, type JSX, type NativeComponentRef, type Signal, type ViewRef, type ViewStyle,
 } from 'nsh';
 import { Haptics } from 'nsh/mobile';
 import { Button } from 'nsh/base';
@@ -89,7 +89,7 @@ import { createNativeTranscriptHistory, NativeFailedUserActions, NativeMessageAc
 import { applyComposerPasteFromChange } from './composer-clipboard';
 import { createTranscriptActions } from './transcript-actions-core';
 import { createNativeCompactionDisclosure, createNativeRetainedState, NativeTranscriptBody } from './transcript-body';
-import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
+import { nativeMessageEntry, nativeMessageRole, type NativeBodyRow } from './transcript-body-model';
 import { NativeTurnChangesCard } from './transcript-changes';
 import { turnChangesMessageID, turnChangesSignature, workspaceTurnChange } from './transcript-changes-model';
 import { TranscriptSearchBar } from './transcript-search-bar';
@@ -555,7 +555,14 @@ export function Chat(props: ChatPageProps) {
   const renderHeader = () => <NativeChatHeader target={props.target} title={<ChatHeaderTitle title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={androidSession ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} onBack={goBack} onOptions={headerOptions} />;
   const renderTurnHeader = (row: () => NativeBodyRow) => <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />;
   const renderVoiceTouch = (testID: string) => <If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID={testID} /></If>;
-  const renderReplyStatus = () => <View style={{ opacity: dispatch.sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!dispatch.sendFlight.pending()}><NativeSessionReplyStatus presentation={replyStatusPresentation!} current={statusCurrent} /></View>;
+  const hidesPostFlightChrome = () => dispatch.sendFlight.hidesPostFlightChrome?.() ?? !!dispatch.sendFlight.pending();
+  const postFlightRevealStyle = (): ViewStyle => ({
+    opacity: hidesPostFlightChrome() ? 0 : 1,
+    ...(hidesPostFlightChrome() || reduceMotion()
+      ? {}
+      : { transitionProperty: 'opacity', transitionDuration: '180ms' as const, transitionTimingFunction: 'ease-out' }),
+  });
+  const renderReplyStatus = () => <View style={postFlightRevealStyle()} accessibilityElementsHidden={hidesPostFlightChrome()}><NativeSessionReplyStatus presentation={replyStatusPresentation!} current={() => statusCurrent() && !hidesPostFlightChrome()} /></View>;
   const renderAttachmentStrip = (cardCurrent: () => boolean) => <View ref={dispatch.bindComposerAttachmentStrip} class="flex-row flex-wrap gap-2"><Each of={dispatch.displayedAttachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={props.target} compact current={cardCurrent} removeDisabled={chat.sending()} onOpen={() => { const f = attachment(); if (f.kind === 'contact') previewAttachment(f); else previewMessageAttachment(f); }} onRemove={() => chat.removeAttachment(attachment())} />}</Each></View>;
   const renderSuggestionOverlay = (testID: string, children: JSX.Element) => <Overlay testID={testID} anchor={suggestionsAnchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={dispatch.dismissReferences} onCancel={dispatch.dismissReferences}>{children}</Overlay>;
   const selectionBtn = (testID: string, label: Parameters<typeof t>[0], btw: boolean, disabled?: () => boolean) => <Button testID={testID} class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent disabled:opacity-40" style={{ maxWidth: 176 }} disabled={disabled?.()} onPressDown={selection.holdSelectionBarPress} onPress={() => { void selection.quoteSelection(btw); }}><Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{t(label)}</Text></Button>;
@@ -612,7 +619,7 @@ export function Chat(props: ChatPageProps) {
               header={() => <View style={{ minHeight: scroll.footerState().minHeight, paddingTop: mode.headerPaddingTop() }}><Each of={[scroll.footerState().naturalGeneration]} key={g => String(g)}>{() => { const natural = scroll.footer.captureNatural(); return <View class="gap-2" ref={v => { if (natural.ref(v) && v) void natural.confirm(); }} onLayout={natural.onLayout}><If when={scroll.keepSessionHistorySlot() || chat.more() || chat.olderLoading()}><View ref={v => { scroll.bindHistoryOlderEdge(v); }} class="min-h-7" /></If></View>; }}</Each></View>}
               footer={() => <View>
                 {/* The pending model and status hand their combined footprint to the first reply. */}
-                <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled={!latestIsReply() || enteringSessionReplyKey === latestRowKey()} gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}><If when={pendingTailHeader()}>{row => <View style={{ opacity: dispatch.sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!dispatch.sendFlight.pending()}>{renderTurnHeader(row)}</View>}</If><If when={statusInListFooter()}>{renderReplyStatus()}</If></SessionReplyMotionTail></If>
+                <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled={!latestIsReply() || enteringSessionReplyKey === latestRowKey()} gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}><If when={pendingTailHeader()}>{row => <View style={postFlightRevealStyle()} accessibilityElementsHidden={hidesPostFlightChrome()}>{renderTurnHeader(row)}</View>}</If><If when={statusInListFooter()}>{renderReplyStatus()}</If></SessionReplyMotionTail></If>
                 <BlockingRequests chat={chat} delegation={session && !remote} onNotice={m => { if (operations.current()) setPageUi('toast', m); }} onAnswerFocusChange={f => setPageUi('focusedAnswers', prev => Math.max(0, prev + (f ? 1 : -1)))} />
                 <If when={!session}><SessionReplyMotionTail motion={replyMotion} enabled gap={0}><If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} /></If></SessionReplyMotionTail></If>
                 <View testID="transcript-composer-inset" style={{ height: dispatch.sendFlight.composerInset() + 16 }} />
@@ -645,7 +652,7 @@ export function Chat(props: ChatPageProps) {
                     return (latestRowKey() === id || (latestIsReply() && count >= 2 && historyList.indexOf(id) === count - 2)) && !chat.initialHistoryPending() && !dispatch.sendFlight.locksRow(id);
                   };
                   return <NativeSendFlightRow flight={dispatch.sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={measure => (
-                    <SessionReplyMotionRow motion={replyMotion} rowKey={rowID()} track={track()} translationPaused={dispatch.sendFlight.media(rowID())} entering={entering()} gap={gap()}>
+                    <SessionReplyMotionRow motion={replyMotion} rowKey={rowID()} track={track()} translationPaused={nativeMessageRole(row().head) === 'compaction' || dispatch.sendFlight.media(rowID())} entering={entering()} gap={gap()}>
                       <View class={(!session ? '' : item().role === 'user' && !isRestart() ? 'pt-2' : row().head.role === 'assistant' || isRestart() ? '' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={{ flexShrink: 0, minHeight: streaming() && floor() > 0 ? floor() : undefined }}
                         onLayout={streaming() || dispatch.sendFlight.reserves(row().head.id) ? event => { const height = event.bounds.size.height; measure(height + gap()); const rk = untracked(() => row().key), existing = untracked(() => floorState().key === rk ? floorState().height : 0), next = nextStreamingHeightFloor(existing, height, untracked(streaming)); if (next !== existing) floorState.set({ key: rk, height: next }); } : undefined}>
                         <If when={hasTurnHeader()}>{renderTurnHeader(row)}</If>

@@ -624,8 +624,55 @@ export function createNshDesktopRemoteConnectionsAdapter({
             throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 });
           }
           job.phase = 'ready';
-          job.sync = 'not_started';
-          job.warnings.push('config_sync_unsupported');
+          const localHost = typeof getLocalHost === 'function' ? getLocalHost() : null;
+          if (!localHost?.apiUrl || !localHost?.clientToken) {
+            job.sync = 'not_started';
+            job.warnings.push('config_sync_local_unavailable');
+            return;
+          }
+          try {
+            const inspected = await requestHost(
+              localHost,
+              `/api/yuri/config-sync/remote/${encodeURIComponent(id)}/inspect`,
+              { direction: 'push', instanceId: `ssh:${id}` },
+            );
+            const inv = inspected?.sourceInventory && typeof inspected.sourceInventory === 'object'
+              ? inspected.sourceInventory
+              : {};
+            const files = Array.isArray(inv.files)
+              ? inv.files.map((item) => (typeof item?.path === 'string' ? item.path : '')).filter(Boolean)
+              : [];
+            const directories = Array.isArray(inv.directories)
+              ? inv.directories.map((item) => (typeof item?.path === 'string' ? item.path : '')).filter(Boolean)
+              : [];
+            const agentsRoot = Boolean(inv.agentsRoot);
+            const hasMagpie = Boolean(inv.magpie);
+            const hasCreds = Boolean(inv.providerCredentials);
+            if (files.length === 0 && directories.length === 0 && !agentsRoot && !hasMagpie && !hasCreds) {
+              job.sync = 'skipped';
+            } else {
+              await requestHost(
+                localHost,
+                `/api/yuri/config-sync/remote/${encodeURIComponent(id)}/apply`,
+                {
+                  direction: 'push',
+                  instanceId: `ssh:${id}`,
+                  selections: {
+                    files,
+                    directories,
+                    agentsRoot,
+                    providerCredentials: !hasMagpie && hasCreds,
+                    magpie: hasMagpie,
+                  },
+                },
+              );
+              job.sync = 'complete';
+            }
+          } catch (syncErr) {
+            job.sync = 'failed';
+            const syncCode = typeof syncErr?.code === 'string' && syncErr.code ? syncErr.code : 'config_sync_failed';
+            job.warnings.push(syncCode);
+          }
         } catch (err) {
           job.phase = 'error';
           job.error = 'ssh_connection_failed';

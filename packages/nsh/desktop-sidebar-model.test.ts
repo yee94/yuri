@@ -25,9 +25,16 @@ import {
   type RemoteTaskSourceInput,
   type UnifiedSidebarRow,
 } from './desktop-sidebar-model';
-import type { Project, Session } from './model';
-import { remoteProjectEntries, type RemoteProjectEntry } from './projects-remote-catalog';
-import { PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE, type SessionOrderSnapshot } from './session-order';
+import { sessionActivityAt, type Project, type Session } from './model';
+import { readRemoteSessionPage, remoteProjectEntries, type RemoteProjectEntry } from './projects-remote-catalog';
+import {
+  buildSessionReorderMutation,
+  parseSessionOrderSnapshot,
+  resolveAdjacentSessionReorder,
+  PINNED_SESSION_ORDER_SCOPE,
+  TASK_SESSION_ORDER_SCOPE,
+  type SessionOrderSnapshot,
+} from './session-order';
 
 const makeLocalProject = (id: string, name: string, pathValue: string, extra: Partial<Project> = {}): Project => ({
   id,
@@ -701,6 +708,49 @@ describe('unified rows, structural sharing and drag scopes', () => {
         { id: 'a2', updated: 200 },
         { id: 'a3', updated: 100 },
       ]);
+    });
+
+    it('moves a task across hosts without promoting remote rows whose metadata was updated', () => {
+      const local = makeLocalSession('same-id', 'Local', 600);
+      const remote = makeRemoteTask(agentEntry, local.id, 500);
+      const history = Array.from({ length: 40 }, (_, index) => makeRemoteTask(agentEntry, `history-${index}`, 400 - index));
+      const remoteTasks = [remote, ...history].map(task => ({
+        ...task,
+        session: readRemoteSessionPage({ data: [{
+          id: task.session.id,
+          time: { created: task.session.created, updated: 550 },
+          metadata: { yuri: { titleRefresh: { activityUpdatedAt: task.session.activity } } },
+        }] }, task.session.directory).rows[0]!,
+      }));
+      const projectTasks = (sessionOrder: SessionOrderSnapshot | null) => projectUnifiedActiveTasks({
+        localActive: [local], remoteTasks, pendingRequestSessionIds: new Set(), sessionOrder,
+      });
+      const visibleOrderIds = (tasks: ReturnType<typeof projectTasks>) => unifiedRowsForDragScope(
+        build({ view: 'tasks', pinned: [], activeTasks: tasks }), TASK_SESSION_ORDER_SCOPE,
+      ).map(row => unifiedDragRowIdentity(row, TASK_SESSION_ORDER_SCOPE)!);
+
+      let snapshot: SessionOrderSnapshot | null = null;
+      for (const [activeId, delta, expectedFirst] of [
+        [local.id, 1, remote.identity],
+        [remote.identity, 1, local.id],
+        [remote.identity, -1, remote.identity],
+        [local.id, -1, local.id],
+      ] as const) {
+        const tasks = projectTasks(snapshot);
+        const step = resolveAdjacentSessionReorder(visibleOrderIds(tasks), activeId, delta)!;
+        const orderable = unifiedOrderableItems(tasks);
+        const mutation = buildSessionReorderMutation({
+          ...step,
+          snapshot,
+          scopeKey: TASK_SESSION_ORDER_SCOPE,
+          allScopeIds: orderable.map(item => item.id),
+          activityById: Object.fromEntries(orderable.map(item => [item.id, sessionActivityAt(item)])),
+        })!;
+        snapshot = parseSessionOrderSnapshot(JSON.parse(JSON.stringify(mutation.optimistic)));
+        expect(visibleOrderIds(projectTasks(snapshot))).toEqual([
+          expectedFirst, expectedFirst === local.id ? remote.identity : local.id, ...history.map(task => task.identity),
+        ]);
+      }
     });
 
     it('returns null for unknown keys or scopes and never maps a non-participating row', () => {

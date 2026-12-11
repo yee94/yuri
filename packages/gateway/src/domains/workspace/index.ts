@@ -74,6 +74,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
   const ops = createOpsService({
     ...options.ops,
     currentVersion: options.ops?.currentVersion ?? options.config?.version,
+    runtimeRequest: options.ops?.runtimeRequest ?? options.runtimeRequest,
     config,
     settings,
     fetchImpl,

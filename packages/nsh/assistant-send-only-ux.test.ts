@@ -164,7 +164,7 @@ describe('NSH desktop remoteConnectionsAdapter', () => {
     expect(rpcCall).not.toHaveBeenCalled();
   });
 
-  it('connects saved SSH host via prepareSshHost RPC and honestly reports config_sync_unsupported', async () => {
+  it('connects saved SSH host via prepareSshHost RPC and runs config sync push when source config exists', async () => {
     const appDataDir = setupTempAppData([
       { id: 'ssh-1', label: 'Dev', host: 'dev.internal', user: 'ops' },
     ]);
@@ -174,10 +174,40 @@ describe('NSH desktop remoteConnectionsAdapter', () => {
       await gate;
       return { ok: true, baseUrl: 'http://127.0.0.1:4567', token: 'remote-secret' };
     });
+    const fetchImpl = vi.fn(async (url: URL, init: RequestInit) => {
+      if (url.pathname.endsWith('/inspect')) {
+        return Response.json({
+          sourceInventory: {
+            files: [{ path: 'opencode.jsonc', bytes: 120 }],
+            directories: [{ path: 'skills', fileCount: 2, bytes: 400 }],
+            agentsRoot: null,
+            providerCredentials: { count: 1, providers: ['openai'] },
+            magpie: null,
+          },
+        });
+      }
+      if (url.pathname.endsWith('/apply')) {
+        const body = JSON.parse(String(init.body));
+        expect(body).toMatchObject({
+          direction: 'push',
+          instanceId: 'ssh:ssh-1',
+          selections: {
+            files: ['opencode.jsonc'],
+            directories: ['skills'],
+            agentsRoot: false,
+            providerCredentials: true,
+            magpie: false,
+          },
+        });
+        return Response.json({ ok: true, syncRunId: 'run-1', runs: [] });
+      }
+      throw new Error(`unexpected fetch ${url.pathname}`);
+    });
     const adapter = createNshDesktopRemoteConnectionsAdapter({
       appDataDir,
       getLocalHost: () => ({ apiUrl: 'http://127.0.0.1:3456', clientToken: 'local-tok' }),
       rpc: { call: rpcCall },
+      fetchImpl,
     });
 
     await expect(adapter.setup({ id: 'missing-id' })).rejects.toMatchObject({ code: 'instance_not_found', status: 404 });
@@ -199,8 +229,8 @@ describe('NSH desktop remoteConnectionsAdapter', () => {
       id: 'ssh-1',
       phase: 'ready',
       running: false,
-      sync: 'not_started',
-      warnings: ['config_sync_unsupported'],
+      sync: 'complete',
+      warnings: [],
     });
     expect(JSON.stringify(finalRow)).not.toContain('remote-secret');
   });

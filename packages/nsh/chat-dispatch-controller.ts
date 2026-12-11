@@ -283,14 +283,16 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
           ? primarySource.then(rect => (rect && rect.bounds.size.height > 0 ? rect : fallbackSource))
           : (primarySource ?? fallbackSource)
         : undefined;
-      if (isAssistant && !deps.following()) deps.scrollTranscriptToEnd(true);
-      if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();
+      const atBottom = isAssistant ? deps.following() : deps.atLatest() && deps.following();
       batch(() => {
-        if (source) sendFlight.begin(messageID, source, { sourceInset: !isAssistant && !media && !pressedPreview ? 10 : 0, reserveRow: deps.atLatest() && (!isAssistant || deps.following()), media, followToEnd: true });
+        // Send request fires immediately; when detached in older history, snap straight to the
+        // bottom (animated: false) instead of a slow animated crawl so takeoff happens immediately.
+        if (source) sendFlight.begin(messageID, source, { sourceInset: !isAssistant && !media && !pressedPreview ? 10 : 0, reserveRow: true, media, followToEnd: true, fromDetached: !atBottom });
         submittedComposer.set(source && isCurrentDraft ? { id: messageID, revision: draftRevision, text: submittedComposer()?.text ?? chat.draft() } : null);
-        if (isAssistant) deps.setFollowing(true);
+        deps.setFollowing(true);
         sendDispatch.set({ message, draftRevision, attachments: files.length ? sourceAttachments : [], quotes: sourceQuotes });
       });
+      if (!atBottom) deps.scrollTranscriptToEnd(false);
     };
     if (isShell && (!deps.atLatest() || !deps.following())) deps.resumeLatest();
     void chat.send({
