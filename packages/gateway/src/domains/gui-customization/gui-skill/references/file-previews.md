@@ -1,6 +1,8 @@
 # Custom file formats and previews
 
-A file parser/viewer uses official `LinkHandler` + `Panel` + `PanelTab.file`, optionally `yuri.file-icon`. Yuri matches the tab's normalized complete file path to its existing file preview and mounts your Solid view there, including the mobile file sheet. The plugin owns format parsing and rendering; a custom format can use ordinary DOM/Solid without an iframe or compiler. Upstream `FileViewer` is unsupported in Yuri.
+A file parser/viewer uses official `LinkHandler` + `Panel` + `PanelTab.file` + `yuri.file-icon`. Yuri matches the tab's normalized complete file path to its existing file preview and mounts your Solid view there across DOM shells and **Native shells (NSH Desktop & NSH Mobile)**. The plugin owns format parsing and rendering; a custom format can use ordinary DOM/Solid without an iframe or compiler. Upstream `FileViewer` is unsupported in Yuri.
+
+**Native shell whitelist requirement:** NSH Desktop and NSH Mobile route files to the GUI preview WebView using a per-Host extension whitelist built by `host.fileExtensions()`. An extension enters that whitelist **only when a plugin registers both `yuri.file-icon` for that extension and an active `LinkHandler` whose `match({ href: '/preview.<ext>', base: '/', exact: true })` returns true**. Because `yuri.file-icon.extensions` accepts single-segment extensions only (`^[a-z0-9][a-z0-9_+-]{0,63}$`, no dots), choose a distinct single-segment suffix (e.g. `.eficy`, `.report`) and register `yuri.file-icon` for it when targeting NSH; otherwise NSH skips the plugin WebView and opens the file natively.
 
 ## Complete JSON-format viewer
 

@@ -36,6 +36,7 @@ import {
   type NativeComposerAction,
   type NativeSlashCommand,
 } from './composer-commands-model';
+import { attachmentCitationRanges } from './composer-attachments';
 import { composerSkillColor } from './composer-inline-chips';
 import {
   createMixedReferenceSearch,
@@ -43,6 +44,7 @@ import {
   normalizeNativeReferenceDeletion,
   replaceNativeReferenceText,
   sameReferenceScope,
+  snapSelectionToChips,
   type MixedReferenceRow,
   type MixedReferenceSearchState,
   type NativeReference,
@@ -984,6 +986,13 @@ export function createDesktopComposerController(options: DesktopComposerControll
 
   function handleSelectionChange(range: { start: number; end: number }) {
     selectedRange.set(undefined);
+    const chips = composing() ? [] : [...options.references(), ...attachmentCitationRanges(options.draft(), options.attachments?.() ?? [])];
+    const snapped = chips.length ? snapSelectionToChips(chips, range, untracked(caret)) : null;
+    if (snapped) {
+      caret.set(snapped);
+      options.inputRef?.()?.setSelection(snapped.start, snapped.end);
+      return;
+    }
     caret.set(range);
   }
 

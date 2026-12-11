@@ -55,8 +55,8 @@ Keep CSS/SVG as strings and Dock PNGs as data URLs in this file. Window DOM APIs
    { "plugins": ["/absolute/path/to/yuri-studio-skin"] }
    ```
 
-3. Yuri loads GUI entries from the connected service's global inventory. A project-only plugin entry will not supply a window GUI. Save changes directly to the exported `.cjs`; the local-file watcher updates the GUI revision and reloads the plugin. No build, version bump or application restart is needed for this edit loop. Confirm the plugin appears active in plugin settings; explicit refresh can retry a failed instance. The GUI enable switch is separate from server plugin loading.
-4. Verify appearance contributions apply when the GUI is enabled, using [appearance](appearance.md) for priority and fallback. For other capabilities, verify their registered entry points.
+3. Yuri loads GUI entries from the connected service's global inventory. A project-only plugin entry will not supply a window GUI. Save changes directly to the exported `.cjs`; the local-file watcher updates the GUI revision and Gateway emits `yuri:plugins-changed`, which reloads live across DOM shells and **Native shells (NSH Desktop / NSH Mobile)** without a build, version bump or restart. Confirm the plugin appears active in plugin settings; explicit refresh can retry a failed instance. The GUI enable switch is separate from server plugin loading.
+4. Verify appearance contributions on DOM shells using [appearance](appearance.md) for priority and fallback. To theme **Native shell (NSH)** host chrome without a plugin, drop a Host theme JSON into `<yuriDataDir>/themes/` and select it in Settings ([appearance](appearance.md#host-theme-json-all-clients-including-native-shell)). For pages, file previews or work-status widgets, verify their registered entry points on the target client.
 5. For publication, remove `private` only when requested and include the exported CJS file in the package. Use a new npm version for published updates. No publishing is implied by a local customization request.
 
 ## Optional: compiled source

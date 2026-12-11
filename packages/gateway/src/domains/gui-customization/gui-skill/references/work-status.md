@@ -16,7 +16,7 @@ Register with official `ctx.add`. An accessor returning `undefined` withdraws th
 
 Content has natural height and shares the column's scrolling. An empty contribution creates no visible placeholder. There is no host title, card or component toolkit. Use [plugin styles](plugin-styles.md) and [icons](icons.md) to follow the surrounding appearance; the plugin owns its markup and interactions. Inline column width is currently 196px; the popup is 264px including its padding. Fit the available container rather than hardcoding a page width.
 
-Web desktop and Electron render the widgets in both inline and popup modes, including when connected to a remote/Relay Host. Mobile, Capacitor and VS Code currently have no work-status column and do not mount these contributions. Registration itself remains valid. The slot follows the column's visibility setting and adds no native permissions or startup loading gate.
+Web desktop, Electron and **NSH Desktop** render the widgets (Web/Electron in both inline and popover modes; NSH Desktop in a transparent WebView below Changes when the bottom terminal is collapsed). NSH Desktop keeps the work-status WebView warm across its 3-session LRU pool, pauses long timers (>=15s) while hidden, and refreshes silently when shown again after 15s or after a turn ends; on NSH Desktop, widgets currently mount only for sessions on the window's own connected Host (direct or Relay), not cross-machine Remote Project sessions. NSH Mobile, hosted mobile, Capacitor and VS Code have no work-status column and do not mount these contributions. Registration itself remains valid. The slot follows the column's visibility setting and adds no native permissions or startup loading gate.
 
 ## Injected information
 

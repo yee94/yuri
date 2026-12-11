@@ -1,35 +1,49 @@
 import path from 'node:path';
-import { readYuriSkillDefinition, type CustomizationSkill } from '../gui-customization/session-skill.ts';
+import {
+  readYuriGuiSkillDefinition,
+  readYuriSkillDefinition,
+  type CustomizationSkill,
+} from '../gui-customization/session-skill.ts';
 import type { ContactToolDefinition } from './harness-types.ts';
 
 export async function createAssistantYuriSkillTool(binding: CustomizationSkill | string, hasBash: boolean): Promise<ContactToolDefinition> {
-  const skill = await readYuriSkillDefinition();
+  const [opsSkill, guiSkill] = await Promise.all([
+    readYuriSkillDefinition(),
+    readYuriGuiSkillDefinition(),
+  ]);
   const { file, projectsCommand, remoteCommand } = typeof binding === 'string' ? { file: binding } : binding;
-  const base = path.dirname(file || skill.path);
+  const opsBase = path.dirname(file || opsSkill.path);
+  const guiBase = path.dirname(guiSkill.path);
   const runtime = [
     hasBash && projectsCommand ? `Bound project helper (bash): ${projectsCommand}` : '',
     hasBash && remoteCommand ? `Bound local desktop helper (bash): ${remoteCommand}` : '',
   ].filter(Boolean);
   return {
     name: 'skill',
-    description: `Load a skill by ID before following its workflow. Available skill: ${skill.id} — ${skill.description}`,
+    description: `Load a skill by ID before following its workflow. Available skills: ${opsSkill.id} — ${opsSkill.description}; ${guiSkill.id} — ${guiSkill.description}`,
     parameters: {
       type: 'object',
-      properties: { id: { type: 'string', enum: [skill.id] } },
+      properties: { id: { type: 'string', enum: [opsSkill.id, guiSkill.id] } },
       required: ['id'],
       additionalProperties: false,
     },
     async execute(_callId, { id }) {
-      if (id !== skill.id) {
-        return { isError: true, content: [{ type: 'text', text: 'Skill not found.' }] };
+      if (id === opsSkill.id) {
+        return {
+          content: [{ type: 'text', text: [
+            `<skill_content name="${opsSkill.name}">\n${opsSkill.content}\n\nBase directory: ${JSON.stringify(opsBase)}\n</skill_content>`,
+            ...runtime,
+          ].join('\n\n') }],
+          details: { id },
+        };
       }
-      return {
-        content: [{ type: 'text', text: [
-          `<skill_content name="${skill.name}">\n${skill.content}\n\nBase directory: ${JSON.stringify(base)}\n</skill_content>`,
-          ...runtime,
-        ].join('\n\n') }],
-        details: { id },
-      };
+      if (id === guiSkill.id) {
+        return {
+          content: [{ type: 'text', text: `<skill_content name="${guiSkill.name}">\n${guiSkill.content}\n\nBase directory: ${JSON.stringify(guiBase)}\n</skill_content>` }],
+          details: { id },
+        };
+      }
+      return { isError: true, content: [{ type: 'text', text: 'Skill not found.' }] };
     },
   };
 }

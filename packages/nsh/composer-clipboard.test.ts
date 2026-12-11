@@ -8,7 +8,7 @@ import {
   stashComposerCopy,
 } from './composer-clipboard';
 import { buildInlineChips } from './composer-inline-chips';
-import { validateNativeReferences, type NativeReference } from './composer-references';
+import { compileNativeReferences, snapSelectionToChips, validateNativeReferences, type NativeReference } from './composer-references';
 import type { Attachment } from './model';
 
 const imageA: Attachment = { uri: 'file:///tmp/a.png', name: 'image-1.png', mime: 'image/png' };
@@ -162,5 +162,55 @@ describe('composer cross-dialog chip copy/paste', () => {
     expect(pasted!.text).toBe('看 @general [\u2003image-1.png]');
     expect(pasted!.references.map(r => r.value)).toEqual(['general']);
     expect(pasted!.files).toEqual([imageA]);
+  });
+
+  it('collapses long plain-text pastes into a paste chip that expands on send', () => {
+    const pastedLabel = (index: number, count: number) => `Pasted text #${index} · ${count} characters`;
+    const long = `line one\r\n${'x'.repeat(2200)}`;
+    const first = applyComposerPaste(
+      { text: 'see', references: [], files: [], selection: { start: 3, end: 3 } },
+      long,
+      { pastedTextLabel: pastedLabel },
+    );
+    expect(first).not.toBeNull();
+    expect(first!.references).toHaveLength(1);
+    expect(first!.references[0]).toMatchObject({ kind: 'paste', label: `Pasted text #1 · ${2200 + 9} characters`, display: `[Pasted text #1 · ${2200 + 9} characters]` });
+    expect(first!.references[0]!.value).toBe(`line one\n${'x'.repeat(2200)}`);
+    expect(first!.text).toBe(`see ${first!.references[0]!.display} `);
+    expect(validateNativeReferences({ text: first!.text, references: first!.references })).toHaveLength(1);
+    expect(first!.references[0]!.display).toBe(`[${first!.references[0]!.label}]`);
+    expect(buildInlineChips({ references: first!.references, textLength: first!.text.length, colors: { primary: '#112233', skill: '#445566' } }))
+      .toEqual([{ start: 4, end: first!.references[0]!.end, kind: 'paste', icon: 'file', color: '#112233' }]);
+
+    const second = applyComposerPaste(
+      { text: first!.text, references: first!.references, files: [], selection: { start: first!.text.length, end: first!.text.length } },
+      long,
+      { pastedTextLabel: pastedLabel },
+    );
+    expect(second!.references.map(r => r.label.slice(0, 15))).toEqual(['Pasted text #1 ', 'Pasted text #2 ']);
+
+    const scope = { host: 'h', draft: 'd', directory: '/repo' };
+    expect(compileNativeReferences({ text: first!.text, references: first!.references, scope }, scope)).toEqual({ text: `see ${first!.references[0]!.value} ` });
+
+    expect(applyComposerPaste({ text: '', references: [], files: [], selection: { start: 0, end: 0 } }, long)).toBeNull();
+    expect(applyComposerPaste({ text: '', references: [], files: [], selection: { start: 0, end: 0 } }, 'short', { pastedTextLabel: pastedLabel })).toBeNull();
+    expect(applyComposerPaste({ text: '', references: [], files: [], selection: { start: 0, end: 0 } }, 'x'.repeat(2000), { pastedTextLabel: pastedLabel })).toBeNull();
+  });
+});
+
+describe('chip caret snapping', () => {
+  const chips = [{ start: 4, end: 10 }];
+  it('moves a collapsed caret to the chip edge in its travel direction', () => {
+    expect(snapSelectionToChips(chips, { start: 5, end: 5 }, { start: 4, end: 4 })).toEqual({ start: 10, end: 10 });
+    expect(snapSelectionToChips(chips, { start: 9, end: 9 }, { start: 10, end: 10 })).toEqual({ start: 4, end: 4 });
+    expect(snapSelectionToChips(chips, { start: 6, end: 6 })).toEqual({ start: 4, end: 4 });
+    expect(snapSelectionToChips(chips, { start: 8, end: 8 })).toEqual({ start: 10, end: 10 });
+  });
+  it('leaves valid carets alone and widens ranges to whole chips', () => {
+    expect(snapSelectionToChips(chips, { start: 4, end: 4 })).toBeNull();
+    expect(snapSelectionToChips(chips, { start: 10, end: 10 })).toBeNull();
+    expect(snapSelectionToChips(chips, { start: 2, end: 12 })).toBeNull();
+    expect(snapSelectionToChips(chips, { start: 6, end: 12 })).toEqual({ start: 4, end: 12 });
+    expect(snapSelectionToChips(chips, { start: 0, end: 7 })).toEqual({ start: 0, end: 10 });
   });
 });

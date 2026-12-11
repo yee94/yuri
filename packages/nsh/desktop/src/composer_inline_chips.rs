@@ -59,7 +59,7 @@ pub struct PlanConfig {
 fn is_valid_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "file" | "directory" | "agent" | "skill" | "session" | "attachment"
+        "file" | "directory" | "agent" | "skill" | "session" | "attachment" | "paste"
     )
 }
 
@@ -903,6 +903,26 @@ mod macos {
                 if !mark_ok {
                     return false;
                 }
+                if chip.kind == "paste" {
+                    // Tint-only chip: no hidden head or kern, just the chip color over the full range.
+                    // SAFETY: chip.start < len == storage.length().
+                    let fg = unsafe {
+                        storage.attribute_atIndex_effectiveRange(
+                            NSForegroundColorAttributeName,
+                            chip.start,
+                            ptr::null_mut(),
+                        )
+                    };
+                    let want = ns_color_from_hex(&chip.color);
+                    let tint_ok = fg
+                        .as_deref()
+                        .and_then(|obj| obj.downcast_ref::<NSColor>())
+                        .is_some_and(|c| want.as_deref().is_some_and(|w| c.isEqual(Some(w))));
+                    if !tint_ok {
+                        return false;
+                    }
+                    continue;
+                }
                 // Also verify NSH didn't wipe foregroundColor (setTextColor:) or kern (apply_kern).
                 // SAFETY: chip.start < len == storage.length().
                 let fg = unsafe {
@@ -964,7 +984,7 @@ mod macos {
                 let Some(icon_view) = self.icon_views.get(index) else {
                     break;
                 };
-                if chip.start >= storage_len {
+                if chip.kind == "paste" || chip.start >= storage_len {
                     icon_view.setHidden(true);
                     continue;
                 }
@@ -1262,7 +1282,7 @@ mod macos {
                     return false;
                 }
                 let trigger = ns_text.characterAtIndex(chip.start);
-                if chip.kind == "attachment" {
+                if chip.kind == "attachment" || chip.kind == "paste" {
                     trigger == b'[' as u16 && ns_text.characterAtIndex(chip.end - 1) == b']' as u16
                 } else {
                     trigger == b'@' as u16
@@ -1359,6 +1379,21 @@ mod macos {
                 };
                 ChipIconView::new_tinted(mtm, &icon_img, &color)
             };
+            if chip.kind == "paste" {
+                // Keeps `icon_views` index-aligned with `applied`; the view itself stays hidden.
+                let range = NSRange::new(chip.start, chip.end - chip.start);
+                let kind_ns = NSString::from_str(&chip.kind);
+                // SAFETY: range is within 0..len (filtered above).
+                unsafe {
+                    storage.addAttribute_value_range(NSForegroundColorAttributeName, &color, range);
+                    storage.addAttribute_value_range(&marker, &kind_ns, range);
+                }
+                icon_view.setHidden(true);
+                found.addSubview(&icon_view);
+                state.icon_views.push(icon_view);
+                next_applied.push(chip);
+                continue;
+            }
             let citation = chip.kind == "attachment";
             let head_len = head_length_for(&ns_text, &chip, len);
             let head = NSRange::new(chip.start, head_len);

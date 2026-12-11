@@ -1,6 +1,8 @@
-# Built-in UI structure and styles
+# Built-in UI structure and styles (DOM shells only)
 
-Read this for changes to existing Yuri blocks: backgrounds, sidebar, header, chat, composer, preview, Settings or overlays. For contribution schemas and activation, use [appearance](appearance.md). This map travels with Yuri so plugin authors can start without a source checkout or unpacking the application.
+**Scope: DOM shells only (Web, Electron, VS Code, Capacitor).** Native shells (NSH Desktop / NSH Mobile) render native AppKit/Win32/UIKit/Android chrome outside DOM/CSS; use a Host theme JSON ([appearance](appearance.md)) for Native shell colors and [CSS variables and styling](plugin-styles.md) for plugin-owned WebView content.
+
+Read this for DOM-shell changes to existing Yuri blocks: backgrounds, sidebar, header, chat, composer, preview, Settings or overlays. For contribution schemas and activation, use [appearance](appearance.md). This map travels with Yuri so plugin authors can start without a source checkout or unpacking the application.
 
 For styling a plugin's own content, start with [CSS variables and styling](plugin-styles.md) and [icons](icons.md). The map below describes existing host surfaces rather than reusable UI components.
 

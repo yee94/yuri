@@ -56,12 +56,12 @@ Unmount, source-mode switch, retry, disable, replacement and runtime switch disp
 
 ## Runtime matrix
 
-| Capability | Electron | iOS / Android Capacitor | Web / hosted mobile / VS Code |
-| --- | --- | --- | --- |
-| Preview action placement | Yes | Yes | Yes |
-| PDF / long image | Probe each capability | Probe each capability | Inactive unless the runtime explicitly provides it |
-| Connection to local, remote or Relay Host | Current device capabilities, independent of Host location | Same | Same |
-| `ctx.system.save({ name, content })` | Browser download path | Native file picker for UTF-8 content | Browser download |
+| Capability | NSH Desktop (Native) | NSH Mobile (iOS / Android) | Electron (DOM) | Capacitor (DOM) | Web / hosted mobile / VS Code |
+| --- | --- | --- | --- | --- | --- |
+| Preview action placement | Native preview header | Native sheet/modal header | Beside source controls | Mobile preview title row | Yes |
+| PDF / long image | Native export (probe each capability) | Native export (probe each capability) | Probe each capability | Probe each capability | Inactive unless runtime provides it |
+| Connection to local, remote or Relay Host | Current device capabilities, independent of Host location | Same | Same | Same | Same |
+| `ctx.system.save({ name, content })` | Native save dialog | Native file picker / save sheet | Browser download path | Native file picker for UTF-8 content | Browser download |
 
 Unlike native plugin `main`, current-device exports can be available in remote/Relay sessions. Never use the Host's filesystem or shell to imitate saving on the user's device. HTML export preserves rerunnable source only when deliberately implemented by the plugin; it is a different artifact from the static native-export snapshot.
 

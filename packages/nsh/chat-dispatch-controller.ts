@@ -209,7 +209,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
 
   const referenceKeyboard = createNativeReferenceKeyboard({
     active: () => !deps.readOnlyPrompt() && target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !deps.recording(),
-    scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(),
+    scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(), attachments: () => displayingSubmittedDraft() ? [] : displayedAttachments(),
     editAttachmentCitations: (v, opts) => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v, opts), insert: (c, s, e) => chat.insertReference(c, s, e),
     chooseCommand: (...args) => batch(() => commandRouter.choose(...args)), commandOwner: operations.operation,
     commandActions: () => remote ? ['new', 'undo', 'redo', 'fork', 'compact', 'model'] : ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],

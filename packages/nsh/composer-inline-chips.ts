@@ -22,7 +22,7 @@ const AVATAR_KEY = /^[a-zA-Z0-9:#._-]{1,80}$/;
 const MAX_AVATAR_SVG_BYTES = 65_536;
 export const EMPTY_INLINE_CHIP_AVATARS: Readonly<Record<string, string>> = Object.freeze({});
 const isValidInlineChipAvatarKey = (value: unknown): value is string => typeof value === 'string' && AVATAR_KEY.test(value);
-const ICONS: Record<ReferenceKind, InlineChipIcon> = { skill: 'book-open', session: 'chat-thread', agent: 'ai-agent', directory: 'folder', file: 'file' };
+const ICONS: Record<ReferenceKind, InlineChipIcon> = { skill: 'book-open', session: 'chat-thread', agent: 'ai-agent', directory: 'folder', file: 'file', paste: 'file' };
 const channel = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
 /** The native bridges take platform-neutral `#rrggbb`; CSS-only color functions fall back. */
 export function inlineChipColor(value: unknown, fallback: string): string {
@@ -58,10 +58,13 @@ export function buildInlineChips(input: {
   const primary = inlineChipColor(input.colors.primary, '#000000'), skill = inlineChipColor(input.colors.skill, primary), chips: NativeInlineChip[] = [];
   for (const r of [...input.references].sort((a, b) => a.start - b.start)) {
     if (chips.length === 64) break;
-    if (!referenceKinds.includes(r.kind) || !Number.isInteger(r.start) || !Number.isInteger(r.end) || r.start < 0 || r.end <= r.start || r.end > length || r.display.length !== r.end - r.start || !r.display.startsWith('@') || (chips.length && r.start < chips.at(-1)!.end)) continue;
+    if (!referenceKinds.includes(r.kind) || !Number.isInteger(r.start) || !Number.isInteger(r.end) || r.start < 0 || r.end <= r.start || r.end > length || r.display.length !== r.end - r.start || !r.display.startsWith(r.kind === 'paste' ? '[' : '@') || (chips.length && r.start < chips.at(-1)!.end)) continue;
     const rawAvatarKey = r.kind === 'agent' && input.agentAvatarKey ? input.agentAvatarKey(r.value || r.label) : undefined;
     const avatarKey = isValidInlineChipAvatarKey(rawAvatarKey) ? rawAvatarKey : undefined;
-    chips.push({ start: r.start, end: r.end, kind: r.kind, icon: inlineChipIcon(r.kind), color: r.kind === 'skill' ? skill : primary, ...(avatarKey ? { avatarKey } : {}) });
+    // Paste chips are tint-only on the native hosts: the whole `[...]` keeps its brackets and draws no icon.
+    chips.push(r.kind === 'paste'
+      ? { start: r.start, end: r.end, kind: 'paste', icon: 'file', color: primary }
+      : { start: r.start, end: r.end, kind: r.kind, icon: inlineChipIcon(r.kind), color: r.kind === 'skill' ? skill : primary, ...(avatarKey ? { avatarKey } : {}) });
   }
   if (!input.text || !input.attachments?.length) return chips;
   return [...chips, ...attachmentCitationRanges(input.text, input.attachments).filter(r => r.end <= length && !chips.some(c => c.start < r.end && c.end > r.start)).map(r => ({ ...r, color: primary }))].sort((a, b) => a.start - b.start).slice(0, 64);

@@ -11,7 +11,7 @@ import { Command, Contract, Plugin, Registry, TitlebarItem, usePlugin, type Icon
 import { createComponent, type JSX } from 'solid-js'
 
 const Page = Registry.define<{
-  id: string; title: string; icon?: IconName; render(): JSX.Element
+  id: string; title: string; icon?: IconName; bind?: string; render(): JSX.Element
 }>('yuri.page')
 const Pages = Contract.define<{
   open(id: string): boolean; current(): string | undefined
@@ -32,7 +32,7 @@ export default Plugin.define({
   },
   setup(ctx) {
     const pages = ctx.use(Pages)
-    ctx.add(Page, { id: 'dashboard', title: 'Studio', icon: 'window-analytics', render: () => createComponent(Dashboard, {}) })
+    ctx.add(Page, { id: 'dashboard', title: 'Studio', icon: 'window-analytics', bind: 'mod+shift+s', render: () => createComponent(Dashboard, {}) })
     const open = () => {
       const live = pages()
        if (live.status === 'active' && live.value.open('dashboard')) return
@@ -46,29 +46,22 @@ export default Plugin.define({
         pressed: live.status === 'active' && live.value.current() === 'dashboard', run: open,
       }
     })
-     ctx.add(Command, () => ({ id: 'dashboard', title: ctx.t('open'), enabled: pages().status === 'active', run: open }))
+     ctx.add(Command, () => ({ id: 'dashboard', title: ctx.t('open'), page: 'dashboard', enabled: pages().status === 'active', run: open }))
   },
 })
 ```
 
 The host key is `JSON.stringify([pluginId, pageId])`; pass only your **local** page ID to `pages.open`. The API cannot open another plugin's page or override a host contract. It returns false if navigation is unavailable. Access `ctx.use(Pages)()` live when clicking; it can be inactive while a provider is unavailable.
 
-Desktop/Web desktop layouts and VS Code use the main-content placement. New
-Capacitor shells show registered pages as icon cards under Projects → Apps and
-mount them in a mobile sheet. Keep the page registration on narrow layouts even
-when hiding its desktop titlebar item. Registration itself does not navigate.
-Use the live pages contract to determine availability rather than treating every
-narrow layout as unsupported. Hosted mobile global pages remain unsupported.
+Client placement:
 
-Native mobile requires shell API 4, iOS 17+ or Android WebView proxy support, a
-saved Relay pairing and an updated Host. A gateway is prepared at mobile startup
-and switched to Relay before plugin code/setup; rendering stays local. Current
-iOS 26.5 Simulator acceptance still fails for loopback IP literals, including with
-a fresh data store. The supported native bridge therefore does not establish that
-every HTTP(S)/WS(S) request follows Relay. Website CSP, CORS, framing policy and
-authentication still apply. This does not cover WebRTC/UDP, native networking or
-external-browser handoff, and is not a sandbox for arbitrary plugin code. Cleanup
-must still release plugin timers, frames and subscriptions with their owner.
+- **NSH Desktop (Native shell)** lists registered `yuri.page` entries directly in the sidebar and command palette, mounts the active page in a dedicated main-view WebView, and binds `yuri.page.bind` (or `Command.page`) natively through its shortcut registry. `TitlebarItem` is not rendered on NSH; `yuri.page` alone provides the entry point.
+- **NSH Mobile (iOS / Android) and Capacitor** show registered pages as icon cards under `Projects → Apps` and mount them in a native sheet/modal. Keep `yuri.page` registered on narrow layouts even when hiding a DOM-shell `TitlebarItem`.
+- **Web desktop, Electron and VS Code** use the main-content placement (plus `TitlebarItem` when registered). Hosted mobile global pages remain unsupported.
+
+Use the live `yuri.pages` contract to determine navigation availability rather than assuming every narrow layout is unsupported. Registration itself does not navigate.
+
+Native mobile (NSH Mobile / Capacitor) uses iOS 17+ or Android WebView proxy support, a saved Relay pairing and an updated Host. A gateway is prepared at mobile startup and switched to Relay before plugin code/setup; rendering stays local. Current iOS Simulator acceptance still has loopback IP-literal limits, so verify non-trivial networking on the target device. Website CSP, CORS, framing policy and authentication still apply. This does not cover WebRTC/UDP, native networking or external-browser handoff, and is not a sandbox for arbitrary plugin code. Release plugin timers, frames and subscriptions with `onCleanup`.
 
 ## Optional: embed an existing application
 

@@ -3614,7 +3614,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     selection: composerSelection ?? { start: currentDraft.length, end: currentDraft.length },
                   },
                   plan.textToInsert,
-                  { sessions: remote ? undefined : untracked(app.sessions), includeIconSlot: false },
+                  { sessions: remote ? undefined : untracked(app.sessions), includeIconSlot: false, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) },
                 )
               : null;
           if (pastedChips && chat.applyPastedContent(pastedChips)) {
@@ -5144,10 +5144,6 @@ export function DesktopChat(props: DesktopChatProps) {
             />
           </If>
 
-          <If when={!assistantSurface() && !showReadOnlySubagentBanner()}>
-            <DesktopComposerPopups controller={composer} />
-          </If>
-
           <If
             when={assistantSurface()}
             else={() => (
@@ -5242,6 +5238,9 @@ export function DesktopChat(props: DesktopChatProps) {
                   }}
                 >
                   <DesktopLeaderKeyHint />
+                  <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
+                    <DesktopComposerPopups controller={composer} />
+                  </View>
                   <View
                     ref={r => {
                       composerCardRef = r;

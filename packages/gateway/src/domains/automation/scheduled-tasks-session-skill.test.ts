@@ -229,7 +229,7 @@ describe('scheduled-tasks session-skill', () => {
     });
 
     const schedEntry = instructions.get(`ses_one:${SCHEDULED_TASK_SKILL_KEY}`);
-    expect(schedEntry).toContain('skill({"id":"yuri-customization"})');
+    expect(schedEntry).toContain('skill({"id":"yuri"})');
     expect(schedEntry).toContain(attached.describeCommand);
     expect(schedEntry).not.toContain(password);
     expect(instructions.get('ses_one:yuri.customization')).toContain('Bound project helper:');

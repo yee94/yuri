@@ -1,5 +1,5 @@
 import fsSync from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,8 +13,11 @@ import {
 } from './skill-caller.ts';
 
 export const CUSTOMIZATION_SKILL_KEY = 'yuri.customization';
-export const YURI_SKILL_ID = 'yuri-customization';
+export const YURI_SKILL_ID = 'yuri';
+export const YURI_GUI_SKILL_ID = 'change-yuri';
 export const SCHEDULED_TASK_SKILL_REFERENCE = 'references/scheduled-tasks.md';
+
+const LEGACY_MANAGED_SKILL_IDS = ['yuri-customization', 'yuri-gui-customization'] as const;
 
 const SCRIPTS: Record<string, string> = {
   'remote-connections.mjs': 'remote-connections-client.mjs',
@@ -22,10 +25,17 @@ const SCRIPTS: Record<string, string> = {
   'session-skill-command.mjs': 'session-skill-command.mjs',
 };
 
-const SKILL_DOCUMENTS = [
+const OPERATIONS_SKILL_DOCUMENTS = [
   'SKILL.md',
   'references/projects.md',
   'references/history-import.md',
+  'references/remote-connections.md',
+  'references/deep-links.md',
+  SCHEDULED_TASK_SKILL_REFERENCE,
+] as const;
+
+const GUI_SKILL_DOCUMENTS = [
+  'SKILL.md',
   'references/appearance.md',
   'references/ui-surfaces.md',
   'references/plugin-styles.md',
@@ -36,10 +46,30 @@ const SKILL_DOCUMENTS = [
   'references/icons.md',
   'references/file-previews.md',
   'references/preview-exports.md',
-  'references/remote-connections.md',
-  'references/deep-links.md',
-  SCHEDULED_TASK_SKILL_REFERENCE,
 ] as const;
+
+interface ManagedSkillSpec {
+  readonly id: string;
+  readonly assetSubdir: 'skill' | 'gui-skill';
+  readonly documents: readonly string[];
+}
+
+const OPERATIONS_SKILL_SPEC: ManagedSkillSpec = {
+  id: YURI_SKILL_ID,
+  assetSubdir: 'skill',
+  documents: OPERATIONS_SKILL_DOCUMENTS,
+};
+
+const GUI_SKILL_SPEC: ManagedSkillSpec = {
+  id: YURI_GUI_SKILL_ID,
+  assetSubdir: 'gui-skill',
+  documents: GUI_SKILL_DOCUMENTS,
+};
+
+const MANAGED_OPEN_CODE_SKILLS: readonly ManagedSkillSpec[] = [
+  OPERATIONS_SKILL_SPEC,
+  GUI_SKILL_SPEC,
+];
 
 const MANAGED_SKILL_MARKER = '.yuri-managed';
 
@@ -80,14 +110,18 @@ export interface CustomizationResolveOptions {
   readonly projectBinding?: SkillBinding | null;
 }
 
-function resolveAssetPath(stagedName: string, customSourceDir?: string): string {
+function resolveAssetPath(
+  stagedName: string,
+  customSourceDir?: string,
+  assetSubdir: ManagedSkillSpec['assetSubdir'] = 'skill',
+): string {
   const scriptSource = SCRIPTS[stagedName];
   const baseDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates: string[] = [];
 
   if (customSourceDir) {
     candidates.push(
-      scriptSource ? path.join(customSourceDir, scriptSource) : path.join(customSourceDir, 'skill', stagedName),
+      scriptSource ? path.join(customSourceDir, scriptSource) : path.join(customSourceDir, assetSubdir, stagedName),
       path.join(customSourceDir, stagedName),
     );
   }
@@ -104,41 +138,61 @@ function resolveAssetPath(stagedName: string, customSourceDir?: string): string 
     );
   } else {
     candidates.push(
-      path.resolve(baseDir, 'skill', stagedName),
-      path.resolve(baseDir, '../skill', stagedName),
-      path.resolve(baseDir, '../../skill', stagedName),
-      path.resolve(baseDir, '../gui-customization/skill', stagedName),
-      path.resolve(baseDir, '../domains/gui-customization/skill', stagedName),
+      path.resolve(baseDir, assetSubdir, stagedName),
+      path.resolve(baseDir, '..', assetSubdir, stagedName),
+      path.resolve(baseDir, '../..', assetSubdir, stagedName),
+      path.resolve(baseDir, '../gui-customization', assetSubdir, stagedName),
+      path.resolve(baseDir, '../domains/gui-customization', assetSubdir, stagedName),
     );
   }
 
   for (const candidate of candidates) {
     if (fsSync.existsSync(candidate)) return candidate;
   }
-  throw new Error(`Shipped customization skill asset not found: ${stagedName}`);
+  throw new Error(`Shipped customization skill asset not found: ${assetSubdir}/${stagedName}`);
 }
 
 export function readScheduledTaskSkillReference(): Promise<string> {
-  return readFile(resolveAssetPath(SCHEDULED_TASK_SKILL_REFERENCE), 'utf8');
+  return readFile(resolveAssetPath(SCHEDULED_TASK_SKILL_REFERENCE, undefined, 'skill'), 'utf8');
 }
 
-let shippedDefinition: ReturnType<typeof loadYuriSkillDefinition> | undefined;
+type ShippedSkillDefinition = {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly content: string;
+  readonly path: string;
+};
 
-export function readYuriSkillDefinition() {
-  shippedDefinition ??= loadYuriSkillDefinition().catch((error) => {
-    shippedDefinition = undefined;
-    throw error;
-  });
-  return shippedDefinition;
-}
+const shippedDefinitions = new Map<string, Promise<ShippedSkillDefinition>>();
 
-async function loadYuriSkillDefinition() {
-  const file = resolveAssetPath('SKILL.md');
-  const { metadata, content } = parseSkillMarkdown(await readFile(file, 'utf8'));
-  if (metadata.name !== YURI_SKILL_ID || typeof metadata.description !== 'string' || !metadata.description.trim() || !content) {
-    throw new Error('Invalid shipped Yuri skill definition');
+function readManagedSkillDefinition(spec: ManagedSkillSpec): Promise<ShippedSkillDefinition> {
+  let pending = shippedDefinitions.get(spec.id);
+  if (!pending) {
+    pending = loadManagedSkillDefinition(spec).catch((error) => {
+      shippedDefinitions.delete(spec.id);
+      throw error;
+    });
+    shippedDefinitions.set(spec.id, pending);
   }
-  return { id: YURI_SKILL_ID, name: metadata.name, description: metadata.description, content, path: file };
+  return pending;
+}
+
+export function readYuriSkillDefinition(): Promise<ShippedSkillDefinition> {
+  return readManagedSkillDefinition(OPERATIONS_SKILL_SPEC);
+}
+
+export function readYuriGuiSkillDefinition(): Promise<ShippedSkillDefinition> {
+  return readManagedSkillDefinition(GUI_SKILL_SPEC);
+}
+
+async function loadManagedSkillDefinition(spec: ManagedSkillSpec): Promise<ShippedSkillDefinition> {
+  const file = resolveAssetPath('SKILL.md', undefined, spec.assetSubdir);
+  const { metadata, content } = parseSkillMarkdown(await readFile(file, 'utf8'));
+  if (metadata.name !== spec.id || typeof metadata.description !== 'string' || !metadata.description.trim() || !content) {
+    throw new Error(`Invalid shipped Yuri skill definition: ${spec.id}`);
+  }
+  return { id: spec.id, name: metadata.name, description: metadata.description, content, path: file };
 }
 
 async function writeAtomicFile(target: string, content: string, mode = 0o600): Promise<void> {
@@ -151,18 +205,30 @@ async function writeAtomicFile(target: string, content: string, mode = 0o600): P
   }
 }
 
-/** Install the public Markdown and references in OpenCode's standard skill directory. */
-export async function installYuriOpenCodeSkill(skillsRoot: string): Promise<void> {
-  const directory = path.join(skillsRoot, YURI_SKILL_ID);
-  const documents = await Promise.all(SKILL_DOCUMENTS.map(async (name) => ({
+async function installManagedOpenCodeSkill(skillsRoot: string, spec: ManagedSkillSpec): Promise<void> {
+  const directory = path.join(skillsRoot, spec.id);
+  const documents = await Promise.all(spec.documents.map(async (name) => ({
     name,
-    content: await readFile(resolveAssetPath(name), 'utf8'),
+    content: await readFile(resolveAssetPath(name, undefined, spec.assetSubdir), 'utf8'),
   })));
+  const expectedRefs = new Set(
+    spec.documents
+      .filter((name) => name.startsWith('references/'))
+      .map((name) => name.slice('references/'.length)),
+  );
   const installDocuments = async (target: string) => {
-    await mkdir(path.join(target, 'references'), { recursive: true, mode: 0o700 });
+    const refsDir = path.join(target, 'references');
+    await mkdir(refsDir, { recursive: true, mode: 0o700 });
     const [entry, ...references] = documents;
     await Promise.all(references.map(publish));
     await publish(entry!);
+
+    const existingRefs = await readdir(refsDir).catch(() => [] as string[]);
+    await Promise.all(
+      existingRefs
+        .filter((name) => !expectedRefs.has(name))
+        .map((name) => rm(path.join(refsDir, name), { recursive: true, force: true })),
+    );
 
     async function publish({ name, content }: (typeof documents)[number]) {
       const file = path.join(target, name);
@@ -179,7 +245,7 @@ export async function installYuriOpenCodeSkill(skillsRoot: string): Promise<void
     const staging = await mkdtemp(path.join(skillsRoot, '.yuri-skill-'));
     try {
       await installDocuments(staging);
-      await writeFile(path.join(staging, MANAGED_SKILL_MARKER), `${YURI_SKILL_ID}\n`, { mode: 0o600 });
+      await writeFile(path.join(staging, MANAGED_SKILL_MARKER), `${spec.id}\n`, { mode: 0o600 });
       try {
         await rename(staging, directory);
         return;
@@ -193,10 +259,31 @@ export async function installYuriOpenCodeSkill(skillsRoot: string): Promise<void
   }
 
   if (!(await lstat(directory)).isDirectory() ||
-      await readFile(path.join(directory, MANAGED_SKILL_MARKER), 'utf8').catch(() => null) !== `${YURI_SKILL_ID}\n`) {
-    throw new Error(`OpenCode skill ${YURI_SKILL_ID} is already installed outside Yuri`);
+      await readFile(path.join(directory, MANAGED_SKILL_MARKER), 'utf8').catch(() => null) !== `${spec.id}\n`) {
+    throw new Error(`OpenCode skill ${spec.id} is already installed outside Yuri`);
   }
   await installDocuments(directory);
+}
+
+/** Install the public Markdown and references for all built-in Yuri skills in OpenCode's standard skill directory. */
+export async function installYuriOpenCodeSkill(skillsRoot: string): Promise<void> {
+  const results = await Promise.allSettled(
+    MANAGED_OPEN_CODE_SKILLS.map((spec) => installManagedOpenCodeSkill(skillsRoot, spec)),
+  );
+  // Retire renamed legacy Yuri-managed skill directories while preserving any user-owned directory.
+  await Promise.allSettled(
+    LEGACY_MANAGED_SKILL_IDS.map(async (legacyId) => {
+      const legacyDir = path.join(skillsRoot, legacyId);
+      const stat = await lstat(legacyDir).catch(() => null);
+      if (!stat?.isDirectory()) return;
+      const marker = await readFile(path.join(legacyDir, MANAGED_SKILL_MARKER), 'utf8').catch(() => null);
+      if (marker === `${legacyId}\n`) {
+        await rm(legacyDir, { recursive: true, force: true });
+      }
+    }),
+  );
+  const firstRejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (firstRejected) throw firstRejected.reason;
 }
 
 export interface CustomizationSkillInstaller {
@@ -231,7 +318,7 @@ export function createCustomizationSkillInstaller({
       resources.set(
         key,
         (async () => {
-          const stagedFiles = [...SKILL_DOCUMENTS, ...Object.keys(SCRIPTS)].filter(
+          const stagedFiles = [...OPERATIONS_SKILL_DOCUMENTS, ...Object.keys(SCRIPTS)].filter(
             (name) =>
               (name !== 'remote-connections.mjs' || withRemote)
               && (name !== 'projects.mjs' || withProjects)

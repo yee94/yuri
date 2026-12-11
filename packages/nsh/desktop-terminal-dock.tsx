@@ -87,6 +87,7 @@ type DesktopTerminalTab = {
 
 let termCounter = 0;
 const MAX_PENDING_PTY_CHUNKS = 128;
+const FOCUS_RECLAIM_TIMEOUT_MS = 500;
 
 function pathBasename(value: string): string {
   const parts = value.split(/[\\/]/).filter(Boolean);
@@ -135,7 +136,28 @@ export function DesktopTerminalDock() {
   const scopeTabSeq = new Map<string, number>();
   let connEpoch = 0;
   let reclaimingFocus = false;
+  let focusLostWhileReclaiming = false;
+  const reclaimTimer = createTimeout();
   let suppressAutoFocusScope: string | null = null;
+
+  // A tab handoff (close, switch, spawn) briefly leaves the dock without focus; hold the terminal-focused
+  // state until the focus actually returns (`onFocusIn`), not for a fixed frame that a late `onFocusOut` can outlive.
+  function beginFocusReclaim() {
+    if (!reclaimingFocus) focusLostWhileReclaiming = false;
+    reclaimingFocus = true;
+    reclaimTimer.schedule(() => {
+      if (!reclaimingFocus) return;
+      const lost = focusLostWhileReclaiming;
+      endFocusReclaim();
+      if (lost) setDesktopTerminalFocused(false, ownerWindowId);
+    }, FOCUS_RECLAIM_TIMEOUT_MS);
+  }
+
+  function endFocusReclaim() {
+    reclaimingFocus = false;
+    focusLostWhileReclaiming = false;
+    reclaimTimer.clear();
+  }
 
   const hasLiveShellTimer = computed(() =>
     dock.shellsMenuOpen() ||
@@ -605,7 +627,6 @@ export function DesktopTerminalDock() {
 
   function scheduleFocusTab(tabId: string, targetScope: string, delayMs = 16) {
     focusTimer.schedule(() => {
-      reclaimingFocus = false;
       if (
         !alive() ||
         !desktopState.bottomTerminalOpen() ||
@@ -629,7 +650,7 @@ export function DesktopTerminalDock() {
       targetScope === untracked(scopeKey) &&
       suppressAutoFocusScope !== targetScope;
     if (shouldFocus) {
-      reclaimingFocus = true;
+      beginFocusReclaim();
       setDesktopTerminalFocused(true, ownerWindowId);
     }
     const nextTab: DesktopTerminalTab = {
@@ -725,7 +746,7 @@ export function DesktopTerminalDock() {
     const isCurrentScope = targetScope === untracked(scopeKey);
     if (isCurrentScope) {
       suppressAutoFocusScope = null;
-      reclaimingFocus = true;
+      beginFocusReclaim();
       setDesktopTerminalFocused(true, ownerWindowId);
     }
     const existing = untracked(dock.tabs).find(
@@ -882,7 +903,7 @@ export function DesktopTerminalDock() {
   }
 
   function closeTerminalDock() {
-    reclaimingFocus = false;
+    endFocusReclaim();
     focusTimer.clear();
     setDesktopTerminalFocused(false, ownerWindowId);
     batch(() => {
@@ -910,7 +931,7 @@ export function DesktopTerminalDock() {
     const scopeRemaining = remaining.filter(item => item.scopeKey === tabScope);
     const nextScopeActiveId = wasActive ? (scopeRemaining.at(-1)?.id ?? null) : currentScopeActiveId;
     if (scopeRemaining.length > 0 && wasActive && wasFocused) {
-      reclaimingFocus = true;
+      beginFocusReclaim();
     }
     setDock(prev => {
       const nextMap = { ...prev.activeIdByScope };
@@ -1050,7 +1071,7 @@ export function DesktopTerminalDock() {
     if (!open || !visible) {
       untracked(() => {
         suppressAutoFocusScope = null;
-        reclaimingFocus = false;
+        endFocusReclaim();
         setDesktopTerminalFocused(false, ownerWindowId);
         if (curId) refs.get(curId)?.node?.blur();
       });
@@ -1061,7 +1082,7 @@ export function DesktopTerminalDock() {
     } else if (scopeChanged) {
       // Restoring a session's open terminal must not steal focus from the newly active session's composer.
       suppressAutoFocusScope = scope;
-      reclaimingFocus = false;
+      endFocusReclaim();
       setDesktopTerminalFocused(false, ownerWindowId);
     } else if (justOpened) {
       suppressAutoFocusScope = null;
@@ -1118,7 +1139,7 @@ export function DesktopTerminalDock() {
         const delta = cmd === 'next-terminal-tab' ? 1 : -1;
         const nextTab = list[((idx >= 0 ? idx : 0) + delta + list.length) % list.length];
         if (nextTab) {
-          reclaimingFocus = true;
+          beginFocusReclaim();
           setDesktopTerminalFocused(true, ownerWindowId);
           setActiveIdForScope(scope, nextTab.id);
           refs.get(nextTab.id)?.focus();
@@ -1129,7 +1150,7 @@ export function DesktopTerminalDock() {
   );
 
   cleanup(() => {
-    reclaimingFocus = false;
+    endFocusReclaim();
     setDesktopTerminalFocused(false, ownerWindowId);
     clearScheduledWork();
     detachAllTabs();
@@ -1237,16 +1258,19 @@ export function DesktopTerminalDock() {
       testID="desktop-terminal-dock"
       onPressDown={() => {
         suppressAutoFocusScope = null;
-        reclaimingFocus = false;
+        endFocusReclaim();
         setDesktopTerminalFocused(true, ownerWindowId);
       }}
       onFocusIn={() => {
         suppressAutoFocusScope = null;
-        reclaimingFocus = false;
+        endFocusReclaim();
         setDesktopTerminalFocused(true, ownerWindowId);
       }}
       onFocusOut={() => {
-        if (reclaimingFocus) return;
+        if (reclaimingFocus) {
+          focusLostWhileReclaiming = true;
+          return;
+        }
         setDesktopTerminalFocused(false, ownerWindowId);
         desktopRevalidateGitStatus(ownerWindowId);
       }}
@@ -1335,7 +1359,7 @@ export function DesktopTerminalDock() {
                         activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                         onPress={() => {
                           suppressAutoFocusScope = null;
-                          reclaimingFocus = true;
+                          beginFocusReclaim();
                           setDesktopTerminalFocused(true, ownerWindowId);
                           const current = tab();
                           setActiveIdForScope(current.scopeKey, current.id);
@@ -1740,7 +1764,7 @@ export function DesktopTerminalDock() {
       <View
         testID="desktop-terminal-viewport"
         onPressDown={() => {
-          reclaimingFocus = false;
+          endFocusReclaim();
           setDesktopTerminalFocused(true, ownerWindowId);
         }}
         style={{

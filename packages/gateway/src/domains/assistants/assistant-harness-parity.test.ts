@@ -1303,7 +1303,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
             expect(input.tools?.find((tool) => (tool.function as { name: string }).name === 'skill')).toBeDefined();
             expect(String(input.messages.find((m) => m.role === 'system')?.content)).not.toContain('projects.mjs');
             return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
-              { id: 'call_yuri_skill', type: 'function', function: { name: 'skill', arguments: '{"id":"yuri-customization"}' } },
+              { id: 'call_yuri_skill', type: 'function', function: { name: 'skill', arguments: '{"id":"yuri"}' } },
             ] } }] };
           }
           skillOutput = (JSON.parse(String(loaded.content)) as { content: string }).content;
@@ -1337,7 +1337,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
       expect(sendRes.status).toBe(202);
 
       await vi.waitFor(() => {
-        expect(skillOutput).toContain('<skill_content name="yuri-customization">');
+        expect(skillOutput).toContain('<skill_content name="yuri">');
       }, { timeout: 5_000 });
 
       expect(skillOutput).toContain('references/scheduled-tasks.md');

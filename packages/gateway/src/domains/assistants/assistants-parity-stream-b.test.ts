@@ -552,7 +552,7 @@ describe('Stream B: Gateway Assistants Parity Fixes', () => {
       const loaded = input.messages.find((m) => m.role === 'tool' && m.name === 'skill');
       if (!loaded) return {
         choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
-          { id: 'call_yuri_skill', type: 'function', function: { name: 'skill', arguments: '{"id":"yuri-customization"}' } },
+          { id: 'call_yuri_skill', type: 'function', function: { name: 'skill', arguments: '{"id":"yuri"}' } },
         ] } }],
       };
       skillResults.push((JSON.parse(String(loaded.content)) as { content: string }).content);

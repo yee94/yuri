@@ -1997,7 +1997,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               selection: draftSelection ?? { start: currentDraft.length, end: currentDraft.length },
             },
             plan.textToInsert,
-            { sessions: untracked(app.sessions), includeIconSlot: false },
+            { sessions: untracked(app.sessions), includeIconSlot: false, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) },
           );
           if (pastedChips && newSessionDraft.applyPastedContent(pastedChips)) {
             draftSelection = { start: pastedChips.caret, end: pastedChips.caret };

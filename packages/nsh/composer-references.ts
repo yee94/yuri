@@ -3,9 +3,10 @@ import { buildSessionMentionInstruction, type SessionMentionContext } from '../u
 import { buildMentionRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import type { ComposerAutocompleteListRow } from '../ui/src/lib/composer-autocomplete/types';
+import { DRAFT_COMPOSER_REFERENCE_LIMITS } from '../ui/src/sync/input-draft-types';
 import { rankFileMentionSearch, resolveFileMentionSearchQuery } from '../ui/src/lib/search/fileMentionSearch';
 
-export type ReferenceKind = 'file' | 'directory' | 'agent' | 'skill' | 'session';
+export type ReferenceKind = 'file' | 'directory' | 'agent' | 'skill' | 'session' | 'paste';
 export type ReferenceScope = { host: string; draft: string; directory: string };
 export type ReferenceCandidate = { kind: ReferenceKind; value: string; label: string; directory?: string; description?: string; scope?: ReferenceScope };
 export type NativeReference = ReferenceCandidate & { start: number; end: number; display: string };
@@ -15,7 +16,7 @@ export type ReferenceSearchState = { rows: ReferenceCandidate[]; busy: boolean; 
 export type MixedReferenceRow = { candidate: ReferenceCandidate; presentation: ComposerAutocompleteListRow };
 export type MixedReferenceSearchState = { rows: MixedReferenceRow[]; busy: boolean; failed: boolean };
 
-export const referenceKinds: ReferenceKind[] = ['file', 'directory', 'agent', 'skill', 'session'];
+export const referenceKinds: ReferenceKind[] = ['file', 'directory', 'agent', 'skill', 'session', 'paste'];
 const limit = 12, normSlash = (p: string) => p.replace(/\\/g, '/'), isPathKind = (k: ReferenceKind) => k === 'file' || k === 'directory';
 export const sameReferenceScope = (a: ReferenceScope, b: ReferenceScope) => a.host === b.host && a.draft === b.draft && a.directory === b.directory;
 const isScopeValid = (s: ReferenceScope) => !!(s.host && s.draft && s.directory), stampScope = (rows: ReferenceCandidate[], scope: ReferenceScope) => rows.map(c => ({ ...c, scope: { ...scope } }));
@@ -26,7 +27,7 @@ export function validateNativeReferences(document: ReferenceDocument): NativeRef
   const references = [...document.references].sort((a, b) => a.start - b.start);
   let end = 0;
   for (const r of references) {
-    if (!referenceKinds.includes(r.kind) || !r.value || !Number.isInteger(r.start) || !Number.isInteger(r.end) || r.start < end || r.start < 0 || r.end <= r.start || r.end > document.text.length || document.text.slice(r.start, r.end) !== r.display || r.display !== `@${r.label}` || /[\u0000-\u001f]/.test(r.value) || (r.kind === 'skill' && /[\s\]]/.test(r.value))) throw new Error('native-reference-invalid');
+    if (!referenceKinds.includes(r.kind) || !r.value || !Number.isInteger(r.start) || !Number.isInteger(r.end) || r.start < end || r.start < 0 || r.end <= r.start || r.end > document.text.length || document.text.slice(r.start, r.end) !== r.display || r.display !== (r.kind === 'paste' ? `[${r.label}]` : `@${r.label}`) || (r.kind !== 'paste' && /[\u0000-\u001f]/.test(r.value)) || (r.kind === 'paste' && r.value.length > DRAFT_COMPOSER_REFERENCE_LIMITS.pastePayloadLength) || (r.kind === 'skill' && /[\s\]]/.test(r.value))) throw new Error('native-reference-invalid');
     end = r.end;
   }
   return references;
@@ -50,6 +51,23 @@ export function normalizeNativeReferenceDeletion(document: { text: string; refer
   let from = start, to = oldEnd;
   for (const r of document.references) if (r.start < oldEnd && r.end > start && before.slice(r.start, r.end) === r.display) { from = Math.min(from, r.start); to = Math.max(to, r.end); }
   return from === start && to === oldEnd ? null : { text: before.slice(0, from) + before.slice(to), caret: from };
+}
+type TextRange = { start: number; end: number };
+/**
+ * Keeps the caret out of chip interiors. A collapsed caret jumps to the chip edge in its travel
+ * direction (nearest edge when the previous caret is unknown); range endpoints widen to whole chips.
+ * Returns `null` when `next` is already valid.
+ */
+export function snapSelectionToChips(chips: readonly TextRange[], next: TextRange, previous?: TextRange | null): TextRange | null {
+  const inside = (p: number) => chips.find(c => p > c.start && p < c.end);
+  if (next.start === next.end) {
+    const chip = inside(next.start); if (!chip) return null;
+    const from = previous && previous.start === previous.end ? previous.start : undefined;
+    const pos = from !== undefined && from <= chip.start ? chip.end : from !== undefined && from >= chip.end ? chip.start : next.start - chip.start <= chip.end - next.start ? chip.start : chip.end;
+    return { start: pos, end: pos };
+  }
+  const head = inside(next.start), tail = inside(next.end);
+  return head || tail ? { start: head ? head.start : next.start, end: tail ? tail.end : next.end } : null;
 }
 export function insertNativeReference(document: ReferenceDocument, candidate: ReferenceCandidate, start = document.text.length, end = start): ReferenceDocument {
   validateNativeReferences(document);
@@ -247,7 +265,8 @@ export function compileNativeReferences(document: ScopedReferenceDocument, scope
   const files: NonNullable<CompiledSubmission['files']> = [], agents: NonNullable<CompiledSubmission['agents']> = [], skills: NonNullable<CompiledSubmission['skills']> = [], sessions: SessionMentionContext[] = [], seen = new Set<string>();
   let cursor = 0, authored = '';
   for (const r of references) {
-    authored += document.text.slice(cursor, r.start) + (r.kind === 'skill' ? `[skill:${r.value}]` : r.kind === 'agent' ? `@${r.value}` : r.display); cursor = r.end;
+    authored += document.text.slice(cursor, r.start) + (r.kind === 'skill' ? `[skill:${r.value}]` : r.kind === 'agent' ? `@${r.value}` : r.kind === 'paste' ? r.value : r.display); cursor = r.end;
+    if (r.kind === 'paste') continue;
     const key = `${r.kind}:${r.value}`; if (seen.has(key)) continue; seen.add(key);
     if (isPathKind(r.kind)) { const uri = fileUri(r.value, scope.directory); if (!files.some(f => f.kind !== 'contact' && f.uri === uri)) files.push({ uri, name: normSlash(r.value).replace(/\/$/, '').split('/').pop() }); }
     else if (r.kind === 'agent') agents.push({ name: r.value }); else if (r.kind === 'skill') skills.push({ id: r.value });

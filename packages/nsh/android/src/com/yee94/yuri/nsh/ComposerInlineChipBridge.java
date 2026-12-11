@@ -114,7 +114,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
 
         private static boolean chipMatches(ComposerInlineChipPlan.Chip chip, CharSequence text) {
             if (chip.start < 0 || chip.end <= chip.start || chip.end > text.length()) return false;
-            return chip.kind.equals("attachment")
+            return chip.kind.equals("attachment") || chip.kind.equals("paste")
                 ? text.charAt(chip.start) == '[' && text.charAt(chip.end - 1) == ']'
                 : text.charAt(chip.start) == '@';
         }
@@ -177,6 +177,13 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             clearSpans(text);
             for (ComposerInlineChipPlan.Chip chip : chips) {
                 int color = Color.parseColor(chip.color);
+                if (chip.kind.equals("paste")) {
+                    // Tint-only: brackets stay visible, no icon span.
+                    ForegroundColorSpan tint = new ForegroundColorSpan(color);
+                    text.setSpan(tint, chip.start, chip.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    applied.add(new ChipSpans(chip, null, tint, null));
+                    continue;
+                }
                 float textSize = editor.getTextSize();
                 Bitmap bitmap = chip.avatarKey != null ? avatar(chip.avatarKey, textSize) : null;
                 if (bitmap == null) bitmap = icon(chip.icon, color, textSize);
@@ -200,7 +207,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
                 ComposerInlineChipPlan.Chip chip = chips.get(index);
                 ChipSpans spans = applied.get(index);
                 if (spans.chip.start != chip.start || spans.chip.end != chip.end || !spans.chip.icon.equals(chip.icon) || !spans.chip.color.equals(chip.color) || !Objects.equals(spans.chip.avatarKey, chip.avatarKey)) return false;
-                if (text.getSpanStart(spans.icon) != chip.start) return false;
+                if (text.getSpanStart(spans.icon != null ? spans.icon : spans.label) != chip.start) return false;
                 if (spans.label != null && text.getSpanEnd(spans.label) != (spans.suffix == null ? chip.end : chip.end - 1)) return false;
             }
             return true;
@@ -231,7 +238,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
         }
 
         private void removeChipSpans(Editable text, ChipSpans spans) {
-            text.removeSpan(spans.icon);
+            if (spans.icon != null) text.removeSpan(spans.icon);
             if (spans.label != null) text.removeSpan(spans.label);
             if (spans.suffix != null) text.removeSpan(spans.suffix);
         }

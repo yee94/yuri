@@ -1107,6 +1107,14 @@ describe('desktop zoom shortcuts & state persistence', () => {
     mod.setDesktopTerminalFocused(false, 'main-2');
     expect(mod.isDesktopTerminalFocused('main')).toBe(true);
 
+    // Each window keeps its own first responder: focusing another window's terminal keeps this one's.
+    mod.setDesktopTerminalFocused(true, 'main-2');
+    expect(mod.isDesktopTerminalFocused('main')).toBe(true);
+    expect(mod.isDesktopTerminalFocused('main-2')).toBe(true);
+    mod.setDesktopTerminalFocused(false, 'main-2');
+    expect(mod.isDesktopTerminalFocused('main-2')).toBe(false);
+    expect(mod.isDesktopTerminalFocused('main')).toBe(true);
+
     mod.setDesktopTerminalFocused(false, 'main');
     expect(mod.desktopTerminalFocused()).toBe(false);
     expect(mod.isDesktopTerminalFocused('main')).toBe(false);
@@ -1641,6 +1649,24 @@ describe('desktop zoom shortcuts & state persistence', () => {
     tree.props.onFocusOut?.();
     expect(bottomTerminalOpen()).toBe(true);
     expect(shortcuts.isDesktopTerminalFocused('main')).toBe(true);
+
+    // The frame-delayed refocus attempt does not end the handoff: an onFocusOut arriving after it keeps focus.
+    vi.advanceTimersByTime(32);
+    tree.props.onFocusOut?.();
+    expect(shortcuts.isDesktopTerminalFocused('main')).toBe(true);
+    tree.props.onFocusIn?.();
+    expect(shortcuts.isDesktopTerminalFocused('main')).toBe(true);
+
+    // A handoff whose focus never comes back settles to the real (unfocused) state.
+    shortcuts.emitDesktopShortcutCommand('new-terminal-tab', 'main');
+    tree.props.onFocusOut?.();
+    expect(shortcuts.isDesktopTerminalFocused('main')).toBe(true);
+    vi.advanceTimersByTime(600);
+    expect(shortcuts.isDesktopTerminalFocused('main')).toBe(false);
+    tree.props.onFocusIn?.();
+    shortcuts.emitDesktopShortcutCommand('close-terminal-tab', 'main');
+    expect(bottomTerminalOpen()).toBe(true);
+    tree.props.onFocusIn?.();
 
     // Second close-terminal-tab closes the last tab and collapses the entire terminal dock.
     shortcuts.emitDesktopShortcutCommand('close-terminal-tab', 'main');

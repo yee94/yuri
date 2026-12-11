@@ -1,6 +1,7 @@
 import { assignImageAttachmentFilenames, findAttachmentCitationRanges } from '../ui/src/components/chat/attachmentCitations';
 import { attachmentCitationDisplay, COMPOSER_TRIGGER_ICON_SLOT, stripComposerTriggerIconSlot } from '../ui/src/composer/inline-visual';
-import { draftComposerSkillIdTokenPattern } from '../ui/src/sync/input-draft-types';
+import { countUnicodeCodePoints } from '../ui/src/lib/unicodeMetrics';
+import { DRAFT_COMPOSER_REFERENCE_LIMITS, draftComposerSkillIdTokenPattern } from '../ui/src/sync/input-draft-types';
 import { attachmentCitationRanges } from './composer-attachments';
 import { replaceNativeReferenceText, type NativeReference } from './composer-references';
 import type { Attachment } from './model';
@@ -21,7 +22,12 @@ export type ComposerPasteResult = {
 export type ComposerPasteOptions = {
   sessions?: readonly { id: string; title?: string }[];
   includeIconSlot?: boolean;
+  /** Provides the chip label for long plain-text pastes; omitted means long pastes stay inline. */
+  pastedTextLabel?: (index: number, count: number) => string;
 };
+
+/** Plain-text pastes longer than this collapse into a single `paste` chip. */
+const PASTED_TEXT_CHIP_MIN_CHARS = 2000;
 
 type StoredEntry = {
   matchText: string;
@@ -93,7 +99,7 @@ function normalizePayloadSlots(
       const display = cleanText.slice(start, end);
       return { ...r, start, end, display };
     })
-    .filter(r => r.end > r.start && r.display.startsWith('@'));
+    .filter(r => r.end > r.start && (r.kind === 'paste' ? r.display.startsWith('[') : r.display.startsWith('@')));
 
   return {
     text: cleanText,
@@ -291,6 +297,31 @@ function resolveComposerPaste(
   return materializeCanonicalPaste(pastedText, options?.sessions);
 }
 
+function collapseLongPaste(
+  pastedText: string,
+  target: { text: string; references: readonly NativeReference[]; selection: { start: number; end: number } },
+  options?: ComposerPasteOptions,
+): CopiedComposerPayload | null {
+  if (!options?.pastedTextLabel || pastedText.length <= PASTED_TEXT_CHIP_MIN_CHARS) return null;
+  const value = normalizeLineEndings(pastedText);
+  const limits = DRAFT_COMPOSER_REFERENCE_LIMITS;
+  const existing = target.references.filter(r => r.kind === 'paste');
+  const total = existing.reduce((sum, r) => sum + r.value.length, 0);
+  if (value.length > limits.pastePayloadLength || total + value.length > limits.totalPastePayloadLength || target.references.length >= REFERENCE_LIMIT) return null;
+  const start = Math.max(0, Math.min(target.text.length, target.selection.start));
+  const end = Math.max(start, Math.min(target.text.length, target.selection.end));
+  const label = options.pastedTextLabel(existing.length + 1, countUnicodeCodePoints(value));
+  const display = `[${label}]`;
+  const lead = start > 0 && !/\s/.test(target.text[start - 1] ?? '') ? ' ' : '';
+  const trail = end === target.text.length || !/\s/.test(target.text[end] ?? '') ? ' ' : '';
+  const refStart = lead.length;
+  return {
+    text: `${lead}${display}${trail}`,
+    references: [{ kind: 'paste', value, label, display, start: refStart, end: refStart + display.length }],
+    files: [],
+  };
+}
+
 function uniqueAttachmentName(file: Attachment, existingNames: Set<string>): string {
   const original = file.name.replace(/[\[\]\u2003]/g, '-').trim() || 'attachment';
   if (!existingNames.has(filenameKey(original))) return original;
@@ -356,7 +387,7 @@ export function applyComposerPaste(
   pastedText: string,
   options?: ComposerPasteOptions,
 ): ComposerPasteResult | null {
-  let payload = resolveComposerPaste(pastedText, options);
+  let payload = resolveComposerPaste(pastedText, options) ?? collapseLongPaste(pastedText, target, options);
   if (!payload) return null;
 
   const includeIconSlot = options?.includeIconSlot === true;

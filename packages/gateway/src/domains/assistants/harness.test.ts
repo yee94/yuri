@@ -207,13 +207,17 @@ describe('contact protocol', () => {
     const binding = { file: '/s/SKILL.md', projectsCommand: 'run projects' };
     const skill = await createAssistantYuriSkillTool(binding, true);
     expect(formatAssistantBuiltinSkillsPrompt([skill])).toContain('load it by ID');
-    expect(skill.description).toContain('yuri-customization');
+    expect(skill.description).toContain('yuri');
+    expect(skill.description).toContain('change-yuri');
     expect(skill.description).not.toContain('run projects');
-    const result = await skill.execute('call_skill', { id: 'yuri-customization' });
+    const result = await skill.execute('call_skill', { id: 'yuri' });
     expect(result.content.map(({ text }) => text).join('\n')).toContain('run projects');
     expect(result.content[0]?.text).toContain('Base directory: "/s"');
+    const guiResult = await skill.execute('call_skill', { id: 'change-yuri' });
+    expect(guiResult.content[0]?.text).toContain('<skill_content name="change-yuri">');
+    expect(guiResult.content[0]?.text).not.toContain('run projects');
     const unbound = await createAssistantYuriSkillTool(binding, false);
-    expect((await unbound.execute('call_skill', { id: 'yuri-customization' })).content[0]?.text).not.toContain('run projects');
+    expect((await unbound.execute('call_skill', { id: 'yuri' })).content[0]?.text).not.toContain('run projects');
     expect((await skill.execute('call_skill', { id: '/s/SKILL.md' })).isError).toBe(true);
   });
 

@@ -63,10 +63,13 @@ const bridgeBuild = Bun.spawnSync(
 );
 if (!bridgeBuild.success) process.exit(1);
 
-// Copy built-in yuri-customization skill assets so packaged dist-gateway/ resolves SKILL.md cleanly.
-const skillSrcDir = path.join(gatewayDir, 'src/domains/gui-customization/skill');
-if (fs.existsSync(skillSrcDir)) {
-  fs.cpSync(skillSrcDir, path.join(outDir, 'skill'), { recursive: true });
+// Copy built-in Yuri skill assets (`yuri` + `change-yuri`) into dist-gateway/.
+for (const subdir of ['skill', 'gui-skill']) {
+  const skillSrcDir = path.join(gatewayDir, 'src/domains/gui-customization', subdir);
+  if (!fs.existsSync(skillSrcDir)) {
+    throw new Error(`[build-gateway] missing required built-in skill directory: ${skillSrcDir}`);
+  }
+  fs.cpSync(skillSrcDir, path.join(outDir, subdir), { recursive: true });
 }
 
 // Copy session-skill helper scripts into dist-gateway/session-skills/.

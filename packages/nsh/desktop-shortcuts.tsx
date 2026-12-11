@@ -143,26 +143,33 @@ export function readDesktopNavigableSessions(windowId?: string): readonly Deskto
 
 /** Tracks whether the bottom terminal dock currently owns keyboard focus (for terminal-scoped shortcuts). */
 export const desktopTerminalFocused = signal(false);
-const desktopTerminalFocusedWindowId = signal<string | null>(null);
+// Each window keeps its own first responder, so focusing one window's terminal must not clear another's.
+const desktopTerminalFocusedWindowIds = signal<ReadonlySet<string>>(new Set());
 
 export function setDesktopTerminalFocused(focused: boolean, windowId?: string): void {
+  const prev = untracked(desktopTerminalFocusedWindowIds);
+  const key = windowId ?? '';
+  let next: Set<string>;
   if (focused) {
-    desktopTerminalFocusedWindowId.set(windowId ?? null);
-    desktopTerminalFocused.set(true);
-    return;
+    if (prev.has(key)) return;
+    next = new Set(prev);
+    next.add(key);
+  } else if (windowId) {
+    if (!prev.has(key)) return;
+    next = new Set(prev);
+    next.delete(key);
+  } else {
+    if (prev.size === 0) return;
+    next = new Set();
   }
-  const currentWindowId = untracked(desktopTerminalFocusedWindowId);
-  if (!windowId || !currentWindowId || currentWindowId === windowId) {
-    desktopTerminalFocusedWindowId.set(null);
-    desktopTerminalFocused.set(false);
-  }
+  desktopTerminalFocusedWindowIds.set(next);
+  desktopTerminalFocused.set(next.size > 0);
 }
 
 export function isDesktopTerminalFocused(windowId?: string): boolean {
-  if (!desktopTerminalFocused()) return false;
-  const focusedWindowId = desktopTerminalFocusedWindowId();
-  if (!windowId || !focusedWindowId) return true;
-  return focusedWindowId === windowId;
+  const ids = desktopTerminalFocusedWindowIds();
+  if (!windowId) return ids.size > 0;
+  return ids.has(windowId) || ids.has('');
 }
 
 /** Suspends global desktop keymap handlers while the user is recording a shortcut in Settings. */
