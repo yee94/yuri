@@ -12,6 +12,7 @@ import { iconSpriteData } from '../ui/src/components/icon/sprite';
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const toolbarIcon = (artwork: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`;
 const text = (v: unknown): string => { if (typeof v !== 'string' || !v) throw new Error('GUI_INVALID_BOOTSTRAP'); return v; };
+const GUI_COMMAND_LINGER_MS = 8000;
 const BOOTSTRAP_KEYS = ['intent', 'labels', 'runtimeKey', 'themeCSS', 'locale', 'preferenceKey', 'mode', 'network', 'workStatus', 'nativePreviewControls'], LABEL_KEYS = ['loading', 'failed', 'retry', 'source', 'preview', 'close'];
 
 /** Emitted IIFE entry for the native document and synthetic bundle fixture. */
@@ -350,7 +351,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
 
   const openPageHandler = intent.kind === 'page'
     ? (key: string) => composition?.selectPage(key) ?? false
-    : isDesktopPort && intent.kind === 'work-status'
+    : isDesktopPort && (intent.kind === 'work-status' || intent.kind === 'command')
       ? (key: string) => {
           if (!current) return false;
           void input.port.postMessage({ name: 'device', expectedHost: scope, method: 'openPage', input: { pageKey: key } }).catch(() => {});
@@ -370,7 +371,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
       scope, origin, sender: channel.sender, intent, networkReady, content, actions,
       initialWorkStatus, desktopCatalog: isDesktopPort,
       changed(s) {
-        if (intent.kind === 'catalog') return;
+        if (intent.kind === 'catalog' || intent.kind === 'command') return;
         if (intent.kind === 'work-status') {
           const phase = s.refreshing && s.phase === 'unmatched' ? 'loading' : s.phase;
           if (lastWorkStatusPhase !== phase) {
@@ -416,11 +417,20 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     const catalog = await surface.refresh();
     if (intent.kind === 'catalog') {
       if (!catalog || !current) throw new Error('runtime_host_scope_stale');
-      await channel.catalog(catalog, isDesktopPort ? surface.hasWorkStatus() : undefined, isDesktopPort ? surface.workStatusPluginIds() : undefined);
+      await channel.catalog(catalog, isDesktopPort ? surface.hasWorkStatus() : undefined, isDesktopPort ? surface.workStatusPluginIds() : undefined, isDesktopPort ? surface.commandShortcuts() : undefined);
       if (isDesktopPort && current) {
         void input.port.postMessage({ name: 'state', expectedHost: scope, phase: 'closed' }).catch(() => {});
       }
       close();
+    } else if (intent.kind === 'command') {
+      if (!current) throw new Error('runtime_host_scope_stale');
+      const accepted = surface.runCommand();
+      // An accepted command may still be async (opening a page, plugin requests), so keep the document briefly.
+      input.window.setTimeout(() => {
+        if (!current) return;
+        if (isDesktopPort) void input.port.postMessage({ name: 'state', expectedHost: scope, phase: 'closed' }).catch(() => {});
+        close();
+      }, accepted ? GUI_COMMAND_LINGER_MS : 0);
     }
   } catch (error) { close(); throw error; }
   return {

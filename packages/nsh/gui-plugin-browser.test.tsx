@@ -103,6 +103,43 @@ describe('NSH prepared plugin content uses the actual official SDK and Solid hos
       expect(host.filePanel('/work/not-registered.eficy', '/work')).toBeUndefined();
     } finally { preview.close(); Reflect.deleteProperty(globalThis, '__resourceRegistry'); }
   });
+  it('reports Command.bind shortcuts in the catalog and runs exactly the requested plugin command for a command intent', async () => {
+    Reflect.set(globalThis, '__commandRuns', [] as string[]);
+    const pluginCode = (name: string) => `const G=require('@opencode/plugin/gui');module.exports.default=G.Plugin.define({setup(ctx){
+      ctx.add(G.Command,{id:'open',title:'Open ${name}',bind:'mod+m',priority:3,run(){globalThis.__commandRuns.push('${name}:open')}});
+      ctx.add(G.Command,{id:'other',title:'Other',run(){globalThis.__commandRuns.push('${name}:other')}});
+      ctx.add(G.Command,{id:'scoped',title:'Scoped',bind:'mod+k',scope:'.editor',run(){globalThis.__commandRuns.push('${name}:scoped')}});
+    }});`;
+    const open = (intent: Parameters<typeof createGuiPluginBrowser>[0]['intent']) => {
+      const host = new GuiPluginHost({ client: createGuiClient(new AbortController().signal), files: { listDirectory: async () => ({ directory: '/work', entries: [] }), search: async () => [], createDirectory: async () => { throw Error('unsupported'); }, readFile: async path => ({ path, content: '' }) },
+        queryClient, storage: localStorage, transport: 'command-shortcuts', locale: 'en', mode: 'dark', narrow: false });
+      return createGuiPluginBrowser({ host, scope: { hostID: 'h', lease: 'l' }, appearance: { locale: 'en', mode: 'dark' }, intent,
+        content: document.createElement('section'), actions: document.createElement('div'), enabled: () => true, isCurrent: () => true, changed: () => {},
+        captureClient: () => ({ plugin: {
+          list: async () => ['alpha', 'beta'].map(id => ({ id, features: { gui: true }, state: { status: 'active' } })),
+          gui: async ({ id }: { id: string }) => ({ revision: id, options: {}, code: pluginCode(id) }),
+        } }) });
+    };
+    const catalog = open({ kind: 'catalog', inventoryOnly: false });
+    try {
+      await catalog.refresh(); await settle();
+      const shortcuts = catalog.commandShortcuts();
+      expect(shortcuts.map(c => [c.id, c.defaultCombo, c.priority, c.scope])).toEqual([
+        [JSON.stringify(['alpha', 'open']), 'mod+m', 3, undefined], [JSON.stringify(['alpha', 'other']), '', 0, undefined], [JSON.stringify(['alpha', 'scoped']), 'mod+k', 0, '.editor'],
+        [JSON.stringify(['beta', 'open']), 'mod+m', 3, undefined], [JSON.stringify(['beta', 'other']), '', 0, undefined], [JSON.stringify(['beta', 'scoped']), 'mod+k', 0, '.editor'],
+      ].map(([id, ...rest]) => [`gui-plugin:${id}`, ...rest]));
+    } finally { catalog.close(); }
+
+    const command = open({ kind: 'command', pluginId: 'beta', commandId: 'open' });
+    try {
+      expect(command.runCommand()).toBe(false);
+      await command.refresh(); await settle();
+      expect(command.runCommand()).toBe(true);
+      expect(Reflect.get(globalThis, '__commandRuns')).toEqual(['beta:open']);
+    } finally { command.close(); Reflect.deleteProperty(globalThis, '__commandRuns'); }
+    const missing = open({ kind: 'command', pluginId: 'beta', commandId: 'nope' });
+    try { await missing.refresh(); await settle(); expect(missing.runCommand()).toBe(false); } finally { missing.close(); }
+  });
   it.each(['buffered', 'stream'])('actual factory and %s channel distinguish empty existing files from missing files', async mode => {
     const scope = { hostID: 'optional-host', lease: 'optional-lease' };
     let existence: string | undefined = 'true', extra = false;

@@ -1,6 +1,6 @@
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import { guiPluginResponseHeaders, type GuiPluginCapturedSender, type GuiPluginWireRequest, type GuiPluginWireResponse } from './gui-plugin-transport';
-import { readGuiAppCatalog } from './gui-plugin-preview';
+import { readGuiAppCatalog, type GuiCommandShortcutWire } from './gui-plugin-preview';
 
 /** WKScriptMessageHandlerWithReply is injected only into the content main frame.
  * No Window/global bridge lookup and no NSH application bridge enter plugins. */
@@ -65,13 +65,14 @@ export function createGuiPluginChannel(input: { scope: RuntimeScope; port: GuiPl
   };
   return {
     sender, state: (phase: string) => postChecked({ name: 'state', expectedHost, phase }),
-    catalog: (value: unknown, hasWorkStatus?: boolean, workStatusPluginIds?: readonly string[]) =>
+    catalog: (value: unknown, hasWorkStatus?: boolean, workStatusPluginIds?: readonly string[], commandShortcuts?: readonly GuiCommandShortcutWire[]) =>
       postChecked({
         name: 'catalog',
         expectedHost,
         ...readGuiAppCatalog(value),
         ...(hasWorkStatus === undefined ? {} : { hasWorkStatus }),
         ...(hasWorkStatus && workStatusPluginIds?.length ? { workStatusPluginIds: [...workStatusPluginIds] } : {}),
+        ...(commandShortcuts?.length ? { commandShortcuts: [...commandShortcuts] } : {}),
       }),
     resize: (height: number) => postChecked({ name: 'resize', expectedHost, height }),
     close() { if (closed) return; for (const c of pending.values()) c.abort(); pending.clear(); for (const id of streams) void postCancel(id).catch(() => {}); streams.clear(); closed = true; },

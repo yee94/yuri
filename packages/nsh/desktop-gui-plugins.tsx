@@ -960,15 +960,102 @@ type CatalogProbeTicket = {
   directory?: string;
 };
 
+type CommandRunTicket = CatalogProbeTicket & { pluginId: string; commandId: string };
+type CommandRun = {
+  handler: ReturnType<typeof createDesktopGuiPluginBridgeHandler>;
+  view?: WebViewRef;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+const MAX_CONCURRENT_GUI_COMMAND_RUNS = 4;
+/** Upper bound for a headless command document; the entry closes itself earlier on success. */
+const GUI_COMMAND_RUN_TIMEOUT_MS = 15_000;
+
 function DesktopGuiPluginCatalogProbeHost() {
   const { setState } = useDesktopWindowState();
   const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null }>({ ticket: null });
   const alive = createActive(undefined, false);
   const lane = createScopeLane({ requireLifecycleActive: false });
   const probeTimer = createTimeout();
+  const windowState = useDesktopWindowState();
+  const hostRuntime = useHostRuntime();
+  const [commandRuns, setCommandRuns] = createStore<{ tickets: readonly CommandRunTicket[] }>({ tickets: [] });
+  const runs = new Map<string, CommandRun>();
+  let lastCommandRequestId = 0;
   let probeWebViewRef: WebViewRef | undefined;
   let probeHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
   let activeDiscoveryKey = '';
+
+  const stopCommandRun = (id: string) => {
+    const run = runs.get(id);
+    if (!run) return;
+    runs.delete(id);
+    if (run.timer !== undefined) clearTimeout(run.timer);
+    run.handler.dispose();
+    setCommandRuns('tickets', prev => prev.filter(ticket => ticket.id !== id));
+  };
+  const stopAllCommandRuns = () => {
+    for (const id of [...runs.keys()]) stopCommandRun(id);
+  };
+
+  const startCommandRun = async (request: { pluginId: string; commandId: string }) => {
+    const activeLane = lane.lane();
+    const scope = activeLane?.scope;
+    if (!activeLane || !scope || runs.size >= MAX_CONCURRENT_GUI_COMMAND_RUNS) return;
+    const info = await ensureDesktopGuiServerInfo();
+    if (!alive() || !activeLane.current() || !info.ready || !info.entryUrl || !info.origin) return;
+    if (runs.size >= MAX_CONCURRENT_GUI_COMMAND_RUNS) return;
+    const id = `desktop_command_${++surfaceCounter}`;
+    const directory = desktopCurrentDirectory(app.projects()) || undefined;
+    const loc = currentLocaleTag();
+    const run: CommandRun = {} as CommandRun;
+    const isCurrent = () => alive() && activeLane.current() && runs.get(id) === run;
+    run.handler = createDesktopGuiPluginBridgeHandler({
+      scope,
+      owner: id,
+      intent: { kind: 'command', pluginId: request.pluginId, commandId: request.commandId, directory },
+      isCurrent,
+      getThemeContext: () => desktopGuiThemeContext(loc),
+      getLabels: desktopGuiLabels,
+      sendRequest: sendGuiWireRequest,
+      onState: next => {
+        if (isCurrent() && (next === 'closed' || next === 'error')) stopCommandRun(id);
+      },
+      onDevice: (method, input) => runWithDesktopWindowState(windowState, () => runWithHostRuntime(hostRuntime, () => {
+        if (method === 'openPage' && typeof input.pageKey === 'string' && desktopGuiPluginPages().some(page => page.key === input.pageKey)) {
+          desktopOpenPluginPage(input.pageKey);
+          return Promise.resolve(true);
+        }
+        return handleDesktopGuiDevice(method, input, id);
+      })),
+    });
+    runs.set(id, run);
+    run.timer = setTimeout(() => stopCommandRun(id), GUI_COMMAND_RUN_TIMEOUT_MS);
+    setCommandRuns('tickets', prev => [
+      ...prev,
+      {
+        id,
+        key: id,
+        scope,
+        entryUrl: `${info.entryUrl}?command=${encodeURIComponent(id)}`,
+        origin: info.origin!,
+        directory,
+        pluginId: request.pluginId,
+        commandId: request.commandId,
+      },
+    ]);
+  };
+
+  cleanup(stopAllCommandRuns);
+
+  effect(() => {
+    const request = desktopState.guiCommandRequest();
+    if (!request || request.id === lastCommandRequestId) return;
+    lastCommandRequestId = request.id;
+    untracked(() => {
+      void startCommandRun(request).catch(() => {});
+    });
+  });
 
   const stopProbe = () => {
     probeTimer.clear();
@@ -999,7 +1086,8 @@ function DesktopGuiPluginCatalogProbeHost() {
         }
         activeDiscoveryKey = '';
         stopProbe();
-        setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+        stopAllCommandRuns();
+        setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [], guiCommandShortcuts: [] });
       });
       return;
     }
@@ -1008,10 +1096,11 @@ function DesktopGuiPluginCatalogProbeHost() {
     const key = `${scope.hostID}:${scope.lease}:${activeLane.generation}:${loc}`;
     if (key === activeDiscoveryKey) return;
     activeDiscoveryKey = key;
+    untracked(stopAllCommandRuns);
 
     untracked(() => {
       stopProbe();
-      setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+      setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [], guiCommandShortcuts: [] });
 
       const isCurrent = () => alive() && activeLane.current() && activeDiscoveryKey === key;
       void (async () => {
@@ -1061,6 +1150,7 @@ function DesktopGuiPluginCatalogProbeHost() {
                 guiPluginsLoading: false,
                 guiWorkStatusScope: catalog.hasWorkStatus ? scope : null,
                 guiWorkStatusPluginIds: catalog.workStatusPluginIds,
+                guiCommandShortcuts: catalog.commandShortcuts,
               });
               // Wait for the probe WebView to confirm receipt via state='closed', with a bounded fallback.
               probeTimer.schedule(() => {
@@ -1097,6 +1187,37 @@ function DesktopGuiPluginCatalogProbeHost() {
   });
 
   return (
+    <>
+    <If when={commandRuns.tickets().length > 0}>
+      <View
+        testID="desktop-gui-command-runs"
+        style={{
+          position: 'absolute',
+          left: -9999,
+          top: -9999,
+          width: 1,
+          height: 1,
+          opacity: 0,
+          pointerEvents: 'none',
+        }}
+      >
+        <Each of={commandRuns.tickets()} key={item => item.id}>
+          {item => (
+            <WebView
+              ref={node => {
+                const run = runs.get(item().id);
+                if (run) run.view = node;
+              }}
+              src={item().entryUrl}
+              allowOrigin={item().origin}
+              style={{ width: 1, height: 1 }}
+              onMessage={event => forwardBridgeMessage(runs.get(item().id)?.handler, event.data, () => runs.has(item().id), () => runs.get(item().id)?.view)}
+              onError={() => stopCommandRun(item().id)}
+            />
+          )}
+        </Each>
+      </View>
+    </If>
     <If when={probe.ticket() !== null}>
       <View
         testID="desktop-gui-catalog-probe"
@@ -1128,6 +1249,7 @@ function DesktopGuiPluginCatalogProbeHost() {
         </Each>
       </View>
     </If>
+    </>
   );
 }
 
@@ -1145,7 +1267,7 @@ export function DesktopGuiPluginCatalogProbe() {
 
   effect(() => {
     if (!connKey()) {
-      untracked(() => setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] }));
+      untracked(() => setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [], guiCommandShortcuts: [] }));
     }
   });
 

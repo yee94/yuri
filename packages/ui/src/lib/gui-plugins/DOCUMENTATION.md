@@ -199,6 +199,11 @@ options 只在所属插件 context 的内存中，不进入页面 snapshot/URL/�
   跨域 iframe、Electron webview 与操作系统全局快捷键不在窗口 DOM 分发范围。
   Electron 原生菜单让位由 shell 的按窗口窄桥实现，需要新版安装包；不是原生插件 main 权限。
   `ctx.keybinds` 和 slash autocomplete 仍不在本次支持范围。
+- NSH 原生桌面（`packages/nsh`）没有常驻的 GUI host：插件运行在隐藏 WebView 文档里。目录探测文档把
+  `getCommandShortcuts()` 的可序列化子集随 catalog 回传，原生壳用同一 `gui-plugin:` 键读取 `shortcutOverrides`，
+  按上述排序（用户保存 > priority > 内置默认 > 稳定 ID）解析后绑定到 NSH keymap，并让出被更高优先级插件命令占用的内置组合；
+  触发时用短生命周期的 `command` 意图文档加载该插件并调用 `runShortcutCommand`。带 `scope`（DOM 焦点选择器）的命令不绑定，
+  终端聚焦、模态打开、leader chord 进行中、`mod+q` 退出保护均不触发。NSH 移动端（iOS/Android）没有窗口级快捷键概念，不处理。
 
 本地 Electron 支持 `main`、`ctx.main(Ipc)`、`ctx.use(Ipc)`、schema 编解码、每窗口 state/events、调用取消及 `os` 限制；其他运行时仍拒绝 native IPC、main-only 和带 `os` 限制的定义。未支持 `WebContentsView`/embeds、server sources、slots、原生菜单及其他未实现 Host API。访问未支持能力必须产生可见错误，不能用空对象或成功 no-op 冒充支持。
 
