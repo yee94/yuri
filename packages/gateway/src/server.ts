@@ -2207,6 +2207,17 @@ export async function startGatewayServer(
         }),
       ).catch(() => {});
     },
+    onProjectsChanged: () => {
+      options.workspaceOptions?.onProjectsChanged?.();
+      void Effect.runPromise(
+        services.eventBus.publish({
+          type: 'yuri:project-order-changed',
+          directory: 'global',
+          properties: { occurredAt: Date.now() },
+          persist: false,
+        }),
+      ).catch(() => {});
+    },
   });
   workspaceRegRef = workspaceReg;
 

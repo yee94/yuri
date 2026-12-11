@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Context, Effect, Layer } from 'effect';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
 import { NativeEngine, type NativeEngineService } from '../../core/native-engine.ts';
 import { RouteTier, type GatewayRouter } from '../../core/router.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import { createConfigService, type ConfigServiceDeps } from '../config/service.ts';
-import { createSettingsStore } from '../config/settings-store.ts';
+import { createSettingsStore, type SettingsStore } from '../config/settings-store.ts';
 import { createOpsService, type OpsServiceDeps } from '../ops/service.ts';
 import { createRemoteHostsService, type RemoteHostsDeps } from '../remote-hosts/service.ts';
 import { createCodeNavigationService, type CodeNavigationServiceDeps } from './code-navigation.ts';
@@ -20,7 +21,7 @@ export interface WorkspaceConfigOpsOptions {
   readonly config?: Omit<ConfigServiceDeps, 'config' | 'settings' | 'runtimeRequest' | 'fetchImpl'>;
   readonly queue?: GitServiceDeps['queue'];
   readonly onTopologyChanged?: GitServiceDeps['onTopologyChanged'];
-  readonly onProjectsChanged?: ProjectsDeps['onProjectsChanged'];
+  readonly onProjectsChanged?: () => void;
   readonly terminalDelegate?: ProjectsDeps['terminalDelegate'];
   readonly terminal?: Omit<TerminalServiceDeps, 'config'>;
   readonly codeNavigation?: Omit<CodeNavigationServiceDeps, 'config' | 'native' | 'fs'>;
@@ -37,10 +38,34 @@ export interface WorkspaceConfigOpsServices {
   readonly options?: WorkspaceConfigOpsOptions;
 }
 
+/** Settings keys that make up the shared project catalog and its order on every client. */
+const PROJECT_CATALOG_KEYS = ['projects', 'hubProjectLayout', 'projectSortOrder'] as const;
+
+/**
+ * Every project catalog write (settings PUT, project routes, host-side registration) goes through
+ * this store, so other clients are notified from the single persistence point.
+ */
+function notifyingSettingsStore(store: SettingsStore, onProjectsChanged: (() => void) | undefined): SettingsStore {
+  if (!onProjectsChanged) return store;
+  return {
+    read: store.read,
+    persist: async (changes) => {
+      let changed = false;
+      const next = await store.persist(async (current) => {
+        const resolved = typeof changes === 'function' ? await changes(current) : changes;
+        changed = PROJECT_CATALOG_KEYS.some((key) => Object.hasOwn(resolved, key) && !isDeepStrictEqual(resolved[key], current[key]));
+        return resolved;
+      });
+      if (changed) onProjectsChanged();
+      return next;
+    },
+  };
+}
+
 export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services: WorkspaceConfigOpsServices) {
   const { config, native, remoteHostsDb, options = {} } = services;
   const { fetchImpl } = options;
-  const settings = createSettingsStore(config);
+  const settings = notifyingSettingsStore(createSettingsStore(config), options.onProjectsChanged);
   const git = createGitService({ config, native, queue: options.queue, onTopologyChanged: options.onTopologyChanged });
   const fs = createFsService({ config, native, settings });
   const codeNavigation = createCodeNavigationService({ ...options.codeNavigation, config, native, fs });
@@ -48,7 +73,6 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     config,
     settings,
     fetchImpl,
-    onProjectsChanged: options.onProjectsChanged,
     terminalDelegate: options.terminalDelegate,
     githubFactory: options.githubFactory,
     assertPreviewFileAllowed: fs.assertPreviewFileAllowed,

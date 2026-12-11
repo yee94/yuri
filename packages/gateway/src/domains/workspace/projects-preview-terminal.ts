@@ -34,7 +34,6 @@ export type TerminalDelegate = (request: Request, pathname: string) => Promise<R
 export interface ProjectsDeps {
   readonly config: GatewayConfigData;
   readonly settings: SettingsStore;
-  readonly onProjectsChanged?: () => void;
   readonly terminalDelegate?: TerminalDelegate;
   readonly githubFactory?: (token: string) => Octokit;
   readonly fetchImpl?: typeof fetch;
@@ -112,7 +111,6 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
         ...(input.activate === true ? { activeProjectId: project.id } : {}),
       };
     });
-    if (created) deps.onProjectsChanged?.();
     return { project: project!, created, settings: next };
   };
 
@@ -125,7 +123,6 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
       updated = await change(target);
       return { projects: all.map((entry) => (entry === target ? updated : entry)) };
     });
-    deps.onProjectsChanged?.();
     return { project: updated!, settings: next };
   };
 
@@ -513,7 +510,6 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
         projects: (Array.isArray(current.projects) ? (current.projects as Settings[]) : []).filter((entry) => entry.id !== ctx.params.id || entry.hostId),
       }));
       await removeIcons(ctx.params.id!);
-      deps.onProjectsChanged?.();
       return json({ success: true });
     }));
     router.post('/api/yuri/workspaces', route(async (ctx) => {
@@ -566,7 +562,6 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
       const target = await directory((await body(ctx)).path, 'path');
       const result = await register({ path: target });
       const next = await settings.persist({ activeProjectId: result.project.id, lastDirectory: target });
-      deps.onProjectsChanged?.();
       return json({ success: true, restarted: false, path: target, settings: { projects: next.projects, activeProjectId: next.activeProjectId } });
     }));
 

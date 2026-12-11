@@ -29,6 +29,7 @@ let remoteInstance = 'instance-a';
 let hostRevision = 1;
 const upstreamCalls: string[] = [];
 const publishedRemoteEvents: Array<{ type: string; targetHostId: string; properties: Record<string, unknown> }> = [];
+let projectCatalogChanges = 0;
 let upstreamSseAborted = false;
 
 const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -127,6 +128,9 @@ beforeAll(async () => {
         fetchImpl: fakeFetch,
         publishRemoteHostEvent: (event) => {
           publishedRemoteEvents.push(event);
+        },
+        onProjectsChanged: () => {
+          projectCatalogChanges += 1;
         },
         config: { version: '9.9.9-test', homeDir: home, opencodeConfigDir: path.join(home, '.config', 'opencode') },
         ops: {
@@ -520,6 +524,23 @@ describe('config', () => {
       themeId: 'written-theme',
       projects: [{ id: 'proj-1', path: '/workspace/demo', label: 'Demo' }],
     });
+  });
+
+  it('notifies project catalog changes from every settings writer, only when the catalog really changes', async () => {
+    const start = projectCatalogChanges;
+    await call('PUT', '/api/config/settings', { themeId: 'theme-only' });
+    await services.settings.persist({ projects: (await services.settings.read()).projects });
+    await services.settings.persist(() => ({}));
+    expect(projectCatalogChanges).toBe(start);
+
+    expect((await call('PUT', '/api/config/settings', { hubProjectLayout: { hubId: 'hub-1', order: ['b', 'a'], collapsed: {} } })).status).toBe(200);
+    expect(projectCatalogChanges).toBe(start + 1);
+    expect((await call('PUT', '/api/config/settings', { projectSortOrder: 'a-z' })).status).toBe(200);
+    expect(projectCatalogChanges).toBe(start + 2);
+    await services.settings.persist((current) => ({
+      projects: [...(current.projects as unknown[]), { id: 'proj-new', path: '/workspace/new' }],
+    }));
+    expect(projectCatalogChanges).toBe(start + 3);
   });
 
   it('resolves custom provider protocol URLs', async () => {
