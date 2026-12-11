@@ -51,6 +51,8 @@ const TurnItem: React.FC<TurnItemProps> = ({
     // identity so the previous assistant stream does not remount.
     const hideUserMessage = turn.activityPresentationKind === 'compaction';
     const isShellTurn = Boolean(turn.userMessage && isUserShellMessage(turn.userMessage));
+    // A notice anchor is not a prompt: never pin it (a hidden one would leave an empty sticky fade).
+    const isNoticeTurn = turn.userMessage?.info.nativeType === 'synthetic';
 
     return (
         <section
@@ -60,7 +62,7 @@ const TurnItem: React.FC<TurnItemProps> = ({
             data-turn-activity-expanded={activityExpanded}
             data-scroll-spy-id={turn.userMessageId ?? turn.turnId}
         >
-            {!turn.userMessage || hideUserMessage ? null : stickyUserHeader && !isShellTurn ? (
+            {!turn.userMessage || hideUserMessage ? null : stickyUserHeader && !isShellTurn && !isNoticeTurn ? (
                 <div className="sticky top-0 z-20 relative bg-[var(--surface-background)] [overflow-anchor:none]">
                     <div className="relative z-10">
                         {renderMessage(turn.userMessage, activityExpanded)}

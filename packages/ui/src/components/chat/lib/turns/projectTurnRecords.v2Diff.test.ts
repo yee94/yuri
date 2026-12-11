@@ -24,6 +24,31 @@ const makeUser = (id: string, created: number, text = 'prompt'): ChatMessageEntr
     ],
 });
 
+test('a background notice turn never becomes the diff `from` message', () => {
+    const user = makeUser('u1', 1);
+    const answer = makeAssistant('a1', 2, {
+        finish: 'stop',
+        completed: 3,
+        files: ['first.ts'],
+        turnIdle: { id: 'idle-1', outcome: 'succeeded' },
+    });
+    const notice = makeUser('n1', 4, '<background-result kind="shell">');
+    notice.info = { ...notice.info, nativeType: 'synthetic' } as typeof notice.info;
+    const reply = makeAssistant('a2', 5, {
+        finish: 'stop',
+        completed: 6,
+        files: ['second.ts'],
+        turnIdle: { id: 'idle-2', outcome: 'succeeded' },
+    });
+
+    const { turns } = projectTurnRecords([user, answer, notice, reply], { showTurnChangedFiles: true });
+
+    expect(turns.map((turn) => [turn.turnDiffFromMessageId, turn.turnDiffFiles])).toEqual([
+        ['u1', ['first.ts']],
+        [undefined, undefined],
+    ]);
+});
+
 test('unrelated streaming frames do not re-read completed workspace edit metadata', () => {
     let metadataReads = 0;
     const history = Array.from({ length: 100 }, (_, index) => {
