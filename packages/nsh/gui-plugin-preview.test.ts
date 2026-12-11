@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { bindGuiAppsOwner, bindGuiPluginPreview, presentGuiPluginPreview, readGuiAppCatalog, readGuiPluginDocumentIntent, readGuiPluginInventory, validateGuiPluginPreviewIntent } from './gui-plugin-preview';
+import { bindGuiAppsOwner, bindGuiPluginPreview, presentGuiPluginPreview, readGuiAppCatalog, readGuiPluginCommandShortcuts, readGuiPluginDocumentIntent, readGuiPluginInventory, validateGuiPluginPreviewIntent } from './gui-plugin-preview';
 
 describe('framework-neutral GUI preview contract', () => {
   const scope = { hostID: 'synthetic-host', lease: 'synthetic-scope' };
@@ -72,6 +72,26 @@ describe('native Apps owner and wire', () => {
     for (const value of [{ kind: 'catalog' }, { kind: 'catalog', inventoryOnly: true, path: '/work/x' }, { kind: 'page', key: 'not a host key' },
       { kind: 'page', key: app.key, sessionId: 's' }, { kind: 'file', directory: '/work', path: '/work/x', key: app.key }]) {
       expect(() => readGuiPluginDocumentIntent(value)).toThrow('GUI_PLUGIN_INVALID_INPUT');
+    }
+    const validShortcut = {
+      id: 'gui-plugin:["plugin","board"]',
+      pluginId: 'plugin',
+      commandId: 'board',
+      label: 'Board',
+      defaultCombo: 'mod+m',
+      pageKey: app.key,
+      declarative: true,
+    };
+    expect(readGuiPluginCommandShortcuts([validShortcut], new Set([app.key]))).toEqual([validShortcut]);
+    for (const bad of [
+      'not-an-array',
+      [validShortcut, validShortcut],
+      [{ ...validShortcut, pageKey: '["other","a"]' }],
+      [{ ...validShortcut, pageKey: '["plugin","missing"]' }],
+      [{ ...validShortcut, extra: true }],
+      [{ ...validShortcut, defaultCombo: 'mod+\n' }],
+    ]) {
+      expect(() => readGuiPluginCommandShortcuts(bad, new Set([app.key]))).toThrow('GUI_PLUGIN_INVALID_INPUT');
     }
   });
   it('uses the narrow capability and rejects inventory failure without fabricating empty apps', async () => {

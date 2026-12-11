@@ -121,14 +121,25 @@ interface DesktopShortcutRegistryModule {
   formatDesktopShortcutDisplay: (combo: string, mac?: boolean) => string;
   shortcutComboToNshKeystroke: (combo: string) => string | null;
   getEffectiveDesktopShortcutCombos: (
-    actionId: string,
+    actionId: string | { id: string; defaultCombo: string; defaultAliases?: readonly string[]; label: string; context?: 'terminal' },
     overrides?: Record<string, string>,
   ) => readonly string[];
+  guiPluginShortcutToDesktopAction: (shortcut: {
+    id: string;
+    pluginId: string;
+    commandId: string;
+    label: string;
+    description?: string;
+    defaultCombo: string;
+    pageKey?: string;
+    declarative?: boolean;
+  }) => { id: string; defaultCombo: string; label: string; description?: string; pluginId?: string; customizable?: boolean };
   findDesktopShortcutConflicts: (
     target: { id: string; context?: 'terminal' },
     combo: string,
     overrides?: Record<string, string>,
     mac?: boolean,
+    extraActions?: readonly { id: string; defaultCombo: string; label: string; context?: 'terminal' }[],
   ) => Array<{ id: string }>;
   nshKeyEventToShortcutCombo: (
     event: {
@@ -142,6 +153,7 @@ interface DesktopShortcutRegistryModule {
     action: { id: string; defaultCombo: string; defaultAliases?: readonly string[]; label: string; context?: 'terminal' },
     combo: string,
     index?: number,
+    extraActions?: readonly { id: string; defaultCombo: string; label: string; context?: 'terminal' }[],
   ) => void;
   resetDesktopShortcutBinding: (actionId: string) => void;
   resetAllDesktopShortcutBindings: () => void;
@@ -1886,6 +1898,50 @@ describe('desktop zoom shortcuts & state persistence', () => {
     mod.desktopOpenSession({ id: 'ses-a', title: 'Session A', directory: '/repo' });
     expect(mod.desktopState.contextTabs()).toEqual([]);
     expect(mod.desktopState.bottomTerminalOpen()).toBe(false);
+  });
+
+  it('supports dynamic GUI plugin shortcut overrides, conflict stripping, and empty default combos', () => {
+    const { registry } = loadDesktopShortcuts('macos');
+    const pluginAction = registry.guiPluginShortcutToDesktopAction({
+      id: 'gui-plugin:["zmultica","board"]',
+      pluginId: 'zmultica',
+      commandId: 'board',
+      label: 'Multica',
+      defaultCombo: 'mod+m',
+      pageKey: JSON.stringify(['zmultica', 'board']),
+    });
+    const unboundPluginAction = registry.guiPluginShortcutToDesktopAction({
+      id: 'gui-plugin:["zmultica","extra"]',
+      pluginId: 'zmultica',
+      commandId: 'extra',
+      label: 'Extra',
+      defaultCombo: '',
+    });
+    const extraActions = [pluginAction, unboundPluginAction];
+
+    expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, {})).toEqual(['mod+m']);
+    expect(registry.getEffectiveDesktopShortcutCombos(unboundPluginAction, {})).toEqual([]);
+    expect(registry.shortcutComboToNshKeystroke('mod+m')).toBe('mod+m');
+
+    // Assigning a built-in combo to a plugin shortcut detects and strips conflict from the built-in action.
+    const paletteAction = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'open_command_palette')!;
+    expect(registry.findDesktopShortcutConflicts(pluginAction, 'mod+p', {}, true, extraActions).map(a => a.id)).toEqual([
+      'open_command_palette',
+    ]);
+    expect(registry.findDesktopShortcutConflicts(paletteAction, 'mod+m', {}, true, extraActions).map(a => a.id)).toEqual([
+      pluginAction.id,
+    ]);
+
+    registry.applyDesktopShortcutBinding(pluginAction, 'mod+p', 0, extraActions);
+    expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, registry.desktopShortcutOverrides())).toEqual(['mod+p']);
+    expect(registry.getEffectiveDesktopShortcutCombos('open_command_palette', registry.desktopShortcutOverrides())).toEqual([]);
+
+    // Unassigning and resetting restores default cleanly.
+    registry.applyDesktopShortcutBinding(pluginAction, registry.DESKTOP_UNASSIGNED_SHORTCUT, 0, extraActions);
+    expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, registry.desktopShortcutOverrides())).toEqual([]);
+    registry.resetDesktopShortcutBinding(pluginAction.id);
+    expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, registry.desktopShortcutOverrides())).toEqual(['mod+m']);
+    registry.resetAllDesktopShortcutBindings();
   });
 
   it('declares desktop.pickDirectory in nsh.json host capability allowlist', () => {

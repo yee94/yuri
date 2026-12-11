@@ -24,6 +24,7 @@ import {
 } from './gui-plugin-native-context';
 import {
   readGuiPluginInventory,
+  type GuiPluginCommandShortcut,
   type GuiPreviewActionWire,
   type GuiWorkStatusWireInput,
 } from './gui-plugin-preview';
@@ -51,6 +52,7 @@ import {
   desktopCurrentDirectory,
   desktopDismissToast,
   desktopOpenContextTab,
+  desktopOpenMainTab,
   desktopOpenPluginPage,
   desktopOpenSession,
   desktopShowToast,
@@ -209,9 +211,75 @@ const [guiServer, setGuiServer] = createStore<{
 });
 
 export const desktopGuiPluginPages = desktopState.guiPluginPages;
+export const desktopGuiPluginShortcuts = desktopState.guiPluginShortcuts;
 export const desktopGuiPluginsEnabledCount = desktopState.guiPluginsEnabledCount;
 export const desktopGuiPluginsLoading = desktopState.guiPluginsLoading;
 export const desktopGuiPluginsAvailable = () => desktopGuiPluginsEnabledCount() > 0 && guiServer.serverInfo()?.ready === true;
+
+type MountedPageCommandDispatcher = (pluginId: string, commandId: string) => boolean;
+const mountedPageCommandDispatchers = new Map<string, MountedPageCommandDispatcher>();
+
+function mountedPageDispatcherKey(windowId: string, pageKey: string): string {
+  return JSON.stringify([windowId, pageKey]);
+}
+
+function registerMountedPageCommandDispatcher(
+  windowId: string,
+  pageKey: string,
+  dispatch: MountedPageCommandDispatcher,
+): () => void {
+  const key = mountedPageDispatcherKey(windowId, pageKey);
+  mountedPageCommandDispatchers.set(key, dispatch);
+  return () => {
+    if (mountedPageCommandDispatchers.get(key) === dispatch) {
+      mountedPageCommandDispatchers.delete(key);
+    }
+  };
+}
+
+/**
+ * Executes a global GUI plugin shortcut natively in NSH without spawning any hidden WebView.
+ * - Page-targeted shortcuts navigate immediately via `desktopOpenPluginPage` (and declarative
+ *   shortcuts toggle back to the chat workspace when already viewing that page).
+ * - Legacy commands targeting an already-mounted foreground plugin page forward the command
+ *   directly to that live page surface.
+ */
+export function executeDesktopGuiPluginShortcut(
+  shortcut: GuiPluginCommandShortcut,
+  windowId?: string,
+): boolean {
+  const pages = untracked(desktopGuiPluginPages);
+  const activeTab = untracked(desktopState.activeMainTab);
+  const activePageKey = untracked(desktopState.activePluginPageKey);
+  const resolvedWindowId = windowId ?? useDesktopWindowState().windowId;
+
+  if (shortcut.pageKey && pages.some(page => page.key === shortcut.pageKey)) {
+    const viewingTarget = activeTab === 'plugin' && activePageKey === shortcut.pageKey;
+    if (!viewingTarget) {
+      desktopOpenPluginPage(shortcut.pageKey);
+      return true;
+    }
+    if (shortcut.declarative === true) {
+      desktopOpenMainTab('chat');
+      return true;
+    }
+    const dispatch = mountedPageCommandDispatchers.get(
+      mountedPageDispatcherKey(resolvedWindowId, shortcut.pageKey),
+    );
+    return dispatch ? dispatch(shortcut.pluginId, shortcut.commandId) : false;
+  }
+
+  if (activeTab === 'plugin' && activePageKey) {
+    const activePage = pages.find(page => page.key === activePageKey);
+    if (activePage && activePage.pluginId === shortcut.pluginId) {
+      const dispatch = mountedPageCommandDispatchers.get(
+        mountedPageDispatcherKey(resolvedWindowId, activePageKey),
+      );
+      return dispatch ? dispatch(shortcut.pluginId, shortcut.commandId) : false;
+    }
+  }
+  return false;
+}
 
 let serverInfoFlight: Promise<DesktopGuiServerInfo> | null = null;
 
@@ -602,6 +670,23 @@ export function DesktopGuiPluginSurface(props: {
   });
 
   const isFilePreview = props.intent.kind !== 'page' && props.intent.kind !== 'work-status';
+
+  if (props.intent.kind === 'page') {
+    const targetPageKey = props.intent.pageKey;
+    cleanup(
+      registerMountedPageCommandDispatcher(
+        windowState.windowId,
+        targetPageKey,
+        (pluginId, commandId) => {
+          if (!alive() || !webViewRef || untracked(st.phase) !== 'mounted') return false;
+          webViewRef.postMessage(
+            JSON.stringify({ __yuriGuiRunCommand: 1, pluginId, commandId }),
+          );
+          return true;
+        },
+      ),
+    );
+  }
 
   if (!isWorkStatus) {
     const offProgress = host.on('desktop.viewExport.progress', event => {
@@ -1135,7 +1220,7 @@ function DesktopGuiPluginCatalogProbeHost() {
         activeBaseKey = '';
         activeDiscoveryKey = '';
         stopProbe();
-        setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+        setState({ guiPluginPages: [], guiPluginShortcuts: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
       });
       return;
     }
@@ -1152,7 +1237,7 @@ function DesktopGuiPluginCatalogProbeHost() {
       stopProbe();
       void primeGuiFileWhitelist(scope.hostID);
       if (!isHotRefresh) {
-        setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+        setState({ guiPluginPages: [], guiPluginShortcuts: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
       }
 
       const isCurrent = () => alive() && activeLane.current() && activeDiscoveryKey === key;
@@ -1174,6 +1259,7 @@ function DesktopGuiPluginCatalogProbeHost() {
             setGuiFileWhitelist(scope.hostID, []);
             setState({
               guiPluginPages: [],
+              guiPluginShortcuts: [],
               guiPluginsEnabledCount: 0,
               guiPluginsLoading: false,
               guiWorkStatusScope: null,
@@ -1207,6 +1293,7 @@ function DesktopGuiPluginCatalogProbeHost() {
               setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
               setState({
                 guiPluginPages: catalog.apps,
+                guiPluginShortcuts: catalog.commandShortcuts ?? [],
                 guiPluginsEnabledCount: catalog.enabledPluginCount,
                 guiPluginsLoading: false,
                 guiWorkStatusScope: catalog.hasWorkStatus ? scope : null,
@@ -1295,7 +1382,7 @@ export function DesktopGuiPluginCatalogProbe() {
 
   effect(() => {
     if (!connKey()) {
-      untracked(() => setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] }));
+      untracked(() => setState({ guiPluginPages: [], guiPluginShortcuts: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] }));
     }
   });
 

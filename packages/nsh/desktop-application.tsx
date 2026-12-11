@@ -116,6 +116,7 @@ import type { DesktopNewSessionWelcomeProps } from './desktop-new-session';
 import {
   DesktopGuiPluginCatalogProbe,
   DesktopGuiPluginPageView,
+  executeDesktopGuiPluginShortcut,
 } from './desktop-gui-plugins';
 import { createLazyComponent } from './lazy-component';
 import {
@@ -156,6 +157,7 @@ import {
   desktopShortcutOverrides,
   getEffectiveDesktopShortcutCombo,
   getEffectiveDesktopShortcutCombos,
+  guiPluginShortcutToDesktopAction,
   hydrateDesktopShortcutOverridesLocal,
   safeBindDesktopKeymap,
   shortcutComboToNshKeystroke,
@@ -1632,6 +1634,37 @@ function YuriDesktopShell(props: {
       }
     }
 
+    cleanup(() => {
+      for (const unbind of unbinds) unbind();
+    });
+  });
+
+  // Bind GUI plugin global shortcuts natively without spawning hidden WebViews
+  effect(() => {
+    if (desktopShortcutCaptureActive() || !isThisWindowFocused()) return;
+    const shortcuts = desktopState.guiPluginShortcuts();
+    if (shortcuts.length === 0) return;
+    const overrides = desktopShortcutOverrides();
+    const options: KeyBindingOptions = props.isPrimaryWindow
+      ? { when: 'always', overFocused: true }
+      : { when: 'always', overFocused: true, scope: 'window' };
+    const unbinds: Array<() => void> = [];
+    for (const shortcut of shortcuts) {
+      const action = guiPluginShortcutToDesktopAction(shortcut);
+      for (const combo of getEffectiveDesktopShortcutCombos(action, overrides)) {
+        unbinds.push(
+          safeBindDesktopKeymap(
+            shortcutComboToNshKeystroke(combo),
+            () => {
+              clearDesktopModHints();
+              if (!app.connection() || desktopHasOpenModal()) return;
+              executeDesktopGuiPluginShortcut(shortcut, props.windowId);
+            },
+            options,
+          ),
+        );
+      }
+    }
     cleanup(() => {
       for (const unbind of unbinds) unbind();
     });

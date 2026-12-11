@@ -82,6 +82,55 @@ describe('GUI plugin host with the actual official Solid SDK', () => {
         expect(value.runShortcutCommand('one.two', 'run')).toBe(false);
         expect(value.runShortcutCommand('one', 'two.run')).toBe(true);
     });
+    it('supports declarative yuri.page.bind, Command.page targets, and legacy single-page command inference', () => {
+        const value = host();
+        // 1. Declarative yuri.page.bind
+        value.install('declarative', bundle(`
+            ctx.add(G.Registry.define('yuri.page'), { id:'board', title:'Board', bind:'mod+m', render:()=>document.createElement('div') });
+        `));
+        // 2. Explicit Command.page target
+        value.install('explicit', bundle(`
+            ctx.add(G.Registry.define('yuri.page'), { id:'a', title:'A', render:()=>document.createElement('div') });
+            ctx.add(G.Registry.define('yuri.page'), { id:'b', title:'B', render:()=>document.createElement('div') });
+            ctx.add(G.Command, { id:'open-b', title:'Open B', bind:'mod+shift+b', page:'b', run(){} });
+        `));
+        // 3. Legacy single-page plugin (like zmultica): Command.bind without page field infers the sole pageKey; scoped command does not.
+        value.install('zmultica', bundle(`
+            ctx.add(G.Registry.define('yuri.page'), { id:'kanban', title:'Multica', render:()=>document.createElement('div') });
+            ctx.add(G.Command, { id:'toggle-board', title:'Multica Board', bind:'mod+m', run(){} });
+            ctx.add(G.Command, { id:'local-new', title:'New Card', bind:'n', scope:'.board', run(){} });
+        `));
+        // 4. Invalid page bind / command page isolated without breaking healthy plugins
+        value.install('bad-page-bind', bundle(`
+            ctx.add(G.Registry.define('yuri.page'), { id:'main', title:'Bad', bind:'   ', render:()=>document.createElement('div') });
+        `));
+        value.install('bad-cmd-page', bundle(`
+            ctx.add(G.Command, { id:'run', title:'Bad', page:42, run(){} });
+        `));
+
+        const shortcuts = value.getCommandShortcuts();
+        expect(shortcuts.find((s) => s.pluginId === 'declarative')).toMatchObject({
+            id: 'gui-plugin-page:["declarative","board"]',
+            defaultCombo: 'mod+m',
+            pageKey: JSON.stringify(['declarative', 'board']),
+            declarative: true,
+        });
+        expect(shortcuts.find((s) => s.pluginId === 'explicit' && s.commandId === 'open-b')).toMatchObject({
+            id: 'gui-plugin:["explicit","open-b"]',
+            defaultCombo: 'mod+shift+b',
+            pageKey: JSON.stringify(['explicit', 'b']),
+            declarative: true,
+        });
+        expect(shortcuts.find((s) => s.pluginId === 'zmultica' && s.commandId === 'toggle-board')).toMatchObject({
+            id: 'gui-plugin:["zmultica","toggle-board"]',
+            defaultCombo: 'mod+m',
+            pageKey: JSON.stringify(['zmultica', 'kanban']),
+        });
+        expect(shortcuts.find((s) => s.pluginId === 'zmultica' && s.commandId === 'toggle-board')?.declarative).toBeUndefined();
+        expect(shortcuts.find((s) => s.pluginId === 'zmultica' && s.commandId === 'local-new')?.pageKey).toBeUndefined();
+        expect(value.getSnapshot().plugins.find((p) => p.id === 'bad-page-bind')?.status).toBe('failed');
+        expect(value.getSnapshot().plugins.find((p) => p.id === 'bad-cmd-page')?.status).toBe('failed');
+    });
     it('blocks even CJS evaluation until the required mobile network is ready', () => {
         const value = host(undefined, undefined, true);
         const input = bundle(`document.body.dataset.guiSetup = 'yes'`);

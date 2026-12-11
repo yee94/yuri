@@ -281,6 +281,11 @@ public final class ResourceWebPreviewBridge {
         executor.shutdownNow();
     }
 
+    /** Clears Chromium's HTTP disk cache on the main thread (wired to Settings Clear Cache). */
+    public void clearCache() {
+        main.post(() -> ResourceWebPreviewView.clearDiskCache(activity));
+    }
+
     boolean ownsPresentation(String owner) {
         return completion != null && owner != null && owner.equals(presentingOwner);
     }

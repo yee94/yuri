@@ -4,6 +4,11 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.0-beta.69] - 2026-12-11
+
+- ⌨️ **桌面端支持 GUI 插件全局快捷键**：NSH 桌面端原生支持 GUI 插件页面的全局快捷键直达与切换，兼容已有 `Command.bind` 插件并新增 `yuri.page.bind` 与 `Command.page` 声明式扩展；可在「设置 → 快捷键」中查看、自定义改键和检测冲突，并在命令面板与快捷键帮助中展示。
+- ⚡ **移动端 HTML 预览缓存优化与清理联动**：iOS 17+ 静态 HTML 预览按 Host 隔离持久化 HTTP 磁盘缓存，重复打开与重启后加载更快；设置中「清除缓存」时同步清理 iOS 与 Android 的预览缓存，移除 Host 授权时自动回收对应缓存。
+
 ## [0.4.0-beta.68] - 2026-12-11
 
 - 🔧 **修复 Android 经 Relay 预览 HTML 与 Eficy 失败**：单次 WebSocket 令牌校验兼容未返回 `Date` 头的旧版 Host，并将 Android GUI 预览的 Relay 收包缓冲提高到 5 MiB（与 iOS 对齐），避免并发加载外部资源时断连。

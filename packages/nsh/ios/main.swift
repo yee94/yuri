@@ -189,11 +189,12 @@ import CryptoKit
                     guard let bridge else { throw CancellationError() }
                     return try await bridge.remoteResourceMediaTransport(expectedHost: expectedHost, input: target, directory: directory)
                 })
-                bridge.onAuthorizationRetired = { [weak notifications, weak cacheCleanup, weak resources] connectionID, authorizationID in
+                bridge.onAuthorizationRetired = { [weak self, weak notifications, weak cacheCleanup, weak resources] connectionID, authorizationID in
                     guard let notifications, let cacheCleanup else { throw CancellationError() }
                     cacheCleanup.requestSweep()
                     try cacheCleanup.requireCompletion(connectionID: connectionID, authorizationID: authorizationID)
                     try await resources?.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
+                    await self?.resourceWebPreview?.retireHost(connectionID)
                     try await notifications.retireAuthorization(connectionID: connectionID, authorizationID: authorizationID)
                 }
                 Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
@@ -253,6 +254,7 @@ import CryptoKit
                     return transport
                 }
                 self.resourceWebPreview = resourceWebPreview
+                resources.onClearCache = { [weak resourceWebPreview] in await resourceWebPreview?.clearCache() }
                 resourceWebPreview.install(on: surface)
                 resourceWebPreview.initialFile = { [weak resources] lease, path, expectedHost in
                     guard let resources else { throw CancellationError() }

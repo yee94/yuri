@@ -332,6 +332,12 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
       input.window.dispatchEvent(new CustomEventCtor('yuri.gui.device.progress', { detail: payload.event }));
       return;
     }
+    if (payload.__yuriGuiRunCommand === 1 && intent.kind === 'page' && typeof payload.pluginId === 'string' && typeof payload.commandId === 'string') {
+      try {
+        composition?.runShortcutCommand(payload.pluginId, payload.commandId);
+      } catch { /* Ignore stale or failed command dispatch. */ }
+      return;
+    }
     if (payload.__yuriGuiRefresh === 1) {
       revalidated();
     }
@@ -353,7 +359,15 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   function revalidated() { if (current) { factory?.readPreferences(); void composition?.refresh().catch(() => {}); } }
 
   const openPageHandler = intent.kind === 'page'
-    ? (key: string) => composition?.selectPage(key) ?? false
+    ? (key: string) => {
+        if (!current) return false;
+        const selected = composition?.selectPage(key) ?? false;
+        if (isDesktopPort) {
+          void input.port.postMessage({ name: 'device', expectedHost: scope, method: 'openPage', input: { pageKey: key } }).catch(() => {});
+          return true;
+        }
+        return selected;
+      }
     : isDesktopPort && intent.kind === 'work-status'
       ? (key: string) => {
           if (!current) return false;
@@ -420,7 +434,12 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
     const catalog = await surface.refresh();
     if (intent.kind === 'catalog') {
       if (!catalog || !current) throw new Error('runtime_host_scope_stale');
-      await channel.catalog(catalog, isDesktopPort ? surface.hasWorkStatus() : undefined, isDesktopPort ? surface.workStatusPluginIds() : undefined);
+      await channel.catalog(
+        catalog,
+        isDesktopPort ? surface.hasWorkStatus() : undefined,
+        isDesktopPort ? surface.workStatusPluginIds() : undefined,
+        isDesktopPort ? surface.commandShortcuts() : undefined,
+      );
       if (isDesktopPort && current) {
         void input.port.postMessage({ name: 'state', expectedHost: scope, phase: 'closed' }).catch(() => {});
       }

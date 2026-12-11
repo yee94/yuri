@@ -121,7 +121,15 @@ import Foundation
             try require(head.value(forHTTPHeaderField: "Content-Type") == type && head.textEncodingName == nil && raw.data == bytes, "missing charset and binary MIME stay untouched")
         }
         let owner = "fixture"
+        try require(ResourceWebPreviewScope.htmlDocumentOwner == "html-preview", "fixed non-secret HTML document owner")
+        let cacheA1 = ResourceWebPreviewScope.htmlCacheIdentifier(for: "host-a")
+        let cacheA2 = ResourceWebPreviewScope.htmlCacheIdentifier(for: "host-a")
+        let cacheB = ResourceWebPreviewScope.htmlCacheIdentifier(for: "host-b")
+        try require(cacheA1 == cacheA2, "persistent HTML cache store ID is deterministic per Host")
+        try require(cacheA1 != cacheB, "persistent HTML cache store ID isolates distinct Hosts")
+        try require(cacheA1.uuidString != "00000000-0000-0000-0000-000000000000", "persistent HTML cache store ID is non-zero")
         let files = try ResourceWebPreviewScope.html(directory: "/work", path: "/work/报告 #.html")
+        try require(try files.route(URL(string: ResourceWebPreviewScope.scheme + "://" + ResourceWebPreviewScope.htmlDocumentOwner + files.entryPath)!, owner: ResourceWebPreviewScope.htmlDocumentOwner) == "/api/fs/serve/work/%E6%8A%A5%E5%91%8A%20%23.html", "stable HTML owner routes entry")
         let entry = URL(string: "yuri-resource://fixture" + files.entryPath)!
         try require(ResourceWebPreviewScope.statRoute("/work/a #.html") == "/api/fs/stat?path=%2Fwork%2Fa%20%23.html", "stat query escaping")
         try ResourceWebPreviewScope.validateStat(ResourceWebPreviewResponse(status: 200, mime: "application/json", data: Data("{\"isFile\":true,\"size\":5}".utf8)))

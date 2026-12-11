@@ -5,7 +5,15 @@ import { createKeySet, createStore, type StoreUpdater } from './kit/store';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { nativeGuiRuntimeKey } from './gui-plugin-native-context';
-import { readGuiAppCatalog, readGuiPreviewActions, type GuiApp, type GuiPreviewActionWire, type GuiWorkStatusWireInput } from './gui-plugin-preview';
+import {
+  readGuiAppCatalog,
+  readGuiPluginCommandShortcuts,
+  readGuiPreviewActions,
+  type GuiApp,
+  type GuiPluginCommandShortcut,
+  type GuiPreviewActionWire,
+  type GuiWorkStatusWireInput,
+} from './gui-plugin-preview';
 import {
   validateGuiPluginWireRequest,
   type GuiPluginWireRequest,
@@ -562,6 +570,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     // Exclusive view selections
     activePluginPageKey: null as string | null,
     guiPluginPages: [] as readonly GuiApp[],
+    guiPluginShortcuts: [] as readonly GuiPluginCommandShortcut[],
     guiPluginsEnabledCount: 0,
     guiPluginsLoading: false,
     guiWorkStatusScope: null as RuntimeScope | null,
@@ -2503,6 +2512,7 @@ export function desktopResetForHostSwitch() {
     bottomTerminalExpanded: false,
     activePluginPageKey: null,
     guiPluginPages: [],
+    guiPluginShortcuts: [],
     guiPluginsEnabledCount: 0,
     guiPluginsLoading: false,
     guiWorkStatusScope: null,
@@ -2594,6 +2604,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     fileExtensions?: readonly string[];
     hasWorkStatus: boolean;
     workStatusPluginIds: readonly string[];
+    commandShortcuts?: readonly GuiPluginCommandShortcut[];
   }): void;
   onResize?(height: number): void;
   nativePreviewControls?: boolean;
@@ -2747,9 +2758,22 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         enabledPluginCount: payload.enabledPluginCount,
         ...(payload.fileExtensions !== undefined ? { fileExtensions: payload.fileExtensions } : {}),
       });
+      let commandShortcuts: readonly GuiPluginCommandShortcut[] | undefined;
+      if (payload.commandShortcuts !== undefined) {
+        const validPageKeys = new Set(parsed.apps.map(app => app.key));
+        commandShortcuts = readGuiPluginCommandShortcuts(payload.commandShortcuts, validPageKeys);
+        if (commandShortcuts.length > 0 && parsed.enabledPluginCount === 0) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+      }
       const hasWorkStatus = parsed.enabledPluginCount > 0 && payload.hasWorkStatus === true;
       if (!hasWorkStatus) workStatusPluginIds = [];
-      options.onCatalog?.({ ...parsed, hasWorkStatus, workStatusPluginIds });
+      options.onCatalog?.({
+        ...parsed,
+        hasWorkStatus,
+        workStatusPluginIds,
+        ...(commandShortcuts !== undefined ? { commandShortcuts } : {}),
+      });
       return true;
     }
 

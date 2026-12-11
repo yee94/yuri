@@ -371,6 +371,7 @@ public final class ResourceBridge {
     private final Map<String, Presenter> presenters = new HashMap<>();
     private final Map<String, Map<String, Runnable>> leaseObservers = new HashMap<>();
     private volatile int generation;
+    private volatile Runnable onClearCache;
     private String presented;
     private CompletableFuture<Object> completion;
     private Dialog dialog;
@@ -435,11 +436,17 @@ public final class ResourceBridge {
         view.handle("resources.clearCache", (data, reply) -> executor.execute(() -> {
             try {
                 imageCache.clearAll();
+                Runnable hook = onClearCache;
+                if (hook != null) hook.run();
                 main.post(() -> reply.resolve(true));
             } catch (Exception failure) {
                 main.post(() -> reply.reject(messageOf(failure)));
             }
         }));
+    }
+
+    public void setOnClearCache(Runnable onClearCache) {
+        this.onClearCache = onClearCache;
     }
 
     /** Host/authorization/generation change: revoke reads and presentations. */

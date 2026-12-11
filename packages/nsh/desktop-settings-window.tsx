@@ -68,6 +68,7 @@ import {
   formatDesktopShortcutDisplay,
   getCustomizableDesktopShortcutActions,
   getEffectiveDesktopShortcutCombos,
+  guiPluginShortcutToDesktopAction,
   isDesktopShortcutCustomized,
   normalizeDesktopCombo,
   nshKeyEventToShortcutCombo,
@@ -977,9 +978,17 @@ function DesktopShortcutsSettingsPane() {
     desktopShortcutCaptureActive.set(false);
   });
 
-  const actions = getCustomizableDesktopShortcutActions();
+  const builtinActions = getCustomizableDesktopShortcutActions();
+  const pluginActions = computed<readonly DesktopShortcutAction[]>(() =>
+    desktopState.guiPluginShortcuts().map(guiPluginShortcutToDesktopAction),
+  );
+  const actions = computed<readonly DesktopShortcutAction[]>(() => [
+    ...builtinActions,
+    ...pluginActions(),
+  ]);
 
   const labelOf = (action: DesktopShortcutAction): string => {
+    if (action.pluginId) return action.label;
     const fallback = SHORTCUT_ACTION_FALLBACK_I18N[action.id];
     if (fallback) return t(fallback);
     const key = `settings.yuri.keyboardShortcuts.action.${action.id}.label` as I18nKey;
@@ -998,11 +1007,12 @@ function DesktopShortcutsSettingsPane() {
 
   const rows = computed<ShortcutRowModel[]>(() => {
     const overrides = desktopShortcutOverrides();
-    return actions.map(action => {
+    const extraActions = pluginActions();
+    return actions().map(action => {
       const combos = [...getEffectiveDesktopShortcutCombos(action, overrides)].filter(Boolean);
       const conflicts = new Map<string, DesktopShortcutAction>();
       for (const combo of combos) {
-        for (const other of findDesktopShortcutConflicts(action, combo, overrides)) {
+        for (const other of findDesktopShortcutConflicts(action, combo, overrides, undefined, extraActions)) {
           conflicts.set(other.id, other);
         }
       }
@@ -1013,7 +1023,7 @@ function DesktopShortcutsSettingsPane() {
         combos,
         customized: isDesktopShortcutCustomized(action, overrides),
         conflictLabels: [...conflicts.values()].map(labelOf),
-        searchText: [label, action.label, action.id, ...combos.map(shortcutComboSearchText)]
+        searchText: [label, action.label, action.id, action.pluginId ?? '', ...combos.map(shortcutComboSearchText)]
           .join(' ')
           .toLowerCase(),
       };
@@ -1048,9 +1058,9 @@ function DesktopShortcutsSettingsPane() {
   function saveEditing() {
     const cur = state.editing();
     if (!cur?.draft) return;
-    const target = actions.find(a => a.id === cur.id);
+    const target = actions().find(a => a.id === cur.id);
     if (!target) return;
-    applyDesktopShortcutBinding(target, cur.draft, cur.index);
+    applyDesktopShortcutBinding(target, cur.draft, cur.index, pluginActions());
     setState('editing', null);
   }
 
@@ -1231,7 +1241,13 @@ function DesktopShortcutsSettingsPane() {
               const draftConflicts = () => {
                 const d = draft();
                 if (!d) return [];
-                return findDesktopShortcutConflicts(row().action, d, desktopShortcutOverrides()).map(labelOf);
+                return findDesktopShortcutConflicts(
+                  row().action,
+                  d,
+                  desktopShortcutOverrides(),
+                  undefined,
+                  pluginActions(),
+                ).map(labelOf);
               };
               const canSave = () => {
                 const cur = state.editing();
@@ -1458,7 +1474,12 @@ function DesktopShortcutsSettingsPane() {
                           activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                           onPress={() => {
                             const idxNow = state.editing()?.index ?? 0;
-                            applyDesktopShortcutBinding(row().action, DESKTOP_UNASSIGNED_SHORTCUT, idxNow);
+                            applyDesktopShortcutBinding(
+                              row().action,
+                              DESKTOP_UNASSIGNED_SHORTCUT,
+                              idxNow,
+                              pluginActions(),
+                            );
                             setState('editing', null);
                           }}
                         >

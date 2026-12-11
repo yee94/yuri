@@ -387,6 +387,65 @@ module.exports=G.Plugin.define({setup(ctx){
     expect(f.counts.deviceMethods).toContain('exportPDF'); expect(f.counts.deviceMethods).toContain('exportLongImage');
     expect(f.calls.every(call => !call.route.includes('export') && !call.route.includes('save'))).toBe(true);
   });
+  it('reports desktop global command shortcuts (declarative and legacy) without changing mobile catalog, and dispatches live page commands', async () => {
+    const shortcutCode = `const G=require('@opencode/plugin/gui');
+module.exports.default=G.Plugin.define({setup(ctx){
+  const counts=globalThis.__guiArtifact;
+  ctx.add(G.Registry.define('yuri.page'),{id:'board',title:'Multica',bind:'mod+shift+m',render(){
+    const node=document.createElement('output'); node.textContent='Multica board'; return node;
+  }});
+  ctx.add(G.Command,{id:'open',title:'Open Multica',bind:'mod+m',run(){ counts.shortcutRan=(counts.shortcutRan||0)+1; }});
+  ctx.add(G.Command,{id:'scoped',title:'Local Only',bind:'n',scope:'.board',run(){}});
+}});`;
+    const intent = { kind: 'catalog', inventoryOnly: false, directory: '/work' };
+    const mobile = await launch(false, false, undefined, undefined, { customCode: shortcutCode }, { intent });
+    expect(mobile.catalog[0]).not.toHaveProperty('commandShortcuts');
+    close?.(); mobile.root.remove();
+
+    vi.stubGlobal('nsh', { postMessage() {} });
+    try {
+      const desktop = await launch(false, false, undefined, undefined, { customCode: shortcutCode }, { intent });
+      expect(desktop.catalog[0]).toMatchObject({
+        apps: [{ key: '["synthetic-plugin","board"]', pluginId: 'synthetic-plugin', title: 'Multica' }],
+        commandShortcuts: [
+          {
+            id: 'gui-plugin:["synthetic-plugin","open"]',
+            pluginId: 'synthetic-plugin',
+            commandId: 'open',
+            label: 'Open Multica',
+            defaultCombo: 'mod+m',
+            pageKey: '["synthetic-plugin","board"]',
+          },
+          {
+            id: 'gui-plugin-page:["synthetic-plugin","board"]',
+            pluginId: 'synthetic-plugin',
+            commandId: 'board',
+            label: 'Multica',
+            defaultCombo: 'mod+shift+m',
+            pageKey: '["synthetic-plugin","board"]',
+            declarative: true,
+          },
+        ],
+      });
+      close?.(); desktop.root.remove();
+
+      const pageRun = await launch(
+        false,
+        false,
+        undefined,
+        undefined,
+        { customCode: shortcutCode },
+        { intent: { kind: 'page', key: '["synthetic-plugin","board"]' }, network: { ready: true } },
+      );
+      expect(pageRun.states).toContain('mounted');
+      window.dispatchEvent(new MessageEvent('message', {
+        source: window,
+        data: JSON.stringify({ __yuriGuiRunCommand: 1, pluginId: 'synthetic-plugin', commandId: 'open' }),
+      }));
+      expect(pageRun.counts.shortcutRan).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('does not terminate native preparation when one plugin fails before another matches', async () => {
     let release!: () => void, waiting = false;
     const states: unknown[] = [], wait = new Promise<void>(resolve => { release = resolve; });

@@ -40,6 +40,7 @@ import {
   desktopOpenContextTab,
   desktopOpenMainTab,
   desktopOpenNewSession,
+  desktopOpenPluginPage,
   desktopOpenRightSidebar,
   desktopOpenSession,
   desktopOpenSettings,
@@ -52,6 +53,7 @@ import {
   desktopToggleSidebar,
   desktopZoomIn,
   desktopZoomOut,
+  resolveDesktopPluginIcon,
 } from './desktop-state';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -87,6 +89,7 @@ import {
   desktopShortcutOverrides,
   formatDesktopShortcutDisplay,
   getEffectiveDesktopShortcutCombo,
+  guiPluginShortcutToDesktopAction,
 } from './desktop-shortcut-registry';
 
 type PaletteCategory = 'all' | 'sessions' | 'files' | 'projects' | 'commands' | 'settings';
@@ -938,6 +941,27 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         run: () => desktopResetZoom(),
       },
     ];
+
+    const pluginShortcuts = desktopState.guiPluginShortcuts();
+    const shortcutByPageKey = new Map<string, string>();
+    for (const shortcut of pluginShortcuts) {
+      if (!shortcut.pageKey || shortcutByPageKey.has(shortcut.pageKey)) continue;
+      const combo = getEffectiveDesktopShortcutCombo(guiPluginShortcutToDesktopAction(shortcut), overrides);
+      const display = formatDesktopShortcutDisplay(combo);
+      if (display) shortcutByPageKey.set(shortcut.pageKey, display);
+    }
+    for (const page of desktopState.guiPluginPages()) {
+      commands.push({
+        id: `cmd:plugin-page:${page.key}`,
+        category: 'commands',
+        title: page.title,
+        subtitle: t('settings.page.plugins.title'),
+        keywords: `${page.pluginId} ${page.title} plugin 插件`,
+        shortcut: shortcutByPageKey.get(page.key),
+        icon: resolveDesktopPluginIcon(page.icon),
+        run: () => desktopOpenPluginPage(page.key),
+      });
+    }
 
     const pageKeywords = new Map<string, string[]>();
     const pageMeta = new Map<string, { title: string; icon: Parameters<typeof Icon>[0]['name'] }>();
@@ -2144,6 +2168,23 @@ export function DesktopShortcutsHelpDialog() {
           },
         ],
       },
+      ...(() => {
+        const pagesByKey = new Map(desktopState.guiPluginPages().map(page => [page.key, page]));
+        const pluginRows: ShortcutHelpRow[] = [];
+        for (const shortcut of desktopState.guiPluginShortcuts()) {
+          const combos = desktopShortcutDisplayCombos(guiPluginShortcutToDesktopAction(shortcut), overrides);
+          if (combos.length === 0) continue;
+          const page = shortcut.pageKey ? pagesByKey.get(shortcut.pageKey) : undefined;
+          pluginRows.push({
+            icon: resolveDesktopPluginIcon(page?.icon),
+            label: shortcut.label,
+            combos,
+          });
+        }
+        return pluginRows.length > 0
+          ? [{ title: t('settings.page.plugins.title'), rows: pluginRows }]
+          : [];
+      })(),
     ];
   };
 

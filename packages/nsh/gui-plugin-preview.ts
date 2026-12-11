@@ -5,6 +5,17 @@ export type GuiPluginPreviewIntent = { kind?: 'file'; sessionId?: string; direct
 type GuiAppsIntent = { kind: 'catalog'; inventoryOnly: boolean; directory?: string } | { kind: 'page'; key: string; directory?: string };
 export type GuiPluginDocumentIntent = GuiPluginPreviewIntent | GuiAppsIntent | { kind: 'work-status'; directory?: string; pluginIds?: readonly string[] };
 export type GuiApp = { key: string; pluginId: string; title: string; icon?: string };
+export type GuiPluginCommandShortcut = Readonly<{
+  id: string;
+  pluginId: string;
+  commandId: string;
+  label: string;
+  description?: string;
+  defaultCombo: string;
+  priority?: number;
+  pageKey?: string;
+  declarative?: boolean;
+}>;
 export type GuiWorkStatusWireInput = {
   sessionId: string | null;
   directory: string | null;
@@ -53,6 +64,19 @@ export type GuiPluginPreviewHost = {
   mountPanel(key: string, element: HTMLElement, actions?: HTMLElement): () => void; setPage?(key: string): void; mountPage?(key: string, element: HTMLElement): () => void;
   workStatus?: { subscribe(listener: () => void): () => void; getSnapshot(): readonly { key: string; pluginId: string; revision: string; generation: number; order: number }[] };
   mountWorkStatus?(entry: unknown, element: HTMLElement, input: unknown): { update(next: unknown): void; dispose(): void };
+  getCommandShortcuts?(): readonly {
+    id: string;
+    pluginId: string;
+    commandId: string;
+    label: string;
+    description?: string;
+    defaultCombo: string;
+    priority?: number;
+    scope?: string;
+    pageKey?: string;
+    declarative?: boolean;
+  }[];
+  runShortcutCommand?(pluginId: string, commandId: string): boolean;
   fileExtensions?(): readonly string[]; dispose(): void;
 };
 type BridgeCall = (name: string, input: Record<string, unknown>) => Promise<unknown>;
@@ -99,6 +123,86 @@ export function readGuiAppCatalog(value: unknown): GuiAppCatalog {
     ensure(!list.length || count > 0, 'GUI_PLUGIN_INVALID_OUTPUT'); fileExtensions = Object.freeze(list);
   }
   return Object.freeze({ apps: Object.freeze(apps), enabledPluginCount: count, ...(fileExtensions ? { fileExtensions } : {}) });
+}
+
+/** Validates desktop-only global plugin command shortcuts reported during catalog discovery. */
+export function readGuiPluginCommandShortcuts(
+  value: unknown,
+  validPageKeys?: ReadonlySet<string>,
+): readonly GuiPluginCommandShortcut[] {
+  if (!Array.isArray(value) || value.length > 64) throw new Error('GUI_PLUGIN_INVALID_INPUT');
+  const seen = new Set<string>();
+  const rows: GuiPluginCommandShortcut[] = [];
+  for (const raw of value) {
+    if (
+      !record(raw) ||
+      !hasKeys(
+        raw,
+        ['id', 'pluginId', 'commandId', 'label', 'defaultCombo'],
+        ['description', 'priority', 'pageKey', 'declarative'],
+      )
+    ) {
+      throw new Error('GUI_PLUGIN_INVALID_INPUT');
+    }
+    const id = raw.id;
+    const pluginId = raw.pluginId;
+    const commandId = raw.commandId;
+    const label = raw.label;
+    const defaultCombo = raw.defaultCombo;
+    if (
+      !safeStr(id, 1024) ||
+      seen.has(id) ||
+      !safeStr(pluginId, 1024) ||
+      !safeStr(commandId, 512) ||
+      !safeStr(label, 256) ||
+      typeof defaultCombo !== 'string' ||
+      defaultCombo.length > 128 ||
+      CTRL.test(defaultCombo)
+    ) {
+      throw new Error('GUI_PLUGIN_INVALID_INPUT');
+    }
+    let description: string | undefined;
+    if (Object.hasOwn(raw, 'description')) {
+      if (!safeStr(raw.description, 512)) throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      description = raw.description;
+    }
+    let priority: number | undefined;
+    if (Object.hasOwn(raw, 'priority')) {
+      if (typeof raw.priority !== 'number' || !Number.isFinite(raw.priority)) throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      priority = raw.priority;
+    }
+    let pageKey: string | undefined;
+    if (Object.hasOwn(raw, 'pageKey')) {
+      if (
+        typeof raw.pageKey !== 'string' ||
+        pagePluginId(raw.pageKey) !== pluginId ||
+        (validPageKeys && !validPageKeys.has(raw.pageKey))
+      ) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      }
+      pageKey = raw.pageKey;
+    }
+    let declarative: boolean | undefined;
+    if (Object.hasOwn(raw, 'declarative')) {
+      if (typeof raw.declarative !== 'boolean') throw new Error('GUI_PLUGIN_INVALID_INPUT');
+      declarative = raw.declarative;
+    }
+    seen.add(id);
+    rows.push(
+      Object.freeze({
+        id,
+        pluginId,
+        commandId,
+        label,
+        defaultCombo,
+        ...(description !== undefined ? { description } : {}),
+        ...(priority !== undefined && priority !== 0 ? { priority } : {}),
+        ...(pageKey !== undefined ? { pageKey } : {}),
+        ...(declarative === true ? { declarative: true } : {}),
+      }),
+    );
+  }
+  return Object.freeze(rows);
 }
 
 const ACTION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -338,6 +442,46 @@ export function createGuiPluginPreview(input: {
       for (const entry of input.host.workStatus?.getSnapshot() ?? []) seen.add(entry.pluginId);
       return [...seen];
     },
+    commandShortcuts: (): readonly GuiPluginCommandShortcut[] => {
+      const raw = input.host.getCommandShortcuts?.() ?? [];
+      if (raw.length === 0) return Object.freeze([]);
+      const seen = new Set<string>();
+      const validPageKeys = new Set((input.host.getSnapshot().pages ?? []).map(p => p.key));
+      const rows: GuiPluginCommandShortcut[] = [];
+      for (const entry of raw) {
+        if (entry.scope !== undefined) continue;
+        const defaultCombo = typeof entry.defaultCombo === 'string' ? entry.defaultCombo.trim() : '';
+        const pageKey =
+          typeof entry.pageKey === 'string' && validPageKeys.has(entry.pageKey) && pagePluginId(entry.pageKey) === entry.pluginId
+            ? entry.pageKey
+            : undefined;
+        if (!pageKey && !defaultCombo) continue;
+        if (!safeStr(entry.id, 1024) || seen.has(entry.id) || !safeStr(entry.pluginId, 1024) || !safeStr(entry.commandId, 512)) continue;
+        if (defaultCombo.length > 128 || CTRL.test(defaultCombo)) continue;
+        const label = safeStr(entry.label, 256) ? entry.label : safeStr(entry.commandId, 256) ? entry.commandId : '';
+        if (!label) continue;
+        const description = safeStr(entry.description, 512) ? entry.description : undefined;
+        const priority = typeof entry.priority === 'number' && Number.isFinite(entry.priority) && entry.priority !== 0 ? entry.priority : undefined;
+        seen.add(entry.id);
+        rows.push(
+          Object.freeze({
+            id: entry.id,
+            pluginId: entry.pluginId,
+            commandId: entry.commandId,
+            label,
+            defaultCombo,
+            ...(description !== undefined ? { description } : {}),
+            ...(priority !== undefined ? { priority } : {}),
+            ...(pageKey !== undefined ? { pageKey } : {}),
+            ...(entry.declarative === true ? { declarative: true } : {}),
+          }),
+        );
+      }
+      rows.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+      return Object.freeze(rows.slice(0, 64));
+    },
+    runShortcutCommand: (pluginId: string, commandId: string) =>
+      intent.kind === 'page' && pagePresented && current() ? (input.host.runShortcutCommand?.(pluginId, commandId) ?? false) : false,
     selectPage: (key: string) => (intent.kind === 'page' && pagePresented && current() && !!input.networkReady && !!input.host.getSnapshot().pages?.some(p => p.key === key) ? (pageKey = key, schedule(), true) : false),
     setWorkStatusInput(next: GuiWorkStatusWireInput) {
       if (intent.kind !== 'work-status' || !current()) return;

@@ -333,6 +333,7 @@ import NativeShell
     private var pendingRelease = Set<String>()
     private var leaseObservers: [String: [UUID: () -> Void]] = [:]
     var makeSVGPreview: ((String, RuntimeHostScope) throws -> UIViewController)?
+    var onClearCache: (() async -> Void)?
     private let folder: URL
     private let imageCache: ResourceImageCache
     init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> ResourceTransport,
@@ -375,6 +376,7 @@ import NativeShell
         app.handle("resources.clearCache") { [weak self] _ async throws -> Any? in
             guard let self else { throw CancellationError() }
             try await self.clearImageCache()
+            await self.onClearCache?()
             return true
         }
     }

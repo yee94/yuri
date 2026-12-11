@@ -977,4 +977,89 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(workbenchSource).toContain('const initialSessionId = untracked(() => desktopState.activeChat()?.id);');
     expect(workbenchSource).toContain('if (resetKey === lastFileResetKey) return;');
   });
+
+  it('validates catalog commandShortcuts in bridge handler and wires native keymap, settings, and command palette', async () => {
+    const scope = { hostID: 'host-shortcuts', lease: 'lease-shortcuts-1' };
+    const pageKey = JSON.stringify(['zmultica', 'board']);
+    const received: Array<Record<string, unknown>> = [];
+    const handler = createDesktopGuiPluginBridgeHandler({
+      scope,
+      owner: 'catalog_shortcuts',
+      intent: { kind: 'catalog', directory: '/workspace' },
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+      onCatalog: catalog => received.push(catalog as unknown as Record<string, unknown>),
+    });
+
+    const okReply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 1,
+      payload: {
+        name: 'catalog',
+        expectedHost: scope,
+        apps: [{ key: pageKey, pluginId: 'zmultica', title: 'Multica' }],
+        enabledPluginCount: 1,
+        hasWorkStatus: false,
+        commandShortcuts: [
+          {
+            id: 'gui-plugin:["zmultica","board"]',
+            pluginId: 'zmultica',
+            commandId: 'board',
+            label: 'Multica',
+            defaultCombo: 'mod+m',
+            pageKey,
+          },
+        ],
+      },
+    })))!);
+    expect(okReply).toEqual({ __yuriGuiPort: 1, callId: 1, ok: true, value: true });
+    expect(received[0]?.commandShortcuts).toEqual([
+      {
+        id: 'gui-plugin:["zmultica","board"]',
+        pluginId: 'zmultica',
+        commandId: 'board',
+        label: 'Multica',
+        defaultCombo: 'mod+m',
+        pageKey,
+      },
+    ]);
+
+    // Rejects shortcuts referencing an unknown pageKey.
+    const badPageReply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 2,
+      payload: {
+        name: 'catalog',
+        expectedHost: scope,
+        apps: [{ key: pageKey, pluginId: 'zmultica', title: 'Multica' }],
+        enabledPluginCount: 1,
+        hasWorkStatus: false,
+        commandShortcuts: [
+          {
+            id: 'gui-plugin:["zmultica","ghost"]',
+            pluginId: 'zmultica',
+            commandId: 'ghost',
+            label: 'Ghost',
+            defaultCombo: 'mod+g',
+            pageKey: JSON.stringify(['zmultica', 'missing']),
+          },
+        ],
+      },
+    })))!);
+    expect(badPageReply.ok).toBe(false);
+    expect(badPageReply.error).toBe('GUI_PLUGIN_INVALID_INPUT');
+    handler.dispose();
+
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const appSource = readFileSync(path.join(dir, 'desktop-application.tsx'), 'utf8');
+    const settingsSource = readFileSync(path.join(dir, 'desktop-settings-window.tsx'), 'utf8');
+    const paletteSource = readFileSync(path.join(dir, 'desktop-command-palette.tsx'), 'utf8');
+
+    expect(appSource).toContain('desktopState.guiPluginShortcuts()');
+    expect(appSource).toContain('executeDesktopGuiPluginShortcut(shortcut, props.windowId)');
+    expect(settingsSource).toContain('desktopState.guiPluginShortcuts().map(guiPluginShortcutToDesktopAction)');
+    expect(paletteSource).toContain('desktopState.guiPluginPages()');
+    expect(paletteSource).toContain('desktopState.guiPluginShortcuts()');
+  });
 });
