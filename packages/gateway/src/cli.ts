@@ -2,6 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createCliHostUpdateAdapter } from './domains/ops/cli-update/adapter.ts';
+import { resolveCliDataDir } from './domains/ops/cli-update/installation.ts';
 import { startGatewayServer, type GatewayServerController } from './server.ts';
 
 export function resolveDefaultStaticDistDir(entryUrl: string = import.meta.url): string | undefined {
@@ -52,7 +54,15 @@ export async function runGatewayCli(
   entryUrl: string = import.meta.url,
 ): Promise<GatewayServerController> {
   const args = parseGatewayCliArgs(argv, entryUrl);
-  const controller = await startGatewayServer({
+  let controller: GatewayServerController | undefined;
+  controller = await startGatewayServer({
+    hostUpdateAdapter: createCliHostUpdateAdapter({
+      dataDir: resolveCliDataDir(),
+      getPort: () => controller?.getPort() ?? args.port,
+      shutdown: async () => {
+        await controller?.stop({ exitProcess: true });
+      },
+    }),
     port: args.port,
     host: args.host,
     uiPassword: args.uiPassword,

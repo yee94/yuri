@@ -103,6 +103,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
       await initialize();
       const channel = requested ?? effectiveChannel();
       if (!isChannel(channel)) throw fail(400, 'invalid_update_channel');
+      if (!busy()) await adapter?.refreshSupport?.().catch(() => {});
       if (busy() || !adapter?.supported || !adapter.inspect) return snapshot(channel);
       try {
         const release = (await adapter.inspect(channel)) as Release | null;
@@ -134,7 +135,9 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
       const previous = state.operation;
       if (previous?.planId === planId && previous.version === version && previous.status !== 'failed') return previous;
       if (busy()) throw fail(409, 'update_in_progress');
-      if (!adapter?.supported || !adapter.inspect || !adapter.execute) throw fail(501, 'host_update_unsupported');
+      if (!adapter?.supported || !adapter.inspect || !adapter.execute) {
+        throw fail(501, 'host_update_unsupported', adapter?.reason ?? undefined);
+      }
       const plan = plans.get(channel);
       if (!plan || plan.id !== planId || plan.expiresAt <= now() || plan.release.version !== version) {
         throw fail(409, 'update_plan_expired');
@@ -146,7 +149,11 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
       if (compareVersions(release.version, currentVersion) < 0 && !rollbackAllowed) {
         throw fail(409, 'update_downgrade_requires_confirmation');
       }
-      await adapter.assertReady?.();
+      try {
+        await adapter.assertReady?.();
+      } catch (error) {
+        throw fail(409, 'update_not_ready', error instanceof Error ? error.message : undefined);
+      }
       const saved = state;
       state = {
         channel,

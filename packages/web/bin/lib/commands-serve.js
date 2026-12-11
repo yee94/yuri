@@ -261,8 +261,14 @@ async function serveCommand(options) {
         console.log(`Starting Yuri on port ${targetPort === 0 ? 'auto' : targetPort} (foreground)`);
       }
 
-      const { startWebUiServer } = await import(pathToFileURL(serverPath).href);
-      const controller = await startWebUiServer({
+      const { startWebUiServer, createCliHostUpdateAdapter, resolveCliDataDir } = await import(pathToFileURL(serverPath).href);
+      let controller;
+      controller = await startWebUiServer({
+        hostUpdateAdapter: createCliHostUpdateAdapter({
+          dataDir: resolveCliDataDir(),
+          getPort: () => controller?.getPort() ?? targetPort,
+          shutdown: () => shutdownForegroundServer('SIGTERM'),
+        }),
         port: targetPort,
         host: effectiveHost,
         uiPassword: effectiveUiPassword,

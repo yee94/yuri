@@ -69,6 +69,7 @@ export interface GatewayConfigData {
     reason?: string | null;
     channel?: () => 'stable' | 'beta' | null;
     inspect?: (channel: 'stable' | 'beta') => Promise<unknown>;
+    refreshSupport?: () => Promise<void>;
     assertReady?: () => void | Promise<void>;
     execute?: (context: unknown) => Promise<void>;
   };
