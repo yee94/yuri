@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod app_icon;
 mod bridge;
 mod browser_proxy;
 mod composer_inline_chip_icons;
@@ -225,6 +226,7 @@ fn main() -> ExitCode {
     }
     modifiers::install(&host);
     dock_menu::install(&host);
+    app_icon::install();
     text_field_alignment::install();
     popup_panel_frame::install();
 

@@ -53,8 +53,8 @@ const ORB_PALETTES: Record<UsageOrbTone, { light: OrbVisualPalette; dark: OrbVis
 };
 
 const EQUALIZER_BAR_HEIGHTS = [8, 15, 11] as const;
-/** Same request the Usage page makes for its default 24h view, so both share one cached answer. */
-const HERO_ANALYTICS_PATH = () => buildUsageAnalyticsRequestPath({ range: '24h', groupBy: 'provider', provider: null, model: null, project: null });
+/** Spend since local midnight (the gateway resolves the day from the sent timezone offset); the short hero TTL revalidates it past midnight. */
+const HERO_ANALYTICS_PATH = () => buildUsageAnalyticsRequestPath({ range: 'today', groupBy: 'provider', provider: null, model: null, project: null });
 /** One hero read per Host lease across every mounted orb; each publishes through the shared summary store. */
 let heroFlight: { id: string; current: () => boolean } | undefined;
 const circle = (size: number): ViewStyle => ({ width: size, height: size, borderRadius: size / 2 });
@@ -64,7 +64,7 @@ const spring = (property: string, stiffness: number, damping: number, delay?: nu
 /**
  * Detached bottom-right circular Liquid Glass Usage Tab orb sitting beside the Home TabBar.
  * Acts as an independent 5th root tab (never pushes a subpage), pairing a chromatic 3-bar glyph
- * with today's compact 24h spend, spend-temperature interactive iOS 26 UIGlassEffect, and native spring motion.
+ * with today's compact spend since local midnight, spend-temperature interactive iOS 26 UIGlassEffect, and native spring motion.
  */
 export function UsageDockBar(props: { active: boolean; selected: boolean; onSelect: () => void }) {
   const hostId = computed(() => usageHostCacheKey(app.connection()));

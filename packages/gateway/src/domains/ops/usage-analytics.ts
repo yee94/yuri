@@ -574,7 +574,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
   async function getAnalytics(input: AnalyticsOptions = {}) {
     await syncNow(Boolean(input.refresh));
     const current = now();
-    const range = ['24h', '7d', '30d', '90d', 'all'].includes(input.range ?? '') ? input.range! : '7d';
+    const range = ['today', '24h', '7d', '30d', '90d', 'all'].includes(input.range ?? '') ? input.range! : '7d';
     const groupBy = ['total', 'provider', 'model', 'project'].includes(input.groupBy ?? '') ? input.groupBy! : 'provider';
     const dimensions = { provider: input.provider, model: input.model, project: input.project };
     const tz = Number.isFinite(input.tzOffsetMinutes)
@@ -588,6 +588,10 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     if (range === '24h') {
       duration = DAY_MS;
       startTs = endTs - DAY_MS;
+      granularity = 'hour';
+    } else if (range === 'today') {
+      duration = DAY_MS;
+      startTs = dayStart(current, tz);
       granularity = 'hour';
     } else if (days) {
       duration = days * DAY_MS;

@@ -305,7 +305,7 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
 
 const heroClient = createQueryClient({ maxEntries: 12 }), usageHeroListeners = new Set<(summary: UsageHeroSummary) => void>();
 
-/** Extract a compact, truthful 24h spend summary for the circular Usage Tab orb. */
+/** Extract a compact, truthful today (since local midnight) spend summary for the circular Usage Tab orb. */
 export const summarizeUsageHero = (identityKey: string, analytics: UsageAnalyticsResponse | null, fetchedAt = Date.now()): UsageHeroSummary | null =>
   (!analytics || analytics.meta.emptyReason === 'no_opencode_db' ? null : { identityKey, fetchedAt, hasAnalytics: true, costUsd: analytics.summary.costUsd, totalTokens: analytics.summary.totalTokens });
 export const readCachedUsageHeroSummary = (identityKey: string | null): UsageHeroSummary | null => (identityKey ? heroClient.getQueryData<UsageHeroSummary>([identityKey]) ?? null : null);
