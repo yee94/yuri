@@ -64,7 +64,9 @@ describe('native original-order turn body', () => {
     const completed = messageFrom({ info: { id: raw.id, role: 'assistant', clientRole: 'compaction', sessionID: 's' },
       parts: [{ ...raw, id: `${raw.id}:compaction`, status: 'completed', summary: 'Final' }] })!;
     const initial = nativeBodyRows([user, before, running]);
-    const next = nativeBodyRows([user, before, completed, after], initial);
+    // A restored history snapshot carries separate JSON copies of content and cards.
+    const restored: Message = JSON.parse(JSON.stringify(completed));
+    const next = nativeBodyRows([user, before, restored, after], initial);
     expect(next.map(row => row.head.id)).toEqual(['u', 'z-before', 'checkpoint', 'a-after']);
     expect(next[2]!.key).toBe(initial[2]!.key);
     for (const [row, status, summary] of [[initial[2]!, 'running', 'Partial'], [next[2]!, 'completed', 'Final']] as const) {

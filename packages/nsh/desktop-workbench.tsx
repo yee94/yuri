@@ -534,7 +534,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     const rev = ++imageLoadRevision;
     setSt({ imageLoading: true, imageError: false });
     try {
-      const content = (await bindResourceRead(activeLane.scope, native)(filePath, generateId())) as ResourceContent;
+      const remote = props.tab.remote ? { target: props.tab.remote, directory: props.tab.directory } : undefined;
+      const content = (await bindResourceRead(activeLane.scope, native, remote)(filePath, generateId())) as ResourceContent;
       if (rev !== imageLoadRevision || !activeLane.current()) {
         releaseImageLease(content?.lease);
         return;

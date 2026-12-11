@@ -212,7 +212,7 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
   return result;
 }
 function sourceParts(m: Message): Row[] {
-  if (m.role === 'compaction') {
+  if (m.role === 'compaction' || m.projectionInfo?.clientRole === 'compaction') {
     const cp = getSessionCompactionCard(m.content), raw = !cp ? m.cards.find(c => c.type === 'compaction') : undefined;
     if (cp) return [cp]; if (raw) return normalizeSessionProjectionMessage(text(m.projectionInfo?.sessionID), { ...raw, id: m.id })?.parts ?? [raw];
   }
