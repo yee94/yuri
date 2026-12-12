@@ -169,6 +169,8 @@ import {
   getDesktopWindowState,
   isDesktopWindowSessionFrozen,
   listDesktopWindowIds,
+  persistDesktopWindowSession,
+  readPersistedDesktopWindowSession,
   unfreezeDesktopWindowSession,
 } from './desktop-state';
 import { desktopHostPool } from './desktop-host-pool';
@@ -189,6 +191,38 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     mocks.globalConnections.set([]);
     mocks.globalConnection.set(null);
     mocks.globalRuntimeScope.set(null);
+  });
+
+  test.each(['main', 'main-2', 'main-3'])('individual closes restore only the last workspace (%s)', async last => {
+    const ids = ['main', 'main-2', 'main-3'];
+    for (const windowId of ids) {
+      openNewDesktopWindow({ windowId, connectionId: 'local', activeChat: {
+        kind: 'session', id: `chat-${windowId}`, title: windowId, directory: '/workspace',
+      } });
+    }
+    for (const id of ids.filter(id => id !== last)) closeDesktopMainWindow(id);
+    expect((await readPersistedDesktopWindowSession()).map(entry => entry.windowId)).toEqual([last]);
+    closeDesktopMainWindow(last);
+    await persistDesktopWindowSession();
+    await handleDesktopQuitFreeze();
+    expect(listDesktopWindowIds()).toEqual([]);
+    mocks.state.nativeHandler = async name => name === 'connection.list' ? { connections: [] } : null;
+    const { plan } = await restoreDesktopWindowSessionOnStartup({ ensureLocalReady: async () => {} });
+    expect(plan.map(entry => [entry.windowId, entry.activeChat?.id])).toEqual([['main', `chat-${last}`]]);
+    expect(secondaryDesktopWindowIds()).toEqual([]);
+  });
+
+  test('an abrupt restart and full quit both retain only the still-open windows', async () => {
+    openNewDesktopWindow({ windowId: 'main' });
+    const second = openNewDesktopWindow({ connectionId: 'relay-1' });
+    const third = openNewDesktopWindow({ connectionId: 'local' });
+    closeDesktopMainWindow('main');
+    const live = await readPersistedDesktopWindowSession();
+    expect(live.map(entry => entry.windowId)).toEqual([second, third]);
+    await handleDesktopQuitFreeze();
+    closeDesktopMainWindow(second);
+    closeDesktopMainWindow(third);
+    expect(await readPersistedDesktopWindowSession()).toEqual(live);
   });
 
   test('restores a remote primary window without starting Local from the primary window', async () => {

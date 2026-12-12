@@ -29,6 +29,7 @@ import { desktopConfigureDisclosureLayout, type DesktopToastAction, type Desktop
 import { pushCodeNavEntry, type DesktopCodeNavEntry } from './desktop-code-navigation';
 import type { DesktopLastDraftTarget } from './desktop-draft-target';
 import { DESKTOP_GEOMETRY } from './desktop-theme';
+import { DESKTOP_CHAT_COLUMN_MAX_WIDTH, DESKTOP_WORK_STATUS_RESERVE } from './desktop-chat-layout';
 
 export type DesktopMainTab = 'chat' | 'assistant' | 'schedule' | 'usage' | 'plugin';
 export type DesktopSidebarView = 'tasks' | 'projects';
@@ -1161,7 +1162,7 @@ function resolveDesktopWindowState(): DesktopWindowState {
     const focused = windowRegistry.get(focusedDesktopWindowId);
     if (focused) return focused;
   }
-  return ensureMainWindowState();
+  return windowRegistry.values().next().value ?? ensureMainWindowState();
 }
 
 export function useDesktopWindowState(): DesktopWindowState {
@@ -1546,6 +1547,8 @@ export async function persistDesktopWindowSession(
 ): Promise<void> {
   if (windowSessionFrozen || windowSessionRestoring) return;
   const normalized = normalizePersistedWindowEntries(entries ?? collectOpenDesktopWindowSessionEntries());
+  // The final close already saved its window. Late callbacks have no live set to replace it with.
+  if (!normalized.length) return;
   try {
     await Storage.setItem(DESKTOP_WINDOW_SESSION_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
@@ -2373,7 +2376,10 @@ export function desktopToggleBottomTerminal() {
 }
 
 export function desktopWorkStatusFits(viewportWidth: number): boolean {
-  return viewportWidth >= 1440 && !desktopState.contextPanelOpen();
+  if (desktopState.contextPanelOpen()) return false;
+  if (nshModule.platform.os !== 'windows') return viewportWidth >= 1440;
+  const sidebar = desktopState.sidebarOpen() ? desktopState.sidebarWidth() : 0;
+  return viewportWidth - sidebar >= DESKTOP_CHAT_COLUMN_MAX_WIDTH + DESKTOP_WORK_STATUS_RESERVE;
 }
 
 export function desktopToggleWorkStatus(fits: boolean) {

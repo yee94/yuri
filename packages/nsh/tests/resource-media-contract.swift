@@ -41,6 +41,12 @@ import Foundation
         require(ResourceMediaPolicy.kind(path: "/fixture/image.SVG", binary: true) == "svg", "SVG extension")
         require(ResourceMediaPolicy.kind(path: "/fixture/opaque", mime: "image/svg+xml") == "svg", "SVG MIME")
         let scope = RuntimeHostScope(hostID: "fixture", lease: UUID())
+        let drivePath = "C:/Temp/image 1.png"
+        let driveRead = try! ResourceReadRequest(["path": drivePath, "expectedHost": scope.publicValue])
+        require(driveRead.path == drivePath, "Windows host path")
+        for invalid in ["C:image.png", "C:/../image.png", "https://example.invalid/image.png"] {
+            require((try? ResourceReadRequest(["path": invalid, "expectedHost": scope.publicValue])) == nil, "invalid host path")
+        }
         let source: [String: Any] = ["kind": "projectIcon", "projectID": "é #?", "updatedAt": 123]
         let request = try! ResourceReadRequest(["source": source, "expectedHost": scope.publicValue])
         require(request.projectIcon?.route == "/api/projects/%C3%A9%20%23%3F/icon?v=123" && request.path == nil, "project icon route")

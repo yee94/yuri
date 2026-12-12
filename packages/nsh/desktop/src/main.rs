@@ -270,6 +270,12 @@ fn main() -> ExitCode {
 
     #[cfg(feature = "dev")]
     if let Some(ws_url) = dev_server {
+        // The dev server's bundle carries the production app id. Keep its window
+        // session and other NSH storage in the same dev root as the host.
+        #[cfg(windows)]
+        if is_dev {
+            options.data_dir = Some(os::app_data_dir());
+        }
         // In NSH v0.8.0's window model v2, closing the hidden host container window (e.g. if an
         // uncaught runtime error unhides it) should hide that host window instead of quitting the
         // entire app and closing the real Yuri workspace window underneath.

@@ -257,13 +257,13 @@ export function resolveSettingsPalette(input: { dark: boolean; theme?: Theme | n
 }
 
 const readToken = (name: string): string | undefined => { try { const v = token(name as Parameters<typeof token>[0]); return typeof v === 'string' && v.trim() ? v : undefined; } catch { return undefined; } };
-const readDark = (): boolean => { try { return typeof colorScheme === 'function' ? colorScheme() === 'dark' : false; } catch { return false; } };
+const readDark = (): boolean => { try { return (nativeAppearance?.desktop?.()?.scheme() ?? colorScheme()) === 'dark'; } catch { return false; } };
 
 export function settingsPalette(dark = readDark()): SettingsPalette {
   const webTheme = nativeAppearance?.current?.()?.webTheme?.[dark ? 'dark' : 'light'];
   // Use live semantic tokens only when the requested scheme matches the active colorScheme;
   // otherwise resolve directly from the requested variant's theme or fallback defaults.
-  const tokens = dark === readDark() ? { background: readToken('background'), foreground: readToken('foreground'), card: readToken('card'), muted: readToken('muted'), mutedForeground: readToken('muted-foreground') } : undefined;
+  const tokens = dark === readDark() && !nativeAppearance?.desktop ? { background: readToken('background'), foreground: readToken('foreground'), card: readToken('card'), muted: readToken('muted'), mutedForeground: readToken('muted-foreground') } : undefined;
   return resolveSettingsPalette({ dark, theme: webTheme, tokens });
 }
 
@@ -440,8 +440,8 @@ export function settingsPageContent(bottomInset = 0) {
 
 // NSH's resolved color tokens are #rrggbbaa. CSS's sRGB mix premultiplies alpha;
 // the transparent case is also used by the Web card border and row dividers.
-const settingsBorder = (divider = false) => withAlpha(token('foreground'), colorScheme() === 'dark' ? (divider ? .02 : .03) : (divider ? .06 : .08));
-const settingsInteraction = () => nativeAppearance.current()?.webTheme?.[colorScheme()].colors.interactive.hover ?? token('accent');
+const settingsBorder = (divider = false) => withAlpha(isDesktop() ? desktopPalette().foreground : token('foreground'), readDark() ? (divider ? .02 : .03) : (divider ? .06 : .08));
+const settingsInteraction = () => nativeAppearance.current()?.webTheme?.[readDark() ? 'dark' : 'light'].colors.interactive.hover ?? token('accent');
 
 export function settingsType(role: 'section' | 'label' | 'helper', label?: string): TextStyle {
   const { fontFamily, fontSize } = nativeChatTextStyle('uiLabel');
@@ -556,8 +556,9 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
           {...props}
           class="flex-1 min-w-0 bg-transparent text-foreground"
           style={{
-            ...settingsType('label'),
-            fontSize: 13,
+              ...settingsType('label'),
+              color: desktopPalette().foreground,
+              fontSize: 13,
             lineHeight: 18,
             height: 26,
             paddingHorizontal: 0,
@@ -580,6 +581,7 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
   }
   const appearance = () => ({
     ...settingsType('label'), ...(props.multiline ? nativeDensity().settings.multiline : nativeDensity().settings.control),
+    ...(isDesktop() ? { color: desktopPalette().foreground } : {}),
     width: props.multiline || props.fullWidth ? '100%' as const : nativeDensity().settings.inputWidth, maxWidth: '100%' as const,
     textAlign: props.multiline ? 'left' as const : 'right' as const, ...(props.multiline ? { textAlignVertical: 'top' as const } : {}),
     borderWidth: 1, borderColor: (props.bordered ?? (!props.multiline && !!props.placeholder && !props.value)) ? settingsBorder() : 'transparent', ...props.inputStyle,

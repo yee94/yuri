@@ -390,7 +390,10 @@ function createMultiHostMock() {
           return {
             status: 200,
             body: {
-              tasks: [{ projectId: 'proj-prod', task: { id: 'task-prod-1', name: 'Nightly Check' } }],
+              tasks: [
+                { projectId: 'proj-prod', task: { id: 'task-prod-1', name: 'Nightly Check' } },
+                { projectId: '', task: { id: 'task-global', name: 'Global reminder' } },
+              ],
               failedProjectIds: [],
             },
           };
@@ -461,7 +464,7 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     expect(sshRt.sessions().map(s => s.id)).toEqual(['ses-prod-1']);
     expect(localRt.botsEnabled()).toBe(true);
     expect(sshRt.botsEnabled()).toBe(false);
-    expect(sshRt.tasks()).toHaveLength(1);
+    expect(sshRt.tasks().map(row => row.projectId)).toEqual(['proj-prod', '']);
     expect(localRt.sessionIndexPins()).toEqual(['ses-local-1']);
     expect(sshRt.sessionIndexPins()).toEqual(['ses-prod-1']);
 

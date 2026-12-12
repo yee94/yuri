@@ -1265,6 +1265,7 @@
   'settings.projects.page.toast.iconUpdated': '專案圖示已更新',
   'settings.projects.page.toast.removeIconFailed': '移除專案圖示失敗',
   'settings.projects.page.toast.iconRemoved': '專案圖示已移除',
+  'settings.projects.page.toast.iconNotFound': '未發現專案圖示',
   'settings.projects.page.toast.discoverIconFailed': '發現專案圖示失敗',
   'settings.projects.page.toast.customIconAlreadySet': '該專案已設定自訂圖示',
   'settings.projects.page.toast.iconDiscovered': '專案圖示已發現',

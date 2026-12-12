@@ -55,7 +55,7 @@ const contactLanguage = () => {
     return 'en';
   }
 };
-import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
+import { createErrorFeedback, feedbackDetails, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
@@ -418,17 +418,20 @@ const feedbackOwner = () => {
   const g = generation, s = singletonApp.runtimeScope(), c = singletonApp.connection();
   return () => g === generation && sameRuntimeScope(s, singletonApp.runtimeScope()) && c === singletonApp.connection() && runtimeForeground();
 };
-export const report = (error: unknown, options: { current?: () => boolean; retry?: () => Promise<unknown> } = {}) => rootErrorActions.publish(t(feedbackErrorKey(error)), options.current ?? feedbackOwner(), options.retry);
+function publishFailure(error: unknown, current: () => boolean, retry?: () => Promise<unknown>, messageKey?: I18nKey) {
+  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), current, retry, messageKey ? undefined : feedbackDetails(error, t));
+}
+export const report = (error: unknown, options: { current?: () => boolean; retry?: () => Promise<unknown> } = {}) => publishFailure(error, options.current ?? feedbackOwner(), options.retry);
 /** Cleanup survives its page; admission still belongs to the original native lease and exact retirement owner. */
 export function reportOwnedError(error: unknown, owner: Readonly<{ scope: RuntimeScope | null; current: () => boolean; retry?: () => Promise<unknown> }>, messageKey?: I18nKey) {
   const scope = runtimeScopeFrom(owner.scope);
   const rt = resolveActiveHostRuntime();
-  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), () => !!scope && sameRuntimeScope(scope, rt ? rt.runtimeScope() : singletonApp.runtimeScope()) && runtimeForeground() && owner.current(), owner.retry);
+  publishFailure(error, () => !!scope && sameRuntimeScope(scope, rt ? rt.runtimeScope() : singletonApp.runtimeScope()) && runtimeForeground() && owner.current(), owner.retry, messageKey);
 }
 export async function run(work: () => Promise<unknown>, options: { retry?: () => Promise<unknown>; current?: () => boolean } = {}) {
   const owner = feedbackOwner(), page = options.current ?? captureFeedbackPage?.() ?? (() => true), current = () => owner() && page(), previous = rootErrorFeedback();
   try { const result = await work(); if (current() && previous?.retry === work) rootErrorActions.resolve(previous.id); return result; }
-  catch (error) { rootErrorActions.publish(t(feedbackErrorKey(error)), current, options.retry); }
+  catch (error) { publishFailure(error, current, options.retry); }
 }
 
 /** Call with forceReconnect only after native connection.connect succeeds. */
@@ -606,7 +609,7 @@ export async function refresh() {
     tasks: async () => {
       const value = record(await request('/api/yuri/scheduled-tasks'));
       if (value.failedProjectIds !== undefined && !Array.isArray(value.failedProjectIds)) throw new Error('Invalid scheduled tasks snapshot');
-      assertCompleteList(value, 'tasks', i => !!text(i.projectId) && !!text(record(i.task).id), 'Invalid scheduled tasks snapshot');
+      assertCompleteList(value, 'tasks', i => typeof i.projectId === 'string' && !!text(record(i.task).id), 'Invalid scheduled tasks snapshot');
       if (!aliveScope()) return;
       const failed = new Set(Array.isArray(value.failedProjectIds) ? value.failedProjectIds : []);
       singletonApp.tasks.set([...list(value.tasks), ...singletonApp.tasks().filter(i => failed.has(i.projectId))]);

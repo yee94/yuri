@@ -93,6 +93,7 @@ export type DesktopComposerControllerOptions = {
   keymapScope?: 'window' | 'app';
   /** When true, autocomplete popups and keymap bindings require `<Input>` focus (`handleFocus`/`handleBlur`). */
   trackFocus?: boolean;
+  focusedComposerHasSelection?: import('nsh').Signal<(() => boolean) | undefined>;
   /** Current session ID, excluded from `@` session mention results. */
   sessionID?: () => string | undefined;
   /** Authoritative ReferenceScope for the active draft (`chat.referenceScope`). */
@@ -1119,6 +1120,20 @@ export function createDesktopComposerController(options: DesktopComposerControll
       isInputFocused() &&
       !composing(),
   );
+  const focusedSelection = options.focusedComposerHasSelection;
+  if (platform.os === 'windows' && focusedSelection) {
+    const hasSelection = computed(() => {
+      const range = caret();
+      return range != null && range.start !== range.end;
+    });
+    effect(() => {
+      if (!keyboardEligible()) return;
+      focusedSelection.set(hasSelection);
+      cleanup(() => {
+        if (untracked(focusedSelection) === hasSelection) focusedSelection.set(undefined);
+      });
+    });
+  }
   const popupHasRows = computed(
     () => (slashOpen() && slashRows().length > 0) || (mentionOpen() && mentionRows().length > 0),
   );

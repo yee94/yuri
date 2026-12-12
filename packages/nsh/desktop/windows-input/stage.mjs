@@ -7,7 +7,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.dirname(here);
 const name = 'nsh-platform-windows';
 
-// Override only the locked Windows crate. Never edit Cargo's checkout or a developer's SDK.
+// Override the locked Windows host and terminal bindings in a private build copy.
 export function stageWindowsInput(env, args = []) {
   const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version=1',
     '--filter-platform=x86_64-pc-windows-msvc', ...(args.length ? [] : ['--locked']), ...args], { cwd: desktop, env, maxBuffer: 64 << 20 }));
@@ -23,14 +23,16 @@ export function stageWindowsInput(env, args = []) {
     .replace(/path = "(crates\/[^"\n]+)"/g, (_, dir) => dependency
       ? `git = "${dependency[1]}", rev = "${dependency[2]}"`
       : `path = "${path.join(root, dir).replaceAll('\\', '/')}"`);
-  writeFileSync(path.join(out, 'Cargo.toml'), `[workspace]\nresolver = "3"\nmembers = ["crates/${name}"]\n${shared}`);
+  writeFileSync(path.join(out, 'Cargo.toml'), `[workspace]\nresolver = "3"\nmembers = ["crates/${name}", "crates/nsh-base"]\n${shared}`);
   // The upstream text_input test module includes this font by relative path.
   const font = 'examples/gallery/fonts/Pacifico-Regular.ttf';
   cpSync(path.join(root, font), path.join(out, font));
   cpSync(original, crate, { recursive: true });
+  const base = path.join(out, 'crates/nsh-base');
+  cpSync(path.join(root, 'crates/nsh-base'), base, { recursive: true });
   const src = path.join(crate, 'src');
-  function replace(file, anchor, code) {
-    const target = path.join(src, file);
+  function replace(file, anchor, code, directory = src) {
+    const target = path.join(directory, file);
     const text = readFileSync(target, 'utf8').replaceAll('\r\n', '\n');
     if (text.split(anchor).length !== 2) throw new Error(`NSH Windows integration needs review in ${file} at ${anchor}`);
     writeFileSync(target, text.replace(anchor, () => code));
@@ -38,6 +40,43 @@ export function stageWindowsInput(env, args = []) {
   function inject(file, anchor, code) {
     replace(file, anchor, code + '\n' + anchor);
   }
+  // Preserve the unversioned test dependencies outside the staged workspace.
+  for (const dep of ['nsh-engine', 'nsh-testing']) {
+    replace('Cargo.toml', `path = "../${dep}"`, dependency
+      ? `git = "${dependency[1]}", rev = "${dependency[2]}"`
+      : `path = "${path.join(root, 'crates', dep).replaceAll('\\', '/')}"`, base);
+  }
+  // The native Paste role synthesizes Ctrl+V for the focused input. Copy and
+  // Select All still target the selectable rows under the pointer.
+  replace('src/term/mod.rs', '            rows.selectable(true)', `            rows.selectable(true)
+                .on_context_menu({
+                    let target = term.clone();
+                    move |event: &ContextMenuEvent| {
+                        use nsh_core::{desktop::MenuRole, element::desktop::{MenuItem, popup_menu_at}};
+                        target.sink.focus();
+                        let menu = vec![
+                            MenuItem::role(MenuRole::Copy),
+                            MenuItem::role(MenuRole::Paste),
+                            MenuItem::role(MenuRole::SelectAll),
+                        ];
+                        drop(popup_menu_at(menu, event.page_position));
+                    }
+                })`, base);
+  // Let Win32 deliver Ctrl+V to the terminal's onPaste handler before the
+  // terminal keymap can turn it into SYN (0x16). Keep Ctrl+C as interrupt.
+  replace('src/term/keys.rs', 'if !apple && *keys == "ctrl+q" {',
+    'if !apple && matches!(*keys, "ctrl+q" | "ctrl+v") {', base);
+  replace('src/term/keys.rs', '    fn pastes_send_line_breaks_as_enter() {', String.raw`    fn yuri_windows_terminal_leaves_paste_to_the_input() {
+        let keys = bindings(false);
+        for shortcut in ["ctrl+v", "ctrl+shift+v", "shift+insert"] {
+            assert!(!keys.iter().any(|(key, _)| key == shortcut), "{shortcut}");
+        }
+        let (_, interrupt) = keys.iter().find(|(key, _)| key == "ctrl+c").unwrap();
+        assert_eq!(interrupt.encode(TerminalModes::default()), "\x03");
+    }
+
+    #[test]
+    fn pastes_send_line_breaks_as_enter() {`, base);
   // Claim the process-wide mutex before OTA selection. NSH still registers schemes,
   // the launch URLs and the window property on its separate UI thread in run_app.
   inject('lib.rs', 'mod text_input;', 'pub use app::yuri_forward_launch;');
@@ -111,5 +150,5 @@ pub(crate) fn input_bgra(width: u32, height: u32, data: Vec<u8>) -> Arc<Frame> {
   inject('text_input.rs', '            // SAFETY: a COM call between BeginDraw and EndDraw.\n            unsafe {\n                cx.dc.DrawImage(', '            let clip = self.inline.begin(cx);');
   inject('text_input.rs', '            if faded {\n                cx.pop();', '            self.inline.finish(cx, clip);');
   inject('text_input.rs', '    #[test]\n    fn indicator_thumb_follows_the_text_scroll()', readFileSync(path.join(here, 'render_test.rs'), 'utf8'));
-  return ['--config', `paths = ["${crate.replaceAll('\\', '/')}"]`];
+  return ['--config', `paths = ["${crate.replaceAll('\\', '/')}", "${base.replaceAll('\\', '/')}"]`];
 }

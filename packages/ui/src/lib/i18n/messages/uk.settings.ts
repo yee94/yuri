@@ -1392,6 +1392,7 @@ export const settingsDict = {
   "settings.projects.page.toast.iconUpdated": "Значок проєкту оновлено",
   "settings.projects.page.toast.removeIconFailed": "Не вдалося видалити значок проєкту",
   "settings.projects.page.toast.iconRemoved": "Значок проєкту видалено",
+  "settings.projects.page.toast.iconNotFound": "Значок проєкту не знайдено",
   "settings.projects.page.toast.discoverIconFailed": "Не вдалося знайти значок проєкту",
   "settings.projects.page.toast.customIconAlreadySet": "Спеціальна піктограма вже встановлена для цього проєкту",
   "settings.projects.page.toast.iconDiscovered": "Виявлено значок проєкту",

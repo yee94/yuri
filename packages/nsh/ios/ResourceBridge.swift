@@ -108,6 +108,10 @@ struct ProjectIconResource {
 /// The same strict parser/admission is used by UIKit startRead and Foundation-only
 /// tests. A queued old page cannot ask native to capture the latest Host implicitly.
 struct ResourceReadRequest {
+    static func isAbsolute(_ path: String) -> Bool {
+        path.hasPrefix("/") || path.range(of: #"\A[A-Za-z]:/"#, options: .regularExpression) != nil
+    }
+
     let path: String?
     let requestID: String?
     let expectedHost: RuntimeHostScope
@@ -122,7 +126,7 @@ struct ResourceReadRequest {
         linkedMedia = try source.flatMap { try LinkedMedia($0) }
         contact = projectIcon == nil && linkedMedia == nil ? try value["source"].map { try ContactAttachmentResource($0) } : nil
         if projectIcon == nil {
-            guard let filePath = linkedMedia?.path ?? contact.map({ "/" + $0.name }) ?? value["path"] as? String, filePath.hasPrefix("/"), !filePath.contains("\\"),
+            guard let filePath = linkedMedia?.path ?? contact.map({ "/" + $0.name }) ?? value["path"] as? String, Self.isAbsolute(filePath), !filePath.contains("\\"),
                   !filePath.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
                   !filePath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw RuntimeHostScopeFailure.invalid }
             path = filePath
@@ -153,9 +157,9 @@ struct LinkedMedia {
         if kind == "remoteMedia" || kind == "remoteFile" {
             guard Set(source.keys) == ["kind", "name", "path", "directory", "target"],
                   let path = source["path"] as? String, let directory = source["directory"] as? String,
-                  directory.hasPrefix("/"), !directory.contains("\\"), !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  ResourceReadRequest.isAbsolute(directory), !directory.contains("\\"), !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
                   !directory.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
-                  path.hasPrefix(directory == "/" ? "/" : directory + "/"), let target = source["target"] as? [String: Any] else { throw RuntimeHostScopeFailure.invalid }
+                  path.hasPrefix(directory.hasSuffix("/") ? directory : directory + "/"), let target = source["target"] as? [String: Any] else { throw RuntimeHostScopeFailure.invalid }
             self.path = path; remote = (directory, target); mime = ""; data = nil; url = nil
             return
         }

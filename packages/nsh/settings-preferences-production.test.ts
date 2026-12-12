@@ -29,6 +29,7 @@ async function productionTranslations(locale: string) {
   const exports = {} as typeof import('./i18n');
   const source = ts.transpileModule(readFileSync(path.join(root, 'i18n.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
   vm.runInNewContext(source, { exports, require: (id: string) => id === 'nsh' ? { locale: () => locale, signal: () => language } : dictionaries[id] });
+  await exports.ensureLocaleLoaded(locale);
   return { ...exports, dictionaries };
 }
 const flush = async () => { for (let index = 0; index < 160; index++) await Promise.resolve(); };
@@ -110,6 +111,8 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
   let previewTimerID = 0;
   const navigationScroll = vi.fn();
   const modules: Record<string, unknown> = {
+    './glass-surface': { hasMacGlass: () => false }, './desktop-theme': {},
+    './composer-clipboard': { rememberComposerSnapshot() {} },
     nsh: { signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name, setColorScheme() {}, effect, batch: (work: () => void) => work(), untracked, cleanup: (work: () => void) => cleanups.push(work), lifecycle, platform: { os: 'ios', version: '26' }, reduceMotion: () => !options.animatePreview, host: { available: () => true, call: native, on: () => () => {} }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage },
     'nsh/base': { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup', AlertDialog: { show: alert } }, './confirm-dialog': { showNativeConfirm: alert }, './i18n': translations ?? { t: (key: string) => key, language: signal('en') },
     './model': model, './settings-protocol': protocol, './settings-preferences-core': core,
@@ -349,14 +352,12 @@ test('saving the reasoning toggle updates Chat and keeps the persisted folding p
   fixture.dispose();
 });
 
-test.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'])('actual NSH translator rejects missing/undefined keys and resolves production descriptions with working local Save in %s', async locale => {
+test.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'])('actual NSH translator resolves production descriptions with working local Save in %s', async locale => {
     const translations = await productionTranslations(locale);
-    // The real translator rejects missing keys and undefined optional keys;
-    // the key-echo double concealed both while JSX constructed field children.
-    expect(() => translations.t('settings.preferences.native.missingDescription' as Parameters<typeof translations.t>[0])).toThrow(/replace/);
+    expect(translations.t('settings.preferences.native.missingDescription' as Parameters<typeof translations.t>[0])).toBe('settings.preferences.native.missingDescription');
     expect(() => translations.t(undefined as unknown as Parameters<typeof translations.t>[0])).toThrow(/replace/);
     for (const field of core.settingsPreferenceFields) {
-      if (field.description) expect(translations.t(field.description), `${locale}: ${field.key}`).toBeTruthy();
+      if (field.description) expect(translations.t(field.description), `${locale}: ${field.key}`).not.toBe(field.description);
     }
     const fixture = await preferencesFixture({ page: 'appearance', compatibility: { transportID: 'synthetic-translated-route' } }, translations);
     expect(fixture.state.error()).toBe(''); expect(fixture.state.ready()).toBe(true);
@@ -1655,7 +1656,8 @@ test('ACK confirmation waits for a real appearance refresh started after the old
   (fixture.nodes().find(node => node.props.testID === 'settings-preferences-save')!.props.onPress as () => void)(); await flush();
   expect(fixture.host().fontSize).toBe(125); expect(fixture.state.notice()).toBe(''); expect(fixture.state.busy()).toBe(true);
   const reads = fixture.request.mock.calls.filter(call => call[0] === '/api/config/settings' && call[1] === 'GET').length;
-  expect(reads).toBe(3); expect(fixture.receiptStorage.size).toBeGreaterThan(0);
+  // The page and appearance root share the initial in-flight GET. The ACK adds one readback.
+  expect(reads).toBe(2); expect(fixture.receiptStorage.size).toBeGreaterThan(0);
   oldApply.resolve(); await flush();
   expect(fixture.realAppearance!.nativeAppearance.current()?.fontSize).toBe(125);
   expect(published.mock.calls.map(call => call[0]?.fontSize).filter(Boolean)).toEqual([100, 125]);

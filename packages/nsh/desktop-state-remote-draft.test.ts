@@ -51,7 +51,35 @@ import {
   desktopOpenSession,
   desktopResetForHostSwitch,
   desktopState,
+  desktopWorkStatusFits,
 } from './desktop-state';
+
+describe('desktop work status layout', () => {
+  it('reacts to available logical width and yields to the context panel', ({ onTestFinished }) => {
+    const open = desktopState.sidebarOpen();
+    const width = desktopState.sidebarWidth();
+    const context = desktopState.contextPanelOpen();
+    const os = nshStub.platform.os;
+    onTestFinished(() => {
+      nshStub.platform.os = os;
+      desktopState.sidebarOpen.set(open);
+      desktopState.sidebarWidth.set(width);
+      desktopState.contextPanelOpen.set(context);
+    });
+    desktopState.sidebarOpen.set(true);
+    desktopState.sidebarWidth.set(260);
+    expect(desktopWorkStatusFits(1280)).toBe(false);
+    nshStub.platform.os = 'windows';
+    expect(desktopWorkStatusFits(1280)).toBe(true);
+    desktopState.sidebarWidth.set(400);
+    expect(desktopWorkStatusFits(1280)).toBe(false);
+    desktopState.sidebarOpen.set(false);
+    expect(desktopWorkStatusFits(1010)).toBe(true);
+    expect(desktopWorkStatusFits(1009)).toBe(false);
+    desktopState.contextPanelOpen.set(true);
+    expect(desktopWorkStatusFits(1920)).toBe(false);
+  });
+});
 
 const localProject: Project = { id: 'proj-local', name: 'Local', path: '/projects/local' };
 const remoteProjectInfo: Project = { id: 'remote-proj-api', name: 'API', path: '/srv/api' };

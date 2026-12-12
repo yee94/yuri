@@ -768,7 +768,7 @@ describe('cross-device task session order persistence and desktop pool sync', ()
   it('persists __tasks__ drag reorder via commitSessionOrder and keys reset on connectionIdentity', () => {
     expect(readFileSync(path.join(root, 'desktop-sidebar-model.ts'), 'utf8')).toContain('orderTaskSessions(combined, input.sessionOrder');
     expect(sidebarSource).toContain('sessionOrder: sidebar.sessionOrder()');
-    expect(sidebarSource).toContain('commitSessionOrder(\n                TASK_SESSION_ORDER_SCOPE,');
+    expect(sidebarSource).toMatch(/commitSessionOrder\(\s+TASK_SESSION_ORDER_SCOPE,/);
     expect(sidebarSource).not.toContain('taskTransientOrder');
     expect(sidebarSource).toContain('const connectionIdentity = computed(');
     expect(sidebarSource).toContain('connectionIdentity();');

@@ -1,7 +1,6 @@
 import {
   Canvas,
   cleanup,
-  colorScheme,
   effect,
   Image,
   lifecycle,
@@ -79,8 +78,8 @@ const YURI_CONTOUR_FLAT: ReadonlyArray<readonly [number, number]> = YURI_CONTOUR
 
 /** Adaptive Liquid Glass aurora palette shared across all onboarding scenes. */
 export function desktopTourPalette() {
-  const dark = colorScheme() === 'dark';
   const p = desktopPalette();
+  const dark = p.dark;
   return {
     dark,
     cyan: dark ? '#38bdf8' : '#0284c7',

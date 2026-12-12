@@ -7,7 +7,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({ device: null as { codeFontSize: number; editorFontSize: number } | null, family: 'Canonical Mono', scale: 200, load: vi.fn(), write: vi.fn() }));
 vi.mock('./device-appearance', () => ({ deviceAppearance: () => boundary.device, loadDeviceAppearance: boundary.load, saveDeviceEditorFontSize: boundary.write }));
-vi.mock('./appearance', () => ({ nativeChatTextStyle: () => ({ fontSize: 13 * boundary.scale / 100, fontFamily: boundary.family }) }));
+vi.mock('./appearance', () => ({ nativeAppearance: {}, nativeChatTextStyle: () => ({ fontSize: 13 * boundary.scale / 100, fontFamily: boundary.family }) }));
 import { nativeEditorTextStyle } from './native-editor-style';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -61,7 +61,7 @@ function inputFixture(kind: 'editor' | 'input' | 'supporting', domain = 'skills.
   const environment: Record<string, unknown> = {
     exports: {}, jsx: (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children }), mergeProps,
     View: 'View', Text: 'Text', Input: 'Input', If: 'If', TextView: 'TextView', SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', nativeEditorTextStyle,
-    nativeCodeTextViewStyles: () => ({}),
+    nativeCodeTextViewStyles: () => ({}), isDesktop: () => false,
     nativeDensity: () => ({ scale: 1, settings: { multiline: { padding: 12 }, control: { padding: 8 }, inputWidth: 160 } }),
     settingsType: () => labelType, settingsBorder: () => 'border', settingsInteraction: () => 'hover', t: (key: string) => key,
   };

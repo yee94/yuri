@@ -1311,6 +1311,7 @@ export const settingsDict = {
   'settings.projects.page.toast.iconRemoved': 'Icône du projet supprimée',
   'settings.projects.page.toast.discoverIconFailed': 'Échec de la découverte de l\'icône du projet',
   'settings.projects.page.toast.customIconAlreadySet': 'Icône personnalisée déjà définie pour ce projet',
+  'settings.projects.page.toast.iconNotFound': 'Aucune icône de projet trouvée',
   'settings.projects.page.toast.iconDiscovered': 'Icône de projet découverte',
   'settings.projects.page.toast.saveFailed': 'Échec de l\'enregistrement des paramètres du projet',
   'settings.usage.sidebar.title': 'Usage',

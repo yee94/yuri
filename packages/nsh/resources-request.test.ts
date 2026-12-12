@@ -52,6 +52,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: rea
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } }).outputText;
   const exports: Record<string, (props: Record<string, unknown>) => Node> = {};
   const modules: Record<string, unknown> = {
+    './mobile-press-motion': { mobilePressClass: () => '' },
     nsh: { signal, computed: (fn: () => unknown) => fn, cleanup: (fn: () => void) => cleanups.push(fn), effect: (fn: () => void) => effects.push(fn), untracked: (fn: () => void) => fn(), lifecycle: () => activeLifecycle, reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'ja', token: () => '#888888',
       host: { on: () => () => {} }, platform: { os }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
       View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() } },
@@ -147,6 +148,13 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: rea
   };
 }
 const flush = async () => { for (let index = 0; index < 24; index++) await Promise.resolve(); };
+test.each(['ios', 'android'])('%s passes a Windows image path intact to the host reader', async os => {
+  const f = fixture(undefined, os);
+  const path = resourcesModel.resourcePath(resourcesModel.resolveResourcePath('C:\\Temp\\图 1.png', 'D:/project'));
+  f.mount({ directory: resourcesModel.resourceParent(path), path });
+  f.effects.forEach(effect => effect()); await flush();
+  expect(f.call.mock.calls.find(([name]) => name === 'resources.read')?.[1]).toMatchObject({ path: 'C:/Temp/图 1.png', expectedHost: scope() });
+});
 test.each([['android', true], ['android', false], ['ios', true], ['ios', false]] as const)('%s resource sheet reads source alongside the embedded GUI request, registry match=%s', async (os, matched) => {
   const f = fixture(undefined, os), sheetClose = vi.fn();
   let finish!: (result: { closed: true; matched: boolean }) => void;
@@ -665,6 +673,7 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
 
   const exports: Record<string, (props: Record<string, unknown>) => Node> = {};
   const modules: Record<string, unknown> = {
+    './mobile-press-motion': { mobilePressClass: () => '' },
     nsh: {
       signal: makeSignal, computed: (fn: () => unknown) => fn, cleanup, effect, untracked,
       lifecycle: appLifecycle, colorScheme: () => 'dark', locale: () => 'zh-CN', token: () => '#888888',

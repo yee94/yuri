@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -359,8 +359,14 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               ],
             };
           } else if (p === '/api/yuri/scheduled-tasks') {
-            body = {
-              tasks: [{ projectId: 'proj_1', task: { id: 'task_1', name: 'Daily digest', cron: '0 9 * * *', enabled: true } }],
+            body = ${options?.invalidSchedules === true} ? { tasks: [{ projectId: '', task: {} }] } : {
+              tasks: [
+                { projectId: 'proj_1', task: { id: 'task_1', name: 'Daily digest', cron: '0 9 * * *', enabled: true } },
+                { projectId: '', task: { id: 'task_global', name: 'Global reminder', enabled: true,
+                  schedule: { kind: 'cron', cron: '* * * * *', timezone: 'Asia/Shanghai' },
+                  execution: { kind: 'script', source: 'return 1' },
+                  state: { lastStatus: 'success', lastRunAt: Date.now() - 120000, nextRunAt: Date.now() - 60000 } } },
+              ],
               failedProjectIds: [],
             };
           } else if (p.startsWith('/api/yuri/scheduled-task-runs')) {
@@ -956,6 +962,41 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('isolates the second window palette, brand and typography on the same connection', () => {
+    runDesktopSmoke(`
+      const first = 'id:desktop-app-root >> nth=0';
+      const second = 'id:desktop-app-root >> nth=1';
+      const target = second + ' >> id:';
+      await app.waitFor(first + ' >> id:desktop-new-session-welcome');
+      await app.keyboard.press('mod+shift+n');
+      await app.waitFor(target + 'desktop-new-session-welcome');
+      await app.press(target + 'desktop-sidebar-brand-button');
+      await app.waitFor(target + 'settings-general-theme-mode-dark');
+      const background = () => app.viewStyle(second)?.backgroundColor;
+      const original = app.viewStyle(first)?.backgroundColor;
+      await app.keyboard.press('mod+/');
+      await app.waitUntil(() => background() === '#ffffffff');
+      await app.keyboard.press('mod+/');
+      await app.waitUntil(() => background() === '#1a1a1aff');
+      expect(app.viewStyle(first)?.backgroundColor).toBe(original);
+      await app.press(target + 'settings-general-theme-mode-light');
+      await app.waitUntil(() => background() === '#ffffffff');
+      await app.press(target + 'settings-general-theme-mode-dark');
+      await app.waitUntil(() => background() === '#1a1a1aff');
+      expect(app.viewStyle(first)?.backgroundColor).toBe(original);
+      await app.clear(target + 'settings-general-fontSize');
+      await app.type(target + 'settings-general-fontSize', '125');
+      await app.clear(target + 'settings-basics-sidebarBrandName');
+      await app.type(target + 'settings-basics-sidebarBrandName', 'Studio');
+      await app.press(target + 'settings-general-save');
+      await app.waitFor(target + 'desktop-sidebar-brand-mark', { state: 'gone' });
+      await app.waitFor(first + ' >> id:desktop-sidebar-brand-mark');
+      await app.press(target + 'desktop-settings-close');
+      await app.waitFor(target + 'desktop-settings-window', { state: 'gone' });
+      await app.press(target + 'desktop-sidebar-brand-button');
+      await app.waitUntil(() => app.value(target + 'settings-general-fontSize') === '125');
+    `, { platform: 'windows', localConnection: true });
+  }, 65_000);
   test.each([
     ['shortcut', 'await app.keyboard.press("mod+shift+n");'],
     ['Dock menu', 'await app.host.send("desktop.dockMenu", { id: "new-window" });'],
@@ -979,6 +1020,30 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(source + transcript);
       expect(app.layout(opened)).toBeNull();
     `, { platform: 'macos', localConnection: true });
+  }, 65_000);
+
+  test('Windows Ctrl+X yields to native cut with a selection and otherwise arms the leader in both composers', () => {
+    runDesktopSmoke(`
+      const hint = 'id:desktop-leader-key-hint-anchor';
+      async function checkCut(input) {
+        await app.waitFor(input);
+        await app.type(input, 'abc');
+        await app.keyboard.press('ctrl+a');
+        await app.keyboard.press('ctrl+x');
+        expect(app.layout(hint)).toBeNull();
+        // Headless NSH supports Select All but leaves native clipboard editing to the OS.
+        await app.keyboard.press('a');
+        expect(app.value(input)).toBe('a');
+        await app.keyboard.press('ctrl+x');
+        await app.waitFor(hint);
+        expect(app.value(input)).toBe('a');
+        await app.keyboard.press('escape');
+        await app.waitFor(hint, { state: 'gone' });
+      }
+      await checkCut('id:desktop-new-session-input');
+      await app.press('id:desktop-session-row-ses_desk_1');
+      await checkCut('id:desktop-composer-input');
+    `, { platform: 'windows', localConnection: true });
   }, 65_000);
 
   test.each(['macos', 'windows'] as const)('keeps Settings and leader model search focus in the second window on %s', platform => {
@@ -1156,12 +1221,25 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos' });
   }, 60_000);
 
+  test('shows the schedule failure and a separate explanation for an invalid response', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Yuri Workspace');
+      await app.press('id:desktop-nav-assistants');
+      await app.press('id:desktop-nav-schedules');
+      await app.waitFor('id:desktop-error-toast-description');
+      await app.waitFor('Failed to load schedules');
+      await app.waitFor('The server returned an incomplete or incorrectly formatted list. Refresh to try again.');
+    `, { platform: 'windows', invalidSchedules: true });
+  }, 60_000);
+
   test.each(['windows', 'macos'] as const)('%s opens schedule run details beside history in the editor inspector', platform => {
     runDesktopSmoke(`
       await app.setViewport(1365, 850);
       await app.waitFor('Yuri Workspace');
       await app.press('id:desktop-nav-schedules');
       await app.waitFor('Daily digest');
+      await app.waitFor('Global reminder');
+      expect(app.layout('id:desktop-error-toast')).toBeNull();
       await app.press('id:desktop-schedules-tab-history');
       await app.waitFor('id:desktop-run-open-first');
       await app.press('id:desktop-run-open-first');
@@ -2323,6 +2401,28 @@ describe('Yuri NSH Desktop PC client', () => {
       const settledCard = app.layout("id:desktop-session-hover-details-ses_desk_settled");
       expect(settledCard.x).toBeGreaterThan(settledRow.x + settledRow.width - 12);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('shows inline Git changes at Windows scaled desktop widths and switches to a popover on narrow windows', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("id:desktop-work-status-changes");
+      await app.waitUntil(() => {
+        const card = app.layout("id:desktop-composer-card");
+        const panel = app.layout("id:desktop-work-status-panel");
+        return card && panel && card.x + card.width <= panel.x;
+      });
+      await app.setViewport(900, 800);
+      await app.waitFor("id:desktop-work-status-panel", { state: "gone" });
+      await app.press("id:desktop-header-work-status-toggle");
+      await app.waitFor("id:desktop-work-status-backdrop");
+      await app.waitFor("id:desktop-work-status-changes");
+      await app.setViewport(1280, 800);
+      await app.waitFor("id:desktop-work-status-backdrop", { state: "gone" });
+      await app.waitFor("id:desktop-work-status-changes");
+    `, { platform: 'windows' });
   }, 60_000);
 
   test('adapts session and welcome column widths responsively across viewports and avoids inline WorkStatus overlap', () => {

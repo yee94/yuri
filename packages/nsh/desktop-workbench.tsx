@@ -166,6 +166,8 @@ import {
 } from './desktop-selection';
 
 function desktopEditorFontSize(): number {
+  const local = nativeAppearance.desktop?.()?.preferences().editorFontSize;
+  if (typeof local === 'number') return local;
   const dev = deviceAppearance();
   if (dev && typeof dev.editorFontSize === 'number' && Number.isFinite(dev.editorFontSize) && dev.editorFontSize > 0) {
     return dev.editorFontSize;

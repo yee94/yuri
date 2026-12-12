@@ -661,8 +661,10 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
     for (let off = 0; off < bytes.length; off += 12288) chunks.push(btoa(String.fromCharCode(...bytes.subarray(off, off + 12288))));
     return `data:${mime};base64,${chunks.join('')}`;
   }
+  const iconNotFound = signal(false);
   async function changeImage(action: 'upload' | 'discover' | 'remove') {
     if (disabled() || st.iconWrite()) return; setSt({ pending: true, error: '' });
+    iconNotFound.set(false);
     const route = `/api/projects/${encodeURIComponent(project.remoteProjectId)}/icon`;
     try {
       const payload = action === 'upload' ? await pickProjectIcon() : undefined; if ((action === 'upload' && !payload) || !current()) return;
@@ -670,7 +672,11 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
       const updated = record(res.project); if (updated.id !== project.remoteProjectId) throw new Error('Remote icon update was not confirmed');
       const image = parseRemoteProject({ ...project, iconImage: updated.iconImage }).iconImage; if (action === 'remove' ? image !== null : !image) throw new Error('Invalid remote icon receipt');
       const write = { image: image ?? null }; setSt('iconWrite', write); await publishIcon(write);
-    } catch { if (current()) setSt('error', t(action === 'upload' ? 'settings.projects.page.toast.uploadIconFailed' : action === 'discover' ? 'settings.projects.page.toast.discoverIconFailed' : 'native.feedback.operation')); }
+    } catch (error) {
+      if (!current()) return;
+      if (action === 'discover' && record(error).code === 'icon_not_found') iconNotFound.set(true);
+      else setSt('error', t(action === 'upload' ? 'settings.projects.page.toast.uploadIconFailed' : action === 'discover' ? 'settings.projects.page.toast.discoverIconFailed' : 'native.feedback.operation'));
+    }
     finally { setSt('pending', false); }
   }
   const none = { value: '', title: t('projectEditDialog.option.none') };
@@ -682,6 +688,7 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
         <SettingsRow label={t('projectEditDialog.field.icon')} separated><SettingsSelect label={t('projectEditDialog.field.icon')} value={st.icon() ?? ''} items={[none, ...Object.keys(settingsProjectIcons).map(v => ({ value: v, title: v }))]} disabled={disabled()} onChange={v => setSt('icon', v || null)} /></SettingsRow>
         <If when={st.currentImage()}>{image => <NativeProjectIcon project={{ id: project.remoteProjectId, iconImage: image(), remote: props.draft.remote }} active={current()} size={28} fallback={<Icon name="code-box" size={20} color={muted()} />} />}</If>
         <If when={st.currentImage()?.source !== 'custom'}><View class="flex-row flex-wrap gap-2"><Button class={settingsAction} disabled={disabled() || st.iconWrite() !== null} onPress={() => { void changeImage('upload'); }}><Text class="text-foreground">{t('settings.projects.page.actions.uploadIcon')}</Text></Button><Button class={settingsAction} disabled={disabled() || st.iconWrite() !== null} onPress={() => { void changeImage('discover'); }}><Text class="text-foreground">{t('settings.projects.page.actions.discoverFavicon')}</Text></Button></View></If>
+        <If when={iconNotFound()}><Text class="text-sm text-muted-foreground">{t('settings.projects.page.toast.iconNotFound')}</Text></If>
         <If when={!!st.currentImage()}><Button class={settingsAction} disabled={disabled() || st.iconWrite() !== null} onPress={() => { void changeImage('remove'); }}><Text class="text-foreground">{t('settings.projects.page.actions.removeProjectIcon')}</Text></Button></If>
         <SettingsRow label={t('projectEditDialog.field.iconBackground')} separated><SettingsTextInput accessibilityLabel={t('projectEditDialog.field.iconBackgroundAria')} value={st.iconBackground() ?? ''} disabled={disabled()} onChange={v => setSt('iconBackground', v)} /></SettingsRow>
       </SettingsGroup>}><ProjectWorkspaceFields paths={st.paths()} disabled={disabled()} onDirectory={openDirectory} onRemove={p => setSt('paths', st.paths().filter(v => v !== p))} onPrimary={p => setSt('paths', [p, ...st.paths().filter(v => v !== p)])} /></If>

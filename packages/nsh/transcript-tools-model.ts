@@ -1,6 +1,6 @@
 import { list, record, text, type ChatTarget, type Row } from './model';
 import { nativeAttachmentSource } from './attachment-presentation';
-import { resourceKind, resourcePath } from './resources-model';
+import { resolveResourcePath, resourceAbsolute, resourceKind, resourcePath } from './resources-model';
 import { projectionToolOutput, projectionToolTime } from '../ui/src/sync/session-tool-content';
 import { parseQuestionOutput } from '../ui/src/sync/recover-pending-questions';
 import { isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
@@ -53,9 +53,11 @@ const toToolFile = (path: string, patch: string, src: Row, before?: string, afte
   return { path, patch, ...(status ? { status } : {}), ...(b !== undefined ? { before: b } : {}), ...(a !== undefined ? { after: a } : {}), ...(typeof src.additions === 'number' ? { additions: src.additions } : {}), ...(typeof src.deletions === 'number' ? { deletions: src.deletions } : {}) };
 };
 export function nativeReadImagePath(path: string, directory: string): string | undefined {
-  if (!path || /[\\/]$|^[a-z][a-z\d+.-]*:|^[\\/]{2}|[\u0000-\u001f\u007f]/i.test(path)) return;
+  if (!path || /[\\/]$|^[\\/]{2}|[\u0000-\u001f\u007f]/.test(path)) return;
+  const absolute = resourceAbsolute(path);
+  if (!absolute && (/^[a-z][a-z\d+.-]*:/i.test(path) || !resourceAbsolute(directory))) return;
   const kind = resourceKind(normSlash(path));
-  return (kind === 'image' || kind === 'svg') && (path.startsWith('/') || directory.startsWith('/')) ? resourcePath(path.startsWith('/') ? path : `${directory}/${path}`) : undefined;
+  return kind === 'image' || kind === 'svg' ? resourcePath(resolveResourcePath(path, directory)) : undefined;
 }
 export function nativeReadImageResult(tool: Row, target: ChatTarget): string | undefined {
   const state = record(tool.state);

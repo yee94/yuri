@@ -262,7 +262,7 @@ import {
   type Row,
 } from './model';
 import { createNativeAutoRead } from './native-auto-read';
-import { resourceKind, type ResourceContent } from './resources-model';
+import { resolveResourcePath, resourceKind, type ResourceContent } from './resources-model';
 import {
   isDesktopLocalMachineConnection,
   isDesktopSystemOpenPath,
@@ -361,13 +361,6 @@ type DesktopAssistantPreviewState = {
   error?: string;
   lease?: string;
 };
-
-function resolveDesktopPath(filePath: string, directory: string): string {
-  const normalized = filePath.replace(/\\/g, '/');
-  if (normalized.startsWith('/')) return normalized;
-  const base = directory.replace(/\\/g, '/').replace(/\/+$/, '');
-  return base ? `${base}/${normalized}` : normalized;
-}
 
 function resolveDesktopChatErrorNotice(raw: string, executionError: string): string {
   const trimmed = raw.trim();
@@ -2906,6 +2899,7 @@ export function DesktopChat(props: DesktopChatProps) {
     enabled: () => !assistantSurface() && !readOnlyPrompt(),
     keymapScope: props.miniChat === true || effectiveWindowId !== 'main' ? 'window' : undefined,
     trackFocus: true,
+    focusedComposerHasSelection: desktopLeaderKey.focusedComposerHasSelection,
     keyboardActive: () =>
       current() &&
       chat.active() &&
@@ -3231,7 +3225,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   function openAssistantFilePreview(filePath: string, directory: string) {
-    const resolved = resolveDesktopPath(filePath, directory);
+    const resolved = resolveResourcePath(filePath, directory);
     const title = nameOf(resolved) || resolved;
     if (isDesktopSystemOpenPath(resolved)) {
       previewAbort?.abort();
@@ -3268,7 +3262,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   function openDesktopFile(filePath: string, directory: string) {
-    const resolved = resolveDesktopPath(filePath, directory);
+    const resolved = resolveResourcePath(filePath, directory);
     if (assistantSurface()) {
       openAssistantFilePreview(resolved, directory);
       return;

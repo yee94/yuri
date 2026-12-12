@@ -1,4 +1,8 @@
 import http from 'node:http';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { Effect, Layer, ManagedRuntime } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GatewayConfigLive } from '../../core/config.ts';
@@ -9,11 +13,42 @@ import {
   normalizeServiceEndpoint,
   normalizeUpstreamOpenCodeEvent,
   OpenCodeSharedServiceDriver,
+  resolveOpenCodeCommand,
   SHARED_SERVICE_INSTANCE_ID,
   sharedServiceRequestHeaders,
 } from './opencode-shared-service.ts';
 
 describe('OpenCodeSharedServiceDriver helpers', () => {
+  it('lets a fresh desktop service bind an ephemeral port when another profile owns the default', async () => {
+    const server = net.createServer();
+    const create = vi.spyOn(net, 'createServer').mockReturnValue(server);
+    const listen = vi.spyOn(server, 'listen').mockImplementation(() => {
+      queueMicrotask(() => server.emit('error', Object.assign(new Error('busy'), { code: 'EADDRINUSE' })));
+      return server;
+    });
+    const configHome = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-service-'));
+    vi.stubEnv('XDG_CONFIG_HOME', configHome);
+    vi.stubEnv('YURI_RUNTIME', 'desktop');
+    try {
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service', '--port', '0']);
+      expect(listen).toHaveBeenCalledWith(28894, '127.0.0.1', expect.any(Function));
+      fs.mkdirSync(path.join(configHome, 'opencode'));
+      const config = path.join(configHome, 'opencode', 'service.json');
+      fs.writeFileSync(config, '{}');
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service', '--port', '0']);
+      fs.writeFileSync(config, JSON.stringify({ port: 40123 }));
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service']);
+      vi.stubEnv('YURI_RUNTIME', 'web');
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service']);
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      fs.rmSync(configHome, { recursive: true, force: true });
+      create.mockRestore();
+      listen.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('normalizes 0.0.0.0 and rejects non-loopback or credentialed registration URLs', () => {
     const local = normalizeServiceEndpoint({
       url: 'http://0.0.0.0:4096',

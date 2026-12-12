@@ -512,11 +512,12 @@ function resolveDesktopSidebarBrand(sidebarBrandName: string): DesktopSidebarBra
 
 export function DesktopSidebarTopBar() {
   const { desktopOpenSettings } = useDesktopWindowActions();
+  const { windowId } = useDesktopWindowState();
   const p = () => desktopPalette();
   const rawBrandName = signal<string>(DEFAULT_SIDEBAR_BRAND_NAME);
   const storageKey = computed(() => {
     const transportID = app.connection()?.transportID;
-    return transportID ? `${SIDEBAR_BRAND_STORAGE_PREFIX}${transportID}` : null;
+    return transportID ? `${SIDEBAR_BRAND_STORAGE_PREFIX}${transportID}.${windowId}` : null;
   });
 
   let alive = true;
@@ -526,11 +527,12 @@ export function DesktopSidebarTopBar() {
     const key = storageKey();
     const version = ++readVersion;
     untracked(() => {
+      rawBrandName.set(DEFAULT_SIDEBAR_BRAND_NAME);
       if (!key) {
-        rawBrandName.set(DEFAULT_SIDEBAR_BRAND_NAME);
         return;
       }
       void Promise.resolve(Storage.getItem(key))
+        .then(raw => raw ?? Storage.getItem(key.slice(0, -windowId.length - 1)))
         .then(raw => {
           if (!alive || version !== readVersion) return;
           rawBrandName.set(parseStoredSidebarBrandName(raw));
@@ -2151,7 +2153,8 @@ function DesktopServicesPopover(props: {
                         hoverStyle={{ backgroundColor: selected() ? 'transparent' : desktopGlassHoverFill() }}
                         onPress={() => {
                           desktopState.servicesMenuOpen.set(false);
-                          if (!selected()) {
+                          // Re-selecting Local must also check and recover the owned Gateway.
+                          if (!selected() || conn().id === 'local') {
                             const target = conn();
                             const targetLabel = label();
                             const sid = sshHostId();

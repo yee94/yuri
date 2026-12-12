@@ -92,6 +92,8 @@ function parseBoundedInt(raw: string, min: number, max: number): number | null {
  * Notifications and Voice each live on their own dedicated top-level pages.
  */
 export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { active?: boolean }) {
+  const desktop = nativeAppearance.desktop?.();
+  const confirmedSettings = (row: Row) => desktop ? desktop.merge(row) : row;
   const isDesktop = () => platform?.desktop === true;
   const pageCurrent = () => props.active !== false && lifecycle() === 'active';
   const state = settingsPageLifetime(pageCurrent);
@@ -158,10 +160,11 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
       brandOwner = localCompatibilityPreferences.openSidebarBrand(
         {
           transportID,
+          windowId: desktop?.windowId,
           expectedHost: op.scope,
           current: () => pageAlive && op.current(),
-          currentHost: app.runtimeScope,
-          currentTransportID: () => app.connection()?.transportID ?? null,
+          currentHost: desktop?.currentHost ?? app.runtimeScope,
+          currentTransportID: desktop?.currentTransportID ?? (() => app.connection()?.transportID ?? null),
         },
         next => {
           brandValue.set(next);
@@ -181,8 +184,8 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     const dev = deviceAppearance();
     return {
       fontSize: String(numberOrDefault(settings.fontSize, TYPOGRAPHY_DEFAULTS.fontSize)),
-      codeFontSize: String(numberOrDefault(dev?.codeFontSize, TYPOGRAPHY_DEFAULTS.codeFontSize)),
-      editorFontSize: String(numberOrDefault(dev?.editorFontSize, TYPOGRAPHY_DEFAULTS.editorFontSize)),
+      codeFontSize: String(numberOrDefault(desktop?.preferences().codeFontSize ?? dev?.codeFontSize, TYPOGRAPHY_DEFAULTS.codeFontSize)),
+      editorFontSize: String(numberOrDefault(desktop?.preferences().editorFontSize ?? dev?.editorFontSize, TYPOGRAPHY_DEFAULTS.editorFontSize)),
       padding: String(numberOrDefault(settings.padding, TYPOGRAPHY_DEFAULTS.padding)),
     };
   };
@@ -208,11 +211,12 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
         lane.request('/api/config/settings').then(settingsObject),
         deviceChatPreferenceStore.load().catch(() => undefined),
         loadDeviceAppearance().catch(() => undefined),
+        desktop?.ready(),
       ]);
       if (!lane.current()) return;
       setS({
-        settings: confirmed,
-        typo: initialTypography(confirmed),
+        settings: confirmedSettings(confirmed),
+        typo: initialTypography(confirmedSettings(confirmed)),
       });
       state.ready.set(true);
     }, op);
@@ -238,12 +242,17 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     if (!op?.current() || s.saving()) return;
     setS({ saving: true, toast: null });
     try {
+      if (desktop && Object.keys(patch).some(desktop.owns)) {
+        await desktop.save(patch, op.current);
+        if (op.current()) { setS('settings', desktop.merge(s.settings())); showSaved(); }
+        return;
+      }
       await op.transaction('/api/config/settings', 'PUT', patch);
       if (!op.current()) return;
       const confirmed = settingsObject(await op.request('/api/config/settings'));
       if (!op.current()) return;
-      setS('settings', confirmed);
-      if (refreshAppearance) await refreshNativeAppearance();
+      setS('settings', confirmedSettings(confirmed));
+      if (refreshAppearance) await (desktop ? desktop.refresh() : refreshNativeAppearance());
       if (op.current()) showSaved();
     } catch {
       if (op.current()) showError(t('filesView.toast.saveFailed'));
@@ -269,7 +278,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
 
   async function selectTheme(variant: 'light' | 'dark', id: string) {
     if (!themeItems(variant).some(i => i.value === id)) return;
-    const mode = nativeAppearanceModeFromSettings(s.settings()) ?? nativeAppearance.current()?.mode;
+    const mode = themeMode();
     await patchConfig(
       {
         [variant === 'light' ? 'lightThemeId' : 'darkThemeId']: id,
@@ -284,6 +293,11 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     if (!op?.current() || s.saving()) return;
     setS({ saving: true, toast: null });
     try {
+      if (desktop) {
+        await desktop.saveMode(next, op.current);
+        if (op.current()) { setS('settings', desktop.merge(s.settings())); showSaved(); }
+        return;
+      }
       await saveNativeAppearanceMode(next, op.current, (p, m, b) =>
         m?.toUpperCase() === 'PUT' ? op.transaction(p, m, b) : op.request(p, m, b),
       );
@@ -303,11 +317,16 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
 
   async function changeLanguage(next: string) {
     if (s.saving() || next === language()) return;
+    const op = state.operation();
+    if (desktop && !op?.current()) return;
     setS({ saving: true, toast: null });
     try {
-      await Storage.setItem('language', next);
       await ensureLocaleLoaded(next);
-      language.set(next);
+      if (desktop && op) await desktop.save({ language: next }, op.current);
+      else {
+        await Storage.setItem('language', next);
+        language.set(next);
+      }
       showSaved();
     } catch {
       showError(t('filesView.toast.saveFailed'));
@@ -409,14 +428,21 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     try {
       if (saveBrand && capturedBrandOwner && typeof submittedBrand === 'string') {
         await capturedBrandOwner.save({ sidebarBrandName: submittedBrand });
-        if (!pageAlive || !op.current() || brandOwner !== capturedBrandOwner || app.connection()?.transportID !== capturedTransportID) {
+        if (!pageAlive || !op.current() || brandOwner !== capturedBrandOwner || brandTransportID !== capturedTransportID) {
           return;
         }
         if (brandDraftRevision === submittedBrandRev) {
           brandDraft.set(null);
         }
       }
-      if (saveTypo) {
+      if (saveTypo && desktop) {
+        const values = { fontSize, padding, codeFontSize, editorFontSize };
+        const changed = (Object.keys(values) as (keyof TypographyDraft)[]).filter(key => draft[key] !== base[key]);
+        await desktop.save(Object.fromEntries(changed.map(key => [key, values[key]])), op.current);
+        if (!op.current()) return;
+        const settings = desktop.merge(s.settings());
+        setS({ settings, typo: initialTypography(settings) });
+      } else if (saveTypo) {
         if (draft.codeFontSize !== base.codeFontSize) {
           await saveDeviceCodeFontSize(codeFontSize);
         }
@@ -449,7 +475,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
   }
 
   const busy = () => state.busy() || s.saving() || !state.ready();
-  const themeMode = () => nativeAppearanceModeFromSettings(s.settings()) ?? nativeAppearance.current()?.mode ?? 'system';
+  const themeMode = () => desktop?.mode() ?? nativeAppearanceModeFromSettings(s.settings());
   const monoFont = () => text(s.settings().monoFont) || DEFAULT_MONO_FONT;
   const followUp = () => (text(s.settings().followUpBehavior) === 'steer' ? 'steer' : 'queue');
   const showReasoning = () => s.settings().showReasoningTraces === true;

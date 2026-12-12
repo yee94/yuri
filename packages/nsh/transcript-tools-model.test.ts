@@ -5,10 +5,28 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import * as transcriptToolsModel from './transcript-tools-model';
+import { resolveResourcePath, resourceParent, resourceWithin } from './resources-model';
 import { isFileSearchToolName, isPathToolName, nativeMultiFileEntries, nativeSearchFileMatches, nativeSearchOutput, nativeToolDescription, nativeToolDescriptionIsPath, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { createChangesReader, type ChangesSource } from './chat-changes-model';
 import { nativeDiffIsNew, nativeDiffLayout } from './chat-changes-layout';
+
+it('resolves read previews and desktop tabs against the host drive', () => {
+  const project = 'D:\\project';
+  for (const path of ['C:/Temp/图 1.png', 'C:\\Temp\\图 1.png']) {
+    expect(resolveResourcePath(path, project)).toBe('C:/Temp/图 1.png');
+    expect(transcriptToolsModel.nativeReadImagePath(path, project)).toBe('C:/Temp/图 1.png');
+    expect(resourceParent(path)).toBe('C:/Temp');
+  }
+  expect(transcriptToolsModel.nativeReadImagePath('img\\a.png', project)).toBe('D:/project/img/a.png');
+  expect(resourceParent('C:/a.png')).toBe('C:/');
+  expect(resourceParent('C:/')).toBeNull();
+  expect(resourceWithin('C:/a.png', 'D:/')).toBe(false);
+  expect(resourceWithin('C:/a.png', '/')).toBe(false);
+  for (const path of ['C:a.png', 'https://example.invalid/a.png', '//server/a.png']) {
+    expect(transcriptToolsModel.nativeReadImagePath(path, project)).toBeUndefined();
+  }
+});
 
 describe('production native tool projection', () => {
   it('formats authoritative F16 timing without inventing completed elapsed time', () => {

@@ -994,6 +994,7 @@ export type DesktopToastAction = {
 
 export type DesktopToastMessage = {
   title: string;
+  description?: string;
   kind?: 'error' | 'info' | 'success';
   action?: DesktopToastAction;
   secondaryAction?: DesktopToastAction;
@@ -1101,16 +1102,16 @@ function DesktopToastHostMounted(props: {
                     : p().info
               }
             />
-            <Text
-              style={{
-                flex: 1,
-                fontSize: 13,
-                color: p().foreground,
-                lineHeight: 18,
-              }}
-            >
-              {shown()?.title ?? ''}
-            </Text>
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <Text style={{ fontSize: 13, fontWeight: shown()?.description ? '600' : '400', color: p().foreground, lineHeight: 18 }}>
+                {shown()?.title ?? ''}
+              </Text>
+              <If when={!!shown()?.description}>
+                <Text testID={props.testID ? `${props.testID}-description` : undefined} style={{ fontSize: 12, color: p().mutedForeground, lineHeight: 17 }}>
+                  {shown()?.description}
+                </Text>
+              </If>
+            </View>
             <If when={!!shown()?.secondaryAction}>
               <Button
                 testID={props.testID ? `${props.testID}-secondary` : undefined}

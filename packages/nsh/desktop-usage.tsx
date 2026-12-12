@@ -1,7 +1,6 @@
 import {
   Canvas,
   cleanup,
-  colorScheme,
   computed,
   effect,
   Image,
@@ -237,7 +236,7 @@ const USAGE_DARK: UsageTheme = {
   urgentWash: 'linear-gradient(195deg, rgba(255, 107, 122, 0.15) 0%, rgba(255, 199, 61, 0.08) 28%, rgba(28, 28, 30, 0) 56%)',
 };
 
-const isDark = () => colorScheme() === 'dark';
+const isDark = () => desktopPalette().dark;
 const u = (): UsageTheme => (isDark() ? USAGE_DARK : USAGE_LIGHT);
 
 const HEATMAP_LEGEND_LEVELS: readonly (0 | 1 | 2 | 3 | 4)[] = [0, 1, 2, 3, 4];

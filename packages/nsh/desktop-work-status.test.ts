@@ -12,7 +12,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function renderWorkStatus(options: {
   sessionId?: string;
-  gitResponse: Record<string, unknown>;
+  gitResponse: Record<string, unknown> | Error;
   busy?: boolean;
   active?: boolean;
   fits?: boolean;
@@ -84,7 +84,10 @@ function renderWorkStatus(options: {
 
   const request = async (requestPath: string) => {
     requests.push(requestPath);
-    if (requestPath.startsWith('/api/git/status?')) return options.gitResponse;
+    if (requestPath.startsWith('/api/git/status?')) {
+      if (options.gitResponse instanceof Error) throw options.gitResponse;
+      return options.gitResponse;
+    }
     if (requestPath.startsWith('/api/git/worktrees?')) return [];
     if (requestPath.startsWith('/api/session?')) return [];
     return {};
@@ -363,6 +366,31 @@ function renderWorkStatus(options: {
 }
 
 describe('DesktopWorkStatusPanel git diff stats parity', () => {
+  test('keeps the last branch on failure and retries from the overlay', async () => {
+    const options: Parameters<typeof renderWorkStatus>[0] = {
+      fits: false,
+      overlayOpen: true,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+    };
+    const f = renderWorkStatus(options);
+    const retry = () => f.renderTree().find(node => node.props.testID === 'desktop-work-status-git-retry');
+    try {
+      f.renderTree();
+      await settle();
+      options.gitResponse = new Error('Git unavailable');
+      f.bumpGitRevision();
+      await settle();
+      expect(f.renderTree().some(node => node.children.join('') === 'main')).toBe(true);
+      options.gitResponse = { isGitRepository: false };
+      (retry()!.props.onPress as () => void)();
+      await settle();
+      expect(retry()).toBeUndefined();
+      expect(f.renderTree().some(node => node.children.join('') === 'main')).toBe(false);
+    } finally {
+      f.dispose();
+    }
+  });
+
   test('fetches full git status (not mode=light) and renders +additions and −deletions with tabular alignment', async () => {
     const f = renderWorkStatus({
       gitResponse: {

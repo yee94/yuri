@@ -46,7 +46,8 @@ import {
   desktopInspectorPanelStyle,
   desktopPalette,
 } from './desktop-theme';
-import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
+import { desktopLeftControlsClearance } from './desktop-titlebar';
+import { windowsCaption } from './windows-caption';
 import { TaskEditor } from './features';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
@@ -962,7 +963,7 @@ function DesktopScheduleDetailInspector(props: {
                 class="text-sm text-foreground"
               />
             </SettingsRow>
-          </SettingsGroup>}><SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')}><ScheduleDependencyWarning dependencies={task().missingDependencies} /><ScheduleCode source={text(exec().source)} label={t('sessions.scheduledTasks.script.editor.code.label')} /></SettingsGroup></If>
+          </SettingsGroup>}><SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')}><ScheduleDependencyWarning dependencies={task().missingDependencies} /><ScheduleCode source={text(exec().source)} label={t('sessions.scheduledTasks.script.editor.code.label')} minRows={24} maxRows={48} /></SettingsGroup></If>
 
           {/* 4. Per-Task Run History Section */}
           <View style={{ gap: 8 }}>
@@ -1325,8 +1326,13 @@ function DesktopSchedulesViewBody() {
     })();
   }
 
-  const collapsedLeftPad = () => (desktopState.sidebarOpen() ? 0 : desktopLeftControlsClearance());
-  const topBarRightPad = () => (showInspector() ? 24 : Math.max(24, titleBarRightInset() + 10));
+  const collapsedLeftPad = () => (isWindowsDesktop() || desktopState.sidebarOpen() ? 0 : desktopLeftControlsClearance());
+  // Keep the centered content column intact below the Win32 caption and sidebar controls.
+  const titleBarClearance = () => {
+    if (!isWindowsDesktop()) return 0;
+    const captionHeight = Math.ceil(windowsCaption().height / desktopState.zoomFactor());
+    return Math.max(captionHeight, desktopState.sidebarOpen() ? 0 : DESKTOP_GEOMETRY.headerHeight);
+  };
 
   const editorMountKey = () => {
     const editing = desktopState.editingScheduleTask();
@@ -1374,12 +1380,12 @@ function DesktopSchedulesViewBody() {
             width: '100%',
             maxWidth: 920,
             paddingLeft: Math.max(24, collapsedLeftPad()),
-            paddingRight: topBarRightPad(),
-            paddingTop: 18,
+            paddingRight: 24,
+            paddingTop: Math.max(18, titleBarClearance() + 4),
             paddingBottom: 12,
             flexDirection: 'row',
             alignItems: 'center',
-            justifyContent: 'space-between',
+            flexWrap: 'wrap',
             gap: 14,
             flexShrink: 0,
           }}
@@ -1426,7 +1432,7 @@ function DesktopSchedulesViewBody() {
 
           <View
             desktop={{ windowDrag: false }}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 }}
+            style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 }}
           >
             {/* Compact Liquid Glass Segmented Control (Tasks / History) */}
             <View
@@ -1927,7 +1933,6 @@ function DesktopSchedulesViewBody() {
                                   >
                                     {text(task().name) || taskId()}
                                   </Text>
-                                  <Icon name={isScriptTask(item()) ? 'code' : 'terminal'} size={13} color={p().mutedForeground} />
 
                                   <If when={!enabled()}>
                                     <View
@@ -2152,7 +2157,7 @@ function DesktopSchedulesViewBody() {
           style={{
             width: DESKTOP_GEOMETRY.scheduleInspectorWidth,
             flexShrink: 0,
-            marginTop: isWindowsDesktop() ? DESKTOP_GEOMETRY.headerHeight + 4 : 12,
+            marginTop: Math.max(12, titleBarClearance() + 4),
             marginRight: 12,
             marginBottom: 12,
             marginLeft: 0,

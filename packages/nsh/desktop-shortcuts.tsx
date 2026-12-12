@@ -579,6 +579,7 @@ export function createDesktopLeaderController(
 
   return {
     pending,
+    focusedComposerHasSelection: signal<(() => boolean) | undefined>(undefined),
     clear,
     cancel,
     takeFocus(view: ViewRef, restoreFocus: () => void) {
@@ -689,7 +690,9 @@ export function DesktopLeaderKeyHint(props: {
           height: 36,
           justifyContent: 'flex-end',
           alignItems: 'center',
-          pointerEvents: 'none',
+          // Win32 keyboard::targetable rejects `none` even on focusable views.
+          // The pill below still ignores clicks, so the whole hint is click-through.
+          pointerEvents: platform.os === 'windows' ? 'box-none' : 'none',
           zIndex: 20,
         }}
       >

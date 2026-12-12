@@ -39,6 +39,7 @@ export function desktopInstanceChoices(): readonly DesktopInstanceChoice[] {
 
 const secondaryWindowIdsSignal = signal<string[]>([]);
 let nextWindowSequence = 2;
+let lastClosedWindow: PersistedDesktopWindowEntry | undefined;
 
 const windowRefs = new Map<string, WindowRef>();
 const miniChatOwners = new Map<string, string>(); // miniChatWindowId -> connectionId
@@ -183,7 +184,10 @@ export function openNewDesktopWindow(options: OpenDesktopWindowOptions = {}): st
 }
 
 export function closeDesktopMainWindow(windowId: string): void {
-  if (windowId === MAIN_WINDOW_ID) return;
+  const win = getDesktopWindowState(windowId);
+  if (!win) return;
+  lastClosedWindow = listDesktopWindowIds().length === 1 ? collectOpenDesktopWindowSessionEntries()[0] : undefined;
+  void win.flushPersistLayout();
   windowRefs.delete(windowId);
   const current = untracked(secondaryWindowIdsSignal);
   if (current.includes(windowId)) {
@@ -191,7 +195,7 @@ export function closeDesktopMainWindow(windowId: string): void {
   }
   disposeDesktopWindowState(windowId);
   void flushAllDrafts().catch(() => {});
-  void persistDesktopWindowSession();
+  void persistDesktopWindowSession(lastClosedWindow ? [lastClosedWindow] : undefined);
 }
 
 export async function switchDesktopWindowConnection(
@@ -260,6 +264,7 @@ export async function switchDesktopWindowConnection(
 export async function handleDesktopQuitFreeze(): Promise<PersistedDesktopWindowEntry[]> {
   captureAllWindowPlacements();
   const entries = collectOpenDesktopWindowSessionEntries();
+  if (!entries.length && lastClosedWindow) entries.push(lastClosedWindow);
   await Promise.all([
     freezeDesktopWindowSessionForQuit(entries),
     flushAllDesktopLayouts().catch(() => {}),
@@ -321,6 +326,7 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
     // If there is no prior multi-window session yet, preserve legacy single-window startup semantics.
     if (savedEntries.length === 0) {
       const mainWin = createDesktopWindowState(MAIN_WINDOW_ID);
+      setDesktopWindowSessionRestoring(false);
       const currentConn = rawSnapshot
         ? connections.find(c => c.id === rawSnapshot.selected)
         : untracked(app.connection);
@@ -386,6 +392,8 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
       }
     }
     secondaryWindowIdsSignal.set(secondaryIds);
+    // The full set is known. A window can close while SSH is still connecting.
+    setDesktopWindowSessionRestoring(false);
 
     // 2. Boot local server (if needed) and rebuild SSH tunnels in parallel without blocking unrelated windows.
     const tasks: Array<Promise<unknown>> = [];
@@ -461,6 +469,7 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
 }
 
 export function resetDesktopWindowManagerForTest(): void {
+  lastClosedWindow = undefined;
   secondaryWindowIdsSignal.set([]);
   nextWindowSequence = 2;
   windowRefs.clear();

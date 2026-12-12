@@ -524,7 +524,7 @@ export function isRemoteSessionActive(
 export function remoteProjectIconColor(key: string | null | undefined): string {
   const p = desktopPalette();
   if (!key) return p.mutedForeground;
-  const colors = nativeWebThemeForVariant(nativeAppearance.current(), colorScheme())?.colors;
+  const colors = nativeWebThemeForVariant(nativeAppearance.current(), (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()))?.colors;
   if (colors) {
     if (key === 'keyword' || key === 'string' || key === 'number' || key === 'type' || key === 'comment') {
       return colors.syntax.base[key];

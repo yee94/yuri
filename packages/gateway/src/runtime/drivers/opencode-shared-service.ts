@@ -1,5 +1,6 @@
 import { guard, shake } from 'radashi';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -158,19 +159,40 @@ export function buildSharedServiceEnv(baseEnv: NodeJS.ProcessEnv = process.env):
   return overrides;
 }
 
+async function desktopServiceArgs(): Promise<string[]> {
+  const args = ['serve', '--service'];
+  if (process.env.YURI_RUNTIME !== 'desktop') return args;
+  const config = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'opencode', 'service.json');
+  // OpenCode creates this file on first start even when no port was set.
+  // Leave explicit listeners and unreadable config to the service itself.
+  try {
+    const settings: unknown = JSON.parse(await fs.promises.readFile(config, 'utf8'));
+    if (!isRecord(settings) || settings.port != null || settings.hostname != null) return args;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return args;
+  }
+  const occupied = await new Promise<boolean>(resolve => {
+    const server = net.createServer();
+    server.once('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'EADDRINUSE' || error.code === 'EACCES'));
+    server.listen(28894, '127.0.0.1', () => server.close(() => resolve(false)));
+  });
+  return occupied ? [...args, '--port', '0'] : args;
+}
+
 export async function resolveOpenCodeCommand(configuredBinary?: string): Promise<ReadonlyArray<string>> {
   const trimmed = configuredBinary?.trim();
-  if (trimmed) return [trimmed, 'serve', '--service'];
+  const args = await desktopServiceArgs();
+  if (trimmed) return [trimmed, ...args];
   const discovered = await discoverOpenCodeBinary();
   if (discovered?.path) {
-    return [discovered.path, 'serve', '--service'];
+    return [discovered.path, ...args];
   }
   const exe = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
   const defaultBin = path.join(os.homedir(), '.opencode', 'bin', exe);
   if (fs.existsSync(defaultBin)) {
-    return [defaultBin, 'serve', '--service'];
+    return [defaultBin, ...args];
   }
-  return ['opencode', 'serve', '--service'];
+  return ['opencode', ...args];
 }
 
 /** Strips Yuri-scoped headers & browser Fetch Metadata, then attaches OpenCode Basic auth. */
@@ -380,7 +402,7 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
       };
       const endpoint = await this.ensureImpl(options).catch(error => {
         // OpenCode reports bind failures through child stderr. Keep custom commands and non-local listeners strict.
-        if (this.options.command || !(error instanceof Error) ||
+        if (this.options.command || command.includes('--port') || !(error instanceof Error) ||
           !/Managed service port \d+ on (?:127\.0\.0\.1|localhost|::1) is already in use\b/.test(error.message)) {
           throw error;
         }

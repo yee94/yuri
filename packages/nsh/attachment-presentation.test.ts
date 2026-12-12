@@ -4,6 +4,14 @@ import { scheduleResourceRead } from './resources-request';
 
 const session = { kind: 'session' as const, id: 'session', title: '', directory: '/work' };
 const remote = { ...session, remote: { hubId: 'hub', hostId: 'remote', instanceId: 'instance' } };
+it('keeps Windows host links on their original drive, including file URLs and line references', () => {
+  const target = { ...session, directory: 'D:\\project' };
+  for (const href of ['C:/Temp/a%20b.png', 'C:\\Temp\\a b.png', 'file:///C:/Temp/a%20b.png', '/api/fs/serve/C%3A/Temp/a%20b.png']) {
+    expect(nativeMarkdownLink(href, target, 'host')).toEqual({ kind: 'file', path: 'C:/Temp/a b.png' });
+  }
+  expect(nativeMarkdownLink('src/main.ts#L12', target, 'host')).toEqual({ kind: 'file', path: 'D:/project/src/main.ts', line: 12 });
+  expect(nativeMarkdownLink('C:/Temp/a.png', remote, 'host')).toBeNull();
+});
 it('routes Host file URLs through authenticated resources, preserving opaque contacts and rejecting credential URLs', () => {
   expect(nativeAttachmentSource({ url: 'file:///work/my%20image.png' }, session, 'host')).toEqual({ kind: 'file', path: '/work/my image.png' });
   expect(nativeAttachmentSource({ url: 'https://host.example/api/fs/serve/work/photo.png' }, session, 'host', 'https://host.example')).toEqual({ kind: 'file', path: '/work/photo.png' });

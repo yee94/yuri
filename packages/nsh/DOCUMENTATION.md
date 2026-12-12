@@ -4,6 +4,16 @@
 
 ## Ownership
 
+Windows 桌面端将 `Ctrl+X`（包括映射为 `Mod+X` 的前缀键）优先交给有选区的原生输入框剪切。聊天和新会话输入框聚焦且没有选区时仍可触发前缀键。选区按窗口跟踪，选区状态变化只更新前缀键绑定。
+
+### Desktop window restoration
+
+Desktop appearance belongs to each workspace window and its bound connection. `desktop-appearance.ts` stores theme choices, mode, language, typography, density and date preferences in local NSH Storage under `desktop-appearance-v1.<windowId>.<transportID>`. Restoring the same pair restores its choices. The existing device typography and language provide initial defaults. Sidebar branding reads the legacy transport record until the first window-specific save. No visual field is sent to the Host. The Host still supplies the custom theme catalog and chat behavior. Window shortcuts and settings use the same owner, and readers retire on connection or lease changes. NSH application-wide `setTheme` and `setColorScheme` cannot represent different windows. Desktop surfaces use the window palette and typography directly. The Host-driven `NativeAppearanceSync` and device-wide font writes described below apply to mobile.
+
+`desktop-window-manager.ts` saves the open workspace windows in `yuri.nsh.desktop.windowSession.v1`. Closing the implicit primary window (`WindowRef.on('close')`) and closing a secondary window (`onOpenChange`) both remove it from the live session. Closing the last workspace retains that window alone for the next launch. When the original primary is gone, the first restored entry becomes `main` with its saved connection, route and placement.
+
+Full application quit freezes the open set before teardown. An update or abrupt exit can also recover from the last live snapshot. Startup suppresses layout writes to the window session until the complete window set is known, then records closes even while remote connections are pending. Windows `desktop:dev` explicitly uses the host's development data directory for NSH storage because the hot-reload bundle carries the production application ID.
+
 桌面端语音设置按窗口绑定的 Host 和 lease 读取。聊天、文件朗读与设置试听在准备和分段播放时携带同一作用域。Rust 按朗读 owner 保存配置，每段重新验证准备时的 lease，火山票据与 Host 合成都使用该连接。Relay 听写在打开 `/api/dictation/ws` 前通过同一隧道申请短期 URL 令牌。麦克风和音频输出仍在客户端。
 
 桌面组件在创建时用 `useDesktopWindowActions()` 取得本窗口的状态与操作。点击、定时器和异步完成回调使用已捕获的操作。需要调用其他模块的同步操作时用 `runInWindow`，异步请求仍由发起时捕获的 Host 和 lease 校验。全局菜单才按焦点解析目标，Mini Chat 与设置向导回到所属主窗口。
@@ -230,6 +240,14 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 远程新会话草稿：`desktopOpenNewSession(project?, directory?, initialPrompt?, remoteProject?)` 传入 `remoteProject` 时写入 `draftRemoteProject`、`draftProject`、`draftDirectory`（显式目录优先于 `remoteProject.directory`），并在存在 `hubProjectId` 时聚焦该 Hub 项目。无参调用（`Cmd+N`）且当前是远程会话时，沿用该会话的 `remoteProject` 与当前目录；传入本地项目或仅传目录则把 `draftRemoteProject` 清回 `null`。远程会话创建/发送后调用 `desktopBumpRemoteCatalogSync()` 递增 `remoteCatalogSyncRevision`，侧栏控制器据此立即重拉目录。覆盖测试：`desktop-sidebar-model.test.ts`、`desktop-state-remote-draft.test.ts`。
 
+## Desktop 本地启动和恢复
+
+Windows 本地连接就绪后直接打开工作区，用户仍可从菜单启动设置向导。重新选择当前 Local 实例会调用 `desktop.localServer.ensure`，在刷新工作区前检查本地 Gateway 并恢复已退出或无响应的子进程。
+
+## Desktop 工作状态栏
+
+Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左栏宽度计算可用空间。右侧上下文面板关闭且能容纳普通聊天列（800）和工作状态栏（含滚动条共 210）时，按用户偏好常驻显示，否则从标题栏打开浮层。macOS 保留 1440 的窗口宽度门槛。`desktop-work-status.tsx` 在 Git 状态读取失败时保留上次结果并显示重试入口，确认非仓库后清除分支与变更。Windows 本地 Gateway 需要在启动时的 PATH 中找到 Git。
+
 ## Native design
 
 - 首次引导与主工作区共用当前连接的 `DesktopHostScopeBridge`。完成引导切回工作区时保留启动检查状态，避免在完成记录写入前再次打开引导或重复同步会话索引。
@@ -438,6 +456,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - 文件预览正文使用半浮层的完整可用区域，GUI、HTML、Markdown、源码和媒体视图都无额外安全区留白。Android 会话资源半浮层默认等待当前 Host 的 GUI 文件匹配。命中时在原半浮层挂载同一 ticket 的 WebView，标题、插件操作、源码切换和关闭共用一行 header，正文手势交给 WebView。未匹配或加载失败后回落到资源视图。从文件列表打开的预览在关闭后返回列表。原生端管理准备超时，已挂载的预览保持到用户关闭或租约失效。
 - 聊天正文中指向当前 Host 文件的 Markdown 蓝链直接打开原生文件半浮层，并保留源码行号。项目目录外的文件以其所在目录为预览范围，仍使用当前 Host 的资源读取授权。
 - 点击「读取文件」图片行优先用工具结果中的内嵌图片打开全屏预览，精简历史按所属消息补读。当前 Host 的会话只有路径时，项目内图片沿用会话文件预览，项目外图片用该文件所在目录打开预览，继续经过 Host 授权和资源 lease。经 Hub 打开的远程会话从其工具结果显示内嵌图片。
+- 桌面和移动端按目标 Host 解析文件路径。Windows 盘符绝对路径统一使用 `C:/` 形式传给原生资源桥，即使与会话目录跨盘也保留原盘符。相对路径才拼接会话目录。
 - 文件浏览器沿用移动 Web 的目录标题、关闭／返回／刷新图标、搜索框和带分隔线的单行文件卡片。目录显示箭头，文件显示共享格式的大小，搜索结果显示项目相对路径。原生 List 继续管理可见行与回收。
 - 会话文件浮层、项目文件页和联系人附件共用单行预览操作栏，文件名和带本地化无障碍标签的图标按钮同行。普通文本提供复制内容，HTML 和非文本文件提供复制路径，适用格式在栏内提供源码、全屏或系统预览。
 - 整份源码使用 NSH 只读 Editor，贴边显示行号和语法高亮，长行自动折行。指定行跳转继续使用带高亮的源码行 List，富文本 Markdown 保留自己的阅读布局。
@@ -681,7 +700,7 @@ Android 与 iOS 的有意差异：
 | --- | --- |
 | `usage-ring-core.ts` / `usage-ring-grid.tsx` | 与 Web `UsageRingGrid` 对齐的 34pt SVG 环图、每账号最多两个主环、溢出窗口行和重置汇总。会话用量弹层与桌面顶栏速率限制弹层（`DesktopServicesPopover`）共用 `usage-insights-cache.ts` 的单一按 Host 分区 SWR 配额缓存与订阅总线（远程项目会话按 `(connection, remote)` 独立隔离），保留 Host 的账号索引、供应商顺序和隐藏设置，账号之间使用随主题变化的 0.5pt 淡分割线。首屏立即展示共享缓存并在 10 秒内存新鲜期内跳过重复请求，全量或单账号 Magpie 刷新即时合并并广播至用量大面板、设置页与会话弹层；部分读取失败时保留已有用量，诊断文本仅留在数据状态。设置用量页仍提供详细状态。 |
 | `usage-insights-core.ts` / `usage-insights.tsx` / `usage-insights-cache.ts` | 移动端独立「用量与套餐」页面与桌面端 `DesktopUsageView` 共用的控制器及端侧 SWR 缓存。由单一 `createUsageInsightsController` 持有 `GET /api/usage/analytics` 统计与接入共享 `createHostUsageQuotaCache` 的 `createSettingsUsage` 套餐额度（磁盘持久化仅作首屏 seed 不计入 fresh，内存 10 秒 SWR 新鲜期与实时订阅广播跨桌面 Services 弹层、用量大面板、会话信息半浮层与设置页统一收口，授权退役时同步清理内存与磁盘记录），提供「用量统计 | 套餐额度」分段切换、移动端今日（默认）/7d/30d/90d 与桌面端 24h/7d/30d/90d 筛选、USD/CNY 切换、模型与项目排行、18 周热力图，以及按剩余比例升序的双轨套餐进度条与重置倒计时。移动端未筛选的今日页与 Usage 球共享本地零点起的统计，跨日清除旧数据，刷新失败保留同日快照，且遵循 Android 零模糊/零连续圆角约束。 |
-| `chat-models-helpers.ts` | 在保留三导入隔离的前提下，通过 `pickerModels` 过滤已屏蔽的 `'opencode'`（保留 `'opencode-go'`），并对齐 `liftSelectedProvider`、`rankPickerSearchEntries` 与多词/解码 ID 匹配（`chat-models.tsx`、`features-model-picker.tsx`） |
+| `chat-models-helpers.ts` | `pickerModels` 在桌面聊天仅有 `opencode` 供应商时展示其可见模型。多供应商目录和移动端仍过滤 `opencode` 并保留 `opencode-go`。`liftSelectedProvider`、`rankPickerSearchEntries` 负责排序与多词/解码 ID 匹配（`chat-models.tsx`、`features-model-picker.tsx`） |
 | `projects-worktree-branches.ts` / `projects-worktree-form.ts` | 复用共享 `rankBranchesForQuery`，补齐多词、子序列缩写、`currentBranch` 与 `branchRecency` 排序 |
 | `transcript-search.ts` / `transcript-search-bar.tsx` | 对话内搜索（`chat-header.tsx` 菜单 `search` 与 `mod+f`/`escape` 快捷键）：按时间顺序遍历已加载消息、保持倒序 `<List>` `scrollToIndex` 行映射、聚焦高亮与循环上下条导航 |
 | `mobile-init-model.ts` + `ios/RuntimeBridge.swift` / `ios/QRScanner.swift` | 对齐 Relay 配对 pre-redeem `/health` 403 门控与带小数秒 ISO-8601 `expiresAt` 校验、`dedupeKey`/实版本号、全局 SSE 401/403 停重试（`authExpired`）与指数退避重置、区分冷启动 splash / 无 Tab 欢迎页 / 离线 / 配对失效横幅，以及二维码取消/无权限映射与粘贴入口 |

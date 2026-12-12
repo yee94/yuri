@@ -7,6 +7,11 @@ import { settingsDict } from './zh-CN.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
+  'native.feedback.failed': '操作未能完成',
+  'native.feedback.retry': '请关闭此提示，返回原页面重试。',
+  'native.feedback.projects': '项目列表加载失败',
+  'native.feedback.assistants': '助理列表加载失败',
+  'native.feedback.invalidList': '服务器返回的列表不完整或格式有误，请刷新重试。',
   ...remoteProjectMessages['zh-CN'],
   ...assistantAutomationMessages['zh-CN'],
   ...scheduledScriptMessages['zh-CN'],

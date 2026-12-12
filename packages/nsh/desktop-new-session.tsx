@@ -3221,6 +3221,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const composer = createDesktopComposerController({
     keymapScope: miniChat ? 'window' : undefined,
     trackFocus: true,
+    focusedComposerHasSelection: desktopLeaderKey.focusedComposerHasSelection,
     keyboardActive: () =>
       alive() &&
       isDraftActive() &&

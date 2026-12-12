@@ -30,12 +30,13 @@ import {
 } from 'nsh/desktop';
 import { projectsFrom, record, unwrap, type Connection, type Session } from './model';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
-import { NativeAppearanceSync } from './appearance';
+import { nativeAppearance } from './appearance';
+import { createDesktopAppearance } from './desktop-appearance';
 import { assistantChatTarget } from './assistants';
 import { orderedAssistants } from './assistants-core';
 import { deepLinkSettingsPage, findDeepLinkSession, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
-import { language, t } from './i18n';
+import { language, setWindowLanguageReader, t } from './i18n';
 import {
   createActive,
   createScopeLane,
@@ -194,6 +195,7 @@ import {
   persistDesktopWindowSession,
   runWithDesktopWindowState,
   setDesktopState,
+  setDesktopWindowSessionRestoring,
   setFocusedDesktopWindowId,
   useDesktopWindowState,
   type DesktopContextUsage,
@@ -483,6 +485,8 @@ function DesktopHostScopeBridge(props: {
     const projectsStatus = app.notificationCatalog().domains.projects;
     const conn = app.connection();
     if (!lane || !conn || projectsStatus !== 'complete') return;
+    // Windows local setup already completed in the one-click chooser. Keep the tour available from the menu.
+    if (platform.os === 'windows' && conn.id === 'local') return;
     const scopeId = `${conn.id}:${conn.url}`;
     if (setupTourCheckedScope === scopeId) return;
     setupTourCheckedScope = scopeId;
@@ -637,6 +641,7 @@ function YuriDesktopShell(props: {
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const winState = useDesktopWindowState();
+  nativeAppearance.desktop?.()?.mount();
   const activeChatKey = computed(() => {
     const chat = desktopState.activeChat();
     return chat ? desktopChatSessionKey(chat) : '';
@@ -795,6 +800,10 @@ function YuriDesktopShell(props: {
   if (hostWin) {
     const win = hostWin;
     registerDesktopWindowRef(props.windowId, win);
+    // The implicit first window has no <Window onOpenChange> callback.
+    if (props.isPrimaryWindow) {
+      cleanup(win.on('close', () => closeDesktopMainWindow(props.windowId)));
+    }
     cleanup(() => {
       cancelDesktopQuitShortcut(props.windowId);
       registerDesktopWindowRef(props.windowId, null);
@@ -1603,16 +1612,6 @@ function YuriDesktopShell(props: {
       );
     }
 
-    // Leader Key Chord Trigger (defaults to Ctrl+X, respects custom `leader_key` override)
-    bindAction(
-      'leader_key',
-      () => {
-        if (!isInChatOrNewSession()) return;
-        desktopLeaderKey.arm();
-      },
-      { when: 'always', overFocused: true },
-    );
-
     const termOpenInChat =
       desktopState.activeMainTab() === 'chat' &&
       desktopState.bottomTerminalOpen();
@@ -1740,6 +1739,22 @@ function YuriDesktopShell(props: {
     cleanup(() => {
       for (const unbind of unbinds) unbind();
     });
+  });
+
+  // Only rebind the leader when a Windows composer gains or loses a selection.
+  effect(() => {
+    if (desktopShortcutCaptureActive() || !isThisWindowFocused()) return;
+    for (const combo of getEffectiveDesktopShortcutCombos('leader_key', desktopShortcutOverrides())) {
+      const key = shortcutComboToNshKeystroke(combo);
+      const cut = platform.os === 'windows' && (key === 'ctrl+x' || key === 'mod+x');
+      const options: KeyBindingOptions = cut && desktopLeaderKey.focusedComposerHasSelection()?.() !== false
+        ? { when: 'notEditing' }
+        : { when: 'always', overFocused: true };
+      if (!props.isPrimaryWindow) options.scope = 'window';
+      cleanup(safeBindDesktopKeymap(key, () => {
+        if (isInChatOrNewSession()) desktopLeaderKey.arm();
+      }, options));
+    }
   });
 
   effect(() => {
@@ -1950,16 +1965,14 @@ function YuriDesktopShell(props: {
 
   return (
     <DesktopZoomViewport testID="desktop-app-root" backgroundColor={rootBackgroundColor}>
-      <If when={props.isPrimaryWindow}>
-        <NativeAppearanceSync />
-      </If>
       <DesktopToastHost
         testID="desktop-error-toast"
         message={(() => {
           const feedback = rootErrorFeedback();
           const rootErr = app.error();
           if (rootErr && (!feedback || (feedback.visible && feedback.current()))) {
-            return { title: rootErr, kind: 'error' as const };
+            const details = feedback?.message === rootErr ? feedback.details : undefined;
+            return { title: details?.title ?? rootErr, description: details?.description, kind: 'error' as const };
           }
           return desktopState.toast();
         })()}
@@ -2499,6 +2512,8 @@ function YuriDesktopShell(props: {
  */
 function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }) {
   const winState = createDesktopWindowState(props.windowId);
+  windowAppearances.set(winState, createDesktopAppearance(props.windowId));
+  cleanup(() => { windowAppearances.delete(winState); });
   const boundConnectionId = computed(() => {
     const explicit = winState.boundConnectionId();
     if (explicit) return explicit;
@@ -2537,12 +2552,19 @@ function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }
   );
 }
 
+const windowAppearances = new WeakMap<ReturnType<typeof useDesktopWindowState>, ReturnType<typeof createDesktopAppearance>>();
+
 /**
  * Top-level Desktop entry hosting the primary window (`main`), dynamically opened
  * secondary workspace windows (`main-2`, `main-3`, ...), global application menus,
  * and Quit/Reopen multi-window session restoration.
  */
 export function YuriDesktopApp() {
+  nativeAppearance.desktop = () => windowAppearances.get(useDesktopWindowState());
+  setWindowLanguageReader(() => nativeAppearance.desktop?.()?.language());
+  cleanup(() => { nativeAppearance.desktop = undefined; setWindowLanguageReader(); });
+  // Initial bounds events can precede async layout and connection hydration.
+  setDesktopWindowSessionRestoring(true);
   const deferredMenuCommandTimer = createTimeout();
   const deferMenuCommand = (cmd: Parameters<typeof emitDesktopShortcutCommand>[0]) => {
     const owner = useDesktopWindowState();
@@ -2786,9 +2808,9 @@ export function YuriDesktopApp() {
       }),
     );
     cleanup(
-      Application.on('quit', () => {
+      Application.on('quit', async () => {
         cancelDesktopQuitShortcut();
-        void handleDesktopQuitFreeze();
+        await handleDesktopQuitFreeze();
       }),
     );
     cleanup(

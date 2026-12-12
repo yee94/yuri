@@ -512,18 +512,15 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               })},
             });
             ${scenario === 'first-run-chat' ? `
-              await app.waitFor('id:desktop-tour-step-tab-4');
-              await app.press('id:desktop-tour-step-tab-4');
-              await app.waitFor('id:desktop-tour-ready-start-chat');
-              await app.press('id:desktop-tour-ready-start-chat');
               await app.waitFor('id:desktop-new-session-editor');
               expect(app.count('id:desktop-setup-tour-shell')).toBe(0);
               expect(app.count('id:desktop-new-session-editor')).toBe(1);
-              expect(JSON.parse(app.storage()['yuri.nsh.desktop.setupTour.v2'])['local:http://127.0.0.1:55432'].dismissed).toBe(true);
               await app.keyboard.press('ctrl+p');
               await app.waitFor('id:desktop-command-palette-input');
               await app.type('id:desktop-command-palette-input', 'onboarding');
               await app.press('id:desktop-palette-item-cmd:open-setup-tour');
+              await app.waitFor('id:desktop-tour-step-tab-4');
+              await app.press('id:desktop-tour-step-tab-4');
               await app.waitFor('id:desktop-tour-ready-start-chat');
               await app.press('id:desktop-tour-ready-start-chat');
               await app.waitUntil(() => !app.windowIds().includes('yuri-setup-tour'));
