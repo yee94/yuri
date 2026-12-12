@@ -44,7 +44,7 @@ import {
   mergeSessionGallerySlots,
   type SessionMediaEntry,
 } from './native-media-gallery-core';
-import type { NativeImagePreviewRect } from './native-image-preview-model';
+import type { NativeImagePreviewRect, NativeImagePreviewSize } from './native-image-preview-model';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { ResourceSVGImage } from './resource-svg';
 import type { ResourceContent } from './resources-model';
@@ -127,6 +127,7 @@ function SessionLazyImageSlide(props: {
   scope: RuntimeScope;
   active: () => boolean;
   fullscreen: boolean;
+  reportSize: (size: NativeImagePreviewSize) => void;
   onLeaseChange?: (lease: string | undefined) => void;
 }) {
   const [st, setSt] = createStore({
@@ -169,6 +170,9 @@ function SessionLazyImageSlide(props: {
           return;
         }
         heldLease = result.lease;
+        if (platform.desktop && result.width && result.height) {
+          props.reportSize({ width: result.width, height: result.height });
+        }
         props.onLeaseChange?.(heldLease);
         setSt({ content: result, loading: false, failed: false });
       },
@@ -222,7 +226,8 @@ function SessionLazyImageSlide(props: {
               return (
                 <If
                   when={!platform.desktop && (v().kind === 'svg' || (v().kind === 'image' && !!v().thumbnail))}
-                  else={<Image src={v().thumbnail ?? ''} fadeDuration={0} style={{ ...FILL, objectFit: 'contain' }} />}
+                  else={<Image src={v().thumbnail ?? ''} fadeDuration={0} style={{ ...FILL, objectFit: 'contain' }}
+                    onLoad={e => { if (platform.desktop && !(v().width && v().height)) props.reportSize(e.size); }} />}
                 >
                   <If
                     when={v().kind === 'svg'}
@@ -236,7 +241,7 @@ function SessionLazyImageSlide(props: {
           </If>
         }
       >
-        <Image src={directSrc()} fadeDuration={0} style={{ ...FILL, objectFit: 'contain' }} />
+        <Image src={directSrc()} fadeDuration={0} style={{ ...FILL, objectFit: 'contain' }} onLoad={e => props.reportSize(e.size)} />
       </If>
     </View>
   );
@@ -678,12 +683,13 @@ export function createSessionMediaGallery(options: {
       saveKey,
       ...(scope
         ? {
-            renderImage: fullscreen => (
+            renderImage: (fullscreen, reportSize) => (
               <SessionLazyImageSlide
                 entry={entry}
                 scope={scope}
                 active={options.current}
                 fullscreen={fullscreen}
+                reportSize={reportSize}
                 onLeaseChange={lease => { activeLease = lease; }}
               />
             ),

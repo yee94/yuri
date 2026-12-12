@@ -80,6 +80,9 @@ NativeImagePreview({
 
 ## Gestures and animation
 
+- **Desktop backdrop.** On macOS and Windows, clicks outside the fitted, zoomed and panned
+  image dismiss the viewer. Lazy gallery slides report their resource or decoded dimensions
+  to the viewer, keyed by `saveKey` when `src` is empty, so letterboxing stays clickable.
 - **Opening.** The fitted image frame is interpolated from the measured thumbnail rect (cover
   scale + center delta) to the fit, with the backdrop fading in (`260ms`, cubic-out). The current
   page is its own clip: a per-axis clip scale (`cropX` / `cropY`) and the inverse picture scale

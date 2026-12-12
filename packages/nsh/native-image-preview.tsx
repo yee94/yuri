@@ -103,7 +103,7 @@ export type NativeImagePreviewItem = {
   fullSrc?: string;
   label?: string;
   intrinsicSize?: NativeImagePreviewSize;
-  renderImage?: (fullscreen: boolean) => JSX.Element;
+  renderImage?: (fullscreen: boolean, reportSize: (size: NativeImagePreviewSize) => void) => JSX.Element;
   kind?: 'image' | 'video' | 'audio';
   videoSrc?: string;
   audioSrc?: string;
@@ -680,7 +680,19 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   const isMediaItem = (item: NativeImagePreviewItem | null) => isVideoItem(item) || isAudioItem(item);
   const clamped = (at = state.index()) => nativeImagePreviewClampIndex(at, props.items.length);
   const currentItem = computed(() => props.items[clamped()] ?? null);
-  const naturalOf = (item: NativeImagePreviewItem | null) => (!item ? null : validSize(item.intrinsicSize) ?? state.loaded()[sourceOf(item)] ?? null);
+  // Lazy gallery slides share an empty src until their resource is read.
+  const sizeKey = (item: NativeImagePreviewItem) => sourceOf(item) || item.saveKey;
+  const naturalOf = (item: NativeImagePreviewItem | null) => {
+    if (!item) return null;
+    const key = sizeKey(item);
+    return validSize(item.intrinsicSize) ?? (key ? state.loaded()[key] : null) ?? null;
+  };
+  const reportSize = (item: NativeImagePreviewItem, size: NativeImagePreviewSize) => {
+    const key = sizeKey(item);
+    if (!key || !validSize(size) || validSize(item.intrinsicSize)) return;
+    setState('loaded', prev => prev[key]?.width === size.width && prev[key]?.height === size.height
+      ? prev : { ...prev, [key]: { width: size.width, height: size.height } });
+  };
   const frameOf = (item: NativeImagePreviewItem | null) => {
     if (isAudioItem(item)) {
       const horizPad = wideLayout() ? 156 : 32;
@@ -1251,11 +1263,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                                   src={src()}
                                   style={{ ...FILL, objectFit: 'contain' }}
                                   fadeDuration={0}
-                                  onLoad={e => {
-                                    if (e.size.width > 0 && e.size.height > 0) {
-                                      setState('loaded', prev => ({ ...prev, [src()]: { width: e.size.width, height: e.size.height } }));
-                                    }
-                                  }}
+                                  onLoad={e => reportSize(item(), e.size)}
                                   onError={() => setState('failed', prev => ({ ...prev, [src()]: true }))}
                                 />
                               </If>
@@ -1272,7 +1280,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                                   />
                                 </If>
                                 <If when={!(isCurrent() && state.transitioning()) || !thumb()}>
-                                  <View style={ABS_FILL}>{render()(isCurrent())}</View>
+                                  <View style={ABS_FILL}>{render()(isCurrent(), size => reportSize(item(), size))}</View>
                                 </If>
                               </View>
                             )}

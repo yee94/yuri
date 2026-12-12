@@ -96,6 +96,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key },
     './glass-surface': { hasMacGlass: () => false },
+    './windows-caption': { windowsCaption: () => ({ height: 0 }) },
     './image-loading-placeholder': { NativeImageLoadingPlaceholder: 'LoadingPlaceholder' },
     './native-media-save': {
       MOBILE_MEDIA_CIRCLE_BG: 'rgba(102, 102, 102, 0.92)',
