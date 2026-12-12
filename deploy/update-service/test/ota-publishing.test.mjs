@@ -151,7 +151,13 @@ test('a full release builds native installers in parallel and publishes NSH OTA 
   assert.equal(nshOta.secrets, 'inherit');
 
   const nshNative = workflow.jobs['nsh-native-beta'];
-  assert.equal(nshNative.needs, 'create-release');
+  assert.deepEqual(nshNative.needs, ['create-release', 'prepare-nsh-cli']);
+  assert.deepEqual(workflow.jobs['build-desktop-native-macos'].needs, nshNative.needs);
+  assert.equal(workflow.jobs['build-desktop-native-windows'].needs, 'create-release');
+  assert.match(workflow.jobs['prepare-nsh-cli'].if, /cli_refresh != 'false'/);
+  for (const job of [nshNative, workflow.jobs['build-desktop-native-macos']]) {
+    assert.match(job.if, /!cancelled\(\).*needs\.prepare-nsh-cli\.result != 'failure'/);
+  }
   assert.equal(nshNative.uses, './.github/workflows/nsh-native-beta.yml');
   assert.ok(workflow.jobs['finalize-release'].needs.includes('nsh-native-beta'));
 });

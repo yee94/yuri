@@ -146,7 +146,9 @@ SDK 产物根目录的 `yuri-ota-sdk-{ios,android}` 记录 NSH 版本和对应�
 
 SDK 构建在 `.nsh/ota-sdk-cache/{ios,android}` 下各维护一份源码和 Cargo `target`。同一平台每次只运行一个构建，Android 的各 ABI 由 Cargo 分目录复用。源码版本、归档校验值或补丁变化时重建该平台缓存。每次构建清除临时打包文件，成功导出的 SDK 路径仍可用作 `NSH_DIST`。如果进程被强制终止并遗留 `build.lock`，确认该平台的构建进程全部退出后可用 `rmdir` 移除空锁目录。
 
-发布 CI 按上游提交、平台、架构、补丁配方及编译环境复用 NSH CLI 和未签名的 iOS XCFramework、Android AAR。`Warm NSH release toolchain cache` 在 `main` 和 `feat/nsh-desktop` 的工具链或补丁配方变化时预热，也可手动运行。先查 Actions 缓存，再按完整键从本仓库预热或发布流程读取保留 30 天的构建产物。下载时核对来源和 SHA-256，未命中则从源码构建。恢复后仍校验 CLI 版本、SDK 标记和目标架构。每个版本独立打包和签名，只有 iOS 构建上传任务排队，Android 可独立运行。
+发布 CI 按 NSH 完整提交、宿主系统和架构复用 CLI。macOS ARM64 上的桌面、iOS、Android 和 OTA 任务共用一份 CLI，Windows x64 单独使用 `nsh.exe`。完整发布在创建 Release 时检查共享产物，缺失或临近过期时才调度 macOS 前置任务。`Warm NSH release toolchain cache` 在 `main` 和 `feat/nsh-desktop` 工具链或补丁变化时预热，也可手动运行。Windows 独立准备，iOS 和 Android 在 macOS CLI 就绪后并行准备。
+
+未签名的 iOS XCFramework、Android AAR 按平台、架构和源码配方复用。配方包含 NSH 版本、提交、源码归档摘要和补丁。构建机镜像更新不影响成品键，改动不兼容的编译选项或目标架构集合时须升级对应缓存键版本。先查 Actions 缓存，再按完整键从本仓库可信预热或发布流程恢复，核对来源、SHA-256、CLI 版本、SDK 标记和目标架构。跨标签产物申请保留 90 天，在到期前 14 天内使用时重新上传。旧键产物可按相同提交或配方迁移。没有可用产物时从源码构建。每个版本独立打包和签名，只有 iOS 构建上传任务排队。
 
 验证过的链路包括 iOS Simulator 和 Android Emulator 的本地签名 Beta 清单、下载、冷启动转正及启动失败回退。测试使用隔离设备和临时密钥。生产域名、商店签名和实际分发需要在首次启用时验证。
 

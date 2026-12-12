@@ -64,6 +64,7 @@ jobs:
       nsh_android_required: ${{ steps.recovery.outputs.nsh_android_required || 'true' }}
       nsh_android_pending: ${{ steps.recovery.outputs.nsh_android_pending }}
       windows_desktop_pending: ${{ steps.recovery.outputs.windows_desktop_pending }}
+      cli_refresh: ${{ steps.cli_probe.outputs.refresh }}
     steps:
       - name: Require verified Yuri publishing identities
         shell: bash
@@ -255,9 +256,37 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  build-desktop-native-macos:
+      - name: Check for a reusable macOS ARM64 CLI before scheduling a builder
+        id: cli_probe
+        if: inputs.resume_run_id == ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision=$(node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshRevision)')
+          bash .github/actions/nsh-release-toolchain/artifact.sh find "nsh-cli-v2-macos-ARM64-$revision" bin/nsh
+
+  prepare-nsh-cli:
     needs: create-release
-    if: inputs.resume_run_id == ''
+    if: inputs.resume_run_id == '' && needs.create-release.outputs.cli_refresh != 'false'
+    runs-on: macos-26
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/nsh-release-toolchain
+            packages/nsh/scripts
+      - uses: ./.github/actions/nsh-release-toolchain
+        with:
+          share-cli: 'true'
+
+  build-desktop-native-macos:
+    needs: [create-release, prepare-nsh-cli]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.prepare-nsh-cli.result != 'failure' && inputs.resume_run_id == '' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -453,75 +482,18 @@ jobs:
           rustup default stable
           rustup target add x86_64-pc-windows-msvc
 
-      - name: Identify Windows NSH CLI cache key
-        id: nsh_win
-        shell: bash
-        run: |
-          set -euo pipefail
-          revision=$(node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshRevision)')
-          rust=$(rustc -vV)
-          hash=$(printf '%s\n' "$rust" | sha256sum | cut -d ' ' -f 1)
-          printf 'revision=%s\ncli_key=nsh-cli-v1-win-x64-%s-%s\n' "$revision" "$revision" "$hash" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pinned Windows NSH CLI
-        id: nsh_win_cache
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      - name: Checkout the current toolchain action for recovered sources
+        if: inputs.resume_run_id != ''
+        uses: actions/checkout@v4
         with:
-          path: packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
-          key: ${{ steps.nsh_win.outputs.cli_key }}
-
-      - name: Restore verified Windows NSH CLI from another tag
-        id: shared_win_cli
-        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && hashFiles('.github/actions/nsh-release-toolchain/artifact.sh') != ''
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP") bash .github/actions/nsh-release-toolchain/artifact.sh restore '${{ steps.nsh_win.outputs.cli_key }}' bin/nsh.exe
-
-      - uses: actions/checkout@v4
-        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && steps.shared_win_cli.outputs.hit != 'true'
-        with:
-          repository: longbridge/nsh
-          ref: ${{ steps.nsh_win.outputs.revision }}
-          path: nsh-upstream
+          ref: ${{ github.sha }}
+          path: .nsh-ci
+          sparse-checkout: .github/actions/nsh-release-toolchain
           persist-credentials: false
-
-      - name: Build pinned Windows NSH CLI on cache miss
-        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && steps.shared_win_cli.outputs.hit != 'true'
-        shell: bash
-        env:
-          NSH_CHANNEL: nightly
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: |
-          set -euo pipefail
-          (cd nsh-upstream && cargo build --locked -p nsh-cli)
-          mkdir -p packages/nsh/.nsh/ci-toolchain/bin
-          cp nsh-upstream/target/debug/nsh.exe packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
-
-      - name: Verify Windows NSH CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          NSH_EXE="$(pwd -W)/packages/nsh/.nsh/ci-toolchain/bin/nsh.exe"
-          NSH_BIN="$NSH_EXE" node --input-type=module -e 'import { assertNshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; assertNshRevision(process.env.NSH_BIN)'
-          printf 'NSH_BIN=%s\n' "$NSH_EXE" >> "$GITHUB_ENV"
-
-      - name: Pack verified Windows NSH CLI for other tags
-        id: pack_win_cli
-        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && steps.shared_win_cli.outputs.hit != 'true' && hashFiles('.github/actions/nsh-release-toolchain/artifact.sh') != ''
-        continue-on-error: true
-        shell: bash
-        run: RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP") bash .github/actions/nsh-release-toolchain/artifact.sh pack '${{ steps.nsh_win.outputs.cli_key }}' bin/nsh.exe
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.pack_win_cli.outcome == 'success'
-        continue-on-error: true
-        with:
-          name: ${{ steps.nsh_win.outputs.cli_key }}
-          path: ${{ runner.temp }}/${{ steps.nsh_win.outputs.cli_key }}.tgz
-          compression-level: 0
-          retention-days: 30
+      - uses: ./.github/actions/nsh-release-toolchain
+        if: inputs.resume_run_id == ''
+      - uses: ./.nsh-ci/.github/actions/nsh-release-toolchain
+        if: inputs.resume_run_id != ''
 
       - name: Cache Bun packages
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -711,8 +683,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   nsh-native-beta:
-    needs: create-release
-    if: ${{ !inputs.dry_run && (inputs.resume_run_id == '' || needs.create-release.outputs.nsh_android_pending == 'true') }}
+    needs: [create-release, prepare-nsh-cli]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.prepare-nsh-cli.result != 'failure' && !inputs.dry_run && (inputs.resume_run_id == '' || needs.create-release.outputs.nsh_android_pending == 'true') }}
     uses: ./.github/workflows/nsh-native-beta.yml
     with:
       version: ${{ needs.create-release.outputs.version }}
