@@ -62,6 +62,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `mobile-init-model.ts` / `mobile-welcome.tsx` | 冷启动超时使用移动 WebView 的网络恢复提示。已进入应用的连接在后台恢复，只有授权失效时回到连接页 |
 | `features.tsx` | Bot 与计划任务编辑、模型目录、校验与提交反馈 |
 | `schedules.tsx` / `schedules-script-ui.tsx` | 移动端计划首页和任务页的历史列表展示运行摘要。点击脚本记录进入 `task-run` 页面，按组切换运行并查看详情，返回时沿用原列表。 |
+| `schedules-run-view.tsx` | 移动端与桌面端共用运行概览、执行时间轴、结果卡片和分行日志。耗时条基于同一次运行的时钟，时间缺失时仅显示调用记录。参数、原始数据和源码按需展示。 |
 | `projects*.ts*` | 项目/工作树与会话目录、目录注册/克隆、全局搜索及独立失败恢复 |
 | `search-recents.ts` | 移动大搜与 PC 命令面板共用的最近搜索，存于 Host 设置 `recentSearches` 并多端同步 |
 | `projects-remote-catalog.ts` / `projects-remote-list.tsx` | 读取 Hub 项目目录、目标 Host 摘要和分页，投影所属会话、任务与文件夹，并承接远程项目操作 |

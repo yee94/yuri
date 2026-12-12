@@ -108,6 +108,35 @@ test('native scheduled tasks support filters, menus, paging, detail and session 
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
+test.each(['ios', 'android', 'macos'])('%s run detail shows a compact interactive timeline and separate log', platform => {
+  const steps = [
+    `await app.setViewport(${platform === 'macos' ? '1024, 900' : '350, 780'});`,
+    'await app.waitFor("id:scheduled-history-tab");',
+    'await app.press("id:scheduled-history-tab");',
+    'await app.waitFor("id:scheduled-run-older");',
+    'await app.press("id:scheduled-run-older");',
+    'await app.waitFor("id:run-step-2");',
+    'expect(app.texts()).toContain("Reuse session");',
+    'expect(app.texts()).toContain("Send instructions");',
+    'expect(app.texts().join(" ")).not.toContain("Long instruction");',
+    'const step = app.layout("id:run-step-2"), page = app.layout("id:scheduled-run-page");',
+    'expect(step.x + step.width).toBeLessThanOrEqual(page.x + page.width + 1);',
+    'expect(step.height).toBeLessThan(110);',
+    'await app.press("id:run-step-2");',
+    'await app.waitFor("text:yuri.sessions.prompt");',
+    'await app.press("id:run-step-2");',
+    'await app.waitFor("text:yuri.sessions.prompt", {state:"gone"});',
+    'await app.waitFor("id:run-console");',
+    'expect(app.texts()).toContain("[warn] delayed response");',
+    'await app.press("id:run-result-toggle");',
+    'await app.waitFor("text:Return value");',
+    'await app.press("id:run-result-toggle");',
+    'await app.waitFor("text:Raw");',
+  ];
+  const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-host.js', steps, 60_000, [], platform);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test('scheduled script editor shows missing tools and reuses the completion catalog', () => {
   const steps = [
     'await app.waitFor("text:Native daily schedule");',

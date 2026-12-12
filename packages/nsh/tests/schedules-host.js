@@ -41,7 +41,15 @@ export function createHost() {
     if (path === '/api/yuri/scheduled-tasks') { route.expect('GET'); return { status: 200, body: { tasks: tasks.map(task => ({ projectId: 'project', task })), failedProjectIds: [] } }; }
     if (path === '/api/yuri/scripts/runs/older') {
       route.expect('GET');
-      return { status: 200, body: { run: { ...run('older'), caller: { kind: 'user' }, logs: 'Script detail log', trace: [] } } };
+      return { status: 200, body: { run: {
+        ...run('older'), caller: { kind: 'user' }, logs: 'Script detail log\n[warn] delayed response',
+        result: { outputSummary: '## Daily report\n\n**2** new items', sessionID: 'session-older' },
+        sourceSnapshot: 'await yuri.sessions.create({ project: "project" });',
+        trace: [
+          { seq: 1, line: 2, name: 'sessions.create', args: '[{"project":"project"}]', ok: true, startedAt: 1700000000000, durationMs: 13, result: '{"reused":true,"sessionID":"session-older","directory":"/workspace/recorded-worktree"}' },
+          { seq: 2, line: 11, name: 'sessions.prompt', args: JSON.stringify(['session-older', 'Long instruction '.repeat(150)]), ok: true, startedAt: 1700000000013, durationMs: 4900, result: '{"status":"idle"}' },
+        ],
+      } } };
     }
     if (path === '/api/yuri/scheduled-task-runs') {
       route.expect('GET', ['limit', 'before', 'projectId', 'taskId'], ['limit']);

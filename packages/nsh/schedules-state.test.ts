@@ -33,6 +33,17 @@ vi.mock('./confirm-dialog', () => ({ showNativeConfirm: vi.fn() }));
 const deferred = () => { let resolve!: (value: unknown) => void; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const task = (id = 't /', projectId = 'p /', enabled = true) => ({ projectId, task: { id, name: id, enabled, schedule: { kind: 'daily', time: '09:00' }, execution: { prompt: 'Review', providerID: 'test', modelID: 'test' }, state: {} } });
 const run = (id = 'newest') => ({ id, projectId: 'p /', taskId: 't /', taskName: 'Daily', trigger: 'manual', status: 'success', sessionId: 'session', directory: '/old-worktree', error: null, startedAt: 1000, finishedAt: 2000, durationMs: 1000 });
+it('plots concurrent calls on the same clock and omits bars when legacy timestamps are missing', async () => {
+  const { runTimeline } = await import('./schedules-script');
+  const first = { seq: 1, line: 1, name: 'sessions.create', ok: true, args: '[]', startedAt: 1100, durationMs: 500 };
+  const second = { ...first, seq: 2, startedAt: 1200, durationMs: 300 };
+  const data = { ...run(), trigger: 'manual' as const, status: 'success' as const };
+  expect(runTimeline({ ...data, trace: [first, second] }).map(step => step.bar)).toEqual([
+    { left: '10%', width: '50%' }, { left: '20%', width: '30%' },
+  ]);
+  expect(runTimeline({ ...data, trace: [{ ...first, startedAt: NaN }] })[0]?.bar).toBeNull();
+});
+
 beforeEach(async () => {
   vi.resetModules(); harness.request.mockReset(); harness.cleanups = [];
   const state = await import('./state');

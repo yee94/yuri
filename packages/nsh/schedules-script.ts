@@ -53,10 +53,10 @@ export const skipReasonText = (run: ScheduledTaskRun) =>
         : text(run.skipReason);
 export const runStatusLabel = (run: ScheduledTaskRun) => isOverlapSkip(run) ? t('sessions.scheduledTasks.script.status.skippedOverlap') : t(({ success: 'sessions.scheduledTasks.dialog.status.success', error: 'sessions.scheduledTasks.dialog.status.error', running: 'sessions.scheduledTasks.dialog.status.running', skipped: 'sessions.scheduledTasks.script.status.skipped', cancelled: 'sessions.scheduledTasks.script.status.cancelled' } as const)[run.status]);
 
-export function callerLabel(run: ScheduledTaskRun): string {
+export function callerLabel(run: ScheduledTaskRun, compact = false): string {
   const c = record(run.caller);
-  if (c.kind === 'assistant') return [t('sessions.scheduledTasks.script.caller.assistant'), text(c.assistantID)].filter(Boolean).join(' · ');
-  if (c.kind === 'session') return [t('sessions.scheduledTasks.script.caller.session'), text(c.sessionID)].filter(Boolean).join(' · ');
+  if (c.kind === 'assistant') return [t('sessions.scheduledTasks.script.caller.assistant'), !compact && text(c.assistantID)].filter(Boolean).join(' · ');
+  if (c.kind === 'session') return [t('sessions.scheduledTasks.script.caller.session'), !compact && text(c.sessionID)].filter(Boolean).join(' · ');
   return t('sessions.scheduledTasks.script.caller.user');
 }
 
@@ -108,6 +108,46 @@ export function scriptErrorInfo(run: ScheduledTaskRun): ScriptErrorInfo | null {
 // ---------------------------------------------------------------- trace
 
 export const traceCallName = (e: ScriptTraceEntry) => `yuri.${e.name}`;
+export function traceLabel(entry: ScriptTraceEntry) {
+  switch (entry.name) {
+    case 'sessions.create': {
+      try {
+        if (record(JSON.parse(entry.result || '{}')).reused === true) return t('sessions.scheduledTasks.script.run.reuse');
+      } catch { /* Truncated trace fields are still available in the raw view. */ }
+      return t('sessions.scheduledTasks.script.run.create');
+    }
+    case 'sessions.prompt': return t('sessions.scheduledTasks.script.run.prompt');
+    case 'sessions.wait': return t('sessions.scheduledTasks.script.run.wait');
+    case 'assistants.send': return t('sessions.scheduledTasks.script.run.send');
+    default: return traceCallName(entry);
+  }
+}
+
+/** Each bar shares the run clock, including gaps and concurrent calls. */
+export function runTimeline(run: ScheduledTaskRun) {
+  const trace = run.trace ?? [];
+  const entries = trace.map(entry => ({ entry, start: entry.startedAt - run.startedAt, duration: entry.durationMs }));
+  const timed = entries.every(step => Number.isFinite(step.start) && step.start >= 0 && step.duration >= 0);
+  const span = entries.reduce((end, step) => Math.max(end, step.start + step.duration), run.durationMs ?? 0);
+  return entries.map(({ entry, start, duration }) => ({ entry, bar: timed && span > 0
+    ? { left: `${Math.min(99, start / span * 100)}%` as const, width: `${duration / span * 100}%` as const }
+    : null }));
+}
+
+export function runResultPreview(value: unknown) {
+  const result = record(value);
+  const markdown = typeof value === 'string' ? value : text(result.outputSummary) || text(result.summary) || text(result.text);
+  if (markdown.trim()) return { markdown, fields: [] };
+  const fields: { name: string; value: string }[] = [];
+  for (const name in result) {
+    if (!Object.hasOwn(result, name)) continue;
+    const item = result[name];
+    const display = Array.isArray(item) ? `[${item.length}]` : item && typeof item === 'object' ? `{${Object.keys(item).length}}` : String(item);
+    fields.push({ name, value: display });
+    if (fields.length === 6) break;
+  }
+  return { markdown: '', fields: fields.length ? fields : [{ name: '', value: Array.isArray(value) ? '[]' : typeof value === 'object' && value !== null ? '{}' : String(value) }] };
+}
 export function traceFailure(e: ScriptTraceEntry): string { const code = e.error?.code ?? ''; return (KNOWN as readonly string[]).includes(code) ? t(`sessions.scheduledTasks.script.error.${code}` as Parameters<typeof t>[0]) : t('sessions.scheduledTasks.script.error.call_failed'); }
 export const formatTraceMs = (ms: number) => ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
 /** `sessions.create` summaries carry the created session; anything else has none. */

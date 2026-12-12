@@ -3,9 +3,10 @@ import { Editor, type EditorDecoration, type EditorRef } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { t } from './i18n';
 import { createInterval, createMutation, createQuery, createRuntimeEvent } from './kit';
-import { SettingsActionButton, SettingsField, SettingsGroup, SettingsRow, SettingsSpinner, SettingsTextInput, SettingsValue } from './settings-controls';
+import { SettingsActionButton, SettingsGroup, SettingsRow, SettingsSpinner, SettingsTextInput } from './settings-controls';
+import { RunLogs, RunOverview, RunResult, RunTimeline } from './schedules-run-view';
 import { scheduledRunTarget, type ScheduledTaskRun } from './schedules-state';
-import { callerLabel, createScriptAiGenerator, createScriptDryRun, formatTraceMs, readScriptRun, runCancelPath, runDetailPath, runStatusLabel, scriptErrorInfo, skipReasonText, traceCallName, traceFailure, traceMarks, traceSession, type GeneratedTaskDraft } from './schedules-script';
+import { createScriptAiGenerator, createScriptDryRun, readScriptRun, runCancelPath, runDetailPath, scriptErrorInfo, skipReasonText, traceMarks, type GeneratedTaskDraft } from './schedules-script';
 import type { ChatTarget } from './model';
 import { missingScriptToolLabels, readScriptCompletions, scriptCompletions } from './schedules-script-api';
 
@@ -47,36 +48,24 @@ export function ScheduleRunReport(props: { run: ScheduledTaskRun; snapshot?: boo
   const error = computed(() => scriptErrorInfo(props.run));
   const reason = () => skipReasonText(props.run);
   const target = () => scheduledRunTarget(props.run);
+  const sourceOpen = signal(false);
   return <View class="gap-3" testID="scheduled-script-report">
     <SettingsGroup>
-      <SettingsRow label={runStatusLabel(props.run)} description={new Date(props.run.startedAt).toLocaleString()}><If when={props.run.durationMs !== null}><SettingsValue numeric>{formatTraceMs(props.run.durationMs ?? 0)}</SettingsValue></If></SettingsRow>
-      <SettingsRow separated label={t('sessions.scheduledTasks.script.run.trigger')}><SettingsValue>{t(`sessions.scheduledTasks.history.trigger.${props.run.trigger}`)}</SettingsValue></SettingsRow>
-      <If when={!!props.run.event}><SettingsRow separated layout="stacked" label={t('sessions.scheduledTasks.script.run.event')}><Text class="font-mono text-xs text-muted-foreground">{JSON.stringify(props.run.event, null, 2)}</Text></SettingsRow></If>
-      <If when={!!props.run.caller}><SettingsRow separated label={t('sessions.scheduledTasks.script.run.caller')}><SettingsValue>{callerLabel(props.run)}</SettingsValue></SettingsRow></If>
+      <RunOverview run={props.run} />
       <If when={!!reason()}><SettingsRow separated layout="stacked"><Text class="text-sm text-muted-foreground">{reason()}</Text></SettingsRow></If>
       <If when={!!error()}><SettingsRow separated layout="stacked"><Text class={props.run.status === 'error' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{error()?.line ? `${t('sessions.scheduledTasks.script.run.errorLine', { line: error()!.line! })} · ` : ''}{error()?.title}</Text><If when={!!error()?.detail || !!error()?.hint}><Text class="text-sm text-foreground">{error()?.detail ?? error()?.hint}</Text></If></SettingsRow></If>
       <If when={!!target() && !!props.onOpenSession}><SettingsRow separated><SettingsActionButton compact label={t('sessions.scheduledTasks.history.openSession')} onPress={() => { const session = target(); if (session) props.onOpenSession?.(session); }} /></SettingsRow></If>
     </SettingsGroup>
-    <If when={props.run.result !== undefined && props.run.result !== null}><SettingsField label={t('sessions.scheduledTasks.script.run.result')} layout="stacked"><Text class="font-mono text-sm text-foreground">{JSON.stringify(props.run.result, null, 2)}</Text></SettingsField></If>
-    <If when={!!props.run.logs}><SettingsField label={t('sessions.scheduledTasks.script.run.logs')} layout="stacked"><Text class="font-mono text-xs text-foreground">{props.run.logs}</Text></SettingsField></If>
-    <If when={!!props.run.trace?.length}><SettingsGroup label={t('sessions.scheduledTasks.script.run.trace')}>
-      <Each of={props.run.trace ?? []} key={entry => entry.seq}>{(entry, index) => {
-        const session = () => traceSession(entry());
-        return <SettingsRow separated={index() > 0} layout="stacked">
-        <View class="flex-row items-center justify-between gap-2"><Text class="flex-1 font-mono text-sm text-foreground">{entry().line > 0 ? `L${entry().line} · ` : ''}{traceCallName(entry())}</Text><Text class={entry().ok ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{scheduledCallStatus(entry().ok)} · {formatTraceMs(entry().durationMs)}</Text></View>
-        <Text class="font-mono text-xs text-muted-foreground">{entry().args}</Text>
-        <If when={entry().ok ? !!entry().result : true}><Text class={entry().ok ? 'font-mono text-xs text-foreground' : 'text-xs text-destructive'}>{entry().ok ? entry().result : traceFailure(entry())}</Text></If>
-        <If when={!!props.onOpenSession && !!session()?.directory}><View class="items-start"><SettingsActionButton compact label={t('sessions.scheduledTasks.history.openSession')} onPress={() => {
-          const value = session(); if (value?.directory) props.onOpenSession?.({ kind: 'session', id: value.id, directory: value.directory, title: props.run.taskName });
-        }} /></View></If>
-      </SettingsRow>;
-      }}</Each>
+    <If when={!!props.run.trace?.length}><RunTimeline run={props.run} onOpenSession={props.onOpenSession} /></If>
+    <If when={props.run.result != null}><RunResult value={props.run.result} label={t('sessions.scheduledTasks.script.run.result')} /></If>
+    <If when={!!props.run.logs}><RunLogs logs={props.run.logs ?? ''} /></If>
+    <If when={!!props.run.event}><RunResult value={props.run.event} label={t('sessions.scheduledTasks.script.run.event')} /></If>
+    <If when={props.snapshot && typeof props.run.sourceSnapshot === 'string'}><SettingsGroup>
+      <SettingsRow label={t('sessions.scheduledTasks.script.run.source')}><SettingsActionButton compact testID="run-source-toggle" label={t(sourceOpen() ? 'inlineComment.actions.showLess' : 'inlineComment.actions.showMore')} onPress={() => sourceOpen.set(!sourceOpen())} /></SettingsRow>
+      <If when={sourceOpen()}><ScheduleCode source={props.run.sourceSnapshot ?? ''} label={t('sessions.scheduledTasks.script.run.source')} line={error()?.line} trace={props.run.trace} /></If>
     </SettingsGroup></If>
-    <If when={props.snapshot && typeof props.run.sourceSnapshot === 'string'}><SettingsGroup label={t('sessions.scheduledTasks.script.run.source')}><ScheduleCode source={props.run.sourceSnapshot ?? ''} label={t('sessions.scheduledTasks.script.run.source')} line={error()?.line} trace={props.run.trace} /></SettingsGroup></If>
   </View>;
 }
-
-const scheduledCallStatus = (ok: boolean) => t(ok ? 'sessions.scheduledTasks.dialog.status.success' : 'sessions.scheduledTasks.dialog.status.error');
 
 export function ScheduleRunDetail(props: { initial: ScheduledTaskRun; active: () => boolean; onOpenSession: (target: ChatTarget) => void }) {
   const visible = () => props.active() && lifecycle() === 'active';
