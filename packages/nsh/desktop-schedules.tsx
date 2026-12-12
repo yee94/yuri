@@ -71,7 +71,7 @@ import {
   type TaskIdentity,
 } from './schedules-state';
 import { foldRuns, runStatusLabel, skipReasonText } from './schedules-script';
-import { ScheduleCode, ScheduleDependencyWarning } from './schedules-script-ui';
+import { ScheduleAssistantRequest, ScheduleCode, ScheduleDependencyWarning } from './schedules-script-ui';
 import { ScheduledRunPage } from './schedules';
 import {
   SettingsCompactPaneProvider,
@@ -766,6 +766,7 @@ function DesktopScheduleDetailInspector(props: {
     <Scroll
       style={{ flex: 1, minHeight: 0 }}
       contentStyle={{ paddingHorizontal: 18, paddingTop: 16, paddingBottom: 24, gap: 14 }}
+      keyboardShouldPersistTaps="handled"
     >
         <If
           when={!!currentItem()}
@@ -777,6 +778,7 @@ function DesktopScheduleDetailInspector(props: {
             </View>
           }
         >
+          <ScheduleAssistantRequest item={currentItem() ?? props.item} active={props.active()} disabled={isBusy() || !props.catalog.latest(props.item)} onOpen={props.onOpenSession} />
           {/* 1. Status & Primary Actions Hero Card */}
           <View style={{ ...settingsCardStyle(14), padding: 14, gap: 12 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -998,7 +1000,16 @@ export function DesktopSchedulesView() {
 }
 
 function DesktopSchedulesViewBody() {
-  const { desktopOpenSession, desktopState } = useDesktopWindowActions();
+  const { desktopOpenMainTab, desktopOpenSession, desktopState } = useDesktopWindowActions();
+  function openTarget(target: ChatTarget) {
+    if (target.kind !== 'assistant') return desktopOpenSession(target);
+    desktopState.creatingScheduleTask.set(false);
+    desktopState.editingScheduleTask.set(null);
+    desktopState.creatingBot.set(false);
+    desktopState.editingBot.set(null);
+    desktopState.selectedAssistantId.set(target.id);
+    desktopOpenMainTab('assistant');
+  }
   const p = () => desktopPalette();
   const catalog = createScheduledCatalog();
   const active = () => catalog.current() && lifecycle() === 'active';
@@ -2252,7 +2263,7 @@ function DesktopSchedulesViewBody() {
             {runs => <DesktopNavPageProvider suppressBack showTitle headerHeight={44}
               trailingAction={() => <InspectorCloseButton testID="desktop-run-close" onPress={() => inspectRuns(null)} />}>
               <SettingsCompactPaneProvider value={true}>
-                <ScheduledRunPage runs={runs()} active={active()} onOpenSession={target => desktopOpenSession(target)} />
+                <ScheduledRunPage runs={runs()} active={active()} onOpenSession={openTarget} />
               </SettingsCompactPaneProvider>
             </DesktopNavPageProvider>}
           </Each>
@@ -2276,7 +2287,7 @@ function DesktopSchedulesViewBody() {
                         <TaskEditor
                           active={!inspectedRuns()}
                           item={editingItem ?? undefined}
-                          onOpenSession={target => desktopOpenSession(target)}
+                          onOpenSession={openTarget}
                           onOpenHistory={identity => {
                             const matched = app
                               .tasks()
@@ -2323,7 +2334,7 @@ function DesktopSchedulesViewBody() {
                     onEdit={openEditInspector}
                     onRun={handleRunTask}
                     onToggle={handleToggleTask}
-                    onOpenSession={target => desktopOpenSession(target)}
+                    onOpenSession={openTarget}
                   />
                 )}
               </Each>

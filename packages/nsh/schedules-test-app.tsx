@@ -30,7 +30,7 @@ function AdmittedSchedules(props: { active: boolean }) {
     if (route.kind === 'task-run') return <ScheduledRunPage active={props.active && nav.routes().at(-1) === route} runs={route.runs} onOpenSession={onOpenSession} />;
     if (route.kind === 'task') return <ScheduledTaskDetail active={props.active && nav.routes().at(-1) === route} item={route.item} onEdit={onEdit} onOpenRun={onOpenRun} onOpenSession={onOpenSession} onDeleted={() => nav.pop()} />;
     if (route.kind === 'session') return <NavPage title="Opened native session"><Text>{route.target.id}</Text><Text>{route.target.directory}</Text></NavPage>;
-    if (route.kind === 'edit') return <TaskEditor item={route.item} active={props.active && nav.routes().at(-1) === route} onDone={() => nav.pop()} />;
+    if (route.kind === 'edit') return <TaskEditor item={route.item} active={props.active && nav.routes().at(-1) === route} onOpenSession={onOpenSession} onDone={() => nav.pop()} />;
     return <NavPage headerVisible={false} headerBackTitle=""><View class="flex-1"><ScheduledHome active={props.active && nav.routes().at(-1) === route} onCreate={onEdit} onEdit={onEdit} onOpenRun={onOpenRun} onOpenSession={onOpenSession} onOpenTask={item => nav.push({ kind: 'task', item })} /></View></NavPage>;
   }}</NavStack><NativeConfirmDialogHost /><NativeActionSheetHost /></View>;
 }

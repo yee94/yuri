@@ -14,8 +14,8 @@ import { createActive, createConfirmAction, createForm, createStore } from './ki
 import { admitAssistantMutation } from "./assistants-core";
 import { AssistantAvatarPicker } from "./assistants-avatar";
 import { isScriptTask, noteScheduledCatalogWrite, taskPaths } from "./schedules-state";
-import { newScriptTemplate, type GeneratedTaskDraft } from './schedules-script';
-import { ScheduleAiGenerator, ScheduleCode, ScheduleDependencyWarning, ScheduleDryRun } from './schedules-script-ui';
+import { newScriptTemplate } from './schedules-script';
+import { ScheduleAssistantRequest, ScheduleCode, ScheduleDependencyWarning, ScheduleDryRun } from './schedules-script-ui';
 import { CRON_EXAMPLES, cronPreview, isValidCronExpression, type CronPreview } from "./features-cron";
 import { foundationCronPreview } from "./features-schedule-date";
 import { readBotCreationDefaults, type BotDefaultSelection } from './features-bot-defaults';
@@ -400,8 +400,7 @@ export function TaskEditor(props: TaskEditorProps) {
   const formattedRuns = computed(() => { const r = cal.nextPreview(); return r?.ok ? r.formatted : []; });
   const paths = () => taskPaths({ projectId: f.projectID(), taskId: taskID() });
   const patchPath = () => f.projectID() ? paths().collection : paths().one;
-  const generating = signal(false);
-  const disabled = () => generating() || !state.interactive() || state.restoring() || state.busy() || state.committed() || state.uncertain();
+  const disabled = () => !state.interactive() || state.restoring() || state.busy() || state.committed() || state.uncertain();
   const weekdayItems = () => { const days = weekdayShortKeys.map((k, day) => ({ title: t(`sessions.scheduledTasks.dialog.schedule.weekdayShort.${k}`), day })), first = calendarPreferences().weekStartsOn; return [...days.slice(first), ...days.slice(0, first)]; };
 
   void state.initialize((value, op, ack) => {
@@ -527,46 +526,20 @@ export function TaskEditor(props: TaskEditorProps) {
     }
   }
 
-  const buildAiPayload = (prompt: string) => ({
-    prompt,
-    lockProject: !!taskID(),
-    timezone: f.timezone().trim() || new Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-    locale: activeLocale(),
-    current: {
-      projectId: f.projectID(),
-      name: f.name(),
-      schedule: { kind: f.kind(), timezone: f.timezone(), times: f.times(), time: f.time(), date: f.date(), cron: f.cron(), weekdays: f.weekdays() },
-      source: !taskID() && f.source() === starter ? undefined : f.source(),
-    },
-  });
-  const applyGeneratedDraft = (generated: GeneratedTaskDraft) => {
-    const patch: Record<string, unknown> = { source: generated.source };
-    if (generated.name) patch.name = generated.name;
-    if (!taskID() && typeof generated.projectId === 'string' && (generated.projectId === '' || app.projects().some(p => p.id === generated.projectId))) {
-      patch.projectID = generated.projectId;
-    }
-    if (generated.schedule) {
-      patch.kind = generated.schedule.kind;
-      if (generated.schedule.timezone) patch.timezone = generated.schedule.timezone;
-      if (generated.schedule.times?.length) patch.times = generated.schedule.times;
-      if (generated.schedule.weekdays?.length) patch.weekdays = generated.schedule.weekdays;
-      if (generated.schedule.date) patch.date = generated.schedule.date;
-      if (generated.schedule.time) patch.time = generated.schedule.time;
-      if (generated.schedule.cron) patch.cron = generated.schedule.cron;
-    }
-    form.patch(patch);
-  };
-
   const timeField = (testID: string, value: () => string, onChange: (v: string) => void) =>
     <TimeField testID={testID} class="shrink min-w-0" style={{ ...nativeDensity().settings.control, paddingHorizontal: 0, gap: 0 }} disabled={disabled()} precision="minute" hourCycle={calendarPreferences().hourCycle} value={value()} onChange={e => onChange(e.value)} segmentClass={isDesktop() ? 'h-7 min-w-7 text-xs text-foreground focus:bg-accent rounded-md' : 'min-h-9 min-w-9 text-sm text-foreground focus:bg-accent rounded-lg'} separatorClass="text-sm text-foreground" accessibilityLabel={t('sessions.scheduledTasks.editor.time.label')} />;
   return <NavPage headerBackTitle="" overlayContent popOnBack={!navigation.blocked()} popOnSwipe={!navigation.blocked()} onBackPress={() => { if (isDesktop()) { void navigation.cancel(); } else { navigation.back(); } }}
     headerRight={<View class="flex-row items-center gap-1.5">
       <If when={!!taskID()}><NativeActionMenuButton testID="features-task-more" title={text(taskAuthority().name)} class={isDesktop() ? 'disabled:opacity-40' : navigationIconActionClass('group')} style={isDesktop() ? desktopIconButtonStyle('ghost', 'md') : undefined} hoverStyle={isDesktop() ? desktopIconButtonHoverStyle('ghost') : undefined} activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined} disabled={disabled() || props.active === false} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: f.name() })} items={taskMenuItems()} onSelect={choice => { void handleMenuAction(choice); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></NativeActionMenuButton></If>
-      {editorSaveButton(state, { testID: 'features-task-save', saveLabel: 'sessions.scheduledTasks.editor.actions.save', disabled: generating(), onSave: () => { void save(); } })}
+      {editorSaveButton(state, { testID: 'features-task-save', saveLabel: 'sessions.scheduledTasks.editor.actions.save', onSave: () => { void save(); } })}
     </View>}
     title={t(props.item ? "sessions.scheduledTasks.editor.title.edit" : "sessions.scheduledTasks.editor.title.new")} class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}>
     <Scroll testID="task-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled" onScrollDragEnd={settingsPullToRefresh(() => { if (!disabled() && cal.error()) void loadCalendarPreferences(); })}>
-      <ScheduleAiGenerator initialModel={selected} onBusy={value => generating.set(value)} disabled={disabled()} request={state.request} current={state.current} active={props.active !== false && !historyOpen()} buildPayload={buildAiPayload} onApply={applyGeneratedDraft} />
+      <If when={!!props.onOpenSession}>
+        <ScheduleAssistantRequest item={props.item} disabled={disabled()} active={state.interactive() && !historyOpen()}
+          submit={work => { void navigation.cancel(() => { void state.perform(work); }); }}
+          onOpen={target => props.onOpenSession?.(target)} />
+      </If>
       <SettingsGroup>
         <SettingsRow label={t('sessions.scheduledTasks.dialog.project.label')}><SettingsSelect label={t('sessions.scheduledTasks.dialog.project.label')} value={f.projectID()} searchable items={[{ value: '', title: t('sessions.scheduledTasks.script.scope.global') }, ...app.projects().map(p => ({ value: p.id, title: p.name }))]} disabled={disabled() || !!taskID()} onChange={v => {
           form.setField('projectID', v);

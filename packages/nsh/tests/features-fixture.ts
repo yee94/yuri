@@ -171,7 +171,7 @@ export function featureFixture(options: {
       },
     },
     './schedules-script': { newScriptTemplate: () => 'return 1;' },
-    './schedules-script-ui': { ScheduleAiGenerator: 'ScheduleAiGenerator', ScheduleCode: 'ScheduleCode', ScheduleDependencyWarning: 'ScheduleDependencyWarning', ScheduleDryRun: 'ScheduleDryRun' },
+    './schedules-script-ui': { ScheduleAssistantRequest: 'ScheduleAssistantRequest', ScheduleCode: 'ScheduleCode', ScheduleDependencyWarning: 'ScheduleDependencyWarning', ScheduleDryRun: 'ScheduleDryRun' },
     './features-cron': cron,
     './features-schedule-date': scheduleDate,
     './features-bot-defaults': botDefaults,

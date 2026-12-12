@@ -15,7 +15,7 @@ import { app } from './state';
 import { createInterval, createPullToRefresh, createQuery, createRuntimeEvent, createStore } from './kit';
 import { createScheduledCatalog, createScheduledHistory, fetchScheduledTask, findScheduledTask, isScriptRun, isScriptTask, scheduledRunTarget, scheduledStatusLabel, scheduleSummary, sortScheduledTasks, taskIdentity, taskKey, taskPaths, type ScheduledTaskRun, type TaskIdentity } from './schedules-state';
 import { foldRuns, runStatusLabel, skipReasonText } from './schedules-script';
-import { ScheduleCode, ScheduleDependencyWarning, ScheduleRunGroupDetail } from './schedules-script-ui';
+import { ScheduleAssistantRequest, ScheduleCode, ScheduleDependencyWarning, ScheduleRunGroupDetail } from './schedules-script-ui';
 import { ScheduledHistoryEmpty } from './features-history';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { assistantContacts, readAssistantSnapshot, snapshotBots } from './assistants-core';
@@ -269,6 +269,7 @@ function ScheduledTaskDetailBody(props: DetailActions & { item: Row }) {
     </View>}>
     <History detail active={active()} identity={taskIdentity(props.item)} onOpenRun={props.onOpenRun} onOpenSession={props.onOpenSession} header={<View style={{ gap: settingsPageContent().gap }}>
       <If when={!!currentItem() && catalog.current()} else={<Text class="py-4 text-muted-foreground">{t('sessions.scheduledTasks.dialog.empty.noTasks')}</Text>}>
+        <ScheduleAssistantRequest item={currentItem() ?? props.item} active={active()} disabled={catalog.busy(props.item) || !catalog.latest(props.item)} onOpen={props.onOpenSession} />
         <SettingsGroup>
           <SettingsRow layout="stacked"><View class="flex-row items-center" style={nativeDensity().settings.rowColumns}>
             <StatusIcon task={task()} active={active()} />

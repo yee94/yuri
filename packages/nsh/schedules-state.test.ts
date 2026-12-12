@@ -33,6 +33,44 @@ vi.mock('./confirm-dialog', () => ({ showNativeConfirm: vi.fn() }));
 const deferred = () => { let resolve!: (value: unknown) => void; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const task = (id = 't /', projectId = 'p /', enabled = true) => ({ projectId, task: { id, name: id, enabled, schedule: { kind: 'daily', time: '09:00' }, execution: { prompt: 'Review', providerID: 'test', modelID: 'test' }, state: {} } });
 const run = (id = 'newest') => ({ id, projectId: 'p /', taskId: 't /', taskName: 'Daily', trigger: 'manual', status: 'success', sessionId: 'session', directory: '/old-worktree', error: null, startedAt: 1000, finishedAt: 2000, durationMs: 1000 });
+it('describes assistant, session, plugin, model, github and truncated trace entries for at-a-glance cards', async () => {
+  const { describeRunTrace } = await import('./schedules-script');
+  const data = {
+    ...run(),
+    trigger: 'manual' as const,
+    status: 'success' as const,
+    trace: [
+      { seq: 1, line: 1, name: 'models.match', ok: true, args: '["auto deepseek flash"]', result: '{"providerID":"magpie","modelID":"auto-deepseek-flash"}', startedAt: 1000, durationMs: 12 },
+      { seq: 2, line: 2, name: 'sessions.create', ok: true, args: '[{"project":"p /","prompt":"Check CI logs","model":{"providerID":"magpie","modelID":"auto-deepseek-flash"}}]', result: '{"sessionID":"ses_1","directory":"/workspace/project","reused":false,"status":"idle","outputSummary":"All tests green"}', startedAt: 1012, durationMs: 420 },
+      { seq: 3, line: 3, name: 'sessions.prompt', ok: true, args: '["ses_1","Follow up very long prompt without closing quote', result: '{"status":"idle"}', startedAt: 1432, durationMs: 120 },
+      { seq: 4, line: 4, name: 'assistants.send', ok: true, args: '["ast_1","Say hi every morning"]', result: '{"replied":true,"text":"Hi there!"}', startedAt: 1552, durationMs: 80 },
+      { seq: 5, line: 5, name: 'assistants.send', ok: true, args: '["ast_1","Background check"]', result: '{"replied":false}', startedAt: 1632, durationMs: 60 },
+      { seq: 6, line: 6, name: 'plugins.wecom.send', ok: true, args: '[{"chatId":"ops","text":"CI fixed"}]', result: '[redacted]', startedAt: 1692, durationMs: 45 },
+      { seq: 7, line: 7, name: 'github.issues.list', ok: true, args: '[{"project":"p /"}]', result: '{"items":[{"title":"Fix startup crash"},{"title":"Add docs"}]}', startedAt: 1737, durationMs: 90 },
+    ],
+  };
+  const steps = describeRunTrace(data, {
+    projects: [{ id: 'p /', name: 'Yuri Repo', path: '/workspace/project' }],
+    assistants: [{ id: 'ast_1', name: 'Morning Bot', effectiveWorkspacePath: '/bot' }],
+  });
+  expect(steps[0]?.summary).toMatchObject({ kind: 'model', icon: 'sparkling', target: 'auto-deepseek-flash' });
+  expect(steps[0]?.summary.details[0]?.value).toBe('auto deepseek flash → magpie/auto-deepseek-flash');
+  expect(steps[1]?.summary).toMatchObject({ kind: 'session', icon: 'chat-new', target: 'Yuri Repo', meta: 'magpie/auto-deepseek-flash' });
+  expect(steps[1]?.summary.details.map(d => d.value)).toEqual(['Check CI logs', 'All tests green']);
+  expect(steps[1]?.summary.action?.target).toMatchObject({ kind: 'session', id: 'ses_1', directory: '/workspace/project' });
+  expect(steps[2]?.summary).toMatchObject({ kind: 'session', target: 'Yuri Repo' });
+  expect(steps[2]?.summary.details[0]?.value).toBe('Follow up very long prompt without closing quote…');
+  expect(steps[2]?.summary.action).toBeUndefined();
+  expect(steps[3]?.summary).toMatchObject({ kind: 'assistant', icon: 'ai-agent', target: 'Morning Bot' });
+  expect(steps[3]?.summary.details.map(d => d.value)).toEqual(['Say hi every morning', 'Hi there!']);
+  expect(steps[3]?.summary.action?.target).toEqual({ kind: 'assistant', id: 'ast_1', title: 'Morning Bot', directory: '/bot' });
+  expect(steps[4]?.summary.details[1]?.value).toBe('sessions.scheduledTasks.script.run.outcome.silent');
+  expect(steps[5]?.summary).toMatchObject({ kind: 'plugin', icon: 'plug', target: 'wecom · send' });
+  expect(steps[5]?.summary.details.map(d => d.value)).toEqual(['text: CI fixed · chatId: ops', 'sessions.scheduledTasks.script.run.outcome.redacted']);
+  expect(steps[6]?.summary).toMatchObject({ kind: 'github', icon: 'github', target: 'Yuri Repo' });
+  expect(steps[6]?.summary.details[0]?.value).toContain('Fix startup crash');
+});
+
 it('plots concurrent calls on the same clock and omits bars when legacy timestamps are missing', async () => {
   const { runTimeline } = await import('./schedules-script');
   const first = { seq: 1, line: 1, name: 'sessions.create', ok: true, args: '[]', startedAt: 1100, durationMs: 500 };
@@ -286,45 +324,6 @@ describe('scheduled run history native paging', () => {
     expect(globalTpl).not.toContain("status === 'failed'");
   });
 
-  it('starts AI generation non-blockingly, polls until done, applies draft, and maps no_model', async () => {
-    const { createScriptAiGenerator } = await import('./schedules-script');
-    const applied: unknown[] = [];
-    harness.request
-      .mockResolvedValueOnce({ job: { id: 'gen_1', status: 'running' } })
-      .mockResolvedValueOnce({ job: { id: 'gen_1', status: 'done', draft: { name: 'Check', projectId: 'prj_1', source: 'return 1;' } } });
-    const gen = createScriptAiGenerator({ request: harness.request, current: () => true, active: () => true, onApplied: d => applied.push(d) });
-    await gen.start({ prompt: 'daily check' });
-    expect(gen.phase()).toBe('running');
-    await gen.refresh();
-    expect(gen.phase()).toBe('done');
-    expect(applied).toEqual([{ name: 'Check', projectId: 'prj_1', source: 'return 1;' }]);
-
-    harness.request.mockResolvedValueOnce({ job: { id: 'gen_2', status: 'error', errorCode: 'no_model' } });
-    await gen.start({ prompt: 'another' });
-    expect(gen.phase()).toBe('failed');
-    expect(gen.errorKey()).toBe('noModel');
-  });
-  it('ignores late drafts after cancellation and releases the editor after repeated poll failures', async () => {
-    const { createScriptAiGenerator } = await import('./schedules-script');
-    const pending = deferred(), onApplied = vi.fn();
-    const gen = createScriptAiGenerator({ request: harness.request, current: () => true, onApplied });
-    const job = { id: 'generation', status: 'running' };
-    harness.request.mockResolvedValueOnce({ job }).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ cancelled: true });
-    await gen.start({ prompt: 'hello' });
-    const refresh = gen.refresh();
-    await gen.cancel();
-    pending.resolve({ job: { ...job, status: 'done', draft: { source: 'return 1;' } } });
-    await refresh;
-    expect(onApplied).not.toHaveBeenCalled();
-    expect(gen.phase()).toBe('idle');
-    harness.request.mockResolvedValueOnce({ job }).mockRejectedValue(new Error('offline'));
-    await gen.start({ prompt: 'hello' });
-    await gen.refresh();
-    expect(gen.phase()).toBe('running');
-    await gen.refresh();
-    await gen.refresh();
-    expect(gen.phase()).toBe('failed');
-  });
   it('paginates global history with opaque encoded cursor, stable order and deduplication', async () => {
     const { createScheduledHistory } = await import('./schedules-state'); const history = createScheduledHistory();
     harness.request.mockResolvedValueOnce({ runs: [run()], nextCursor: 'opaque+/=', complete: false }); await history.load();
