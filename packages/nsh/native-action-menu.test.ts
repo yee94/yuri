@@ -83,6 +83,7 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './i18n') return { t: (key: string) => key };
       if (id === './native-sheet') return { androidSheetGrabberHeight: 24, NativeSheet: 'NativeSheet' };
+      if (id === './mobile-press-motion') return { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) };
       if (id === './desktop-theme') {
         return {
           DESKTOP_GLASS_POPOVER_FADE_STYLE: { opacity: 0 },

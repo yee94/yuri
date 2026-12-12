@@ -263,6 +263,7 @@ function loadBackgroundWork(options: {
           unwrap: (v: unknown) => v,
         };
       }
+      if (id === './mobile-press-motion') return { mobilePressClass: () => '' };
       if (id === './navigation-actions') return { navigationIconActionClass: () => 'size-11 items-center justify-center' };
       if (id === './chat-background-work-model') {
         return {

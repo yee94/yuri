@@ -388,7 +388,7 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
   }).outputText;
 
-  function mountQueue(options: { os: 'macos' | 'windows' | 'ios' | 'android'; desktop: boolean; items?: Row[]; reorderInbox?: ReturnType<typeof vi.fn> }) {
+  function mountQueue(options: { os: 'macos' | 'windows' | 'ios' | 'android'; desktop: boolean; items?: Row[]; reorderInbox?: ReturnType<typeof vi.fn>; zoom?: () => number }) {
     const cleanups: Array<() => void> = [];
     const hapticsImpact = vi.fn();
     const makeSignal = <T,>(initial: T) => {
@@ -485,7 +485,7 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
       cancelInbox: async () => true,
       reorderInbox,
     };
-    const tree = queueExports.NativeChatQueue({ chat });
+    const tree = queueExports.NativeChatQueue({ chat, zoom: options.zoom });
     const collect = (value: unknown): Node[] => {
       if (Array.isArray(value)) return value.flatMap(collect);
       if (!value || typeof value !== 'object' || !('props' in value)) return [];
@@ -508,7 +508,7 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
     items.forEach((item, index) => {
       const row = nodes.find(n => n.props.testID === `queue-row-${item.id}`)!;
       row.props.ref({
-        measure: vi.fn(async () => ({ pagePosition: { x: 16, y: 104 + index * 36 }, bounds: { size: { width: 328, height: 32 } } })),
+        measure: vi.fn(async () => ({ pagePosition: { x: 16, y: 104 + index * 36 * (options.zoom?.() ?? 1) }, bounds: { size: { width: 328, height: 32 } } })),
       });
     });
     return {
@@ -526,6 +526,18 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
     pageY: y,
     pointerType,
     touches: Array.from({ length: count }, (_, i) => ({ identifier: i + 1 })),
+  });
+
+  it.each([1, 0.8])('Windows at zoom %s: quick upward drag commits once after measurement', async zoom => {
+    const f = mountQueue({ os: 'windows', desktop: true, zoom: () => zoom });
+    const handle = f.find('queue-reorder-q2').props;
+    handle.onTouchStartCapture(pointer(104 + 52 * zoom, 'mouse'));
+    handle.onTouchMoveCapture(pointer(104 + 16 * zoom, 'mouse'));
+    handle.onTouchEndCapture(pointer(104 + 16 * zoom, 'mouse', 0));
+    handle.onResponderRelease(pointer(104 + 16 * zoom, 'mouse', 0));
+    await flush();
+    expect(f.reorderInbox).toHaveBeenCalledExactlyOnceWith('q2', 'q1');
+    f.dispose();
   });
 
   it.each(['macos', 'windows'] as const)('PC desktop (%s): dragging handle or preview text reorders immediately with mouse', async os => {

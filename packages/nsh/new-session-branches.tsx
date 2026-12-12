@@ -1,3 +1,4 @@
+import { mobilePressClass } from './mobile-press-motion';
 import { unique } from 'radashi';
 import { computed, effect, Keyboard, keyboardFrame, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
@@ -23,7 +24,7 @@ import { app } from './state';
 
 type Branches = { all: string[]; current: string; recency: Record<string, BranchRecencySource>; canCreateWithoutCheckout: boolean };
 type Worktree = { path: string; branch: string; name: string };
-const row = 'min-h-[54px] px-3 py-2 flex-row items-center gap-3 rounded-xl active:bg-accent disabled:opacity-40';
+const row = () => `min-h-[54px] px-3 py-2 flex-row items-center gap-3 rounded-xl ${mobilePressClass('row')} disabled:opacity-40`;
 const card = 'bg-card rounded-2xl overflow-hidden p-1';
 const field = 'min-h-12 rounded-xl bg-secondary px-3 text-foreground android:placeholder:text-foreground/70';
 
@@ -133,14 +134,14 @@ export function NewSessionBranches(props: { owner: NativeNewSessionOwner; catalo
   const section = (title: string) => <Text class="px-3 pt-2 pb-1 text-xs font-semibold text-muted-foreground">{title}</Text>;
   const branchRow = (item: RankedBranchItem) => {
     const selected = () => item.source === 'local' && item.label === selectedBranch();
-    return <Button testID={`new-session-branch-${item.source}-${item.label}`} class={row} selected={selected()} disabled={unavailable() || state.loading()} onPress={() => chooseRef(item)}>
+    return <Button testID={`new-session-branch-${item.source}-${item.label}`} class={row()} selected={selected()} disabled={unavailable() || state.loading()} onPress={() => chooseRef(item)}>
       <Icon name="git-branch" size={18} /><Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{item.label}</Text>
       <If when={selected()} else={<If when={item.source === 'local' && byBranch().has(item.label)}><Text class="text-xs text-muted-foreground">{t('gitView.branch.worktreeBadge')}</Text></If>}><Text class="text-xs text-primary">{t('gitView.branch.currentBadge')}</Text></If>
     </Button>;
   };
-  const header = (title: string, back: () => void) => <View class="flex-row items-center gap-2"><Button testID="new-session-branch-back" class="size-11 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40" disabled={unavailable()} accessibilityLabel={t('header.actions.backAria')} onPress={back}><Icon name="arrow-left" size={18} /></Button><Text class="flex-1 min-w-0 text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{title}</Text></View>;
+  const header = (title: string, back: () => void) => <View class="flex-row items-center gap-2"><Button testID="new-session-branch-back" class={`size-11 items-center justify-center rounded-xl disabled:opacity-40 ${mobilePressClass('icon')}`} disabled={unavailable()} accessibilityLabel={t('header.actions.backAria')} onPress={back}><Icon name="arrow-left" size={18} /></Button><Text class="flex-1 min-w-0 text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{title}</Text></View>;
   const actionIcon = (action: 'checkout' | 'worktree' | 'branch', icon: 'arrow-left-right' | 'git-branch' | 'add') => <View class={state.acting() === action && props.active() && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : ''}><Icon name={state.acting() === action ? 'loader-4' : icon} size={18} /></View>;
-  const menuBtn = (testID: string, icon: ReturnType<typeof actionIcon>, label: string, disabled: boolean, onPress: () => void) => <Button testID={testID} class={row} disabled={disabled} onPress={onPress}>{icon}<Text class="text-sm font-medium text-foreground">{label}</Text></Button>;
+  const menuBtn = (testID: string, icon: ReturnType<typeof actionIcon>, label: string, disabled: boolean, onPress: () => void) => <Button testID={testID} class={row()} disabled={disabled} onPress={onPress}>{icon}<Text class="text-sm font-medium text-foreground">{label}</Text></Button>;
 
   return <View class="flex-1">
     <NativeModelPickerHandle sheet={props.sheet} /><NativeToast testID="new-session-branch-toast" message={state.notice()} active={props.active()} />
@@ -154,7 +155,7 @@ export function NewSessionBranches(props: { owner: NativeNewSessionOwner; catalo
           </>}>
             <If when={ranked().matching.length}>{section(t('session.newWorktree.matchingBranches'))}<Each of={ranked().matching.slice(0, DEFAULT_BRANCH_RENDER_LIMIT)}>{item => branchRow(item())}</Each></If>
           </If>
-          <If when={visibleTargets().length}>{section(t('chat.chatInput.worktrees'))}<Each of={visibleTargets()}>{item => <Button testID={`new-session-worktree-${item().path}`} class={`${row} min-h-[64px]`} selected={item().path === owner.directory} disabled={unavailable()} onPress={() => chooseTarget(item().path)}><Icon name="folder" size={18} /><View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{item().branch || item().name || item().path}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{item().name || item().path}</Text></View><If when={item().path === owner.directory}><Text class="text-xs text-primary">{t('gitView.branch.currentBadge')}</Text></If></Button>}</Each></If>
+          <If when={visibleTargets().length}>{section(t('chat.chatInput.worktrees'))}<Each of={visibleTargets()}>{item => <Button testID={`new-session-worktree-${item().path}`} class={`${row()} min-h-[64px]`} selected={item().path === owner.directory} disabled={unavailable()} onPress={() => chooseTarget(item().path)}><Icon name="folder" size={18} /><View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{item().branch || item().name || item().path}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{item().name || item().path}</Text></View><If when={item().path === owner.directory}><Text class="text-xs text-primary">{t('gitView.branch.currentBadge')}</Text></If></Button>}</Each></If>
         </View></If>
         <If when={!state.loading() && !state.failed() && !visibleTargets().length && (state.search().trim() ? !ranked().matching.length : !ranked().otherLocal.length && !ranked().otherRemote.length)}><Text class="px-2 py-3 text-sm text-muted-foreground">{t('gitView.branch.empty')}</Text></If>
       </Scroll>
@@ -165,7 +166,7 @@ export function NewSessionBranches(props: { owner: NativeNewSessionOwner; catalo
         </View>}>
           <View class={card}>
             {header(`${t('gitView.branch.pushToPrefix')} ${normalizedName()} ${t('gitView.branch.pushToSuffix')}`, () => setState('createStep', 'name'))}
-            <Scroll class="max-h-[176px]" keyboardShouldPersistTaps="handled"><Each of={remoteNames()}>{remote => <Button testID={`new-session-branch-remote-target-${remote()}`} class={row} disabled={unavailable()} onPress={() => createBranch(remote())}><Icon name="git-repository" size={18} /><Text class="flex-1 text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{remote()}</Text></Button>}</Each></Scroll>
+            <Scroll class="max-h-[176px]" keyboardShouldPersistTaps="handled"><Each of={remoteNames()}>{remote => <Button testID={`new-session-branch-remote-target-${remote()}`} class={row()} disabled={unavailable()} onPress={() => createBranch(remote())}><Icon name="git-repository" size={18} /><Text class="flex-1 text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{remote()}</Text></Button>}</Each></Scroll>
           </View>
         </If>}>
           <View class="flex-row gap-2 items-center">
@@ -202,5 +203,5 @@ function DraftWorktreeForm(props: { sheet: ModelPickerSheet; owner: NativeNewSes
     if (!path || !props.active()) return;
     void catalog.refreshWorktrees().catch(() => {}); props.onChoose(normalizeWorkspacePath(path));
   }
-  return <View class="flex-1 pt-3"><NativeWorktreeFields sheet={props.sheet} form={form} pending={form.submitting} error={() => ''} title fieldClass={field} quietClass={row} actionClass="min-h-11 rounded-xl bg-secondary items-center justify-center active:bg-accent" onClose={props.onCancel} onSubmit={() => { void submit(); }} /></View>;
+  return <View class="flex-1 pt-3"><NativeWorktreeFields sheet={props.sheet} form={form} pending={form.submitting} error={() => ''} title fieldClass={field} quietClass={row()} actionClass={`min-h-11 rounded-xl bg-secondary items-center justify-center ${mobilePressClass('control')}`} onClose={props.onCancel} onSubmit={() => { void submit(); }} /></View>;
 }

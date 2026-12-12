@@ -5,6 +5,10 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { androidFloatingTabBar, nativeControlScale, nativeLayoutDensity } from './native-density';
+import * as pressMotion from './mobile-press-motion';
+
+const reduced = vi.hoisted(() => ({ value: false }));
+vi.mock('nsh', () => ({ platform: { desktop: false }, reduceMotion: () => reduced.value }));
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +26,8 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
     if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding, os), nativeChatTextStyle: () => ({ fontSize: 13 }), nativeAppearance: { current: () => null } };
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
+    if (id === './mobile-press-motion') return pressMotion;
+    if (id === './desktop-theme') return {};
     if (id === './glass-surface') return { androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
@@ -132,7 +138,8 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
 });
 
-it('Android floating tab bar and usage dock share compact 54dp geometry while iOS orb stays 62pt', () => {
+it.each([false, true])('Android tabs respect reduced motion (%s) and share compact 54dp geometry with the usage dock while iOS orb stays 62pt', (reduceMotion) => {
+  reduced.value = reduceMotion;
   const tabBar = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
   const androidOrb = load('usage-dock-bar.tsx', 100, 'android') as unknown as typeof import('./usage-dock-bar');
   const iosOrb = load('usage-dock-bar.tsx', 100, 'ios') as unknown as typeof import('./usage-dock-bar');
@@ -163,7 +170,12 @@ it('Android floating tab bar and usage dock share compact 54dp geometry while iO
     borderRadius: androidFloatingTabBar.height / 2,
     padding: androidFloatingTabBar.padding,
   });
-  const firstTab = (capsule.children[0] as Node[])[0]!;
+  const tabs = capsule.children[0] as Node[];
+  for (const tab of tabs) {
+    expect(tab.props.style).toMatchObject(pressMotion.mobilePressTransition('control'));
+    expect(tab.props.activeStyle).toEqual(pressMotion.mobilePressActiveStyle('control'));
+  }
+  const firstTab = tabs[0]!;
   expect(firstTab.props.style).toMatchObject({
     height: androidFloatingTabBar.tabHeight,
     borderRadius: androidFloatingTabBar.tabHeight / 2,

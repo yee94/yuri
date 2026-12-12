@@ -1,4 +1,4 @@
-import { reduceMotion, type ViewStyle } from 'nsh';
+import { platform, reduceMotion, type ViewStyle } from 'nsh';
 
 export type MobilePressPreset = 'header' | 'row' | 'card' | 'control' | 'icon';
 
@@ -8,51 +8,36 @@ const REDUCED_TRANSITION: ViewStyle = Object.freeze({
   transitionTimingFunction: 'ease-out',
 });
 
-const SPRING_TRANSITIONS: Readonly<Record<MobilePressPreset, ViewStyle>> = Object.freeze({
-  header: Object.freeze({
-    transitionProperty: 'transform, opacity',
-    transitionTimingFunction: 'spring(460, 26)',
-  }),
-  row: Object.freeze({
-    transitionProperty: 'transform, opacity',
-    transitionTimingFunction: 'spring(480, 26)',
-  }),
-  card: Object.freeze({
-    transitionProperty: 'transform, opacity',
-    transitionTimingFunction: 'spring(450, 25)',
-  }),
-  control: Object.freeze({
-    transitionProperty: 'transform, opacity',
-    transitionTimingFunction: 'spring(500, 25)',
-  }),
-  icon: Object.freeze({
-    transitionProperty: 'transform, opacity',
-    transitionTimingFunction: 'spring(520, 24)',
-  }),
-});
+function pressPreset(scale: number, opacity: number, stiffness: number, damping: number, reducedOpacity: number) {
+  return {
+    transition: Object.freeze<ViewStyle>({ transitionProperty: 'transform, opacity', transitionTimingFunction: `spring(${stiffness}, ${damping})` }),
+    active: Object.freeze<ViewStyle>({ transform: [{ scale }], opacity }),
+    reduced: Object.freeze<ViewStyle>({ opacity: reducedOpacity }),
+    classes: `transition-[transform,opacity] ease-spring-[${stiffness},${damping}] active:scale-[${scale}] active:opacity-${Math.round(opacity * 100)}`,
+    reducedClasses: `transition-opacity duration-100 ease-out active:opacity-${Math.round(reducedOpacity * 100)}`,
+  };
+}
 
-const SPRING_ACTIVE_STYLES: Readonly<Record<MobilePressPreset, ViewStyle>> = Object.freeze({
-  header: Object.freeze({ transform: [{ scale: 0.972 }], opacity: 0.78 }),
-  row: Object.freeze({ transform: [{ scale: 0.972 }], opacity: 0.74 }),
-  card: Object.freeze({ transform: [{ scale: 0.976 }], opacity: 0.78 }),
-  control: Object.freeze({ transform: [{ scale: 0.94 }], opacity: 0.76 }),
-  icon: Object.freeze({ transform: [{ scale: 0.86 }], opacity: 0.62 }),
-});
+const presets = {
+  header: pressPreset(0.972, 0.78, 460, 26, 0.72),
+  row: pressPreset(0.972, 0.74, 480, 26, 0.7),
+  card: pressPreset(0.976, 0.78, 450, 25, 0.72),
+  control: pressPreset(0.94, 0.76, 500, 25, 0.7),
+  icon: pressPreset(0.86, 0.62, 520, 24, 0.6),
+};
 
-const REDUCED_ACTIVE_STYLES: Readonly<Record<MobilePressPreset, ViewStyle>> = Object.freeze({
-  header: Object.freeze({ opacity: 0.72 }),
-  row: Object.freeze({ opacity: 0.7 }),
-  card: Object.freeze({ opacity: 0.72 }),
-  control: Object.freeze({ opacity: 0.7 }),
-  icon: Object.freeze({ opacity: 0.6 }),
-});
+/** For shared controls whose callers supply a class string only. */
+export function mobilePressClass(preset: MobilePressPreset): string {
+  if (platform.desktop) return 'active:bg-accent';
+  return reduceMotion() ? presets[preset].reducedClasses : presets[preset].classes;
+}
 
 /**
  * Compositor-only native spring transition (`transform` + `opacity`) for mobile touch targets.
  * Runs entirely on the native UI thread with zero JS signals, zero layout passes, and pre-frozen styles.
  */
 export function mobilePressTransition(preset: MobilePressPreset = 'row'): ViewStyle {
-  return reduceMotion() ? REDUCED_TRANSITION : SPRING_TRANSITIONS[preset];
+  return reduceMotion() ? REDUCED_TRANSITION : presets[preset].transition;
 }
 
 /**
@@ -60,7 +45,7 @@ export function mobilePressTransition(preset: MobilePressPreset = 'row'): ViewSt
  * Preserves relative dimming when a resting element already has `baseOpacity < 1`.
  */
 export function mobilePressActiveStyle(preset: MobilePressPreset = 'row', baseOpacity?: number): ViewStyle {
-  const base = reduceMotion() ? REDUCED_ACTIVE_STYLES[preset] : SPRING_ACTIVE_STYLES[preset];
+  const base = reduceMotion() ? presets[preset].reduced : presets[preset].active;
   if (baseOpacity === undefined || baseOpacity >= 1) return base;
   const activeOpacity = typeof base.opacity === 'number'
     ? Math.max(0.25, Number((baseOpacity * base.opacity).toFixed(3)))

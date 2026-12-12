@@ -90,7 +90,7 @@ describe('native picker AX container props contract (source only, not UIKit)', (
   it.each(['model', 'agent'] as const)('embedded Chat %s keeps its label and real content without merging child controls', tab => {
     const { source, root, element } = picker('chat-models.tsx', 'ChatModels');
     expect(root.tagName.getText(source)).toBe('View');
-    expect(propsOf(root.attributes, source, { tab, t: (key: string) => key })).toEqual({
+    expect(propsOf(root.attributes, source, { tab, desktop: false, autoHeight: false, t: (key: string) => key })).toEqual({
       class: 'flex-1 bg-background', role: 'group', accessible: false,
       accessibilityLabel: tab === 'model' ? 'chat.modelControls.selectModel' : 'chat.modelControls.selectAgent',
     });

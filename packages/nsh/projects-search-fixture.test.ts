@@ -38,6 +38,7 @@ function controllerFor(host: Host, focus: () => string | undefined) {
   const source = ts.transpileModule(readFileSync(path.join(root, 'projects-search.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
   const scope = createProjectsScopeVM((name, input) => host.call(name, input), 'search-fixture', host.call('connection.list', {}));
   const imports: Record<string, unknown> = {
+    './mobile-press-motion': { mobilePressClass: () => '' },
     nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
     './state': scope.state, './page-operations': scope.operations,
     '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata: () => null }, './appearance': {}, './projects-icon': {}, './projects-presentation': {},

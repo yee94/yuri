@@ -3,6 +3,7 @@ import { Button, Menu, MenuItem } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { Icon } from './Icon';
+import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
 import {
@@ -171,7 +172,7 @@ export function NativeActionSheetHost() {
     >
       <View class="flex-row items-center justify-between shrink-0" style={{ height: headerHeight, marginBottom: headerGap, paddingHorizontal: 16 }}>
         <Text testID={`${baseID()}-title`} class="flex-1 font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{entry().options.title}</Text>
-        <Button testID={`${baseID()}-close`} class="size-9 items-center justify-center rounded-full active:bg-accent" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => dismiss(entry(), null)}>
+        <Button testID={`${baseID()}-close`} class="size-9 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => dismiss(entry(), null)}>
           <Icon name="close" size={20} color={token('muted-foreground')} />
         </Button>
       </View>
@@ -181,8 +182,8 @@ export function NativeActionSheetHost() {
             const destructive = () => item().role === 'destructive';
             return <Button
               testID={`${baseID()}-option-${item().id}`}
-              class={`relative flex-row items-center gap-3 px-4 active:bg-accent disabled:opacity-50 ${destructive() && !dark() ? 'bg-background' : ''}`}
-              style={{ height: rowHeight }}
+              class={`relative flex-row items-center gap-3 px-4 disabled:opacity-50 ${destructive() && !dark() ? 'bg-background' : ''}`}
+              style={{ height: rowHeight, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')}
               disabled={item().disabled}
               onPress={() => {
                 if (item().disabled || closing()) return;
@@ -287,9 +288,9 @@ export function NativeActionMenuButton(props: NativeActionMenuButtonProps) {
     <Button
       testID={props.testID}
       class={props.class}
-      style={props.style}
+      style={{ ...mobilePressTransition('icon'), ...props.style }}
       hoverStyle={props.hoverStyle}
-      activeStyle={props.activeStyle}
+      activeStyle={props.activeStyle ?? mobilePressActiveStyle('icon')}
       disabled={props.disabled || props.items.length === 0}
       accessibilityLabel={props.accessibilityLabel}
       onPress={() => {

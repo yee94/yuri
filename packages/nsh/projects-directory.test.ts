@@ -33,7 +33,7 @@ beforeEach(() => {
     '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath }, './runtime': { request, bindRemoteRequest: (_scope: unknown, target: { hostId: string }) => (...args: [string, string?, unknown?]) => remoteRequest(target.hostId, ...args) }, '../ui/src/lib/remote-projects/types': remoteProjectTypes, './state': { app, epoch: () => generation, captureHostRequest: () => request },
     '../ui/src/lib/workspacePaths': workspacePaths,
     './projects-remote-catalog': {}, './kit/store': storeExports,
-    './navigation-inset': {}, './navigation-page': {},
+    './mobile-press-motion': { mobilePressClass: () => '' }, './navigation-inset': {}, './navigation-page': {},
   };
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console, crypto });
   module = exports as typeof module;

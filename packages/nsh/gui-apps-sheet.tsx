@@ -1,3 +1,4 @@
+import { mobilePressClass } from './mobile-press-motion';
 import { cleanup, computed, host, Image, nativeComponent, platform, safeArea, Scroll, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { createStore } from './kit/store';
@@ -53,7 +54,7 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
       <If when={cards().length > 0}>
         <Scroll testID="gui-apps-list" class="flex-1" contentStyle={{ padding: 16, paddingBottom: 16 + safeArea().bottom, gap: 12 }}>
           <Each of={cards()}>{row => <View class="flex-row items-stretch gap-3">
-            <Each of={row()}>{app => <Button testID={`gui-app-${app().key}`} class="flex-1 min-w-0 flex-col items-start gap-4 rounded-2xl p-4 bg-secondary active:opacity-80" accessibilityLabel={app().title} onPress={() => props.apps.choose(catalog, app().key)}>
+            <Each of={row()}>{app => <Button testID={`gui-app-${app().key}`} class={`flex-1 min-w-0 flex-col items-start gap-4 rounded-2xl p-4 bg-secondary ${mobilePressClass('card')}`} accessibilityLabel={app().title} onPress={() => props.apps.choose(catalog, app().key)}>
               <Icon name={appIcon(app().icon)} size={32} /><Text class="w-full text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 2 }}>{app().title}</Text>
             </Button>}</Each>
             <If when={row().length === 1}><View class="flex-1 min-w-0" /></If>
@@ -79,7 +80,7 @@ export function AndroidGuiPreviewSheet() {
     return <NativeSheet testID="gui-preview-sheet" open={state.open()} detents={[0.85]} popupClass="bg-background overflow-hidden" accessibilityLabel={t('guiPlugins.title')} grabberAccessibilityLabel={t('guiPlugins.resize')}
       onOpenChange={e => { if (!e.open) close(); }} onClose={() => { if (state.ticket() === id) setState({ open: false, ticket: null }); void native('plugins.preview.sheetClosed', { ticket: id }).catch(() => {}); }}>
       <View class="flex-1">
-        <If when={!state.file()}><View class="flex-row justify-end px-3"><Button testID="gui-preview-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('guiPlugins.close')} onPress={close}><Icon name="close" size={18} /></Button></View></If>
+        <If when={!state.file()}><View class="flex-row justify-end px-3"><Button testID="gui-preview-close" class={`min-h-11 min-w-11 items-center justify-center ${mobilePressClass('icon')}`} accessibilityLabel={t('guiPlugins.close')} onPress={close}><Icon name="close" size={18} /></Button></View></If>
         <GuiPreviewContent ticket={id} class="flex-1" />
       </View>
     </NativeSheet>;

@@ -103,6 +103,7 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'android' | 'windows
 
   const baseModules: Record<string, unknown> = {
     nsh: nshMock,
+    './glass-surface': { hasMacGlass: () => opts.os === 'macos' && Number.parseInt(platformObj.version, 10) >= 26 },
     'nsh/base': { AlertDialog: 'AlertDialog', Button: 'Button', Input: 'Input' },
     '../ui/src/lib/theme/baseTextColors': { withBaseTextFloor: (c: string) => c },
     './appearance': {
@@ -138,6 +139,9 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'android' | 'windows
   };
 
   baseModules['./desktop-theme'] = evalModule(themeSource, baseModules);
+  baseModules['./mobile-press-motion'] = evalModule(ts.transpileModule(readFileSync(path.join(root, 'mobile-press-motion.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText, baseModules);
   baseModules['./navigation-actions'] = evalModule(navSource, baseModules);
   return evalModule(controlsSource, baseModules) as typeof import('./settings-controls');
 }

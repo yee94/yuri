@@ -155,6 +155,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
       require: (id: string) => { if (!(id in modules)) throw Error('Unexpected production import: ' + id); return modules[id]; } });
     return exports as T;
   }
+  modules['./mobile-press-motion'] = evaluate('mobile-press-motion.ts');
   modules['./navigation-actions'] = evaluate('navigation-actions.ts');
   modules['./resource-html-viewer'] = evaluate('resource-html-viewer.tsx');
   modules['./file-preview-unavailable'] = evaluate('file-preview-unavailable.tsx');
@@ -584,7 +585,7 @@ test('markdown sheet preview header gives speech, copy, download and close butto
   const copy = f.button('mobile.files.copyContentAria');
   const download = f.nodes().find(node => node.props.testID === 'resource-markdown-save')!;
   const close = f.nodes().find(node => node.props.testID === 'session-resource-close')!;
-  const expectedClass = 'size-10 bg-secondary shrink-0 items-center justify-center rounded-full p-0 active:bg-accent disabled:opacity-40';
+  const expectedClass = 'size-10 bg-secondary shrink-0 items-center justify-center rounded-full p-0 transition-[transform,opacity] ease-spring-[520,24] active:scale-[0.86] active:opacity-62 disabled:opacity-40';
   expect(speech.props.buttonClass).toBe(expectedClass);
   expect(speech.props.iconSize).toBe(18);
   expect(copy.props.class).toBe(expectedClass);

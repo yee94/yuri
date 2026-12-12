@@ -7,6 +7,7 @@ import type { IconName } from '../ui/src/components/icon/icons';
 import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { headerFadeGradient, headerFadeMask, outerHeaderActionSize, outerHeaderHeight } from './outer-header-core';
 import { nativeControlScale } from './native-density';
+import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { DESKTOP_GLASS_POPOVER_FADE_CLASS, DESKTOP_GLASS_POPOVER_TRANSITION, desktopGlassPopoverStyle } from './desktop-theme';
 
 /** One writer per page; feed `onScroll` from the page's scroll container. */
@@ -37,7 +38,7 @@ function headerActionStyle(inverse = false): ViewStyle {
 }
 
 export const OuterHeaderAction = (props: Pick<ButtonProps, 'testID' | 'accessibilityLabel' | 'disabled' | 'onPress' | 'children'>) =>
-  <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress} class={`${headerActionClass} disabled:opacity-40`} style={{ ...headerActionFrame, ...headerActionStyle() }}>{props.children}</Button>;
+  <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress} class={`${headerActionClass} disabled:opacity-40`} style={{ ...headerActionFrame, ...headerActionStyle(), ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')}>{props.children}</Button>;
 
 export const OuterHeaderAddMenu = (props: { menu: HeaderMenu }) =>
   <OuterHeaderMenu menu={props.menu} align="end" triggerClass={`${headerActionClass} focus-visible:ring-2 focus-visible:ring-ring`} triggerStyle={{ ...headerActionFrame, ...headerActionStyle(true), opacity: props.menu.active ? 1 : .4 }}
@@ -45,6 +46,7 @@ export const OuterHeaderAddMenu = (props: { menu: HeaderMenu }) =>
 
 function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; triggerClass?: string; triggerStyle?: ViewStyle; renderTrigger: (open: boolean, duration: number) => JSX.Element }) {
   const triggerClass = () => props.triggerClass ?? 'max-w-full flex-row items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-ring';
+  const preset = props.align === 'end' ? 'icon' : 'control';
   // The headless phone reports iOS 0.0 and has no system menu presenter.
   if (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0) {
     return <MenuButton testID={props.menu.testID} disabled={!props.menu.active} accessibilityLabel={props.menu.label} class={`self-start ${triggerClass()}`} style={props.triggerStyle}
@@ -65,11 +67,13 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
     popupStartingClass={platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'} popupEndingClass={platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'}
     onOpenChange={e => { initialIndex = 0; open.set(e.open && props.menu.active); }} onOpen={() => moveFocus(initialIndex, initialIndex === 0 ? 1 : -1)} onClose={() => { if (props.menu.active && !open()) trigger?.focus(); }}
     trigger={<View ref={n => { trigger = n; }} testID={props.menu.testID} role="button" accessibilityLabel={props.menu.label} accessibilityState={{ expanded: open(), disabled: !props.menu.active }} focusable={props.menu.active} captureKeys={['down', 'up']}
-      onKeyDown={e => { if (!props.menu.active || open() || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return; initialIndex = e.key === 'ArrowDown' ? 0 : props.menu.options.length - 1; open.set(true); }} class={triggerClass()} style={props.triggerStyle}>{props.renderTrigger(open(), motion())}</View>}>
+      onKeyDown={e => { if (!props.menu.active || open() || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return; initialIndex = e.key === 'ArrowDown' ? 0 : props.menu.options.length - 1; open.set(true); }} class={triggerClass()}
+      style={{ ...props.triggerStyle, ...(!platform.desktop && mobilePressTransition(preset)) }} activeStyle={!platform.desktop && props.menu.active ? mobilePressActiveStyle(preset) : undefined}>{props.renderTrigger(open(), motion())}</View>}>
     <Scroll role="menu" contentStyle={{ gap: headerMenuGap }} style={{ height: Math.max(0, Math.min(available(), props.menu.options.length * (44 * nativeControlScale + headerMenuGap) - headerMenuGap)) }}>
       <Each of={props.menu.options} key={o => o.testID}>{(option, idx) =>
         <View ref={n => { optionRefs.set(idx(), n); }} testID={option().testID} role="menuitem" accessibilityLabel={option().accessibilityLabel} accessibilityState={{ selected: option().selected, disabled: option().disabled }} disabled={option().disabled} focusable={!option().disabled}
-          class="flex-row items-center gap-2 rounded-lg px-2 py-1 selected:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-accent disabled:opacity-50" style={{ minHeight: 44 * nativeControlScale }} captureKeys={['down', 'up', 'home', 'end']}
+          class={`flex-row items-center gap-2 rounded-lg px-2 py-1 selected:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${platform.desktop ? 'active:bg-accent' : ''}`}
+          style={{ minHeight: 44 * nativeControlScale, ...(!platform.desktop && mobilePressTransition('row')) }} activeStyle={platform.desktop ? undefined : mobilePressActiveStyle('row')} captureKeys={['down', 'up', 'home', 'end']}
           onKeyDown={e => { if (e.key === 'ArrowDown') moveFocus(idx() + 1); else if (e.key === 'ArrowUp') moveFocus(idx() - 1, -1); else if (e.key === 'Home') moveFocus(0); else if (e.key === 'End') moveFocus(props.menu.options.length - 1, -1); }}
           onPress={() => { if (props.menu.active && !option().disabled) { open.set(false); option().onSelect(); } }}>
           <Icon name={option().icon} color={token('muted-foreground')} size={16} />

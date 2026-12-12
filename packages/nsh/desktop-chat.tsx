@@ -5209,6 +5209,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 <DesktopTraySlide open={composerTrayOpen}>
                   <NativeChatQueue
                     chat={chat}
+                    zoom={desktopState.zoomFactor}
                     visible={chat.active()}
                     docked
                     sessions={remote ? undefined : () => app.sessions()}

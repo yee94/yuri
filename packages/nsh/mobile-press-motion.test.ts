@@ -6,11 +6,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const reduced = vi.hoisted(() => ({ value: false }));
 
 vi.mock('nsh', () => ({
+  platform: { desktop: false },
   reduceMotion: () => reduced.value,
 }));
 
 import {
   mobilePressActiveStyle,
+  mobilePressClass,
   mobilePressTransition,
   type MobilePressPreset,
 } from './mobile-press-motion';
@@ -29,6 +31,7 @@ describe('mobile-press-motion', () => {
       expect(first).toBe(second);
       expect(Object.isFrozen(first)).toBe(true);
       expect(first.transitionProperty).toBe('transform, opacity');
+      expect(mobilePressClass(preset)).toContain('transition-[transform,opacity] ease-spring-');
       expect(String(first.transitionTimingFunction)).toMatch(/^spring\(\d+,\s*\d+\)$/);
     }
   });
@@ -69,6 +72,7 @@ describe('mobile-press-motion', () => {
       });
       const active = mobilePressActiveStyle(preset);
       expect(active).not.toHaveProperty('transform');
+      expect(mobilePressClass(preset)).toMatch(/^transition-opacity duration-100 ease-out active:opacity-\d+$/);
       expect(active).not.toHaveProperty('backgroundColor');
       expect(active.opacity).toBeTypeOf('number');
     }

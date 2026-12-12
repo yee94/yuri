@@ -1,3 +1,4 @@
+import { mobilePressClass } from './mobile-press-motion';
 import { context, host, platform, safeArea, split, Text, token, View, type JSX, type NativeComponentRef } from 'nsh';
 import { Button, NavPage as BaseNavPage, type NavPageProps } from 'nsh/base';
 import { androidChatHeaderLayout } from './chat-header-layout';
@@ -61,7 +62,7 @@ export const androidNavigationHeaderHeight = (safeTop = safeArea().top, inSheet 
 function AndroidDetailHeader(props: { title?: string; headerTitle?: NavPageProps['headerTitle']; headerLeft?: NavPageProps['headerLeft']; headerRight?: NavPageProps['headerRight']; headerBackVisible?: boolean; fixedBack?: FixedBack; inSheet?: boolean; fadeColor?: string; onBack: () => void }) {
   const layout = androidChatHeaderLayout, top = () => props.inSheet ? 0 : Math.max(safeArea().top, layout.top), fadeHeight = () => top() + layout.contentHeight + HEADER_FADE_LENGTH;
   const showBack = () => !props.headerLeft && (!!props.fixedBack || props.headerBackVisible !== false);
-  const leading = () => props.headerLeft ?? (showBack() ? <Button testID={props.fixedBack?.id ?? 'navigation-back'} class="rounded-full items-center justify-center active:bg-accent disabled:opacity-40" style={{ width: layout.button, height: layout.button, borderRadius: 999, ...androidFloatingSurface() }} disabled={props.fixedBack?.disabled} accessibilityLabel={props.fixedBack?.label ?? t('header.actions.backAria')} onPress={props.onBack}><Icon name="arrow-left-s" size={20} /></Button> : null);
+  const leading = () => props.headerLeft ?? (showBack() ? <Button testID={props.fixedBack?.id ?? 'navigation-back'} class={`rounded-full items-center justify-center disabled:opacity-40 ${mobilePressClass('icon')}`} style={{ width: layout.button, height: layout.button, borderRadius: 999, ...androidFloatingSurface() }} disabled={props.fixedBack?.disabled} accessibilityLabel={props.fixedBack?.label ?? t('header.actions.backAria')} onPress={props.onBack}><Icon name="arrow-left-s" size={20} /></Button> : null);
   return <View testID="nav-header-root" class="shrink-0" style={{ position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2, paddingTop: top(), paddingLeft: Math.max(layout.edge, safeArea().left), paddingRight: Math.max(layout.edge, safeArea().right), pointerEvents: 'box-none' }}>
     <View testID="nav-header-fade" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none', ...headerFadeStyle(fadeHeight(), props.inSheet ? 0 : safeArea().top, props.fadeColor) }} />
     <View testID="nav-header-row" class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap, pointerEvents: 'box-none' }}>

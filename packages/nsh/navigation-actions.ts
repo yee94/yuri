@@ -1,4 +1,5 @@
 import { platform } from 'nsh';
+import { mobilePressClass } from './mobile-press-motion';
 
 export function navigationIconActionClass(placement: 'navigation' | 'group' | 'sheet' = 'navigation') {
   if (platform?.desktop) {
@@ -8,5 +9,5 @@ export function navigationIconActionClass(placement: 'navigation' | 'group' | 's
   const systemGlass = placement !== 'sheet' && platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   const androidBar = placement !== 'sheet' && platform.os === 'android';
   const surface = systemGlass ? 'size-9' : androidBar ? 'size-10 bg-card border border-border/50' : placement === 'group' ? 'size-10' : 'size-10 bg-secondary';
-  return `${surface} shrink-0 items-center justify-center rounded-full p-0 active:bg-accent disabled:opacity-40`;
+  return `${surface} shrink-0 items-center justify-center rounded-full p-0 ${mobilePressClass('icon')} disabled:opacity-40`;
 }

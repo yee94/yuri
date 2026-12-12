@@ -1,3 +1,4 @@
+import { mobilePressClass } from './mobile-press-motion';
 import { computed, effect, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
 import { Button, Popover } from 'nsh/base';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
@@ -732,7 +733,7 @@ export function NativeChatBackgroundWork(props: {
 
   return <If when={count() > 0}>
     <View class="items-center pb-2">
-      <Button testID="chat-background-work" class="rounded-full flex-row items-center border border-border bg-secondary px-2.5 py-1.5 active:bg-accent" accessibilityLabel={label()} disabled={!props.active || !props.expanded} onPress={() => open.set(true)}>
+      <Button testID="chat-background-work" class={`rounded-full flex-row items-center border border-border bg-secondary px-2.5 py-1.5 ${mobilePressClass('control')}`} accessibilityLabel={label()} disabled={!props.active || !props.expanded} onPress={() => open.set(true)}>
         <NativeAgentAvatarStack
           testID="chat-background-work-stack"
           items={mobileStackItems()}
@@ -749,7 +750,7 @@ export function NativeChatBackgroundWork(props: {
       <Scroll class="flex-1" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>
         <If when={agents().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.subagents')}</Text>
-          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class="min-h-12 flex-row items-center gap-3 px-4 active:bg-accent" accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => { const id = agent().sessionID; if (!id || !props.active) return; const row = props.work?.childByID().get(id) ?? sessionWork().identities.get(id); open.set(false); props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent().label), directory: row?.directory || props.directory }); }}><NativeAgentAvatar name={agent().seed} size={28} radius={6} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
+          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class={`min-h-12 flex-row items-center gap-3 px-4 ${mobilePressClass('row')}`} accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => { const id = agent().sessionID; if (!id || !props.active) return; const row = props.work?.childByID().get(id) ?? sessionWork().identities.get(id); open.set(false); props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent().label), directory: row?.directory || props.directory }); }}><NativeAgentAvatar name={agent().seed} size={28} radius={6} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
         </If>
         <If when={shells().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.shells')}</Text>
