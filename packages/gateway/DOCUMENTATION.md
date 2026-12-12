@@ -30,7 +30,7 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 | Path | Ownership |
 | --- | --- |
 | `src/runtime/supervisor.ts` | `RuntimeSupervisor` tenant registry, idle lease reclamation, and capability-driven dispatch |
-| `src/runtime/drivers/opencode-shared-service.ts` | Default OpenCode 2 mode (`opencodeMode: 'shared-service'`) discovers/starts detached `opencode serve --service` via `@opencode/client/service`. Yuri exit never stops the shared service. Request-time spawn failures return HTTP 502 with `SHARED_SERVICE_BINARY_NOT_FOUND` or `SHARED_SERVICE_BINARY_DENIED` when known, without the local path. |
+| `src/runtime/drivers/opencode-shared-service.ts` | Default OpenCode 2 mode (`opencodeMode: 'shared-service'`) discovers/starts detached `opencode serve --service` via `@opencode/client/service`. An explicit loopback bind conflict on the default command retries once with `--port 0`, using the registered endpoint without changing the service configuration. Yuri exit never stops the shared service. Request-time spawn failures return HTTP 502 with `SHARED_SERVICE_BINARY_NOT_FOUND` or `SHARED_SERVICE_BINARY_DENIED` when known, without the local path. |
 | `src/runtime/drivers/opencode-builtin.ts` / `builtin-engine.ts` | In-process OpenCode 2 driver (`opencodeMode: 'builtin'` / `YURI_OPENCODE_MODE=builtin` / tests), disabling native OpenCode automations |
 | `src/runtime/drivers/opencode-remote.ts` / `opencode-managed.ts` | Remote Host and managed OpenCode drivers |
 | `src/runtime/drivers/acp.ts` | Generic ACP agent runtime driver |

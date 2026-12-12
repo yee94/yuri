@@ -4519,10 +4519,6 @@ pub fn register(
                     return;
                 };
                 let binary = if install {
-                    if !crate::github_star::foreground().await {
-                        call.resolve(json!({ "installFailure": "inactive" }));
-                        return;
-                    }
                     match crate::local_server::install_opencode(progress).await {
                         Ok(binary) => binary,
                         Err(failure) => {

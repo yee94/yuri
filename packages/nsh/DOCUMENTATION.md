@@ -32,7 +32,7 @@ GUI 插件可在 `setup` 中调用 `ctx.add(Registry.define('yuri.provider-icon'
 
 Windows 隐藏标题栏时，NSH Win32 宿主统一绘制并处理最小化、最大化和关闭按钮。`windows-caption.ts` 读取当前窗口的原生按钮区域，`desktop-titlebar.tsx` 的 `titleBarRightInset()` 按工作区缩放预留右侧空间，全屏媒体预览按窗口坐标将关闭按钮放在标题栏下方。会话标题栏横跨聊天区和工作台，工作台工具栏始终位于标题栏下方。交通灯偏移仅用于 macOS。
 
-macOS 和 Windows 桌面包不携带 OpenCode CLI。本机 Gateway 复用已就绪的共享服务，按已有配置与本机 CLI 启动。启动未就绪时，用户可在前台点击安装。原生桥 `desktop.localServer.installOpenCode` 用桌面运行时执行 `local-server.mjs --install-opencode`，从官方 npm 仓库下载与 `@opencode/client` 同版本的当前平台 CLI，校验 SHA-512 和可执行版本后移入 Yuri 数据目录的 `opencode-cli/<version>/`。安装与手动选择路径共用设置保存、服务重试和就绪检测。安装入口随桌面宿主交付。
+macOS 和 Windows 桌面包不携带 OpenCode CLI。本机 Gateway 复用已就绪的共享服务，按已有配置与本机 CLI 启动。启动未就绪时，用户可点击安装。开发版和正式版均允许在后台启动和完成安装。原生桥 `desktop.localServer.installOpenCode` 用桌面运行时执行 `local-server.mjs --install-opencode`，从官方 npm 仓库下载与 `@opencode/client` 同版本的当前平台 CLI，校验 SHA-512 和可执行版本后移入 Yuri 数据目录的 `opencode-cli/<version>/`。安装与手动选择路径共用设置保存、服务重试和就绪检测。安装入口随桌面宿主交付。
 
 安装器通过随包 Bun 解压已验证的 CLI，免用系统 `tar`。安装失败时原生桥通过 `installFailure` 返回失败阶段，界面分别提示下载、校验、解压、写入、运行检查或设置保存失败。临时目录清理失败不影响已安装的 CLI。
 

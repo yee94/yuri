@@ -62,9 +62,9 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
         expect(frame.openCodeReady).toBe(!firstRun);
         expect(frame.openCodeMode).toBe('shared-service');
         if (firstRun) {
-          listener.close();
           await expect(access(cli)).rejects.toMatchObject({ code: 'ENOENT' });
           expect(install()).toBe(cli);
+          // Keep the same port occupied for OpenCode as well as the desktop Gateway.
           run(['service', 'set', 'port', port]);
           const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${frame.clientToken}` };
           const settings = await fetch(`${frame.url}/api/config/settings`, {
@@ -81,8 +81,9 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
           expect((await fetch(`${frame.url}/api/terminal/${sessionId}`, { method: 'DELETE', headers })).ok).toBe(true);
         }
         const { pid, url, version } = JSON.parse(await readFile(registration, 'utf8'));
-        expect(new URL(url).port).toBe(port);
-        return { pid, version };
+        expect(new URL(url).port).not.toBe(port);
+        expect(new URL(url).port).not.toBe(String(frame.port));
+        return { pid, version, url };
       }
       throw new Error('Packaged Gateway exited before ready');
     } finally {
@@ -99,7 +100,7 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
   } finally {
     if (listener.listening) listener.close();
     const record = await readFile(registration, 'utf8').then(JSON.parse).catch(() => null);
-    if (record && new URL(record.url).port === port) run(['service', 'stop']);
+    if (record && new URL(record.url).hostname === '127.0.0.1') run(['service', 'stop']);
     await rm(home, { recursive: true, force: true, maxRetries: 3 });
   }
 }, 340000);

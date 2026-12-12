@@ -372,11 +372,19 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
 
       const command = this.options.command ?? await resolveOpenCodeCommand(this.options.resolveBinary?.());
       const env = buildSharedServiceEnv();
-      const endpoint = await this.ensureImpl({
+      const options: EnsureOptions = {
         ...(this.options.serviceFile ? { file: this.options.serviceFile } : {}),
         ...(this.options.version ? { version: this.options.version } : {}),
         command,
         env: env as Readonly<Record<string, string>>,
+      };
+      const endpoint = await this.ensureImpl(options).catch(error => {
+        // OpenCode reports bind failures through child stderr. Keep custom commands and non-local listeners strict.
+        if (this.options.command || !(error instanceof Error) ||
+          !/Managed service port \d+ on (?:127\.0\.0\.1|localhost|::1) is already in use\b/.test(error.message)) {
+          throw error;
+        }
+        return this.ensureImpl({ ...options, command: [...command, '--port', '0'] });
       });
       const normalized = normalizeServiceEndpoint(endpoint, { allowNonLoopback: false });
       if (!normalized) {

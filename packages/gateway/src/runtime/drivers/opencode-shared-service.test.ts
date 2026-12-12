@@ -219,6 +219,28 @@ describe('OpenCodeSharedServiceDriver lifecycle', () => {
     expect(error.message).not.toContain('private-path');
   });
 
+  it('retries a local managed service bind conflict once and uses the registered port', async () => {
+    const runtime = ManagedRuntime.make(CanonicalEventBusLive.pipe(
+      Layer.provideMerge(Layer.mergeAll(GatewayConfigLive({ runtime: 'test', eventLogDbPath: ':memory:' }), SqliteManagerLive)),
+    ));
+    runtimes.push(runtime);
+    const commands: (readonly string[] | undefined)[] = [];
+    const endpoint = await runtime.runPromise(Effect.scoped(Effect.gen(function* () {
+      const driver = yield* OpenCodeSharedServiceDriver.make({
+        bus: yield* Effect.service(CanonicalEventBus), bridgeEvents: false,
+        resolveBinary: () => 'opencode',
+        ensureService: async options => {
+          commands.push(options?.command);
+          if (commands.length === 1) throw new Error('Server process exited with code 1\nError: Managed service port 49374 on 127.0.0.1 is already in use by another process.');
+          return { url: 'http://127.0.0.1:52001' };
+        },
+      });
+      return driver.currentEndpoint();
+    })));
+    expect(commands).toEqual([['opencode', 'serve', '--service'], ['opencode', 'serve', '--service', '--port', '0']]);
+    expect(endpoint?.port).toBe(52001);
+  });
+
   it('bridges upstream SSE events, re-attaches when credentials rotate, and never stops the daemon on dispose', async () => {
     const first = await startMockOpenCode('pw-1');
     const second = await startMockOpenCode('pw-2');
