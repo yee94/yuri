@@ -4341,7 +4341,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             ...(launchTransitionActive() ? composerGlideMotion.style : {}),
           }}
         >
-          <DesktopLeaderKeyHint pending={() => !miniChat && desktopLeaderKey.pending() && isDraftActive()} showProjectAction showBranchAction />
+          <DesktopLeaderKeyHint
+            active={() => !miniChat && isDraftActive()}
+            leader={desktopLeaderKey}
+            inputFocused={composer.inputFocused}
+            composing={composer.composing}
+            restoreFocus={focusDraftInputNow}
+            showProjectAction
+            showBranchAction
+          />
 
           <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
             <DesktopComposerPopups controller={composer} />

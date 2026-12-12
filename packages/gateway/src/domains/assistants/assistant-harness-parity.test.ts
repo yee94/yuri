@@ -988,10 +988,14 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     expect(listRes.body.assistants).toHaveLength(1);
     expect(listRes.body.assistants[0]).toMatchObject({
       name: 'Yuri',
+      pinnedAt: expect.any(Number),
+      avatarSeed: expect.stringMatching(/^yuri-avatar:v1:round:capsule:[a-z]+:neutral:1:/),
       providerID: 'openai',
       modelID: 'gpt-5',
     });
     const yuriId = listRes.body.assistants[0].id as string;
+    const snapshot = await req('GET', '/api/yuri/assistants/snapshot');
+    expect(snapshot.body.assistants[0].avatarSeed).toBe(listRes.body.assistants[0].avatarSeed);
 
     // Capability exposes serverInstanceID and archiveMetadataAvailable
     const capRes = await req('GET', '/api/yuri/assistants/capability');

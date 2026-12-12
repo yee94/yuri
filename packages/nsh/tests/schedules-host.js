@@ -1,7 +1,7 @@
 import { settingsEngineFixtureScope } from './settings-engine-fixture-scope.js';
 import { fixtureRequest } from './new-session-request.js';
 /** Scheduled-task native engine fixture; never loaded by the production Host. */
-export function createHost() {
+export function createHost({ unpinned = false } = {}) {
   const scope = settingsEngineFixtureScope('schedule-host');
   let retryID;
   let requests = 0, toggles = 0, runs = 0, deletes = 0, auditReads = 0, scriptApiReads = 0;
@@ -33,10 +33,11 @@ export function createHost() {
       route.expect('GET');
       return { status: 200, body: { enabled: true, revision: 2, assistants: [
         { id: 'other', name: 'Other', revision: 1 },
-        { id: 'pinned', name: 'Morning Bot', revision: 1, pinnedAt: 5, effectiveWorkspacePath: '/morning' },
+        { id: 'pinned', name: 'Morning Bot', revision: 1, pinnedAt: unpinned ? null : 5, effectiveWorkspacePath: '/morning' },
+        { id: 'recent', name: 'Recent Bot', revision: 1, latestMessagePreview: { text: 'Hello', createdAt: 9 } },
       ] } };
     }
-    if (path === '/api/yuri/assistants/pinned/messages') {
+    if (path === `/api/yuri/assistants/${unpinned ? 'recent' : 'pinned'}/messages`) {
       route.expect('POST');
       const content = body.parts[0].text;
       if (!body.messageID) throw new Error('Missing message ID');

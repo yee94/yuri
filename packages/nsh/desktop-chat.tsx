@@ -5240,7 +5240,13 @@ export function DesktopChat(props: DesktopChatProps) {
                     ...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {}),
                   }}
                 >
-                  <DesktopLeaderKeyHint pending={() => !props.miniChat && desktopLeaderKey.pending() && viewActive() && !contextPanel() && !assistantSurface()} />
+                  <DesktopLeaderKeyHint
+                    active={() => !props.miniChat && viewActive() && !contextPanel() && !assistantSurface()}
+                    leader={desktopLeaderKey}
+                    inputFocused={composer.inputFocused}
+                    composing={composer.composing}
+                    restoreFocus={focusComposerNow}
+                  />
                   <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
                     <DesktopComposerPopups controller={composer} />
                   </View>

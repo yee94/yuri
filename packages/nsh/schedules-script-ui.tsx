@@ -1,6 +1,6 @@
 import { computed, lifecycle, locale, signal, Text, View } from 'nsh';
 import { StaticAssistantAvatar } from './assistants-avatar-live';
-import { assistantContacts, assistantRequest, assistantURL, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
+import { orderedAssistants, assistantRequest, assistantURL, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
 import { Editor, type EditorDecoration, type EditorRef } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { language, t } from './i18n';
@@ -15,9 +15,9 @@ import { app } from './state';
 
 const completionTriggers = ['.'];
 
-async function pinnedAssistant(fence: AssistantFence) {
+export async function readScheduleAssistant(fence: AssistantFence) {
   const snapshot = await readAssistantSnapshot(fence);
-  return snapshot.enabled ? assistantContacts(snapshotBots(snapshot)).pinned ?? null : null;
+  return snapshot.enabled ? orderedAssistants(snapshotBots(snapshot))[0] ?? null : null;
 }
 
 export function ScheduleAssistantRequest(props: {
@@ -25,9 +25,9 @@ export function ScheduleAssistantRequest(props: {
   submit?: (work: () => Promise<void>) => void; onOpen: (target: ChatTarget) => void;
 }) {
   const recipient = createQuery<Row | null>({
-    active: () => props.active, key: () => ['schedule-pinned-assistant'], keepPreviousData: false,
+    active: () => props.active, key: () => ['schedule-assistant'], keepPreviousData: false,
     invalidateOn: { events: ['assistants-changed', 'yuri:assistants-changed', 'reconnected'], debounceMs: 120 },
-    queryFn: pinnedAssistant,
+    queryFn: readScheduleAssistant,
   });
   const prompt = signal(''), failed = signal(false), sending = signal(false);
   const disabled = () => props.disabled || sending() || !props.active;
@@ -53,7 +53,7 @@ export function ScheduleAssistantRequest(props: {
       failed.set(false);
       let current: Row | null;
       try {
-        current = await pinnedAssistant(fence);
+        current = await readScheduleAssistant(fence);
         if (!props.active || !current || current.id !== botID) { recipient.invalidate(); return; }
         if (pending?.botID !== botID || pending.content !== content) pending = { botID, content, messageID: id() };
         const { messageID } = pending;

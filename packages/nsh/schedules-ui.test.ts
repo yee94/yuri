@@ -167,6 +167,18 @@ test.each(['windows', 'ios'])('%s sends a schedule request to the pinned assista
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
+test('without a pin, schedule detail shows and sends to the first visible contact', () => {
+  const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-unpinned-host.js', [
+    'await app.waitFor("text:Native daily schedule");',
+    'await app.press("text:Native daily schedule");',
+    'await app.waitFor("text:Recent Bot");',
+    'await app.type("id:scheduled-script-ai-prompt", "改成每天早上八点");',
+    'await app.press("id:scheduled-script-ai-submit");',
+    'await app.waitFor("text:recent");',
+  ], 60_000, [], 'windows');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test.each(['detail', 'editor'])('schedule %s sends the pinned assistant the existing task identity', page => {
   const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-host.js', [
     'await app.waitFor("text:Native daily schedule");',

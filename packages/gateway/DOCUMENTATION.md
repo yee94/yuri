@@ -57,6 +57,10 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 
 ### Assistant memory and timing
 
+Creating the first assistant in an empty active catalog pins it by default, including the built-in Yuri assistant. Later creations and snapshot reads preserve manual pin and unpin choices.
+
+The built-in Yuri assistant stores a round avatar with a randomly selected palette color on creation. Snapshot reads reuse the saved avatar.
+
 The contact window reads up to 100 rows and keeps up to 16 turns within an estimated 16,000 characters. The latest turn stays intact within that page. Budget cuts align to eight message ordinals for prompt reuse. A partial page also triggers summarization, even when all fetched messages fit.
 
 After a writable turn settles, the scheduler waits for three seconds of quiet and checks for active turns. New work during inference requests one follow-up. Each idle pass merges the oldest pending rows (up to 200 rows and a 32,000-character user prompt) into a summary of at most 4,000 characters. A successful write advances coverage only through the processed batch and schedules any remaining work. Clear/reset cancels the job and invalidates stale writes. Failed batches resume on the next scheduling opportunity.

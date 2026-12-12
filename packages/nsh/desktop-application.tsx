@@ -1757,7 +1757,7 @@ function YuriDesktopShell(props: {
         c: bindLeader(() => emitDesktopShortcutCommand('compact-session', props.windowId)),
         p: bindLeader(() => emitDesktopShortcutCommand('open-draft-project-picker', props.windowId), true),
         b: bindLeader(() => emitDesktopShortcutCommand('open-draft-branch-picker', props.windowId), true),
-        escape: () => desktopLeaderKey.clear(),
+        escape: () => desktopLeaderKey.cancel(),
       },
       { when: 'always', overFocused: true },
     );

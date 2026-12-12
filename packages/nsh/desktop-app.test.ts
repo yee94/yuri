@@ -1018,12 +1018,26 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.wait(220);
       await app.keyboard.press('h');
       await app.waitUntil(() => app.value(second + 'desktop-composer-input') === 'h');
+      // A printable key without a shortcut must not reach an editable IME target while armed.
+      await app.keyboard.press('mod+x');
+      await app.waitFor(second + hint);
+      await app.keyboard.press('z');
+      expect(app.value(second + 'desktop-composer-input')).toBe('h');
+      await app.keyboard.press('escape');
+      await app.waitFor(second + hint, { state: 'gone' });
+      await app.keyboard.press('i');
+      await app.waitUntil(() => app.value(second + 'desktop-composer-input') === 'hi');
+      await app.keyboard.press('mod+x');
+      await app.waitFor(second + hint);
+      await app.waitFor(second + hint, { state: 'gone' });
+      await app.keyboard.press('j');
+      await app.waitUntil(() => app.value(second + 'desktop-composer-input') === 'hij');
       await app.keyboard.press('mod+x');
       await app.keyboard.press('m');
       await app.waitFor('id:model-search');
       await app.keyboard.press('p');
       await app.waitUntil(() => app.value('id:model-search').endsWith('p'));
-      expect(app.value(second + 'desktop-composer-input')).toBe('h');
+      expect(app.value(second + 'desktop-composer-input')).toBe('hij');
       await app.keyboard.press('escape');
       await app.waitFor('id:desktop-model-picker-modal', { state: 'gone' });
       await app.keyboard.press('mod+x');

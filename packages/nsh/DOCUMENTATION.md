@@ -10,6 +10,8 @@
 
 桌面快捷键命令必须携带目标窗口 ID。组合键、录制状态、侧栏会话序号按窗口隔离，待删除会话按 Host 隔离。隐式主窗口的局部 `keymap.bind` 在 effect 内通过 `desktopWindowAcceptsKeys()` 限制作用范围。模型与 Agent 搜索框由 NSH `autoFocus` 聚焦，关闭后由所属对话恢复输入焦点。
 
+组合键等待第二键时，若聊天或新会话输入框持有焦点且输入法未在组字，提示条临时接收键盘焦点，避免输入法先接管字母。Esc 或超时返回原输入框，执行命令或移开焦点时清除等待状态，由新目标接管焦点。
+
 Windows 宿主在选择 OTA 和启动 Gateway 前先等待被替换的进程退出，并通过 NSH 按应用 ID 转发重复启动。窗口、深链接仍由 UI 线程处理。Gateway 直接绑定历史端口，冲突时依次尝试默认端口和系统分配的端口，只保存实际监听地址。宿主在注册连接前检查 `/health`，连续无响应时只重启一次自己启动的 Gateway，退出与更新期间禁止重新拉起。OpenCode 未安装不影响 Gateway 健康判定。
 
 Windows x64 桌面包从仓库已有的 `bun-pty` 复制运行文件和 Windows DLL。打包时用随包 Bun 启动交互终端，验证调整尺寸和命令回显。终端能力按本机 Gateway 的后端资源判定，远程连接由各自的服务处理。
@@ -77,7 +79,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `chat-dispatch-controller.ts` / `chat-voice-controller.ts` | Chat 业务门面（Facade）：前者负责乐观发送、飞行动画、首发 admission、队列、斜杠命令与引用键盘；后者负责语音播报、自动朗读、听写、按住说话与附件选取 |
 | `mobile-init-model.ts` / `mobile-welcome.tsx` | 冷启动超时使用移动 WebView 的网络恢复提示。已进入应用的连接在后台恢复，只有授权失效时回到连接页 |
 | `features.tsx` | Bot 与计划任务编辑、模型目录、校验与提交反馈 |
-| `schedules-script-ui.tsx` / `schedules-script.ts` | 新建计划向置顶助理发创建请求，详情和编辑页发修改请求并附带已保存的任务名称、projectID 和 taskID。发送前复核置顶，收到消息回执后打开对话。没有置顶助理时隐藏发送入口。 |
+| `schedules-script-ui.tsx` / `schedules-script.ts` | 计划首页、新建、详情和编辑页优先使用置顶助理，没有置顶时使用助理列表显示的第一位。发送前复核收件人，收到消息回执后打开对话。修改请求附带已保存的任务名称、projectID 和 taskID。 |
 | `schedules.tsx` / `schedules-script-ui.tsx` | 移动端计划首页和任务页的历史列表展示运行摘要。点击脚本记录进入 `task-run` 页面，按组切换运行并查看详情，返回时沿用原列表。 |
 | `schedules-run-view.tsx` | 移动端与桌面端共用运行概览、执行时间轴、结果卡片和分行日志。耗时条基于同一次运行的时钟，时间缺失时仅显示调用记录。参数、原始数据和源码按需展示。 |
 | `desktop-schedules.tsx` | 桌面计划的运行记录在任务编辑器共用的右侧栏打开。切换记录时更新侧栏，关闭运行详情时恢复原先的任务详情或编辑草稿。 |
