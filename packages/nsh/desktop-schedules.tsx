@@ -71,7 +71,8 @@ import {
   type TaskIdentity,
 } from './schedules-state';
 import { foldRuns, runStatusLabel, skipReasonText } from './schedules-script';
-import { ScheduleCode, ScheduleDependencyWarning, ScheduleRunGroupDetail } from './schedules-script-ui';
+import { ScheduleCode, ScheduleDependencyWarning } from './schedules-script-ui';
+import { ScheduledRunPage } from './schedules';
 import {
   SettingsCompactPaneProvider,
   SettingsFeedback,
@@ -271,10 +272,11 @@ function StatusRing(props: { tone: () => StatusTone; size?: number; iconSize?: n
   );
 }
 
-function InspectorCloseButton(props: { onPress: () => void; style?: ViewStyle }) {
+function InspectorCloseButton(props: { onPress: () => void; style?: ViewStyle; testID?: string }) {
   const p = () => desktopPalette();
   return (
     <Button
+      testID={props.testID}
       accessibilityLabel={t('sessions.scheduledTasks.editor.actions.closeAria')}
       style={{
         width: 28,
@@ -302,7 +304,8 @@ function DesktopRunCard(props: {
   compact?: boolean;
   active: () => boolean;
   onOpenSession: (target: ChatTarget) => void;
-  onToggle: () => void;
+  onOpenRun: () => void;
+  selected: boolean;
   count: number;
 }) {
   const p = () => desktopPalette();
@@ -322,6 +325,7 @@ function DesktopRunCard(props: {
       testID={`scheduled-run-${props.run.id}`}
       style={{
         ...settingsCardStyle(14),
+        ...(props.selected ? { backgroundColor: desktopGlassActiveFill() } : {}),
         paddingHorizontal: props.compact ? 12 : 14,
         paddingVertical: props.compact ? 10 : 12,
         flexDirection: 'row',
@@ -404,7 +408,7 @@ function DesktopRunCard(props: {
               <Icon name="arrow-right-s" size={13} color={p().mutedForeground} />
             </Button>
           </If>}>
-            <Button style={desktopButtonStyle('secondary', 'sm')} hoverStyle={desktopButtonHoverStyle('secondary')} onPress={props.onToggle}>
+            <Button testID={`desktop-run-open-${props.run.id}`} style={desktopButtonStyle('secondary', 'sm')} hoverStyle={desktopButtonHoverStyle('secondary')} onPress={props.onOpenRun}>
               <Text class="text-xs text-foreground">{t('sessions.scheduledTasks.script.run.open')}</Text>
             </Button>
           </If>
@@ -499,12 +503,13 @@ function DesktopHistoryListSection(props: {
   active: () => boolean;
   refreshSignal?: () => number;
   onLoadingChange?: (loading: boolean) => void;
-  onCountChange?: (count: number) => void;
+  onOpenRun: (runs: ScheduledTaskRun[]) => void;
+  selectedRunId?: string;
   onOpenSession: (target: ChatTarget) => void;
 }) {
   const p = () => desktopPalette();
   const history = createScheduledHistory(props.identity, () => props.active());
-  const groups = computed(() => foldRuns(history.runs())), opened = signal('');
+  const groups = computed(() => foldRuns(history.runs()));
   const now = signal(Date.now());
   const active = () => history.current() && props.active() && lifecycle() === 'active';
   const projects = computed(() => new Map(app.projects().map(proj => [proj.id, proj])));
@@ -539,10 +544,6 @@ function DesktopHistoryListSection(props: {
     props.onLoadingChange?.(history.loading());
   });
 
-  effect(() => {
-    props.onCountChange?.(history.runs().length);
-  });
-
   createInterval(
     () => now.set(Date.now()),
     () => (active() && history.runs().some(r => r.status === 'running') ? 1000 : false),
@@ -572,9 +573,6 @@ function DesktopHistoryListSection(props: {
               {t('sessions.scheduledTasks.history.error.title')}
             </Text>
           </View>
-          <Text style={{ fontSize: 12, lineHeight: 17, color: p().mutedForeground }}>
-            {t('sessions.scheduledTasks.history.error.description')}
-          </Text>
           <Button
             disabled={history.loading()}
             style={{
@@ -641,14 +639,11 @@ function DesktopHistoryListSection(props: {
           <Text style={{ fontSize: 13.5, fontWeight: '600', color: p().foreground }}>
             {t('sessions.scheduledTasks.history.empty.title')}
           </Text>
-          <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center' }}>
-            {t('sessions.scheduledTasks.history.empty.description')}
-          </Text>
         </View>
       </If>
 
       <Each of={groups()} key={group => group.head.id}>
-        {group => (<View class="gap-3">
+        {group => (
           <DesktopRunCard
             run={group().head}
             count={group().runs.length}
@@ -658,10 +653,10 @@ function DesktopHistoryListSection(props: {
             compact={props.compact}
             active={active}
             onOpenSession={props.onOpenSession}
-            onToggle={() => opened.set(opened() === group().head.id ? '' : group().head.id)}
+            selected={props.selectedRunId === group().head.id}
+            onOpenRun={() => { if (active()) props.onOpenRun(group().runs); }}
           />
-          <If when={opened() === group().head.id}><ScheduleRunGroupDetail runs={group().runs} active={active} onOpenSession={props.onOpenSession} /></If>
-        </View>)}
+        )}
       </Each>
 
       <If when={!!history.error() && history.runs().length > 0}>
@@ -735,6 +730,7 @@ function DesktopScheduleDetailInspector(props: {
   active: () => boolean;
   historyRefresh: () => number;
   onHistoryBusyChange: (busy: boolean) => void;
+  onOpenRun: (runs: ScheduledTaskRun[]) => void;
   onEdit: (item: Row) => void;
   onRun: (item: Row) => Promise<void>;
   onToggle: (item: Row) => Promise<void>;
@@ -984,6 +980,7 @@ function DesktopScheduleDetailInspector(props: {
               active={props.active}
               refreshSignal={props.historyRefresh}
               onLoadingChange={props.onHistoryBusyChange}
+              onOpenRun={props.onOpenRun}
               onOpenSession={props.onOpenSession}
             />
           </View>
@@ -1012,7 +1009,6 @@ function DesktopSchedulesViewBody() {
     search: '',
     historyTask: null as Row | null,
     historyLoading: false,
-    historyCount: 0,
   });
 
   const hoveredTasks = createKeySet<string>();
@@ -1023,6 +1019,7 @@ function DesktopSchedulesViewBody() {
   const detailRefreshSpin = signal(0);
   const detailHistoryRefresh = signal(0);
   const detailHistoryBusy = signal(false);
+  const inspectedRuns = signal<ScheduledTaskRun[] | null>(null);
 
   const projectsById = computed(() => new Map(app.projects().map(proj => [proj.id, proj])));
 
@@ -1089,6 +1086,7 @@ function DesktopSchedulesViewBody() {
   });
 
   const showInspector = () =>
+    inspectedRuns() !== null ||
     desktopState.creatingScheduleTask() ||
     desktopState.editingScheduleTask() !== null ||
     desktopState.selectedScheduleTask() !== null;
@@ -1096,9 +1094,15 @@ function DesktopSchedulesViewBody() {
   const isEditorOpen = () =>
     desktopState.creatingScheduleTask() || desktopState.editingScheduleTask() !== null;
 
+  function inspectRuns(runs: ScheduledTaskRun[] | null) {
+    desktopConfigurePanelLayout(200);
+    inspectedRuns.set(runs);
+  }
+
   function openCreateInspector() {
     if (!active()) return;
     desktopConfigurePanelLayout(200);
+    inspectedRuns.set(null);
     desktopState.editingScheduleTask.set(null);
     desktopState.selectedScheduleTask.set(null);
     desktopState.creatingScheduleTask.set(true);
@@ -1106,6 +1110,7 @@ function DesktopSchedulesViewBody() {
 
   function openDetailInspector(identity: TaskIdentity, snapshot: Row) {
     desktopConfigurePanelLayout(200);
+    inspectedRuns.set(null);
     desktopState.creatingScheduleTask.set(false);
     desktopState.editingScheduleTask.set(null);
     desktopState.selectedScheduleTask.set(findScheduledTask(identity) ?? snapshot);
@@ -1115,6 +1120,7 @@ function DesktopSchedulesViewBody() {
     const latest = catalog.latest(item) ?? item;
     if (!isScriptTask(latest)) return;
     desktopConfigurePanelLayout(200);
+    inspectedRuns.set(null);
     desktopState.creatingScheduleTask.set(false);
     desktopState.selectedScheduleTask.set(latest);
     desktopState.editingScheduleTask.set(latest);
@@ -1379,7 +1385,7 @@ function DesktopSchedulesViewBody() {
             >
               {t('sessions.scheduledTasks.dialog.title')}
             </Text>
-            <If when={totalCount() > 0}>
+            <If when={state.tab() === 'tasks' && totalCount() > 0}>
               <View
                 style={{
                   height: 22,
@@ -1426,6 +1432,7 @@ function DesktopSchedulesViewBody() {
                 const isSelected = () => state.tab() === tabId;
                 return (
                   <Button
+                    testID={`desktop-schedules-tab-${tabId}`}
                     role="tab"
                     selected={isSelected()}
                     style={{
@@ -1448,6 +1455,7 @@ function DesktopSchedulesViewBody() {
                     hoverStyle={isSelected() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
                     activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                     onPress={() => {
+                      if (tabId !== state.tab() && inspectedRuns()) inspectRuns(null);
                       setState('tab', tabId);
                       if (tabId === 'history') {
                         historyRefreshToken.set(historyRefreshToken() + 1);
@@ -1473,6 +1481,21 @@ function DesktopSchedulesViewBody() {
               })}
             </View>
 
+            <If when={state.tab() === 'history'}>
+              <Button
+                accessibilityLabel={t('usageInsights.actions.refresh')}
+                disabled={state.historyLoading()}
+                style={desktopIconButtonStyle('ghost', 'md')}
+                hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={() => {
+                  historyRefreshSpin.set(historyRefreshSpin() + 1);
+                  historyRefreshToken.set(historyRefreshToken() + 1);
+                }}
+              >
+                <DesktopSpringRefreshIcon size={14} color={p().mutedForeground} spinning={state.historyLoading} spinTrigger={historyRefreshSpin} />
+              </Button>
+            </If>
             {/* Primary Neutral Solid Create Button */}
             <Button
               testID="desktop-schedules-create"
@@ -1501,7 +1524,7 @@ function DesktopSchedulesViewBody() {
             width: '100%',
             maxWidth: 920,
             paddingHorizontal: 24,
-            paddingBottom: 12,
+            paddingBottom: state.tab() === 'tasks' || state.historyTask() ? 12 : 0,
             flexShrink: 0,
           }}
         >
@@ -1631,63 +1654,10 @@ function DesktopSchedulesViewBody() {
             </View>
           </If>
 
-          <If when={state.tab() === 'history'}>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                minHeight: 30,
-              }}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
-                <If
-                  when={state.historyTask() !== null}
-                  else={
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                      <Text
-                        style={{
-                          fontSize: 12.5,
-                          color: p().mutedForeground,
-                          flexShrink: 1,
-                          numberOfLines: 1,
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {t('sessions.scheduledTasks.dialog.description')}
-                      </Text>
-                      <If when={state.historyCount() > 0}>
-                        <View
-                          style={{
-                            height: 20,
-                            paddingHorizontal: 7,
-                            borderRadius: 999,
-                            backgroundColor: desktopGlassInsetFill(),
-                            borderWidth: 0.5,
-                            borderColor: desktopGlassDividerColor(),
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            flexShrink: 0,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontSize: 11,
-                              fontWeight: '500',
-                              color: p().mutedForeground,
-                              fontVariant: ['tabular-nums'],
-                            }}
-                          >
-                            {state.historyCount()}
-                          </Text>
-                        </View>
-                      </If>
-                    </View>
-                  }
-                >
+          <If when={state.tab() === 'history' && state.historyTask() !== null}>
                   <View
                     style={{
+                      alignSelf: 'flex-start',
                       height: 26,
                       paddingLeft: 10,
                       paddingRight: 5,
@@ -1729,34 +1699,6 @@ function DesktopSchedulesViewBody() {
                       <Icon name="close" size={11} color={p().mutedForeground} />
                     </Button>
                   </View>
-                </If>
-              </View>
-
-              <Button
-                accessibilityLabel={t('usageInsights.actions.refresh')}
-                disabled={state.historyLoading()}
-                style={{
-                  ...desktopButtonStyle('secondary', 'sm'),
-                  opacity: state.historyLoading() ? 0.5 : 1,
-                }}
-                hoverStyle={state.historyLoading() ? undefined : desktopButtonHoverStyle('secondary')}
-                activeStyle={state.historyLoading() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                onPress={() => {
-                  historyRefreshSpin.set(historyRefreshSpin() + 1);
-                  historyRefreshToken.set(historyRefreshToken() + 1);
-                }}
-              >
-                <DesktopSpringRefreshIcon
-                  size={13}
-                  color={p().mutedForeground}
-                  spinning={state.historyLoading}
-                  spinTrigger={historyRefreshSpin}
-                />
-                <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                  {t('usageInsights.actions.refresh')}
-                </Text>
-              </Button>
-            </View>
           </If>
         </View>
 
@@ -1857,16 +1799,6 @@ function DesktopSchedulesViewBody() {
                           {totalCount() > 0
                               ? t('sessions.scheduledTasks.workspace.search.noResults')
                               : t('sessions.scheduledTasks.dialog.empty.noTasks')}
-                        </Text>
-                        <Text
-                          style={{
-                            fontSize: 12.5,
-                            color: p().mutedForeground,
-                            textAlign: 'center',
-                            maxWidth: 360,
-                          }}
-                        >
-                          {t('sessions.scheduledTasks.dialog.description')}
                         </Text>
                         <If when={totalCount() === 0}>
                           <View style={{ marginTop: 6 }}>
@@ -2190,7 +2122,8 @@ function DesktopSchedulesViewBody() {
                       active={() => active() && state.tab() === 'history'}
                       refreshSignal={historyRefreshToken}
                       onLoadingChange={busy => setState('historyLoading', busy)}
-                      onCountChange={count => setState('historyCount', count)}
+                      onOpenRun={inspectRuns}
+                      selectedRunId={inspectedRuns()?.[0]?.id}
                       onOpenSession={target => desktopOpenSession(target)}
                     />
                   )}
@@ -2218,7 +2151,7 @@ function DesktopSchedulesViewBody() {
           }}
         >
           {/* Detail Mode: Single flat 44px Inspector Header */}
-          <If when={!isEditorOpen() && desktopState.selectedScheduleTask() !== null}>
+          <If when={!inspectedRuns() && !isEditorOpen() && desktopState.selectedScheduleTask() !== null}>
             <View
               testID="desktop-schedules-inspector-header"
               style={{
@@ -2315,7 +2248,15 @@ function DesktopSchedulesViewBody() {
           </If>
 
           {/* Inspector Body */}
-          <View style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
+          <Each of={inspectedRuns() ? [inspectedRuns()!] : []} key={runs => runs[0].id}>
+            {runs => <DesktopNavPageProvider suppressBack showTitle headerHeight={44}
+              trailingAction={() => <InspectorCloseButton testID="desktop-run-close" onPress={() => inspectRuns(null)} />}>
+              <SettingsCompactPaneProvider value={true}>
+                <ScheduledRunPage runs={runs()} active={active()} onOpenSession={target => desktopOpenSession(target)} />
+              </SettingsCompactPaneProvider>
+            </DesktopNavPageProvider>}
+          </Each>
+          <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', display: inspectedRuns() ? 'none' : 'flex' }}>
             {/* Mode A: Create / Edit inside a single flat 44px NavPage header */}
             <If when={isEditorOpen()}>
               <Each of={[editorMountKey()]} key={k => k}>
@@ -2333,6 +2274,7 @@ function DesktopSchedulesViewBody() {
                     >
                       <SettingsCompactPaneProvider value={true}>
                         <TaskEditor
+                          active={!inspectedRuns()}
                           item={editingItem ?? undefined}
                           onOpenSession={target => desktopOpenSession(target)}
                           onOpenHistory={identity => {
@@ -2374,7 +2316,8 @@ function DesktopSchedulesViewBody() {
                   <DesktopScheduleDetailInspector
                     item={itemAccessor()}
                     catalog={catalog}
-                    active={active}
+                    active={() => active() && !inspectedRuns()}
+                    onOpenRun={inspectRuns}
                     historyRefresh={detailHistoryRefresh}
                     onHistoryBusyChange={busy => detailHistoryBusy.set(busy)}
                     onEdit={openEditInspector}

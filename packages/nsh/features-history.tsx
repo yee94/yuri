@@ -16,7 +16,6 @@ export function ScheduledHistoryEmpty() {
   return <View testID="scheduled-history-empty" class="items-center rounded-xl border border-dashed border-border p-6">
     <Icon name="history" size={20} color={token('muted-foreground')} />
     <Text class="mt-2 text-center font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('sessions.scheduledTasks.history.empty.title')}</Text>
-    <Text class="mt-1 text-center text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('sessions.scheduledTasks.history.empty.description')}</Text>
   </View>;
 }
 

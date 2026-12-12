@@ -594,7 +594,7 @@ export function TaskEditor(props: TaskEditorProps) {
       </SettingsGroup>
       <If when={f.kind() === 'cron'}><SettingsGroup label={t('sessions.scheduledTasks.editor.cronExpression.examples')}><Each of={CRON_EXAMPLES}>{(ex, i) => { const sel = () => f.cron().trim() === ex().expression; return <SettingsRow layout="flush" separated={i() > 0}><Button class={isDesktop() ? 'flex-row items-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'flex-row items-center active:bg-accent disabled:opacity-40'} style={nativeDensity().settings.row} selected={sel()} disabled={disabled()} onPress={() => form.setField('cron', ex().expression)}><Text class="flex-1 min-w-0" style={{ ...settingsType('label'), color: settingsPalette().label }}>{t(ex().labelKey as Key)}</Text><SettingsValue numeric>{ex().expression}</SettingsValue><SettingsCheckMark selected={sel()} /></Button></SettingsRow>; }}</Each></SettingsGroup></If>
       <View class="gap-3">
-        <SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')} description={t('sessions.scheduledTasks.script.editor.code.hint')}>
+        <SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')}>
           <ScheduleDependencyWarning dependencies={f.source() === record(taskAuthority().execution).source ? taskAuthority().missingDependencies : undefined} />
           <ScheduleCode source={f.source()} label={t('sessions.scheduledTasks.script.editor.code.label')} onChange={v => form.setField('source', v)} active={props.active !== false && !historyOpen()} disabled={disabled()} />
         </SettingsGroup>

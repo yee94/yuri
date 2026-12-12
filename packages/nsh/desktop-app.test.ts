@@ -73,6 +73,9 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
         metadata: { yuri: { titleRefresh: { activityUpdatedAt: fixtureNow - (30_000 + index * 30_000) } } },
       })) : [remoteSession];
       const sessionOrder = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
+      const scheduleRun = id => ({ id, taskId: 'task_1', projectId: 'proj_1', taskName: 'Digest ' + id,
+        status: 'success', trigger: 'scheduled', caller: { kind: 'user' }, sessionId: 'ses_desk_1', directory: '/workspace/yuri',
+        startedAt: 1700000000000, finishedAt: 1700000000010, durationMs: 10, error: null });
       const qadSnapshot = () => {
         const now = Date.now();
         return {
@@ -355,7 +358,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               failedProjectIds: [],
             };
           } else if (p.startsWith('/api/yuri/scheduled-task-runs')) {
-            body = { runs: [], complete: true, nextCursor: null };
+            body = { runs: ['first', 'second'].map(scheduleRun), complete: true, nextCursor: null };
+          } else if (p.startsWith('/api/yuri/scripts/runs/')) {
+            const id = p.split('/').pop();
+            body = { run: { ...scheduleRun(id), logs: 'Log for ' + id, trace: [] } };
           } else if (p === '/api/session/active') {
             body = { data: {
               ses_desk_run: { type: 'running' },
@@ -1128,6 +1134,32 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("label:Done");
       expect(app.shows(scope)).toBe(false);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test.each(['windows', 'macos'] as const)('%s opens schedule run details beside history in the editor inspector', platform => {
+    runDesktopSmoke(`
+      await app.setViewport(1365, 850);
+      await app.waitFor('Yuri Workspace');
+      await app.press('id:desktop-nav-schedules');
+      await app.waitFor('Daily digest');
+      await app.press('id:desktop-schedules-tab-history');
+      await app.waitFor('id:desktop-run-open-first');
+      await app.press('id:desktop-run-open-first');
+      await app.waitFor('Log for first');
+      const panel = app.layout('id:desktop-schedules-inspector');
+      const row = app.layout('id:scheduled-run-first');
+      expect(panel.x).toBeGreaterThanOrEqual(row.x + row.width);
+      expect(app.layout('id:scheduled-run-detail').x).toBeGreaterThanOrEqual(panel.x);
+      await app.press('id:desktop-run-open-second');
+      await app.waitFor('Log for second');
+      await app.waitFor('Log for first', { state: 'gone' });
+      await app.press('id:desktop-run-close');
+      await app.waitFor('id:desktop-schedules-inspector', { state: 'gone' });
+      await app.press('id:desktop-run-open-first');
+      await app.waitFor('Log for first');
+      await app.press('text:Open session');
+      await app.waitFor('Welcome to Yuri Desktop NSH');
+    `, { platform });
   }, 60_000);
 
   test('renders Electron-aligned 3-column layout, opens session, workbench, terminal, views, settings, and command palette', () => {
