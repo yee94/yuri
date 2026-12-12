@@ -120,7 +120,8 @@ jobs:
           [[ "$run" == ".github/workflows/release.yml:push:$RELEASE_TAG:$(git rev-parse HEAD):$YURI_NSH_RELEASE_BUILD" ]]
           job=$(gh api "$api/runs/$ORIGINAL_RUN/jobs?filter=all&per_page=100" --jq '[.jobs[] | select(.name == "create-release" and .conclusion == "success")] | min_by(.id).id')
           [[ "$job" =~ ^[0-9]+$ ]]
-          gh api "$api/jobs/$job/logs" | grep -F "OTA shell fingerprint verified for channel '$CHANNEL' (epoch " > "$RUNNER_TEMP/verified-epochs"
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/$api/jobs/$job/logs" \
+            | grep -F "OTA shell fingerprint verified for channel '$CHANNEL' (epoch " > "$RUNNER_TEMP/verified-epochs"
           for platform in mobile desktop; do
             label=NSH var=OTA_EPOCH
             if [[ "$platform" == desktop ]]; then label='NSH Desktop'; var=DESKTOP_OTA_EPOCH; fi
