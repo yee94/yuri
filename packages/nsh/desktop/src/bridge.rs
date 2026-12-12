@@ -447,12 +447,16 @@ pub(crate) async fn perform_http_raw(
     }
 
     let full_url = format!("{}{}", connection.url.trim_end_matches('/'), path);
+    let health_check = path == "/health" && timeout_secs > 0;
     let method_owned = method.to_owned();
     tokio::task::spawn_blocking(move || {
         let agent = shared_http_agent();
         let mut resp = match method_owned.as_str() {
             "GET" => {
                 let mut req = agent.get(&full_url);
+                if health_check {
+                    req = req.config().timeout_global(Some(Duration::from_secs(timeout_secs))).build();
+                }
                 for (k, v) in &headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
@@ -592,6 +596,30 @@ async fn perform_http(
         timeout_secs,
     )
     .await
+}
+
+pub(crate) async fn probe_local_gateway(url: &str) -> Option<(bool, bool)> {
+    // /health is public. Never send a saved credential to an unverified listener.
+    let local = SavedConnection {
+        id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
+        label: "This Computer".to_owned(),
+        url: url.to_owned(),
+        token: String::new(),
+        last_used_at: 0.0,
+        relay: None,
+        ssh_host_id: None,
+        editor_version: None,
+        authorization_id: None,
+        transport_id: None,
+    };
+    let (200, _, bytes) = perform_http(&local, None, "/health", "GET", None, HashMap::new(), 3).await.ok()? else {
+        return None;
+    };
+    let body: Value = serde_json::from_slice(&bytes).ok()?;
+    if body["status"] != "ok" {
+        return None;
+    }
+    Some((body["openCodeRunning"].as_bool()?, body["isOpenCodeReady"].as_bool()?))
 }
 
 fn decode_response_body(content_type: &str, bytes: &[u8]) -> Value {
@@ -3598,13 +3626,16 @@ pub fn register(
     }
 
     // ---- Terminal PTY bridge ----
-    host.handle("terminal.capabilities", |call| {
+    let terminal_server = Arc::clone(&local_server);
+    host.handle("terminal.capabilities", move |call| {
+        let local = call.data()["expectedHost"]["hostID"].as_str() == Some(crate::store::LOCAL_CONNECTION_ID);
+        let available = !local || terminal_server.ready_info().is_some_and(|info| info.terminal_available);
         call.resolve(json!({
             "scope": "native-opaque",
             "wsVersion": 2,
             "durableMetadata": true,
             "actionDiscovery": false,
-            "nativeTerminal": true,
+            "nativeTerminal": available,
         }));
     });
     {
@@ -4284,34 +4315,6 @@ pub fn register(
                         return;
                     }
                 };
-
-                // Probe live /health so openCodeReady reflects current state even after server boot.
-                let tmp = SavedConnection {
-                    id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
-                    label: "This Computer".to_owned(),
-                    url: ready.url.clone(),
-                    token: ready.client_token.clone(),
-                    last_used_at: 0.0,
-                    relay: None,
-                    ssh_host_id: None,
-                    editor_version: None,
-                    authorization_id: None,
-                    transport_id: None,
-                };
-                if let Ok((200, ct, bytes)) =
-                    perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 5).await
-                {
-                    let body = decode_response_body(&ct, &bytes);
-                    let running = body
-                        .get("openCodeRunning")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(ready.open_code_running);
-                    let is_ready = body
-                        .get("isOpenCodeReady")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(ready.open_code_ready);
-                    mgr.update_opencode_health(running, is_ready);
-                }
 
                 let (old_tunnels, result) = {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());

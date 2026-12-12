@@ -64,6 +64,7 @@ import {
   type DesktopGuiPluginBridgeIntent,
   type DesktopGuiPluginPhase,
   type DesktopGuiWireResponse,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
@@ -602,6 +603,7 @@ export function DesktopGuiPluginSurface(props: {
   visible?: () => boolean;
   revalidateToken?: () => number;
 }) {
+  const { desktopOpenPluginPage } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const isWorkStatus = props.intent.kind === 'work-status';
   const windowState = useDesktopWindowState();
@@ -1161,6 +1163,7 @@ export function DesktopGuiWorkStatus(props: {
   visible?: () => boolean;
   revalidateToken?: () => number;
 }) {
+  const { desktopState } = useDesktopWindowActions();
   const ticket = computed(() => {
     const scope = app.runtimeScope();
     if (!scope || !sameRuntimeScope(scope, desktopState.guiWorkStatusScope())) return '';
@@ -1199,6 +1202,7 @@ type CatalogProbeTicket = {
 };
 
 function DesktopGuiPluginCatalogProbeHost() {
+  const { desktopCurrentDirectory } = useDesktopWindowActions();
   const { setState } = useDesktopWindowState();
   const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null; refreshTick: number }>({
     ticket: null,
@@ -1442,6 +1446,7 @@ export function DesktopGuiPluginCatalogProbe() {
  * without an extra duplicate native header bar (only showing window controls when needed).
  */
 export function DesktopGuiPluginPageView(props: { pageKey: string }) {
+  const { desktopCurrentDirectory, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const hostRuntime = useHostRuntime();
   const [view, setView] = createStore({ reloadTrigger: 0 });

@@ -46,20 +46,8 @@ import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-
 import { bindRemoteRequest, native, query, sessionPath } from './runtime';
 import { app, epoch, invalidateSessionHistoryCache, prefetchSessionHistory, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexDirectories, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
 import {
-  desktopBumpSessionSync,
-  desktopOpenAddProject,
-  desktopOpenMainTab,
-  desktopOpenNewSession,
-  desktopOpenPluginPage,
-  desktopOpenRightSidebar,
-  desktopOpenSession,
-  desktopOpenAddDevice,
-  desktopOpenSettings,
-  desktopOpenShortcutsHelp,
-  desktopShowToast,
-  desktopState,
-  schedulePersistDesktopLayout,
   useDesktopWindowState,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   desktopGuiPluginPages,
@@ -83,7 +71,6 @@ import {
   desktopModHintsVisible,
   desktopSessionSlotKey,
   desktopSessionSlotNumber,
-  desktopVisibleSessionSlots,
   registerDesktopNavigableSessions,
   subscribeDesktopPrimaryModifier,
   subscribeDesktopShortcutCommand,
@@ -1119,6 +1106,7 @@ function DesktopFooterIconButton(props: {
 }
 
 function DesktopDeviceConnectionsButton() {
+  const { desktopOpenAddDevice } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const [st, setSt] = createStore<{
     open: boolean;
@@ -1441,6 +1429,7 @@ function DesktopSidebarUpdateButton() {
 }
 
 function DesktopSidebarFooter() {
+  const { desktopOpenMainTab, desktopOpenSettings, desktopOpenShortcutsHelp, desktopState } = useDesktopWindowActions();
   return (
     <View
       testID="desktop-sidebar-footer"
@@ -1491,8 +1480,23 @@ export function DesktopSidebar(props: {
   onOpenMiniChat?: (session: Session) => void;
   onNewRemoteSession?: (draft: RemoteProjectDraftTarget) => void;
 }) {
+  const {
+    desktopBumpSessionSync,
+    desktopOpenAddProject,
+    desktopOpenMainTab,
+    desktopOpenNewSession,
+    desktopOpenPluginPage,
+    desktopOpenRightSidebar,
+    desktopOpenSession,
+    desktopOpenSettings,
+    desktopShowToast,
+    desktopState,
+    runInWindow,
+    schedulePersistDesktopLayout,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const desktopWindow = useDesktopWindowState();
+  const desktopVisibleSessionSlots = signal<readonly DesktopNavigableSession[]>([]);
   const attentionStore = () => resolveActiveProjectsAttention();
   const alive = createActive(() => true, false);
   const hostLane = createDesktopHostLane(alive);
@@ -3470,19 +3474,19 @@ export function DesktopSidebar(props: {
     const lane = hostLane.lane();
     if (!lane?.current()) return;
     // Electron cascades archive to subagents that are not archived yet.
-    await archiveDesktopSessions(lane, [session, ...collectDesktopSessionDescendants(app.sessions(), session.id)]);
+    await runInWindow(() => archiveDesktopSessions(lane, [session, ...collectDesktopSessionDescendants(app.sessions(), session.id)]));
   }
 
   async function setTaskSessionSettled(session: Session, nextSettled: boolean) {
     const lane = hostLane.lane();
     if (!lane?.current()) return;
     if (!nextSettled && session.archivedAt && session.archivedAt > 0) {
-      await unarchiveDesktopSession(lane, session);
+      await runInWindow(() => unarchiveDesktopSession(lane, session));
       return;
     }
     if (!sessionIndexSupportsTaskSettle()) {
       if (nextSettled) await archiveSession(session);
-      else await unarchiveDesktopSession(lane, session);
+      else await runInWindow(() => unarchiveDesktopSession(lane, session));
       return;
     }
     const applySettledAt = (settledAt: number | undefined) =>
@@ -3518,7 +3522,7 @@ export function DesktopSidebar(props: {
     if (!alive() || result.action !== 'delete') return;
     const lane = hostLane.lane();
     if (!lane?.current()) return;
-    deleteDesktopSessionsWithUndo(lane, [session, ...collectDesktopSessionDescendants(app.sessions(), session.id)]);
+    runInWindow(() => deleteDesktopSessionsWithUndo(lane, [session, ...collectDesktopSessionDescendants(app.sessions(), session.id)]));
   }
 
   function handleSessionRowPress(
@@ -3565,7 +3569,7 @@ export function DesktopSidebar(props: {
   async function toggleLocalSessionPinned(sessionId: string, currentlyPinned?: boolean) {
     const lane = hostLane.lane();
     if (!lane?.current()) return;
-    await toggleDesktopSessionPinned(lane, sessionId, currentlyPinned);
+    await runInWindow(() => toggleDesktopSessionPinned(lane, sessionId, currentlyPinned));
   }
 
   function showSessionContextMenu(
@@ -4133,7 +4137,7 @@ export function DesktopSidebar(props: {
     const isRenaming = computed(() => renamingSessionFlags.has(sessionId()));
     const pinned = computed(() => pinnedEntityFlags.has(localSessionEntityKey(sessionId())));
     const isTitleGenerating = createSessionTitleGeneratingSignal(rowProps.session);
-    const slot = computed(() => (desktopModHintsVisible() ? desktopSessionSlotNumber(sessionId()) : null));
+    const slot = computed(() => (desktopModHintsVisible() ? desktopSessionSlotNumber(sessionId(), desktopVisibleSessionSlots()) : null));
     const project = computed(() => resolveProjectForSession(rowProps.session()));
     const projectLabel = computed(() => resolveProjectLabelForSession(rowProps.session(), project()));
     const activityAt = computed(() => sessionActivityAt(rowProps.session()));
@@ -4377,7 +4381,7 @@ export function DesktopSidebar(props: {
     isRenaming: item => item.origin.kind === 'local' && renamingSessionFlags.has(item.sessionId),
     slotNumber: item => {
       const key = toUnifiedSessionSlotKey(item);
-      return key ? desktopSessionSlotNumber(key) : null;
+      return key ? desktopSessionSlotNumber(key, desktopVisibleSessionSlots()) : null;
     },
     blockingState: item =>
       item.origin.kind === 'local'

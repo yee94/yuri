@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { cleanup, Clipboard, computed, effect, keymap, Scroll, Text, untracked, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { mergeWorkStatusSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
@@ -10,11 +11,8 @@ import { DesktopGuiWorkStatus } from './desktop-gui-plugins';
 import type { GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
 import {
-  desktopOpenRightSidebar,
-  desktopOpenShellLogTab,
-  desktopOpenSubagentTab,
-  desktopState,
   desktopWorkStatusFits,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
@@ -108,6 +106,12 @@ export function DesktopWorkStatusPanel(props: {
   active?: () => boolean;
   ready?: () => boolean;
 }) {
+  const {
+    desktopOpenRightSidebar,
+    desktopOpenShellLogTab,
+    desktopOpenSubagentTab,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const active = () => props.active?.() ?? true;
   const ready = () => props.ready?.() ?? true;
@@ -172,6 +176,7 @@ export function DesktopWorkStatusPanel(props: {
   // Escape closes overlay popover (matching Electron WorkStatusPanel).
   effect(() => {
     if (!isOverlay() || !visible()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind('escape', () => { desktopState.workStatusOverlayOpen.set(false); }, {
         when: 'always',

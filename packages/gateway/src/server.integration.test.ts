@@ -26,6 +26,26 @@ describe('Yuri Gateway full-stack composition integration', () => {
     }
   });
 
+  it('recovers a desktop bind collision without disturbing the existing listener', async () => {
+    const occupied = net.createServer(socket => socket.end());
+    await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve));
+    const port = (occupied.address() as net.AddressInfo).port;
+    const dataDir = makeTempDir('yuri-gw-bind-');
+    tempDirs.push(dataDir);
+    try {
+      const gw = await startGatewayServer({
+        host: '127.0.0.1', port, fallbackPorts: [0], dataDir, runtime: 'desktop',
+        opencodeMode: 'shared-service', opencodeUrl: 'http://127.0.0.1:1', attachSignals: false,
+      });
+      controllers.push(gw);
+      expect(gw.getPort()).not.toBe(port);
+      expect((await fetch(`http://127.0.0.1:${gw.getPort()}/health`)).status).toBe(200);
+      expect(occupied.listening).toBe(true);
+    } finally {
+      occupied.close();
+    }
+  });
+
   it('starts full Effect v4 gateway with Built-in OpenCode (zero external port) and exercises all 8 domains over real HTTP', async () => {
     const dataDir = makeTempDir('yuri-gw-data-');
     const repoDir = makeTempDir('yuri-gw-repo-');

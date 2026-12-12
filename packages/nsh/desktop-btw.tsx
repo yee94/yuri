@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   cleanup,
   Clipboard,
@@ -28,7 +29,7 @@ import { t } from './i18n';
 import { NativeConversationMessageText, NativeMessageText } from './message-text';
 import type { ChatTarget } from './model';
 import { parseLoopbackHttpUrl } from './desktop-browser-url';
-import { desktopOpenBrowserTab, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import { app } from './state';
 import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { formatAbsoluteMessageTimestamp } from './transcript-time-core';
@@ -212,6 +213,7 @@ export function DesktopBtwTabContent(props: {
   active: () => boolean;
   onOpenFile?: (path: string, directory: string) => void;
 }) {
+  const { desktopOpenBrowserTab, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const win = useDesktopWindowState();
   let scrollRef: ScrollRef | undefined;
@@ -277,6 +279,7 @@ export function DesktopBtwTabContent(props: {
 
   effect(() => {
     if (!props.active() || !inputFocused() || pending()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         'mod+enter',

@@ -7,7 +7,8 @@ import type { Message } from './model';
 import type { SpeechSettings } from './speech-core';
 
 function SpeechOwner(props: { remote: boolean; settings: () => SpeechSettings | undefined }) {
-  const speech = createNativeSpeech({ current: () => !props.remote, settings: props.settings });
+  const operation = { scope: { hostID: 'relay-window', lease: 'current' }, generation: 1, current: () => true, request: async () => ({}) };
+  const speech = createNativeSpeech({ current: () => !props.remote, operation: () => operation, settings: props.settings });
   const message = (): Message => ({ id: 'neutral-message', role: 'assistant', text: 'Neutral response.', error: '', parts: [] } as unknown as Message);
   const history = { props: () => ({ target: { kind: 'assistant', id: 'neutral' }, scope: { current: () => true, busy: () => false }, onError: () => {} }) } as unknown as Parameters<typeof NativeMessageActions>[0]['history'];
   return <View><NativeMessageActions history={history} message={message} speech={speech} /><Text>{`status:${speech.state().status}`}</Text></View>;

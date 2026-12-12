@@ -38,11 +38,7 @@ import {
   DESKTOP_SOLID_ACTIVE_STYLE,
 } from './desktop-motion';
 import {
-  desktopCurrentDirectory,
-  desktopOpenMainTab,
-  desktopOpenSettings,
-  desktopRequestComposerFocus,
-  desktopState,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
@@ -75,6 +71,13 @@ export function DesktopAssistantsView(props: DesktopAssistantsViewProps) {
 }
 
 function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
+  const {
+    desktopCurrentDirectory,
+    desktopOpenMainTab,
+    desktopOpenSettings,
+    desktopRequestComposerFocus,
+    desktopState,
+  } = useDesktopWindowActions();
   const viewActive = () => props.active?.() ?? true;
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());

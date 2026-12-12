@@ -5,6 +5,7 @@ export function createHost() {
   let first = true;
   let catalogFailed = false;
   return { call(name, input) {
+    if (name === 'desktop.localServer.checkOpenCode') return { isOpenCodeReady: true };
     if (name === 'connection.list') return scope.connection(input);
     if (name !== 'runtime.request') throw new Error('Unexpected call');
     scope.admit(input);

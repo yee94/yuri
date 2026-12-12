@@ -24,6 +24,7 @@ mod resources;
 mod ssh;
 mod store;
 mod stream;
+mod system_proxy;
 mod text_field_alignment;
 mod view_export;
 mod voice;
@@ -91,9 +92,17 @@ fn resolve_bundle_dir() -> PathBuf {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
+    let app_id = os::active_app_id();
+    #[cfg(windows)]
+    if platform::yuri_forward_launch(&app_id) {
+        return ExitCode::SUCCESS;
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let _ = rustls::crypto::ring::default_provider().install_default();
+
+    #[cfg(windows)]
+    system_proxy::init_engine_network();
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -111,7 +120,6 @@ fn main() -> ExitCode {
     platform::set_ui_sets(vec![nsh_base::registry()]);
 
     let is_dev = os::is_dev_mode();
-    let app_id = os::active_app_id();
     let dev_server = parse_arg("--dev-server").or_else(|| {
         std::env::var("YURI_NSH_DEV_SERVER")
             .ok()
@@ -244,6 +252,8 @@ fn main() -> ExitCode {
     let mut options = platform::AppOptions {
         app_id: app_id.clone(),
         title: if is_dev { "Yuri Dev" } else { "Yuri" }.to_owned(),
+        #[cfg(windows)]
+        single_instance: true,
         #[cfg(target_os = "windows")]
         icon: if dev_server.is_some() {
             Some(PathBuf::from("scripts/windows-installer.ico"))

@@ -583,7 +583,7 @@ export function AboutUpdateSheet(props: AboutUpdateSheetProps) {
       <If when={props.notes}>{notes => <SettingsGroup label={t('updateDialog.changelog.title')}><SettingsRow layout="stacked">
         {renderUpdateNotes(notes)}
       </SettingsRow></SettingsGroup>}</If>
-      <If when={props.status}><Text class="text-sm text-muted-foreground">{props.status}</Text></If>
+      <If when={props.status}><Text class="text-sm text-muted-foreground">{props.status}{props.busy && props.progress != null ? ` ${Math.round(props.progress)}%` : ''}</Text></If>
       <If when={props.busy}><Progress testID={props.progressID} value={props.progress ?? undefined} indeterminate={props.progress == null} accessibilityLabel={props.status ?? props.title} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={props.progress == null ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'} /></If>
     </Scroll>
     <SettingsErrorToast testID={`${props.progressID}-error`} title={props.error} />

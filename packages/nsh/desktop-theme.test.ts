@@ -120,11 +120,13 @@ describe('desktop-theme Electron theme projection', () => {
     for (const [surface, alpha] of [
       [api.desktopGlassPopoverStyle(), 0.74], [api.desktopGlassToolbarCapsuleStyle(), 0.8],
       [api.desktopIconButtonStyle('glass'), 0.8], [api.desktopGlassPillStyle(), 0.82],
-      [api.desktopGlassModalStyle(), 0.88], [api.desktopInspectorPanelStyle(), 0.88],
+      [api.desktopInspectorPanelStyle(), 0.88],
     ] as const) {
       expect(surface.backdropFilter).toMatch(/blur\((24|28|32)px\)/);
       expect(surface.backgroundColor).toContain(`, ${alpha})`);
     }
+    expect(api.desktopModalBackdropStyle(scheme === 'dark').backdropFilter).toBe('blur(12px)');
+    expect(api.desktopGlassModalStyle()).toMatchObject({ backdropFilter: 'none', backgroundColor: expect.stringContaining(', 0.88)') });
     for (const state of [api.desktopGlassToolbarCapsuleHoverStyle(), api.desktopGlassToolbarCapsuleActiveStyle(),
       api.desktopGlassToolbarCapsuleStyle(14, { active: true }), api.desktopIconButtonHoverStyle('glass')]) {
       expect(state.backgroundColor).toMatch(/, 0\.8\)$/);

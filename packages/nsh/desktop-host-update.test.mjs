@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -29,7 +29,7 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const port = String(listener.address().port);
-  listener.close();
+  const localState = path.join(env.YURI_NSH_DESKTOP_APP_DATA, 'local-server.json');
   const { version } = JSON.parse(await readFile(path.join(server, 'node_modules/@opencode/client/package.json'), 'utf8'));
   const cli = path.join(env.YURI_NSH_DESKTOP_APP_DATA, 'opencode-cli', version, windows ? 'opencode.exe' : 'opencode');
   const run = args => execFileSync(cli, args, { env, cwd: home, encoding: 'utf8', timeout: 15000 });
@@ -55,9 +55,14 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
         if (!line.startsWith(prefix)) continue;
         const frame = JSON.parse(line.slice(prefix.length));
         if (frame.type !== 'ready') continue;
+        expect(frame.terminalAvailable).toBe(true);
+        expect(frame.port).not.toBe(Number(port));
+        expect(new URL(frame.url).port).toBe(String(frame.port));
+        expect(JSON.parse(await readFile(localState, 'utf8')).desktopLocalPort).toBe(frame.port);
         expect(frame.openCodeReady).toBe(!firstRun);
         expect(frame.openCodeMode).toBe('shared-service');
         if (firstRun) {
+          listener.close();
           await expect(access(cli)).rejects.toMatchObject({ code: 'ENOENT' });
           expect(install()).toBe(cli);
           run(['service', 'set', 'port', port]);
@@ -68,6 +73,12 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
           expect(settings.ok).toBe(true);
           expect((await fetch(`${frame.url}/api/opencode/retry`, { method: 'POST', headers })).ok).toBe(true);
           expect((await (await fetch(`${frame.url}/health`, { headers })).json()).isOpenCodeReady).toBe(true);
+          const terminal = await fetch(`${frame.url}/api/terminal/create`, {
+            method: 'POST', headers, body: JSON.stringify({ cwd: home }),
+          });
+          expect(terminal.status).toBe(200);
+          const { sessionId } = await terminal.json();
+          expect((await fetch(`${frame.url}/api/terminal/${sessionId}`, { method: 'DELETE', headers })).ok).toBe(true);
         }
         const { pid, url, version } = JSON.parse(await readFile(registration, 'utf8'));
         expect(new URL(url).port).toBe(port);
@@ -80,10 +91,13 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
     }
   };
   try {
+    await mkdir(env.YURI_NSH_DESKTOP_APP_DATA, { recursive: true });
+    await writeFile(localState, JSON.stringify({ desktopLocalPort: Number(port) }));
     const first = await launch(true);
     expect(run(['--version']).trim()).toContain(first.version);
     expect(await launch()).toEqual(first);
   } finally {
+    if (listener.listening) listener.close();
     const record = await readFile(registration, 'utf8').then(JSON.parse).catch(() => null);
     if (record && new URL(record.url).port === port) run(['service', 'stop']);
     await rm(home, { recursive: true, force: true, maxRetries: 3 });

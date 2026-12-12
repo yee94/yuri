@@ -523,11 +523,19 @@ export function desktopGlassModalStyle(radius = 20): ViewStyle {
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
           backgroundColor: platform.os === 'windows' ? windowsGlassFill('modal')
             : dark ? 'rgba(24, 24, 28, 0.92)' : 'rgba(252, 252, 254, 0.94)',
-          backdropFilter: 'blur(32px) saturate(1.4)',
+          backdropFilter: platform.os === 'windows' ? 'none' : 'blur(32px) saturate(1.4)',
           boxShadow: dark
             ? '0 24px 60px rgba(0, 0, 0, 0.48)'
             : '0 20px 52px rgba(0, 0, 0, 0.16)',
         };
+}
+
+// Sample the workspace before the animated card subtree, once per modal.
+export function desktopModalBackdropStyle(dark: boolean): ViewStyle {
+  return {
+    backgroundColor: dark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
+    ...(platform.os === 'windows' ? { backdropFilter: 'blur(12px)' } : {}),
+  };
 }
 
 /**

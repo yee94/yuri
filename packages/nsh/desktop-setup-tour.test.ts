@@ -18,6 +18,17 @@ function runProviderTour(steps: string[]) {
 }
 
 const engineTest = test.skipIf(!process.env.NSH_BIN);
+engineTest('Windows OpenCode celebration fills the original chooser window', () => {
+  const result = runSettingsEngineFixture(root, 'desktop-onboarding-fixture.tsx', 'tests/desktop-tour-provider-host.js', [
+    'await app.waitFor("id:desktop-onboarding-chooser");',
+    'const before = app.layout("id:desktop-onboarding-chooser");',
+    'await app.waitFor("id:desktop-tour-opencode-ready");',
+    'const ready = app.layout("id:desktop-tour-opencode-ready");',
+    'expect([ready.x, ready.y, ready.width, ready.height]).toEqual([before.x, before.y, before.width, before.height]);',
+  ], 40000, ['desktop.localServer.checkOpenCode'], 'windows');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 45000);
+
 engineTest('desktop tour retries a failed provider catalog and opens a new provider', () => {
   runProviderTour([
     'await app.press("id:desktop-tour-provider-catalog");',
@@ -133,6 +144,7 @@ function loadPureSetupTourHelpers() {
       desktopSpringTransition: () => ({}),
     },
     './desktop-state': {
+      useDesktopWindowActions: () => mocks['./desktop-state'],
       desktopCurrentDirectory: () => '',
       desktopOpenNewSession: () => {},
       desktopState: { setupTourOpen: Object.assign(() => false, { set: () => {} }) },

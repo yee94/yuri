@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { shake } from 'radashi';
 import {
   cleanup,
@@ -795,6 +796,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   // Bind Escape to cancel and unmodified Enter to confirm while recording.
   effect(() => {
     if (!recording()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbindEscape = keymap.bind('escape', () => cancel(), { when: 'always', overFocused: true });
     const unbindEnter = keymap.bind('enter', () => { void finish({ restoreFocus: true }); }, { when: 'always', overFocused: true });
     cleanup(() => {

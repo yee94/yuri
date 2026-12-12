@@ -19,7 +19,7 @@ import {
   setDesktopWindowSessionRestoring,
   setFocusedDesktopWindowId,
   unfreezeDesktopWindowSession,
-  useDesktopWindowState,
+  type DesktopWindowState,
   type DesktopMainTab,
   type PersistedDesktopWindowEntry,
   type PlannedDesktopWindowRestore,
@@ -196,28 +196,17 @@ export function closeDesktopMainWindow(windowId: string): void {
 
 export async function switchDesktopWindowConnection(
   connectionId: string,
-  targetWindowId?: string,
+  winState: DesktopWindowState,
 ): Promise<void> {
   const id = connectionId.trim();
-  if (!id) return;
-
-  const resolvedWindowId =
-    targetWindowId?.trim() ||
-    (() => {
-      try {
-        return useDesktopWindowState().windowId;
-      } catch {
-        return getFocusedDesktopWindowId() ?? MAIN_WINDOW_ID;
-      }
-    })();
-
-  const winState = createDesktopWindowState(resolvedWindowId);
+  const resolvedWindowId = winState.windowId;
+  if (!id || getDesktopWindowState(resolvedWindowId) !== winState) return;
   const prevConnId = untracked(winState.boundConnectionId);
 
   if (id === 'local') {
     await native('desktop.localServer.ensure', {
       select: resolvedWindowId === MAIN_WINDOW_ID,
-    });
+    }, { timeout: 0 });
   } else if (id.startsWith('ssh:')) {
     const sshHostId = id.slice('ssh:'.length).trim();
     if (sshHostId) {

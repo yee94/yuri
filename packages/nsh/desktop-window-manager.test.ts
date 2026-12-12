@@ -388,6 +388,17 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     expect(getDesktopWindowState('main-3')?.boundConnectionId()).toBe('ssh:offline-box');
   });
 
+  test('a delayed connection choice cannot reopen or retarget a closed window', async () => {
+    const original = createDesktopWindowState('main-2', { initialConnectionId: 'local' });
+    disposeDesktopWindowState('main-2');
+    await switchDesktopWindowConnection('relay-1', original);
+    expect(getDesktopWindowState('main-2')).toBeUndefined();
+    const replacement = createDesktopWindowState('main-2', { initialConnectionId: 'local' });
+    await switchDesktopWindowConnection('relay-1', original);
+    expect(replacement.boundConnectionId()).toBe('local');
+    expect(mocks.nativeCalls).toHaveLength(0);
+  });
+
   test('switching a secondary window connection uses connection.activate without disturbing primary window or unrelated Mini Chats', async () => {
     const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 2, transport: 'direct' };
     const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 1, transport: 'relay' };
@@ -411,7 +422,7 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
       return null;
     };
 
-    await switchDesktopWindowConnection('relay-1', secondId);
+    await switchDesktopWindowConnection('relay-1', getDesktopWindowState(secondId)!);
     expect(mainWin.boundConnectionId()).toBe('local');
     expect(getDesktopWindowState(secondId)?.boundConnectionId()).toBe('relay-1');
     expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'relay-1')).toBe(true);
@@ -529,7 +540,7 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
       return null;
     };
 
-    await switchDesktopWindowConnection('ssh:devbox', 'main');
+    await switchDesktopWindowConnection('ssh:devbox', mainWin);
     expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(true);
     expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'ssh:devbox')).toBe(true);
     expect(mainWin.boundConnectionId()).toBe('ssh:devbox');

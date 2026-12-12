@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   batch,
   cleanup,
@@ -25,6 +26,7 @@ import { t } from './i18n';
 import {
   desktopGlassHoverFill,
   desktopGlassPillStyle,
+  desktopModalBackdropStyle,
   desktopPalette,
 } from './desktop-theme';
 
@@ -679,6 +681,7 @@ export function DesktopModalOverlay(props: {
 
   effect(() => {
     if (!props.open()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbind = keymap.bind('escape', props.onClose, { when: 'always' });
     cleanup(unbind);
   });
@@ -744,7 +747,7 @@ export function DesktopModalOverlay(props: {
               right: 0,
               bottom: 0,
               left: 0,
-              backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
+              ...desktopModalBackdropStyle(p().dark),
             }}
           >
             <Button

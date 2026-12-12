@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { readDesktopOtaConfig, writeDesktopOtaConfig } from './desktop-ota-config.mjs';
+import { stageWindowsTerminal, verifyWindowsTerminal } from './windows-terminal.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopDir = path.join(packageRoot, 'desktop');
@@ -197,7 +198,9 @@ const stageGatewayServer = async dst => {
   const portableBuildUrl = pathToFileURL(path.join(webDir, 'scripts', 'portable', 'build.mjs')).href;
   const { copyProductionDependencies, assertContainedSymlinks } = await import(portableBuildUrl);
   await copyProductionDependencies(webDir, dst, { runtimeOnly: !withDev });
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    stageWindowsTerminal(dst);
+  } else {
     await assertContainedSymlinks(dst);
   }
 };
@@ -367,6 +370,7 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
     const bunDstDir = path.join(winOut, 'bun');
     mkdirSync(bunDstDir, { recursive: true });
     cpSync(bunSrc, path.join(bunDstDir, 'bun.exe'));
+    if (!skipGateway) verifyWindowsTerminal(path.join(bunDstDir, 'bun.exe'), path.join(winOut, 'server'));
   }
   console.log(winOut);
 } else {

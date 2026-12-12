@@ -40,14 +40,26 @@ type DeleteBatch = MutationScope & {
   timer: ReturnType<typeof setTimeout> | undefined;
 };
 
-const pendingDeletedIds = signal<ReadonlySet<string>>(new Set<string>());
+const pendingDeletesByHost = new WeakMap<object, ReturnType<typeof createPendingDeletes>>();
+function createPendingDeletes() {
+  return signal<ReadonlySet<string>>(new Set<string>());
+}
+function pendingDeletes() {
+  const owner = useHostRuntime() ?? useDesktopWindowState();
+  let ids = pendingDeletesByHost.get(owner);
+  if (!ids) {
+    ids = createPendingDeletes();
+    pendingDeletesByHost.set(owner, ids);
+  }
+  return ids;
+}
 const archiveBatches = new WeakMap<DesktopWindowState, ArchiveBatch>();
 const deleteBatches = new WeakMap<DesktopWindowState, DeleteBatch>();
 const pendingPinWrites = new WeakMap<object, Set<string>>();
 const sidebarOrders = new WeakMap<DesktopWindowState, () => readonly Session[]>();
 
 /** Sessions removed optimistically while their delete is pending or done; a refresh must not revive them. */
-export const desktopPendingDeletedSessionIds = () => pendingDeletedIds();
+export const desktopPendingDeletedSessionIds = () => pendingDeletes()();
 
 export function collectDesktopSessionDescendants(sessions: readonly Session[], rootId: string): Session[] {
   const result: Session[] = [];
@@ -71,6 +83,7 @@ function captureScope(lane: MutationLane): MutationScope {
 }
 
 function hideSessions(ids: readonly string[], hidden: boolean) {
+  const pendingDeletedIds = pendingDeletes();
   const next = new Set(pendingDeletedIds());
   for (const id of ids) {
     if (hidden) next.add(id);
@@ -308,7 +321,8 @@ async function commitDelete(batch: DeleteBatch): Promise<void> {
 
 /** Hides the sessions now and deletes them on the Host once the undo window closes. */
 export function deleteDesktopSessionsWithUndo(lane: MutationLane, sessions: readonly Session[]): void {
-  const rows = sessions.filter(row => !pendingDeletedIds().has(row.id));
+  const hidden = desktopPendingDeletedSessionIds();
+  const rows = sessions.filter(row => !hidden.has(row.id));
   if (rows.length === 0 || !lane.current()) return;
   const scope = captureScope(lane);
   const activeId = activeLocalSessionId();

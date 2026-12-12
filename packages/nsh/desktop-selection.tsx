@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   cleanup,
   createMotion,
@@ -62,6 +63,7 @@ export function DesktopSelectionActionPill(props: DesktopSelectionActionPillProp
 
   // While the pill is mounted, bind Mod+L / Mod+Shift+S with highest precedence (newest binding wins).
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     const canChat = showChat();
     const canBtw = showBtw();
     if (!canChat && !canBtw) return;

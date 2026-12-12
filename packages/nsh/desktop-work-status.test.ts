@@ -165,6 +165,7 @@ function renderWorkStatus(options: {
   });
 
   const imports: Record<string, unknown> = {
+    './desktop-window-keyboard': { desktopWindowAcceptsKeys: () => true },
     nsh: {
       cleanup: (work: () => void) => cleanups.push(work),
       Clipboard: { writeText: async () => {} },
@@ -212,6 +213,7 @@ function renderWorkStatus(options: {
     './desktop-gui-plugins': { DesktopGuiWorkStatus: 'DesktopGuiWorkStatus' },
     './desktop-motion': { DESKTOP_BTN_TRANSITION: {} },
     './desktop-state': {
+      useDesktopWindowActions: () => imports['./desktop-state'],
       desktopOpenRightSidebar: () => {},
       desktopOpenSession: () => {},
       desktopOpenShellLogTab: () => {},

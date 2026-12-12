@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { shake } from 'radashi';
 import {
   batch,
@@ -159,8 +160,7 @@ import {
 } from './desktop-new-session-transition';
 import {
   consumeDesktopWindowFirstSend,
-  desktopLeaderKey,
-  desktopShortcutCaptureActive,
+  desktopShortcutsForWindow,
   DesktopKbd,
   DesktopLeaderKeyHint,
   isDesktopTerminalFocused,
@@ -180,29 +180,11 @@ import {
 } from './composer-clipboard';
 import { parseLoopbackHttpUrl } from './desktop-browser-url';
 import {
-  consumeDesktopFirstSendHandoff,
-  desktopBumpRemoteCatalogSync,
-  desktopClearPendingComposerFocus,
-  desktopClearPendingFocusMessage,
   desktopComposerFocusTargetKey,
-  desktopHasOpenModal,
-  desktopOpenBrowserTab,
-  desktopOpenContextTab,
-  desktopOpenFileDiff,
-  desktopOpenMainTab,
-  desktopOpenNewSession,
-  desktopOpenRightSidebar,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopOpenSubagentTab,
-  desktopOpenTurnDiff,
-  desktopSetPromptNavigatorPanelOpen,
-  desktopShowToast,
-  desktopState,
-  desktopTogglePromptNavigatorPanel,
   desktopWorkStatusFits,
   useDesktopWindowState,
   type DesktopContextUsage,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_ASSISTANT_CHAT_MAX_WIDTH,
@@ -517,6 +499,7 @@ function DesktopContactCard(props: {
   current: () => boolean;
   fallbackDirectory: string;
 }) {
+  const { desktopOpenMainTab, desktopOpenSession, desktopState } = useDesktopWindowActions();
   const pending = signal(false);
 
   async function open() {
@@ -663,6 +646,27 @@ export type DesktopChatProps = {
 };
 
 export function DesktopChat(props: DesktopChatProps) {
+  const {
+    consumeDesktopFirstSendHandoff,
+    runInWindow,
+    desktopBumpRemoteCatalogSync,
+    desktopClearPendingComposerFocus,
+    desktopClearPendingFocusMessage,
+    desktopHasOpenModal,
+    desktopOpenBrowserTab,
+    desktopOpenContextTab,
+    desktopOpenFileDiff,
+    desktopOpenNewSession,
+    desktopOpenRightSidebar,
+    desktopOpenSession,
+    desktopOpenSettings,
+    desktopOpenSubagentTab,
+    desktopOpenTurnDiff,
+    desktopSetPromptNavigatorPanelOpen,
+    desktopShowToast,
+    desktopState,
+    desktopTogglePromptNavigatorPanel,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const session = props.target.kind === 'session';
   const assistantSurface = () => props.assistantSurface === true;
@@ -711,6 +715,7 @@ export function DesktopChat(props: DesktopChatProps) {
     : [];
 
   const desktopWindow = useDesktopWindowState();
+  const { desktopLeaderKey, desktopShortcutCaptureActive } = desktopShortcutsForWindow(desktopWindow);
   const effectiveWindowId = props.windowId ?? desktopWindow.windowId;
   const initialFirstSend = session
     ? consumeDesktopWindowFirstSend(effectiveWindowId, props.target)
@@ -2830,8 +2835,7 @@ export function DesktopChat(props: DesktopChatProps) {
     cleanup(
       subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
         if (!mounted() || !chat.active()) return;
-        // MiniChat only takes commands addressed to it; main-window broadcasts carry no target.
-        if (props.miniChat ? targetWindowId !== effectiveWindowId : targetWindowId && targetWindowId !== effectiveWindowId) return;
+        if (targetWindowId !== effectiveWindowId) return;
         const isAssistant = assistantSurface();
         if (!props.miniChat && desktopState.activeMainTab() !== (isAssistant ? 'assistant' : 'chat')) return;
 
@@ -2868,6 +2872,7 @@ export function DesktopChat(props: DesktopChatProps) {
   let dispatchChatMessageRef: ((sendOpts?: SendOptions) => Promise<boolean>) | null = null;
   const assistantInputFocused = signal(false);
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     if (
       !assistantSurface() ||
       readOnlyPrompt() ||
@@ -2905,6 +2910,7 @@ export function DesktopChat(props: DesktopChatProps) {
       current() &&
       chat.active() &&
       viewActive() &&
+      desktopWindowAcceptsKeys() &&
       (props.miniChat || !desktopHasOpenModal()) &&
       ui.pickerOpen() === null &&
       !ui.goalPanelOpen() &&
@@ -2996,12 +3002,12 @@ export function DesktopChat(props: DesktopChatProps) {
                 showActionToast(t('common.unavailable'), 'error');
                 return false;
               }
-              desktopOpenBtw({
+              runInWindow(() => desktopOpenBtw({
                 sessionId: props.target.id,
                 directory: props.target.directory,
                 ...(intent.argument ? { question: intent.argument } : {}),
                 model: untracked(btwModelBadge),
-              });
+              }));
               return true;
             },
           }
@@ -3091,6 +3097,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   effect(() => {
     if (typeof keymap?.bind !== 'function') return;
+    if (!desktopWindowAcceptsKeys()) return;
     if (!canHandleEscape()) return;
     const abortable = canAbortRun();
     const focused = composerHasFocus();
@@ -3139,6 +3146,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   const textSelection = createDesktopTextSelectionController({
+    windowId: effectiveWindowId,
     allowed: () =>
       session &&
       !assistantSurface() &&
@@ -3154,12 +3162,12 @@ export function DesktopChat(props: DesktopChatProps) {
       focusComposerNow();
     },
     onAddToSideChat: markdown => {
-      desktopOpenBtw({
+      runInWindow(() => desktopOpenBtw({
         sessionId: props.target.id,
         directory: props.target.directory,
         quote: markdown,
         model: untracked(btwModelBadge),
-      });
+      }));
     },
   });
 
@@ -3877,7 +3885,6 @@ export function DesktopChat(props: DesktopChatProps) {
     contentTestID: string;
     trigger: JSX.Element;
   }) {
-    let focusSearch: (() => void) | null = null;
     const mountedPicker = signal(false);
     effect(() => {
       if (ui.pickerOpen() === pProps.kind && !untracked(mountedPicker)) {
@@ -3893,9 +3900,6 @@ export function DesktopChat(props: DesktopChatProps) {
         margin={12}
         closeOnEscape
         closeOnPressOutside
-        onOpen={() => {
-          focusSearch?.();
-        }}
         onOpenChange={e => {
           if (e.open) openPicker(pProps.kind);
           else closePicker(e.reason !== 'pressOutside' && e.reason !== 'backdropPress');
@@ -3931,10 +3935,6 @@ export function DesktopChat(props: DesktopChatProps) {
                 loading: () => sessionMetaQuery.isLoading(),
                 reload: refreshSessionMeta,
                 onSaved: applySavedSessionSelection,
-              }}
-              focusSearchRef={fn => {
-                focusSearch = fn;
-                if (fn && untracked(ui.pickerOpen) === pProps.kind) fn();
               }}
               onCycleAgent={dir => cycleAgent(dir)}
               onDone={() => {
@@ -5240,7 +5240,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     ...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {}),
                   }}
                 >
-                  <DesktopLeaderKeyHint />
+                  <DesktopLeaderKeyHint pending={() => !props.miniChat && desktopLeaderKey.pending() && viewActive() && !contextPanel() && !assistantSurface()} />
                   <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
                     <DesktopComposerPopups controller={composer} />
                   </View>

@@ -27,11 +27,7 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
-  desktopBumpGitStatus,
-  desktopCloseContextTab,
-  desktopOpenContextTab,
-  desktopShowToast,
-  desktopState,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   desktopGlassDividerColor,
@@ -188,6 +184,13 @@ function FilesHeaderIconButton(props: {
 }
 
 export function DesktopFilesTreePane(props: { directory: string; remote?: RemoteRuntimeTarget }) {
+  const {
+    desktopBumpGitStatus,
+    desktopCloseContextTab,
+    desktopOpenContextTab,
+    desktopShowToast,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false, remote: props.remote });
   const searchTimer = createTimeout();

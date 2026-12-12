@@ -41,11 +41,11 @@ export type DesktopShortcutCommand =
   | 'move-session-up'
   | 'move-session-down';
 
-type ShortcutListener = (cmd: DesktopShortcutCommand, targetWindowId?: string) => void;
+type ShortcutListener = (cmd: DesktopShortcutCommand, targetWindowId: string) => void;
 const commandListeners = new Set<ShortcutListener>();
 
 /** Lightweight event bus connecting global desktop keymaps / Ctrl+X chords to active chat or draft views. */
-export function emitDesktopShortcutCommand(cmd: DesktopShortcutCommand, targetWindowId?: string): void {
+export function emitDesktopShortcutCommand(cmd: DesktopShortcutCommand, targetWindowId: string): void {
   for (const listener of [...commandListeners]) {
     try {
       listener(cmd, targetWindowId);
@@ -114,9 +114,6 @@ export function desktopSessionSlotKey(
   return item.id;
 }
 
-/** Ordered first 9 logically visible sidebar session rows (for global Mod+1..9 & Cmd-hold badges). */
-export const desktopVisibleSessionSlots = signal<readonly DesktopNavigableSession[]>([]);
-
 const windowNavigableSessionReaders = new Map<string, () => readonly DesktopNavigableSession[]>();
 
 /** Registers a window's full logically visible sidebar session reader (unbounded past the 9 shortcut slots). */
@@ -132,13 +129,9 @@ export function registerDesktopNavigableSessions(
   };
 }
 
-/** Reads the window's full ordered sidebar sessions, falling back to `desktopVisibleSessionSlots` when unregistered. */
-export function readDesktopNavigableSessions(windowId?: string): readonly DesktopNavigableSession[] {
-  if (windowId) {
-    const reader = windowNavigableSessionReaders.get(windowId);
-    if (reader) return reader();
-  }
-  return untracked(desktopVisibleSessionSlots);
+/** An unmounted sidebar cannot supply targets for another window's shortcuts. */
+export function readDesktopNavigableSessions(windowId: string): readonly DesktopNavigableSession[] {
+  return windowNavigableSessionReaders.get(windowId)?.() ?? [];
 }
 
 /** Tracks whether the bottom terminal dock currently owns keyboard focus (for terminal-scoped shortcuts). */
@@ -172,12 +165,8 @@ export function isDesktopTerminalFocused(windowId?: string): boolean {
   return ids.has(windowId) || ids.has('');
 }
 
-/** Suspends global desktop keymap handlers while the user is recording a shortcut in Settings. */
-export const desktopShortcutCaptureActive = signal(false);
-
 /** O(1) lookup of a session's 1..9 shortcut slot (null if outside top 9). */
-export function desktopSessionSlotNumber(sessionIdOrKey: string): number | null {
-  const slots = desktopVisibleSessionSlots();
+export function desktopSessionSlotNumber(sessionIdOrKey: string, slots: readonly DesktopNavigableSession[]): number | null {
   for (let i = 0; i < Math.min(9, slots.length); i++) {
     const slot = slots[i];
     if (slot && desktopSessionSlotKey(slot) === sessionIdOrKey) return i + 1;
@@ -593,7 +582,19 @@ export function createDesktopLeaderController(
   };
 }
 
-export const desktopLeaderKey = createDesktopLeaderController();
+const windowShortcuts = new WeakMap<object, {
+  desktopLeaderKey: ReturnType<typeof createDesktopLeaderController>;
+  desktopShortcutCaptureActive: ReturnType<typeof signal<boolean>>;
+}>();
+
+export function desktopShortcutsForWindow(owner: object) {
+  let state = windowShortcuts.get(owner);
+  if (!state) {
+    state = { desktopLeaderKey: createDesktopLeaderController(), desktopShortcutCaptureActive: signal(false) };
+    windowShortcuts.set(owner, state);
+  }
+  return state;
+}
 
 const LEADER_CORE_ACTIONS = [
   { key: 'M', labelKey: 'chat.leaderKey.action.model' as const },
@@ -607,6 +608,7 @@ const LEADER_CORE_ACTIONS = [
  * without occupying layout height while the leader chord window is armed.
  */
 export function DesktopLeaderKeyHint(props: {
+  pending: () => boolean;
   showProjectAction?: boolean;
   showBranchAction?: boolean;
 }) {
@@ -651,7 +653,7 @@ export function DesktopLeaderKeyHint(props: {
   );
 
   return (
-    <If when={desktopLeaderKey.pending() && lifecycle() === 'active'}>
+    <If when={props.pending() && lifecycle() === 'active'}>
       <View
         testID="desktop-leader-key-hint-anchor"
         style={{

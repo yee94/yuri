@@ -444,7 +444,7 @@ describe('desktop-model-catalog', () => {
     it('uses shared createNewSessionCatalog + stableCatalogScope + catalogHydrationRevision like NSH mobile', () => {
       expect(source).toContain("import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence'");
       expect(source).toContain("import { createNewSessionCatalog } from './new-session-selection'");
-      expect(source).toContain('createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, false)');
+      expect(source).toContain('createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, !!remoteDraft())');
       expect(source).toContain('catalogHydrationRevision()');
       expect(source).toContain('selCat.syncFromCache()');
     });

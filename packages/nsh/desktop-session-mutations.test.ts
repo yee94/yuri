@@ -35,6 +35,7 @@ function fixture() {
   const requests: string[] = [];
   const refreshes = { count: 0 };
   const window = {};
+  const runtime = { current: {} };
   const lease = { current: true };
   const failing = new Set<string>();
   const failureStatus = new Map<string, number>();
@@ -62,7 +63,14 @@ function fixture() {
   };
   const imports: Record<string, unknown> = {
     nsh: rt,
-    './desktop-host-pool': { useHostRuntime: () => null, runWithHostRuntime: (_: unknown, work: () => void) => work() },
+    './desktop-host-pool': {
+      useHostRuntime: () => runtime.current,
+      runWithHostRuntime: (host: object, work: () => void) => {
+        const previous = runtime.current;
+        runtime.current = host;
+        try { work(); } finally { runtime.current = previous; }
+      },
+    },
     './desktop-state': {
       desktopOpenNewSession: () => { chat.id = null; },
       desktopOpenSession: (row: Session) => { chat.id = row.id; },
@@ -88,7 +96,7 @@ function fixture() {
     { exports, require: (id: string) => imports[id], setTimeout, clearTimeout, Date },
   );
   const visible = () => sessions().filter(row => !row.archivedAt).map(row => row.id).sort();
-  return { ...exports, chat, sessions, pins, toasts, settings, requests, refreshes, lane, lease, failing, failureStatus, deferred, visible };
+  return { ...exports, runtime, chat, sessions, pins, toasts, settings, requests, refreshes, lane, lease, failing, failureStatus, deferred, visible };
 }
 
 describe('desktop session archive and delete undo', () => {
@@ -146,6 +154,18 @@ describe('desktop session archive and delete undo', () => {
     f.toasts[0].options?.action?.onPress();
     await vi.runAllTimersAsync();
     expect(f.requests).toHaveLength(before);
+  });
+
+  it('does not hide a matching session id on another Host', () => {
+    const f = fixture();
+    const first = f.runtime.current;
+    f.deleteDesktopSessionsWithUndo(f.lane, [session('a')]);
+    expect(f.desktopPendingDeletedSessionIds().has('a')).toBe(true);
+    f.runtime.current = {};
+    expect(f.desktopPendingDeletedSessionIds().has('a')).toBe(false);
+    f.toasts[0].options?.action?.onPress();
+    f.runtime.current = first;
+    expect(f.desktopPendingDeletedSessionIds().has('a')).toBe(false);
   });
 
   it('delays deletion and sends nothing when undone inside the window', async () => {

@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { createStore } from './kit';
 import { DesktopSpinner } from './desktop-motion';
 import { SettingsSwitch } from './settings-controls';
-import { desktopShowToast } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -43,6 +43,7 @@ async function callRemoteDesktopRequestPermission(
 }
 
 export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
+  const { desktopShowToast } = useDesktopWindowActions();
   if (platform.os !== 'macos') return null;
 
   const p = desktopPalette;

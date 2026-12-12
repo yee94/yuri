@@ -1,4 +1,4 @@
-import { platform, Text, untracked, View, type ViewStyle } from 'nsh';
+import { platform, Text, View, type ViewStyle } from 'nsh';
 import { Button, Popover } from 'nsh/base';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { nativeDensity } from './appearance';
@@ -75,7 +75,6 @@ export type ModelPickerProps = {
 /** Unified reusable model picker backed by the Session `ChatModels` panel on both desktop and mobile. */
 export function ModelPicker(props: ModelPickerProps) {
   const [st, setSt] = createStore({ open: false, mounted: false, ready: false });
-  let focusSearch: (() => void) | null = null;
   const close = () => setSt('open', false);
   const sheet = createModelPickerSheet(close, platform.os === 'android');
   const requested = () => st.open() && !props.disabled;
@@ -181,7 +180,6 @@ export function ModelPicker(props: ModelPickerProps) {
           closeOnPressOutside
           onOpen={() => {
             setSt('ready', true);
-            focusSearch?.();
           }}
           onClose={() => {
             setSt('ready', false);
@@ -209,10 +207,6 @@ export function ModelPicker(props: ModelPickerProps) {
                 controlled={controlledSource}
                 active={() => requested()}
                 embedded
-                focusSearchRef={fn => {
-                  focusSearch = fn;
-                  if (fn && untracked(requested)) fn();
-                }}
                 onOpenProviders={props.onOpenProviders}
                 onDone={close}
               />

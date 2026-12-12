@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   cleanup,
   Clipboard,
@@ -68,25 +69,11 @@ import {
   switchDesktopWindowConnection,
 } from './desktop-window-manager';
 import {
-  desktopCurrentDirectory,
-  desktopOpenAddConnection,
-  desktopOpenCommandPalette,
-  desktopOpenMainTab,
-  desktopOpenNewSession,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopRequestComposerFocus,
-  desktopShowToast,
   desktopState,
-  desktopToggleBottomTerminal,
-  desktopToggleBrowserTab,
-  desktopToggleContextPanel,
-  desktopToggleContextUsageTab,
-  desktopToggleSidebar,
-  desktopToggleWorkStatus,
   desktopWorkStatusFits,
   useDesktopWindowState,
   type DesktopContextUsage,
+  useDesktopWindowActions,
 } from './desktop-state';
 import { bindDesktopEscapeBlocker } from './desktop-abort-escape';
 import {
@@ -402,6 +389,7 @@ export function desktopLeftControlsClearance(): number {
 }
 
 export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void }) {
+  const { desktopOpenCommandPalette, desktopState, desktopToggleSidebar } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const iconBtnStyle = () => ({
     width: 28,
@@ -523,6 +511,7 @@ function resolveDesktopSidebarBrand(sidebarBrandName: string): DesktopSidebarBra
 }
 
 export function DesktopSidebarTopBar() {
+  const { desktopOpenSettings } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const rawBrandName = signal<string>(DEFAULT_SIDEBAR_BRAND_NAME);
   const storageKey = computed(() => {
@@ -721,6 +710,7 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
 
   effect(() => {
     if (!st.menuOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const step = (delta: number) => {
       const len = menuItemCount();
       if (len > 0) setSt('activeIndex', prev => (prev + delta + len) % len);
@@ -1120,6 +1110,18 @@ export function DesktopHeader(props: {
   contextUsage?: DesktopContextUsage | null;
   onRefresh?: () => void;
 }) {
+  const {
+    desktopCurrentDirectory,
+    desktopOpenNewSession,
+    desktopOpenSession,
+    desktopRequestComposerFocus,
+    desktopState,
+    desktopToggleBottomTerminal,
+    desktopToggleBrowserTab,
+    desktopToggleContextPanel,
+    desktopToggleContextUsageTab,
+    desktopToggleWorkStatus,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const [header, setHeader] = createStore({
     contextHover: false,
@@ -1191,6 +1193,7 @@ export function DesktopHeader(props: {
 
   effect(() => {
     if (!desktopState.sessionSwitcherOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const step = (delta: number) => {
       const len = filteredSessions().length;
       if (len > 0) setHeader('switcherIndex', prev => (prev + delta + len) % len);
@@ -1842,6 +1845,14 @@ function DesktopServicesPopover(props: {
   directory: () => string;
   onRefresh?: () => void;
 }) {
+  const {
+    owner,
+    desktopOpenAddConnection,
+    desktopOpenMainTab,
+    desktopOpenSettings,
+    desktopShowToast,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const activeTab = () => desktopState.servicesTab();
   const alive = createActive(() => true, false);
@@ -2150,7 +2161,7 @@ function DesktopServicesPopover(props: {
                                 'info',
                               );
                             }
-                            void switchDesktopWindowConnection(target.id).catch(err => {
+                            void switchDesktopWindowConnection(target.id, owner).catch(err => {
                               desktopShowToast(
                                 sid
                                   ? formatSshErrorMessage(extractSshErrorCode(err))

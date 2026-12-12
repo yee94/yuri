@@ -249,6 +249,7 @@ function loadDesktopVoice(options?: {
     if (id === 'nsh/base') {
       return { Button: 'Button' };
     }
+    if (id === './desktop-window-keyboard') return { desktopWindowAcceptsKeys: () => true };
     if (id === './desktop-motion') {
       return {
         DESKTOP_BTN_TRANSITION: {},

@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { batch, cleanup, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
 import {
   Button,
@@ -81,32 +82,13 @@ import {
   parseLoopbackHttpUrl,
 } from './desktop-browser-url';
 import {
-  desktopBumpGitStatus,
-  desktopCanNavigateCodeBack,
-  desktopCanNavigateCodeForward,
-  desktopCloseContextTab,
-  desktopCurrentDirectory,
-  desktopNavigateCodeBack,
-  desktopNavigateCodeForward,
-  desktopOpenBrowserTab,
-  desktopOpenContextTab,
-  desktopOpenFileAtLocation,
-  desktopOpenFileDiff,
-  desktopOpenRightSidebar,
-  desktopOpenSettings,
-  desktopSelectContextTab,
-  desktopShowToast,
-  desktopState,
-  desktopUpdateBrowserTabUrl,
-  desktopUpdateContextTabTitle,
-  desktopUpdateDiffTabScope,
   registerDesktopLifecycleHooks,
-  schedulePersistDesktopLayout,
   useDesktopWindowState,
   type DesktopBrowserContextTab,
   type DesktopContextTab,
   type DesktopDiffContextTab,
   type DesktopDiffScope,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_RETAINED_WORKBENCH_INACTIVE_MAX,
@@ -325,6 +307,7 @@ export function DesktopGitDirectoryChanges(props: {
   remote?: RemoteRuntimeTarget;
   visible?: () => boolean;
 }) {
+  const { desktopBumpGitStatus, desktopOpenFileDiff, desktopState } = useDesktopWindowActions();
   const alive = createActive(undefined, false);
   const isVisible = () => (props.visible ? props.visible() : true);
   const desktopWindow = useDesktopWindowState();
@@ -476,6 +459,20 @@ function DesktopGitSidebarPane(props: {
 const codeDefinitionCache = createCodeDefinitionCache();
 
 function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'file' }>; active: () => boolean }) {
+  const {
+    owner,
+    runInWindow,
+    desktopBumpGitStatus,
+    desktopCanNavigateCodeBack,
+    desktopCanNavigateCodeForward,
+    desktopNavigateCodeBack,
+    desktopNavigateCodeForward,
+    desktopOpenBrowserTab,
+    desktopOpenFileAtLocation,
+    desktopOpenSettings,
+    desktopShowToast,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false, remote: props.tab.remote });
   const previewKind = computed(() => classifyDesktopFilePreviewKind(props.tab.path));
@@ -770,6 +767,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   effect(() => {
     if (!isVisibleActive()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbind = keymap.bind(
       'mod+s',
       () => {
@@ -838,7 +836,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       if (editorClearedWhilePressed) {
         editorClearedWhilePressed = false;
         editorSelection.set(null);
-        unregisterDesktopSelection(editorSelectionOwner);
+        unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
       }
     }, DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS);
   };
@@ -850,7 +848,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     cancelEditorSelectionTimers();
     const prev = untracked(editorSelection);
     editorSelection.set(null);
-    unregisterDesktopSelection(editorSelectionOwner);
+    unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
     if (collapseNative && prev && editorRef) {
       try {
         editorRef.setSelections([{ anchor: prev.end, head: prev.end }]);
@@ -876,10 +874,10 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     if (toBtw) {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote });
+        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote }));
       }
     } else {
-      desktopAddConversationQuote(quote);
+      desktopAddConversationQuote(quote, undefined, { windowId: owner.windowId });
     }
   };
 
@@ -901,7 +899,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         editorSelectionClearTimer = undefined;
         if (!editorMenuPressed) {
           editorSelection.set(null);
-          unregisterDesktopSelection(editorSelectionOwner);
+          unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
         }
       }, DESKTOP_SELECTION_CLEAR_DELAY_MS);
       return;
@@ -921,7 +919,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       if (seq !== editorSelectionSeq || editorRef !== currentRef || !untracked(isVisibleActive)) return;
       if (!selectedText.trim()) {
         editorSelection.set(null);
-        unregisterDesktopSelection(editorSelectionOwner);
+        unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
         return;
       }
       const anchor = anchorBoundsFromEditorRange(bounds) ?? currentRef.node;
@@ -938,7 +936,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         addToChat: () => dispatchEditorSelection(false),
         addToSideChat: () => dispatchEditorSelection(true),
         dismiss: () => dismissEditorSelection(true),
-      });
+      }, owner.windowId);
     });
   };
 
@@ -983,12 +981,12 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     canAddToChat: canSendCodeToChat,
     canAddToSideChat: canSendCodeToBtw,
     onAddToChat: markdown => {
-      desktopAddConversationQuote(markdown);
+      desktopAddConversationQuote(markdown, undefined, { windowId: owner.windowId });
     },
     onAddToSideChat: markdown => {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote: markdown });
+        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote: markdown }));
       }
     },
   });
@@ -1211,6 +1209,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   // Keyboard navigation while multi-definition Overlay is open.
   effect(() => {
     if (!isVisibleActive() || !definitionPicker()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbinds = [
       keymap.bind(
         'up',
@@ -1257,6 +1256,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   // Back / Forward code navigation shortcuts (Ctrl+- / Ctrl+Shift+-) while file editor is active.
   effect(() => {
     if (!isVisibleActive() || (st.previewMarkdown() && isMarkdown())) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbinds = [
       keymap.bind(
         'ctrl+minus',
@@ -1298,7 +1298,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   cleanup(() => {
     cancelEditorSelectionTimers();
     clearCodeNavigationTimers();
-    unregisterDesktopSelection(editorSelectionOwner);
+    unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
   });
 
   return (
@@ -2085,6 +2085,7 @@ function DesktopNativeDiffCanvas(props: {
   isTurn: boolean;
   active?: () => boolean;
 }) {
+  const { desktopState, owner, runInWindow } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   let ref: DiffViewRef | undefined;
@@ -2155,12 +2156,12 @@ function DesktopNativeDiffCanvas(props: {
         code: sel.text,
       }),
     onAddToChat: quote => {
-      desktopAddConversationQuote(quote);
+      desktopAddConversationQuote(quote, undefined, { windowId: owner.windowId });
     },
     onAddToSideChat: quote => {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote });
+        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote }));
       }
     },
   });
@@ -2414,6 +2415,13 @@ function sameDiffBodyResult(
 }
 
 function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () => boolean }) {
+  const {
+    desktopBumpGitStatus,
+    desktopCurrentDirectory,
+    desktopOpenContextTab,
+    desktopState,
+    desktopUpdateDiffTabScope,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const desktopWindow = useDesktopWindowState();
   const isSingleFileView = () => props.tab.mode === 'file-diff';
@@ -2986,6 +2994,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
 
   effect(() => {
     if (!ui.scopePopoverOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -3333,6 +3342,7 @@ function DesktopChatTabContent(props: {
   tab: Extract<DesktopContextTab, { kind: 'chat' }>;
   active: () => boolean;
 }) {
+  const { desktopState, desktopUpdateContextTabTitle } = useDesktopWindowActions();
   return (
     <View testID={`desktop-context-chat-${props.tab.target.id}`} style={{ flex: 1, minWidth: 0 }}>
       <LazyDesktopChat
@@ -3353,6 +3363,7 @@ function extractHttpOrigin(raw: string): string | undefined {
 function DesktopBrowserTabContent(props: {
   tab: DesktopBrowserContextTab;
 }) {
+  const { desktopState, desktopUpdateBrowserTabUrl } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const tabId = props.tab.id;
   const proxyOwner = `desktop-browser-${generateId()}`;
@@ -3712,6 +3723,15 @@ const TAB_KIND_ICON = {
 } as const;
 
 export function DesktopWorkbench() {
+  const {
+    desktopCloseContextTab,
+    desktopCurrentDirectory,
+    desktopOpenContextTab,
+    desktopOpenRightSidebar,
+    desktopSelectContextTab,
+    desktopState,
+    schedulePersistDesktopLayout,
+  } = useDesktopWindowActions();
   const windows = platform.os === 'windows';
   const p = () => desktopPalette();
   const ownerWindowId = useDesktopWindowState().windowId;

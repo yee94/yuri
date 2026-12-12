@@ -33,6 +33,7 @@ pub struct LocalServerReady {
     pub runtime_kind: String,
     pub native_engine_mode: String,
     pub open_code_mode: String,
+    pub terminal_available: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,7 @@ struct Inner {
     child: Option<Child>,
     child_stdin: Option<ChildStdin>,
     generation: u64,
+    shutting_down: bool,
 }
 
 impl Inner {
@@ -74,6 +76,7 @@ impl Inner {
             child: None,
             child_stdin: None,
             generation: 0,
+            shutting_down: false,
         }
     }
 
@@ -122,6 +125,7 @@ impl Inner {
 
 pub struct LocalServerManager {
     inner: Arc<Mutex<Inner>>,
+    startup: tokio::sync::Mutex<()>,
     notify: Arc<Notify>,
     rpc_handler: Arc<Mutex<Option<(TokioHandle, HostRpcHandler)>>>,
     remote_desktop_handler: Arc<Mutex<Option<OpenRemoteDesktopHandler>>>,
@@ -150,6 +154,7 @@ impl LocalServerManager {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::new(Mutex::new(Inner::new())),
+            startup: tokio::sync::Mutex::new(()),
             notify: Arc::new(Notify::new()),
             rpc_handler: Arc::new(Mutex::new(None)),
             remote_desktop_handler: Arc::new(Mutex::new(None)),
@@ -272,6 +277,9 @@ impl LocalServerManager {
 
     fn spawn_if_needed(self: &Arc<Self>) -> Result<(), String> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutting_down {
+            return Err("local_server_stopped".to_owned());
+        }
         if guard.phase == LocalServerPhase::Ready && guard.child_is_alive() {
             return Ok(());
         }
@@ -433,6 +441,7 @@ impl LocalServerManager {
                                                     runtime_kind: ready_runtime_kind,
                                                     native_engine_mode,
                                                     open_code_mode,
+                                                    terminal_available: val["terminalAvailable"].as_bool().unwrap_or(!cfg!(windows)),
                                                 });
                                                 g.phase = LocalServerPhase::Ready;
                                                 g.error = None;
@@ -622,6 +631,38 @@ impl LocalServerManager {
     }
 
     pub async fn ensure_ready(self: &Arc<Self>, timeout_secs: u64) -> Result<LocalServerReady, String> {
+        let _startup = self.startup.lock().await;
+        self.ensure_healthy(timeout_secs, true).await
+    }
+
+    async fn ensure_healthy(self: &Arc<Self>, timeout_secs: u64, recover: bool) -> Result<LocalServerReady, String> {
+        let attempts = if recover { 2 } else { 1 };
+        for attempt in 0..attempts {
+            match self.wait_for_child(timeout_secs).await {
+                Ok(info) => {
+                    for probe in 0..2 {
+                        if probe != 0 {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                        if let Some((running, ready)) = crate::bridge::probe_local_gateway(&info.url).await {
+                            self.update_opencode_health(running, ready);
+                            return self.ready_info().ok_or_else(|| "local_server_stopped".to_owned());
+                        }
+                    }
+                }
+                Err(err) if err == "local_server_start_timeout" => {}
+                Err(err) => return Err(err),
+            }
+            // Reap only our own child. The independent OpenCode service may be shared.
+            self.stop_child(false);
+            if attempt + 1 < attempts {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        }
+        Err("local_server_unresponsive".to_owned())
+    }
+
+    async fn wait_for_child(self: &Arc<Self>, timeout_secs: u64) -> Result<LocalServerReady, String> {
         if Self::is_disabled() {
             return Err("local_server_disabled".to_owned());
         }
@@ -666,19 +707,26 @@ impl LocalServerManager {
     }
 
     pub async fn restart(self: &Arc<Self>) -> Result<LocalServerReady, String> {
-        self.shutdown();
+        let _startup = self.startup.lock().await;
+        self.stop_child(false);
         tokio::time::sleep(Duration::from_millis(150)).await;
-        self.ensure_ready(30).await
+        self.ensure_healthy(30, false).await
     }
 
     pub fn shutdown(&self) {
+        self.stop_child(true);
+    }
+
+    fn stop_child(&self, permanent: bool) {
         let (stdin, mut child) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.shutting_down |= permanent;
             g.generation += 1;
             g.phase = LocalServerPhase::Stopped;
             g.ready = None;
             (g.child_stdin.take(), g.child.take())
         };
+        self.notify.notify_waiters();
         // Closing stdin signals local-server.mjs to call handle.stop() cleanly.
         drop(stdin);
         if let Some(ref mut proc) = child {
@@ -908,6 +956,11 @@ pub(crate) async fn install_opencode(progress: impl Fn(Value)) -> Result<String,
     let (runtime, _) = find_gateway_runtime().map_err(|_| prepare_failed())?;
     let entry = find_local_server_entry().map_err(|_| prepare_failed())?;
     let mut cmd = tokio::process::Command::new(runtime);
+    if let Some((proxy, bypass)) = crate::system_proxy::download_proxy() {
+        cmd.env("HTTPS_PROXY", proxy)
+            .env("NO_PROXY", &bypass)
+            .env("no_proxy", bypass);
+    }
     cmd.arg(entry)
         .arg("--install-opencode")
         .arg("--progress")
@@ -1071,7 +1124,26 @@ mod tests {
         // Dev mode must never claim the production relay-host.lock.
         assert!(!data_dir.join("relay-host.lock").exists());
 
+        // Simulate a still-running child with a stale endpoint. Concurrent callers
+        // must converge on a single replacement, not publish the old Ready record.
+        let stale = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stale_url = format!("http://{}", stale.local_addr().unwrap());
+        let generation = {
+            let mut state = mgr.inner.lock().unwrap();
+            state.ready.as_mut().unwrap().url = stale_url.clone();
+            state.generation
+        };
+        let (first, second) = rt.block_on(async {
+            tokio::join!(mgr.ensure_ready(20), mgr.ensure_ready(20))
+        });
+        let recovered = first.unwrap();
+        let other = second.unwrap();
+        let new_generation = mgr.inner.lock().unwrap().generation;
         mgr.shutdown();
+        assert_eq!(rt.block_on(mgr.ensure_ready(1)).unwrap_err(), "local_server_stopped");
+        assert_ne!(recovered.url, stale_url);
+        assert_eq!(recovered.url, other.url);
+        assert_eq!(new_generation, generation + 2);
         let after = mgr.status();
         assert_eq!(after.get("state").and_then(Value::as_str), Some("stopped"));
 

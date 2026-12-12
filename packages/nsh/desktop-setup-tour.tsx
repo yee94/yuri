@@ -60,9 +60,7 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
-  desktopCurrentDirectory,
-  desktopOpenNewSession,
-  desktopState,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   desktopGlassActiveFill,
@@ -291,10 +289,13 @@ export function DesktopOpenCodeReadyCelebration(props: { active?: () => boolean 
     <View
       testID="desktop-tour-opencode-ready"
       style={{
-        flex: 1,
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
         alignItems: 'center',
         justifyContent: 'center',
-        position: 'relative',
         gap: 18,
         paddingHorizontal: 28,
       }}
@@ -933,6 +934,7 @@ export function DesktopSetupTour(props?: {
   onClose?: () => void;
   onStartChat?: (initialPrompt?: string) => void;
 }) {
+  const { desktopCurrentDirectory, desktopOpenNewSession, desktopState } = useDesktopWindowActions();
   const isOpen = () => props?.open?.() ?? true;
   const tp = () => desktopTourPalette();
   const stage = createDesktopTourStageFx();

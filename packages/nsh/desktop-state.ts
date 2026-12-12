@@ -1168,6 +1168,89 @@ export function useDesktopWindowState(): DesktopWindowState {
   return resolveDesktopWindowState();
 }
 
+// NSH listeners and promise continuations can run outside the rendering owner.
+// Capture the actual window object while building the component, never its focus.
+function createWindowActions(win: DesktopWindowState) {
+  function bind<Args extends unknown[], Result>(action: (...args: Args) => Result) {
+    return (...args: Args) => runWithDesktopWindowState(win, () => action(...args));
+  }
+  return {
+    owner: win,
+    runInWindow: <T>(work: () => T) => runWithDesktopWindowState(win, work),
+    desktopState: win.state,
+    setDesktopState: win.setState,
+    desktopShowToast: win.showToast,
+    desktopDismissToast: win.dismissToast,
+    hydrateDesktopLayout: win.hydrateLayout,
+    isDesktopLayoutHydrating: win.isLayoutHydrating,
+    schedulePersistDesktopLayout: win.schedulePersistLayout,
+    consumeDesktopFirstSendHandoff: bind(consumeDesktopFirstSendHandoff),
+    desktopBumpGitStatus: bind(desktopBumpGitStatus),
+    desktopBumpRemoteCatalogSync: bind(desktopBumpRemoteCatalogSync),
+    desktopBumpSessionSync: bind(desktopBumpSessionSync),
+    desktopCanNavigateCodeBack: bind(desktopCanNavigateCodeBack),
+    desktopCanNavigateCodeForward: bind(desktopCanNavigateCodeForward),
+    desktopClearNavPreviewChat: bind(desktopClearNavPreviewChat),
+    desktopClearPendingComposerFocus: bind(desktopClearPendingComposerFocus),
+    desktopClearPendingFocusMessage: bind(desktopClearPendingFocusMessage),
+    desktopCloseActiveContextPanelTab: bind(desktopCloseActiveContextPanelTab),
+    desktopCloseContextTab: bind(desktopCloseContextTab),
+    desktopCurrentDirectory: bind(desktopCurrentDirectory),
+    desktopHasOpenModal: bind(desktopHasOpenModal),
+    desktopNavigateCodeBack: bind(desktopNavigateCodeBack),
+    desktopNavigateCodeForward: bind(desktopNavigateCodeForward),
+    desktopOpenAddConnection: bind(desktopOpenAddConnection),
+    desktopOpenAddDevice: bind(desktopOpenAddDevice),
+    desktopOpenAddProject: bind(desktopOpenAddProject),
+    desktopOpenBrowserTab: bind(desktopOpenBrowserTab),
+    desktopOpenCommandPalette: bind(desktopOpenCommandPalette),
+    desktopOpenContextTab: bind(desktopOpenContextTab),
+    desktopOpenFileAtLocation: bind(desktopOpenFileAtLocation),
+    desktopOpenFileDiff: bind(desktopOpenFileDiff),
+    desktopOpenMainTab: bind(desktopOpenMainTab),
+    desktopOpenNewSession: bind(desktopOpenNewSession),
+    desktopOpenPluginPage: bind(desktopOpenPluginPage),
+    desktopOpenRightSidebar: bind(desktopOpenRightSidebar),
+    desktopOpenSession: bind(desktopOpenSession),
+    desktopOpenSettings: bind(desktopOpenSettings),
+    desktopOpenSetupTour: bind(desktopOpenSetupTour),
+    desktopOpenShellLogTab: bind(desktopOpenShellLogTab),
+    desktopOpenShortcutsHelp: bind(desktopOpenShortcutsHelp),
+    desktopOpenSubagentTab: bind(desktopOpenSubagentTab),
+    desktopOpenTurnDiff: bind(desktopOpenTurnDiff),
+    desktopRequestComposerFocus: bind(desktopRequestComposerFocus),
+    desktopResetForHostSwitch: bind(desktopResetForHostSwitch),
+    desktopResetZoom: bind(desktopResetZoom),
+    desktopSelectContextTab: bind(desktopSelectContextTab),
+    desktopSetLastDraftTarget: bind(desktopSetLastDraftTarget),
+    desktopSetNavPreviewChat: bind(desktopSetNavPreviewChat),
+    desktopSetPromptNavigatorPanelOpen: bind(desktopSetPromptNavigatorPanelOpen),
+    desktopToggleBottomTerminal: bind(desktopToggleBottomTerminal),
+    desktopToggleBrowserTab: bind(desktopToggleBrowserTab),
+    desktopToggleContextPanel: bind(desktopToggleContextPanel),
+    desktopToggleContextUsageTab: bind(desktopToggleContextUsageTab),
+    desktopTogglePromptNavigatorPanel: bind(desktopTogglePromptNavigatorPanel),
+    desktopToggleSidebar: bind(desktopToggleSidebar),
+    desktopToggleWorkStatus: bind(desktopToggleWorkStatus),
+    desktopUpdateBrowserTabUrl: bind(desktopUpdateBrowserTabUrl),
+    desktopUpdateContextTabTitle: bind(desktopUpdateContextTabTitle),
+    desktopUpdateDiffTabScope: bind(desktopUpdateDiffTabScope),
+    desktopZoomIn: bind(desktopZoomIn),
+    desktopZoomOut: bind(desktopZoomOut),
+  };
+}
+
+const windowActions = new WeakMap<DesktopWindowState, ReturnType<typeof createWindowActions>>();
+export function useDesktopWindowActions() {
+  const win = useDesktopWindowState();
+  let actions = windowActions.get(win);
+  if (!actions) {
+    actions = createWindowActions(win);
+    windowActions.set(win, actions);
+  }
+  return actions;
+}
+
 export function runWithDesktopWindowState<T>(
   windowOrId: string | DesktopWindowState,
   fn: () => T,

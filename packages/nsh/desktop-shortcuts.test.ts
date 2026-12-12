@@ -58,14 +58,13 @@ interface DesktopShortcutsModule {
   subscribeDesktopShortcutCommand: (
     listener: (cmd: DesktopShortcutCommand, targetWindowId?: string) => void,
   ) => () => void;
-  desktopVisibleSessionSlots: SignalBox<readonly (Session | { kind: 'session'; id: string; title: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } })[]>;
   registerDesktopNavigableSessions: (windowId: string, read: () => readonly (Session | { kind: 'session'; id: string; title: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } })[]) => () => void;
   readDesktopNavigableSessions: (windowId?: string) => readonly (Session | { kind: 'session'; id: string; title: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } })[];
   desktopSessionSlotKey: (item: { id: string; directory?: string; remote?: { hubId: string; hostId: string; instanceId: string; scopeGeneration?: string } }) => string;
   desktopTerminalFocused: SignalBox<boolean>;
   setDesktopTerminalFocused: (focused: boolean, windowId?: string) => void;
   isDesktopTerminalFocused: (windowId?: string) => boolean;
-  desktopSessionSlotNumber: (sessionKey: string) => number | null;
+  desktopSessionSlotNumber: typeof import('./desktop-shortcuts').desktopSessionSlotNumber;
   desktopModHintsVisible: SignalBox<boolean>;
   isDesktopPrimaryModifierHeld: () => boolean;
   subscribeDesktopPrimaryModifier: (listener: (held: boolean) => void) => () => void;
@@ -88,12 +87,9 @@ interface DesktopShortcutsModule {
     arm(): void;
     clear(): void;
   };
-  desktopLeaderKey: {
-    pending: SignalBox<boolean>;
-    arm(): void;
-    clear(): void;
-  };
+  desktopShortcutsForWindow: typeof import('./desktop-shortcuts').desktopShortcutsForWindow;
   DesktopLeaderKeyHint: (props: {
+    pending: () => boolean;
     showProjectAction?: boolean;
     showBranchAction?: boolean;
   }) => {
@@ -484,15 +480,14 @@ describe('desktopSessionSlotNumber', () => {
   it('maps top 9 visible sessions to 1..9 and returns null for 10th+ or missing IDs', () => {
     const { mod } = loadDesktopShortcuts();
     const sessions = Array.from({ length: 12 }, (_, i) => makeSession(i + 1));
-    mod.desktopVisibleSessionSlots.set(sessions);
 
     for (let i = 1; i <= 9; i++) {
-      expect(mod.desktopSessionSlotNumber(`ses-${i}`)).toBe(i);
+      expect(mod.desktopSessionSlotNumber(`ses-${i}`, sessions)).toBe(i);
     }
-    expect(mod.desktopSessionSlotNumber('ses-10')).toBeNull();
-    expect(mod.desktopSessionSlotNumber('ses-11')).toBeNull();
-    expect(mod.desktopSessionSlotNumber('ses-12')).toBeNull();
-    expect(mod.desktopSessionSlotNumber('non-existent')).toBeNull();
+    expect(mod.desktopSessionSlotNumber('ses-10', sessions)).toBeNull();
+    expect(mod.desktopSessionSlotNumber('ses-11', sessions)).toBeNull();
+    expect(mod.desktopSessionSlotNumber('ses-12', sessions)).toBeNull();
+    expect(mod.desktopSessionSlotNumber('non-existent', sessions)).toBeNull();
   });
 
   it('assigns 1..9 slots to mixed local and remote sessions without colliding on identical raw session IDs', () => {
@@ -514,32 +509,30 @@ describe('desktopSessionSlotNumber', () => {
     };
     const local2 = makeSession(2);
 
-    mod.desktopVisibleSessionSlots.set([local1, remote1, remote2, local2]);
+    const sessions = [local1, remote1, remote2, local2];
 
-    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(local1))).toBe(1);
-    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(remote1))).toBe(2);
-    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(remote2))).toBe(3);
-    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(local2))).toBe(4);
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(local1), sessions)).toBe(1);
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(remote1), sessions)).toBe(2);
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(remote2), sessions)).toBe(3);
+    expect(mod.desktopSessionSlotNumber(mod.desktopSessionSlotKey(local2), sessions)).toBe(4);
     // Raw id matches local slot 1 only, never the remote session sharing id 'ses-1'
-    expect(mod.desktopSessionSlotNumber('ses-1')).toBe(1);
-    expect(mod.desktopSessionSlotNumber('ses-remote-2')).toBeNull();
+    expect(mod.desktopSessionSlotNumber('ses-1', sessions)).toBe(1);
+    expect(mod.desktopSessionSlotNumber('ses-remote-2', sessions)).toBeNull();
   });
 });
 
 describe('registerDesktopNavigableSessions & readDesktopNavigableSessions', () => {
   it('isolates full navigable lists per window past 9 items and falls back cleanly on unregister', () => {
     const { mod } = loadDesktopShortcuts();
-    const fallback = Array.from({ length: 9 }, (_, i) => makeSession(i + 1));
     const winASessions = Array.from({ length: 15 }, (_, i) => makeSession(i + 101));
     const winBSessions = Array.from({ length: 12 }, (_, i) => makeSession(i + 201));
-    mod.desktopVisibleSessionSlots.set(fallback);
 
     const unregA1 = mod.registerDesktopNavigableSessions('win-a', () => winASessions);
     const unregB = mod.registerDesktopNavigableSessions('win-b', () => winBSessions);
 
     expect(mod.readDesktopNavigableSessions('win-a').map(s => s.id)).toEqual(winASessions.map(s => s.id));
     expect(mod.readDesktopNavigableSessions('win-b').map(s => s.id)).toEqual(winBSessions.map(s => s.id));
-    expect(mod.readDesktopNavigableSessions('win-unregistered').map(s => s.id)).toEqual(fallback.map(s => s.id));
+    expect(mod.readDesktopNavigableSessions('win-unregistered').map(s => s.id)).toEqual([]);
 
     // Re-registering win-a with a newer reader is not clobbered by stale cleanup
     const winAReplaced = Array.from({ length: 11 }, (_, i) => makeSession(i + 301));
@@ -549,8 +542,8 @@ describe('registerDesktopNavigableSessions & readDesktopNavigableSessions', () =
 
     unregA2();
     unregB();
-    expect(mod.readDesktopNavigableSessions('win-a').map(s => s.id)).toEqual(fallback.map(s => s.id));
-    expect(mod.readDesktopNavigableSessions('win-b').map(s => s.id)).toEqual(fallback.map(s => s.id));
+    expect(mod.readDesktopNavigableSessions('win-a').map(s => s.id)).toEqual([]);
+    expect(mod.readDesktopNavigableSessions('win-b').map(s => s.id)).toEqual([]);
   });
 });
 
@@ -570,19 +563,19 @@ describe('desktop shortcut command bus', () => {
       receivedB.push(cmd);
     });
 
-    mod.emitDesktopShortcutCommand('toggle-model-picker');
-    mod.emitDesktopShortcutCommand('cycle-thinking-variant');
+    mod.emitDesktopShortcutCommand('toggle-model-picker', 'main');
+    mod.emitDesktopShortcutCommand('cycle-thinking-variant', 'main');
     expect(receivedA).toEqual(['toggle-model-picker', 'cycle-thinking-variant']);
     expect(receivedB).toEqual(['toggle-model-picker', 'cycle-thinking-variant']);
 
     unsubA();
     unsubThrow();
-    mod.emitDesktopShortcutCommand('compact-session');
+    mod.emitDesktopShortcutCommand('compact-session', 'main');
     expect(receivedA).toEqual(['toggle-model-picker', 'cycle-thinking-variant']);
     expect(receivedB).toEqual(['toggle-model-picker', 'cycle-thinking-variant', 'compact-session']);
 
     unsubB();
-    mod.emitDesktopShortcutCommand('toggle-agent-picker');
+    mod.emitDesktopShortcutCommand('toggle-agent-picker', 'main');
     expect(receivedB).toEqual(['toggle-model-picker', 'cycle-thinking-variant', 'compact-session']);
   });
 });
@@ -782,10 +775,24 @@ describe('desktop-shortcut-registry parity with Web shortcuts', () => {
 });
 
 describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
+  it('isolates pending chords and shortcut recording across window owners', () => {
+    const { mod } = loadDesktopShortcuts();
+    const owner = {};
+    const first = mod.desktopShortcutsForWindow(owner);
+    const second = mod.desktopShortcutsForWindow({});
+    first.desktopLeaderKey.arm();
+    second.desktopShortcutCaptureActive.set(true);
+    expect(mod.desktopShortcutsForWindow(owner).desktopLeaderKey.pending()).toBe(true);
+    expect(second.desktopLeaderKey.pending()).toBe(false);
+    expect(first.desktopShortcutCaptureActive()).toBe(false);
+    first.desktopLeaderKey.clear();
+  });
+
   it('renders an absolutely positioned Liquid Glass pill HUD without occupying layout height', () => {
     const { mod } = loadDesktopShortcuts('macos');
-    mod.desktopLeaderKey.arm();
-    const tree = mod.DesktopLeaderKeyHint({ showProjectAction: true, showBranchAction: true });
+    const { desktopLeaderKey } = mod.desktopShortcutsForWindow({});
+    desktopLeaderKey.arm();
+    const tree = mod.DesktopLeaderKeyHint({ pending: desktopLeaderKey.pending, showProjectAction: true, showBranchAction: true });
 
     type VNode = { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
     const findNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
@@ -849,13 +856,14 @@ describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
       height: 18,
     });
 
-    mod.desktopLeaderKey.clear();
+    desktopLeaderKey.clear();
   });
 
   it('uses frosted pill fallback without native glassEffect on non-macOS desktops', () => {
     const { mod } = loadDesktopShortcuts('windows');
-    mod.desktopLeaderKey.arm();
-    const tree = mod.DesktopLeaderKeyHint({});
+    const { desktopLeaderKey } = mod.desktopShortcutsForWindow({});
+    desktopLeaderKey.arm();
+    const tree = mod.DesktopLeaderKeyHint({ pending: desktopLeaderKey.pending });
 
     type VNode = { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
     const findNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
@@ -890,7 +898,7 @@ describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
     const items = eachActions?.props?.of as Array<{ key: string }>;
     expect(items.map(i => i.key)).toEqual(['M', 'A', 'N', 'C']);
 
-    mod.desktopLeaderKey.clear();
+    desktopLeaderKey.clear();
   });
 });
 
@@ -1567,7 +1575,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
         };
       }
       if (id === './desktop-state') {
-        return {
+        const actions = {
           desktopCurrentDirectory: () => activeChat()?.directory || draftDirectory() || '/repo',
           desktopTerminalScopeKey: (chat: { id?: string } | null, dir: string) =>
             chat?.id ? `session:${chat.id}` : `draft:${dir || '.'}`,
@@ -1584,6 +1592,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
           subscribeDesktopShellLogRequests: () => () => {},
           useDesktopWindowState: () => ({ windowId: 'main' }),
         };
+        return { ...actions, useDesktopWindowActions: () => actions };
       }
       if (id === './desktop-theme') {
         return {

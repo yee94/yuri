@@ -125,6 +125,7 @@ function loadDesktopMotion(reduced: () => boolean) {
     Fragment: 'Fragment',
     If: 'If',
     require: (id: string) => {
+      if (id === './desktop-window-keyboard') return { desktopWindowAcceptsKeys: () => true };
       if (id === 'nsh') return nsh;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './Icon') return { Icon: 'Icon' };

@@ -247,7 +247,7 @@ async function ensureLocalHostScope(nativeFn: NativeCallFn): Promise<RuntimeScop
   } catch {
     // Local server may not be started yet when the desktop booted directly into a remote host.
   }
-  await nativeFn('desktop.localServer.ensure', { select: false }, { timeout: 35_000 });
+  await nativeFn('desktop.localServer.ensure', { select: false }, { timeout: 0 });
   const scope = await activate();
   if (!scope || scope.hostID !== 'local') {
     throw new Error('local_host_unavailable');

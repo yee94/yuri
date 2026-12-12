@@ -428,7 +428,7 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
         };
       }
       if (id === './desktop-state') {
-        return {
+        const actions = {
           desktopCurrentDirectory: () => '/repo',
           desktopShowToast: (title: string, kind = 'info') => toasts.push({ title, kind }),
           desktopState: {
@@ -450,6 +450,7 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
           },
           useDesktopWindowState: () => ({ windowId: 'main' }),
         };
+        return { ...actions, useDesktopWindowActions: () => actions };
       }
       if (id === './desktop-theme') {
         return {

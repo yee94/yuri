@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { Icon } from './Icon';
@@ -38,23 +39,8 @@ import {
 } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import type { RemoteHost } from '../ui/src/lib/remote-projects/types';
 import {
-  desktopOpenContextTab,
-  desktopOpenMainTab,
-  desktopOpenNewSession,
-  desktopOpenPluginPage,
-  desktopOpenRightSidebar,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopOpenSetupTour,
-  desktopOpenShortcutsHelp,
-  desktopResetZoom,
-  desktopState,
-  desktopToggleBottomTerminal,
-  desktopToggleContextPanel,
-  desktopToggleSidebar,
-  desktopZoomIn,
-  desktopZoomOut,
   resolveDesktopPluginIcon,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -439,6 +425,7 @@ type RetainedPaletteSearch = {
 let retainedPaletteSearch: RetainedPaletteSearch | null = null;
 
 export function DesktopCommandPalette(props?: { onOpenDraftMiniChat?: () => void }) {
+  const { desktopState } = useDesktopWindowActions();
   return (
     <DesktopModalOverlay
       testID="desktop-command-palette"
@@ -458,6 +445,24 @@ export function DesktopCommandPalette(props?: { onOpenDraftMiniChat?: () => void
 }
 
 function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) {
+  const {
+    desktopOpenContextTab,
+    desktopOpenMainTab,
+    desktopOpenNewSession,
+    desktopOpenPluginPage,
+    desktopOpenRightSidebar,
+    desktopOpenSession,
+    desktopOpenSettings,
+    desktopOpenSetupTour,
+    desktopOpenShortcutsHelp,
+    desktopResetZoom,
+    desktopState,
+    desktopToggleBottomTerminal,
+    desktopToggleContextPanel,
+    desktopToggleSidebar,
+    desktopZoomIn,
+    desktopZoomOut,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({
     active: () => desktopState.commandPaletteOpen(),
@@ -1522,6 +1527,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
 
   effect(() => {
     if (!desktopState.commandPaletteOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbinds = [
       keymap.bind(
         {
@@ -2022,6 +2028,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
 }
 
 export function DesktopShortcutsHelpDialog() {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const isMac = platform?.os === 'macos';
   const modSymbol = isMac ? '⌘' : 'Ctrl';
@@ -2682,6 +2689,7 @@ const ADD_PROJECT_CAPTURE_KEYS = ['up', 'down', 'enter', 'escape', 'mod+enter'];
 const ADD_PROJECT_AUX_CAPTURE_KEYS = ['escape', 'mod+enter'];
 
 export function DesktopAddProjectDialog() {
+  const { desktopOpenNewSession, desktopOpenSettings, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const isMac = platform?.os === 'macos';
   const lane = createScopeLane({ requireLifecycleActive: false });
@@ -4403,6 +4411,7 @@ export function DesktopAddProjectDialog() {
 }
 
 export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => boolean; embedded?: boolean; onClose?: () => void }) {
+  const { desktopState, owner } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   const [form, setForm] = createStore({
@@ -4432,7 +4441,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
       const snap = await syncHostPoolFromNative();
       const targetId = snap?.selected ?? untracked(app.connection)?.id;
       if (targetId) {
-        await switchDesktopWindowConnection(targetId).catch(() => {});
+        await switchDesktopWindowConnection(targetId, owner).catch(() => {});
       }
       void refresh();
       if (alive()) props.onClose?.();
@@ -4521,7 +4530,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
                   }}
                   hoverStyle={{ backgroundColor: isActive() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
                   onPress={() => {
-                    void switchDesktopWindowConnection(c().id).catch(err => {
+                    void switchDesktopWindowConnection(c().id, owner).catch(err => {
                       if (alive()) setForm('error', err instanceof Error ? err.message : String(err));
                     });
                   }}
@@ -4622,7 +4631,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
                 if (openInNewWindow) {
                   openNewDesktopWindow({ connectionId });
                 } else {
-                  void switchDesktopWindowConnection(connectionId);
+                  void switchDesktopWindowConnection(connectionId, owner);
                 }
                 if (alive()) props.onClose?.();
               });

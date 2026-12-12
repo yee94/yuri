@@ -27,7 +27,7 @@ import {
   DesktopSpinner,
   DesktopSpringRefreshIcon,
 } from './desktop-motion';
-import { desktopOpenSession, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   DESKTOP_GEOMETRY,
@@ -1001,6 +1001,7 @@ export function DesktopSchedulesView() {
 }
 
 function DesktopSchedulesViewBody() {
+  const { desktopOpenSession, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const catalog = createScheduledCatalog();
   const active = () => catalog.current() && lifecycle() === 'active';

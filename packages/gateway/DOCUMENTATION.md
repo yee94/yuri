@@ -8,6 +8,8 @@
 
 ## Entrypoints & Core
 
+Managed desktop callers can supply `fallbackPorts` for a loopback listener. Only bind conflicts and access denials advance to the next port. The Gateway initializes services once and publishes the bound address via `getPort()`. Other callers keep strict port binding by default.
+
 | Path | Ownership |
 | --- | --- |
 | `src/index.ts` / `src/server.ts` | Gateway composition root (`startGatewayServer`), HTTP/SSE/WS lifecycle, middleware, and internal auth forwarding |

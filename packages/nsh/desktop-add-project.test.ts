@@ -75,6 +75,7 @@ beforeAll(() => {
     });
   };
   const imports: Record<string, unknown> = {
+    './desktop-window-keyboard': { desktopWindowAcceptsKeys: () => true },
     nsh: {
       cleanup: noop,
       computed: (fn: () => unknown) => fn,
@@ -136,6 +137,7 @@ beforeAll(() => {
     '../ui/src/lib/workspacePaths': workspacePaths,
     '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata,
     './desktop-state': {
+      useDesktopWindowActions: () => imports['./desktop-state'],
       desktopOpenContextTab: noop,
       desktopOpenMainTab: noop,
       desktopOpenNewSession: noop,

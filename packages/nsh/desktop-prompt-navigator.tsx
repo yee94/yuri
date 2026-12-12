@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   batch,
   cleanup,
@@ -33,7 +34,7 @@ import {
   type DesktopPromptEntry,
 } from './desktop-prompt-navigator-core';
 import { DESKTOP_BTN_TRANSITION, DesktopSpinner } from './desktop-motion';
-import { desktopSetPromptNavigatorPanelOpen, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   desktopColorWithAlpha,
   desktopGlassPopoverStyle,
@@ -74,6 +75,7 @@ type VisibleTickSlot = {
 };
 
 export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProps) {
+  const { desktopSetPromptNavigatorPanelOpen, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const highlightedIndex = signal<number | null>(null);
   const windowStart = signal(0);
@@ -311,7 +313,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
       });
       return;
     }
-    if (!keyboardOpen) return;
+    if (!keyboardOpen || !desktopWindowAcceptsKeys()) return;
     untracked(() => {
       cancelScheduledHide();
       if (highlightedIndex() === null) {

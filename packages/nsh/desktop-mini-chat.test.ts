@@ -123,6 +123,8 @@ function load() {
       runWithHostRuntime: <T>(_host: unknown, fn: () => T) => fn(),
     },
     './desktop-state': {
+      DesktopWindowStateProvider: 'DesktopWindowStateProvider',
+      useDesktopWindowActions: () => modules['./desktop-state'],
       desktopState: {
         zoomFactor: () => 1,
         creatingBot: field('creatingBot'),
@@ -141,7 +143,6 @@ function load() {
       unregisterMiniChatWindowOwner: (id: string) => env.owners.delete(id),
     },
     './desktop-shortcuts': {
-      desktopShortcutCaptureActive: () => false,
       emitDesktopShortcutCommand: (command: string, windowId?: string) => env.emitted.push([command, windowId]),
     },
     './desktop-quit-shortcut-hint': {
@@ -243,7 +244,8 @@ type SurfaceProps = Parameters<typeof MiniChat.DesktopMiniChatSurface>[0];
 
 function mountSurface(deps: MiniChat.DesktopMiniChatDeps = {}, request = sessionRequest('s1'), ownerHost: unknown = null) {
   env.mini.openDesktopMiniChatWindow(request, deps);
-  const props = (env.opened.at(-1)!.render() as Element).props as unknown as SurfaceProps;
+  const root = env.opened.at(-1)!.render() as Element;
+  const props = find(root, node => node.type === env.mini.DesktopMiniChatSurface)!.props as unknown as SurfaceProps;
   const tree = env.mini.DesktopMiniChatSurface({
     winId: props.winId,
     testID: props.testID,

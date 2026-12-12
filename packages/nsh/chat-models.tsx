@@ -1,4 +1,5 @@
-import { cleanup, Clipboard, colorScheme, computed, effect, keymap, List, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, type InputRef, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
+import { cleanup, Clipboard, colorScheme, computed, effect, keymap, List, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { NativeToast } from './error-notice';
@@ -7,7 +8,7 @@ import { NativeSheetSearch } from './sheet-search';
 import { createNewSessionCatalog } from './new-session-selection';
 import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import { effectiveLocale, t } from './i18n';
-import { app, captureHostOperation, captureHostRequest, epoch } from './state';
+import { app, captureHostOperation, captureHostRequest, epoch, resolveActiveHostRuntime } from './state';
 import { assistantPath, bindRemoteRequest, query, sessionPath } from './runtime';
 import { errMsg, list, record, text, unwrap, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
@@ -20,7 +21,7 @@ import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
-import { desktopOpenSettings } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import { desktopGlassActiveFill, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassInsetFill, desktopGlassPopoverStyle } from './desktop-theme';
 import { DesktopKbd } from './desktop-shortcuts';
 
@@ -34,7 +35,6 @@ function DesktopGlassSearch(props: {
   value: string;
   readonly?: boolean;
   autoFocus?: boolean;
-  inputRef?: (ref: InputRef | null) => void;
   onChange: (event: { value: string }) => void;
   onSubmit?: () => void;
   placeholder: string;
@@ -59,9 +59,6 @@ function DesktopGlassSearch(props: {
     >
       <Icon name="search" size={14} color={token('muted-foreground')} />
       <Input
-        ref={r => {
-          props.inputRef?.(r);
-        }}
         testID={props.testID}
         autoFocus={props.autoFocus}
         multiline={useTextView}
@@ -307,6 +304,7 @@ function DesktopModelVariantOverlay(props: {
 
   effect(() => {
     if (!props.active() || !props.target()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const step = (delta: -1 | 1) => {
       const opts = untracked(options);
       if (opts.length === 0) return;
@@ -440,7 +438,11 @@ type ModelPickerSource =
   | { target?: never; draft?: never; sessionSelection?: never; controlled: ControlledModelPickerSource; active?: () => boolean };
 
 /** The picker renders the same controls for a draft, a session, an assistant, and controlled settings/editors. */
-export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; onCycleAgent?: (dir: 1 | -1) => void | Promise<void>; focusSearchRef?: (focus: (() => void) | null) => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
+export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOpenProviders?: () => void; onCycleAgent?: (dir: 1 | -1) => void | Promise<void>; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
+  const host = platform.desktop ? resolveActiveHostRuntime() : null;
+  const readEpoch = host ? host.epoch : epoch;
+  const windowActions = platform.desktop ? useDesktopWindowActions() : null;
+  const openProviders = () => windowActions?.desktopOpenSettings({ page: 'providers' });
   const controlled = props.controlled, hasExternalProviders = !!controlled?.providers, showVariants = () => controlled?.showVariants !== false;
   const tab = controlled ? 'model' : (props.initialTab ?? 'model'), desktop = platform?.desktop === true, compact = platform.os === 'android' && tab === 'model';
   const autoHeight = desktop && tab === 'agent' && props.embedded;
@@ -448,12 +450,12 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     ? { minHeight: 48, minHeightWithProvider: 60, estimatedHeight: 58, paddingVertical: 6, title: { fontSize: 13, lineHeight: 19 }, meta: { fontSize: 11.5, lineHeight: 15 }, providerLineHeight: 14, logoSize: 13, checkSize: 15, capabilitySize: 11, capabilityBox: 14, dividerHeight: 10, chevronSize: 13, starSize: 15 }
     : { minHeight: 52, minHeightWithProvider: 66, estimatedHeight: 64, paddingVertical: 8, title: { fontSize: 14, lineHeight: 20 }, meta: { fontSize: 12, lineHeight: 16 }, providerLineHeight: 15, logoSize: 14, checkSize: 16, capabilitySize: 12, capabilityBox: 15, dividerHeight: 11, chevronSize: 14, starSize: 16 };
   const draft = props.draft, target = props.target, remote = draft?.remoteProject?.remote ?? target?.remote, directory = controlled ? (controlled.directory ?? '') : (draft?.directory ?? target!.directory);
-  const captured = epoch();
+  const captured = readEpoch();
   let alive = true, attempt = 0; cleanup(() => { alive = false; attempt++; });
   const baseRequest = controlled?.request ?? (remote ? bindRemoteRequest(app.runtimeScope(), remote) : captureHostRequest());
   const request: ReturnType<typeof captureHostRequest> = (p, m, b) => draft?.captureOperation ? draft.captureOperation().request(p, m, b) : baseRequest(p, m, b);
   const isActive = () => (props.active ? props.active() : true);
-  const current = () => alive && epoch() === captured && isActive() && (!draft || draft.current()) && (!controlled?.current || controlled.current()), sessionSelection = props.sessionSelection;
+  const current = () => alive && readEpoch() === captured && isActive() && (!draft || draft.current()) && (!controlled?.current || controlled.current()), sessionSelection = props.sessionSelection;
   const resolvedScope = sessionSelection?.catalogScope ?? stableCatalogScope(app.connection?.(), remote) ?? (remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
   const catalog = createNewSessionCatalog(directory, current, request, resolvedScope, !!remote);
   cleanup(catalog.dispose);
@@ -578,11 +580,11 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     const ref: ModelRef = { providerID: text(model.providerID), modelID: text(model.id), ...(text(model.variant) ? { variant: text(model.variant) } : {}) }, agent = text(selection().agent);
     let capturedOp: { current: () => boolean; request: typeof request } | undefined;
     if (controlled?.request) {
-      capturedOp = { current: controlled.current ?? (() => epoch() === captured), request: controlled.request };
+      capturedOp = { current: controlled.current ?? (() => readEpoch() === captured), request: controlled.request };
     } else {
-      try { capturedOp = draft?.captureOperation ? draft.captureOperation() : captureHostOperation(remote); } catch { /* fallback below */ }
+      try { capturedOp = draft?.captureOperation ? draft.captureOperation() : host ? host.captureHostOperation(remote) : captureHostOperation(remote); } catch { /* fallback below */ }
     }
-    if (!capturedOp || !capturedOp.current()) capturedOp = { current: () => epoch() === captured, request: baseRequest };
+    if (!capturedOp || !capturedOp.current()) capturedOp = { current: () => readEpoch() === captured, request: baseRequest };
     const { current: valid, request: sendRecent } = capturedOp;
     void (async () => { if (!draft && !controlled) memory.set(await variantMemory.save(agent, ref, valid)); await persistPreference('recent', ref, valid, sendRecent); })().catch(() => {});
   }
@@ -601,7 +603,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       } else if (target?.kind === 'session') {
         await request(`${sessionPath(target.id, body.model ? 'model' : 'agent')}?${query(directory)}`, 'POST', body);
       } else if (target) {
-        const v = record(selection()), bot = typeof v.revision === 'number' ? v : app.bots().find(i => i.id === target.id);
+        const v = record(selection()), bot = typeof v.revision === 'number' ? v : (host ? host.bots() : app.bots()).find(i => i.id === target.id);
         if (!bot || typeof bot.revision !== 'number') throw new Error(t('assistants.composer.selectionSaveFailed'));
         await request(assistantPath(target.id, '').replace(/\/$/, ''), 'PATCH', { expectedRevision: bot.revision, ...(body.model ? { providerID: body.model.providerID, modelID: body.model.id, variant: text(body.model.variant) } : { agent: body.agent }) });
       }
@@ -805,6 +807,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     };
     effect(() => {
       if (!current() || !isActive() || variantTarget() || desktopVariantMenu()) return;
+      if (!desktopWindowAcceptsKeys()) return;
       cleanup(keymap.bind({ up: () => moveHighlight(-1), down: () => moveHighlight(1) }, { when: 'always', repeat: true, overFocused: true }));
       cleanup(keymap.bind({ enter: selectHighlighted }, { when: 'always', overFocused: true }));
       if (props.embedded) {
@@ -814,10 +817,12 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     // Separate effect for variant left/right so up/down never unbind/rebind on highlight changes.
     effect(() => {
       if (!current() || !isActive() || variantTarget() || desktopVariantMenu() || tab !== 'model' || !highlightedHasVariants()) return;
+      if (!desktopWindowAcceptsKeys()) return;
       cleanup(keymap.bind({ left: () => cycleHighlightedVariant(-1), right: () => cycleHighlightedVariant(1) }, { when: 'always', repeat: true, overFocused: true }));
     });
     effect(() => {
       if (!current() || !isActive() || !variantTarget() || !props.embedded) return;
+      if (!desktopWindowAcceptsKeys()) return;
       cleanup(keymap.bind('escape', () => variantTarget.set(null), { when: 'always', overFocused: true }));
     });
   }
@@ -828,17 +833,6 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const blockingError = () => !variantTarget() && !loading() && !!loadError() && !hasItems(), blockingCatalogEmpty = () => !variantTarget() && !loading() && !loadError() && !hasItems() && (tab === 'model' ? (hasExternalProviders ? providersReady() : preferencesReady() && providersReady()) : (catalog.agentsReady?.() ?? true));
   const initialLoading = () => !variantTarget() && loading() && !hasItems() && !blockingError();
   const blockingEmpty = () => blockingError() || blockingCatalogEmpty(), searchEmpty = () => !variantTarget() && !loading() && !blockingEmpty() && hasQuery() && (tab === 'model' ? results().length === 0 : filteredAgents().length === 0);
-  let searchInputRef: InputRef | null = null;
-  if (desktop && props.focusSearchRef) {
-    props.focusSearchRef(() => {
-      if (current() && isActive() && !variantTarget() && !blockingEmpty()) {
-        searchInputRef?.focus();
-      }
-    });
-    cleanup(() => {
-      props.focusSearchRef?.(null);
-    });
-  }
   const emptySpec = () => {
     if (initialLoading()) {
       const hostLabel = draft?.remoteProject?.hostLabel || target?.remoteProject?.hostLabel;
@@ -851,7 +845,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       };
     }
     if (blockingError()) return { kind: 'unavailable' as const, alert: true, testID: 'model-picker-error', message: t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed'), actionLabel: t('chat.questionDelegate.retry'), actionIcon: 'refresh' as const, actionTestID: 'model-picker-retry', actionDisabled: loading() || pending(), onAction: () => { void retry(); } };
-    if (blockingCatalogEmpty()) { const add = tab === 'model' && (!!props.onOpenProviders || desktop); return { kind: 'empty' as const, testID: 'model-picker-empty', message: t(tab === 'model' ? 'chat.modelControls.emptyCatalog' : 'chat.modelControls.emptyAgents'), actionLabel: t(add ? 'chat.modelControls.addNewProvider' : 'chat.questionDelegate.retry'), actionIcon: (add ? 'add' : 'refresh') as 'add' | 'refresh', actionTestID: add ? 'model-picker-open-providers' : 'model-picker-retry', actionDisabled: loading() || pending(), onAction: () => { if (add) { if (props.onOpenProviders) props.onOpenProviders(); else { props.onDone(); desktopOpenSettings({ page: 'providers' }); } } else void retry(); } }; }
+    if (blockingCatalogEmpty()) { const add = tab === 'model' && (!!props.onOpenProviders || desktop); return { kind: 'empty' as const, testID: 'model-picker-empty', message: t(tab === 'model' ? 'chat.modelControls.emptyCatalog' : 'chat.modelControls.emptyAgents'), actionLabel: t(add ? 'chat.modelControls.addNewProvider' : 'chat.questionDelegate.retry'), actionIcon: (add ? 'add' : 'refresh') as 'add' | 'refresh', actionTestID: add ? 'model-picker-open-providers' : 'model-picker-retry', actionDisabled: loading() || pending(), onAction: () => { if (add) { if (props.onOpenProviders) props.onOpenProviders(); else { props.onDone(); openProviders(); } } else void retry(); } }; }
     return searchEmpty() ? { kind: 'search' as const, testID: 'model-picker-search-empty', message: t(tab === 'model' ? 'chat.modelControls.noProvidersOrModelsFound' : 'commandPalette.empty.noResults'), actionLabel: t('chat.modelControls.clearSearch'), actionIcon: 'close' as const, actionTestID: 'model-picker-clear-search', onAction: () => { if (current()) updateSearch(''); } } : null;
   };
   const sectionID = (r: PickerRow) => r.section === 'favorite' ? 'model-favorites' : r.section === 'recent' ? 'model-recents' : r.section === 'provider' ? `model-provider-group-${r.providerID}` : undefined;
@@ -1006,7 +1000,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       <View class={`${inset} ${desktop ? '' : 'gap-2'}${usesGrabber && !variantTarget() ? ' pt-3' : ''}`} style={desktop ? { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 8 } : undefined}>
         <If when={!variantTarget() && !blockingEmpty()}>
           {desktop
-            ? <DesktopGlassSearch testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} autoFocus={isActive()} inputRef={r => { searchInputRef = r; }} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} onSubmit={() => desktopSelectHighlighted?.()} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} onClear={() => { if (current()) updateSearch(''); }} />
+            ? <DesktopGlassSearch testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} autoFocus={isActive()} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} onSubmit={() => desktopSelectHighlighted?.()} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} onClear={() => { if (current()) updateSearch(''); }} />
             : <NativeSheetSearch compact testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} registration={draft ? <NativeNewSessionInputAX field="selection" label={searchPlaceholder()} /> : undefined} clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} />}
         </If>
         <If when={partial() && tab === 'model'}><Text class={desktop ? 'px-1 pt-1.5 text-xs text-muted-foreground' : 'text-sm text-muted-foreground'}>{t('chat.modelControls.partialCatalog')}</Text></If>
@@ -1108,7 +1102,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
           onPress={() => {
             props.onDone();
             if (props.onOpenProviders) props.onOpenProviders();
-            else desktopOpenSettings({ page: 'providers' });
+            else openProviders();
           }}
         >
           <Icon name="add" size={14} color={token('muted-foreground')} />

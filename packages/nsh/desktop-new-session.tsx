@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { shake } from 'radashi';
 import { batch, cleanup, computed, createMotion, effect, keymap, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
 import { hasMacGlass } from './glass-surface';
@@ -152,8 +153,7 @@ import {
 import {
   DesktopKbd,
   DesktopLeaderKeyHint,
-  desktopLeaderKey,
-  desktopShortcutCaptureActive,
+  desktopShortcutsForWindow,
   isDesktopTerminalFocused,
   nextDesktopFavoriteModel,
   stageDesktopWindowFirstSend,
@@ -162,18 +162,12 @@ import {
 import { hasDesktopEscapeBlocker } from './desktop-abort-escape';
 import { hasNativeConfirmation } from './confirm-dialog';
 import {
-  desktopBumpRemoteCatalogSync,
-  desktopClearPendingComposerFocus,
-  desktopCurrentDirectory,
-  desktopHasOpenModal,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopSetLastDraftTarget,
   desktopState,
   desktopWorkStatusFits,
   runWithDesktopWindowState,
   useDesktopWindowState,
   type DesktopFirstSendHandoff,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   resolveDesktopChatColumnLayout,
@@ -344,6 +338,7 @@ function InlineGitCreateRow(props: {
   const p = () => desktopPalette();
   const empty = () => !sanitizeBranchNameInput(props.value()).trim();
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         'escape',
@@ -669,9 +664,20 @@ export function DesktopNewSessionWelcome(props?: DesktopNewSessionWelcomeProps) 
 }
 
 function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
+  const {
+    desktopBumpRemoteCatalogSync,
+    desktopClearPendingComposerFocus,
+    desktopCurrentDirectory,
+    desktopHasOpenModal,
+    desktopOpenSession,
+    desktopOpenSettings,
+    desktopSetLastDraftTarget,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const ownerHost = useHostRuntime();
   const ownerWindow = useDesktopWindowState();
+  const { desktopLeaderKey, desktopShortcutCaptureActive } = desktopShortcutsForWindow(ownerWindow);
   const miniChat = props?.miniChat === true;
   const quoteWindowId = miniChat ? props?.windowId : undefined;
   // `desktopState` resolves to the main window from inside MiniChat, so MiniChat keeps its own draft target.
@@ -792,8 +798,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   let draftSelection: PasteSelectionRange | undefined;
   let draftComposing = false;
   const draftSelectedRange = signal<{ start: number } | undefined>(undefined);
-  let agentPickerFocusSearch: (() => void) | null = null;
-  let modelPickerFocusSearch: (() => void) | null = null;
   let hydrateSerial = 0;
   let startersHydrateSerial = 0;
   let branchHydrateSerial = 0;
@@ -1760,7 +1764,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     if (!isDraftActive()) return;
     cleanup(
       subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
-        if (miniChat ? !targetWindowId || targetWindowId !== props?.windowId : targetWindowId && targetWindowId !== ownerWindow.windowId) return;
+        if (targetWindowId !== (miniChat ? props?.windowId : ownerWindow.windowId)) return;
         if (!alive() || !isDraftActive() || draft.submitting()) return;
         if (cmd === 'toggle-model-picker') {
           toggleShortcutPicker('model');
@@ -3067,6 +3071,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   // Project picker keyboard navigation via `keymap.bind` (NSH macOS `<Input>` ignores `captureKeys`/`onKeyDown`).
   effect(() => {
     if (!pickers.projectOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -3095,6 +3100,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   effect(() => {
     if (!pickers.projectOpen() || pickers.projectSearch().trim().length > 0 || git.isGitRepo() === false) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(keymap.bind('right', () => openBranchPicker(), { when: 'always', overFocused: true }));
   });
 
@@ -3111,6 +3117,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   // Branch picker keyboard navigation via `keymap.bind`.
   effect(() => {
     if (!pickers.branchOpen() || !!git.pendingBranch() || git.creatingBranch() || git.creatingWorktree()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -3142,6 +3149,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
 
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     if (
       !pickers.branchOpen() ||
       !!git.pendingBranch() ||
@@ -3173,6 +3181,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   effect(() => {
     if (!pickers.starterOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -3215,6 +3224,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     keyboardActive: () =>
       alive() &&
       isDraftActive() &&
+      desktopWindowAcceptsKeys() &&
       !draft.submitting() &&
       !dictation.active() &&
       pickers.open() === null &&
@@ -3272,6 +3282,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   // New-session composer `Tab` / `Shift+Tab` agent cycle; the composer controller owns `Mod+Enter`.
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     if (
       composer.activePopup() !== null ||
       !draftInputFocused() ||
@@ -3300,6 +3311,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   // (preventing NSH macOS `<Input>` cancelOperation from blurring the field).
   effect(() => {
     if (typeof keymap?.bind !== 'function') return;
+    if (!desktopWindowAcceptsKeys()) return;
     const effectiveWinId = props?.windowId ?? ownerWindow.windowId;
     if (
       !alive() ||
@@ -4329,7 +4341,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             ...(launchTransitionActive() ? composerGlideMotion.style : {}),
           }}
         >
-          <DesktopLeaderKeyHint showProjectAction showBranchAction />
+          <DesktopLeaderKeyHint pending={() => !miniChat && desktopLeaderKey.pending() && isDraftActive()} showProjectAction showBranchAction />
 
           <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
             <DesktopComposerPopups controller={composer} />
@@ -4543,9 +4555,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 margin={12}
                 closeOnEscape
                 closeOnPressOutside
-                onOpen={() => {
-                  agentPickerFocusSearch?.();
-                }}
                 onOpenChange={e => {
                   if (draft.submitting()) return;
                   if (e.open) openPicker('agent');
@@ -4594,10 +4603,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       active={() => pickers.open() === 'agent'}
                       initialTab="agent"
                       embedded
-                      focusSearchRef={fn => {
-                        agentPickerFocusSearch = fn;
-                        if (fn && untracked(pickers.open) === 'agent') fn();
-                      }}
                       onCycleAgent={cycleAgent}
                       onDone={() => closePicker(true)}
                     />
@@ -4613,9 +4618,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 margin={12}
                 closeOnEscape
                 closeOnPressOutside
-                onOpen={() => {
-                  modelPickerFocusSearch?.();
-                }}
                 onOpenChange={e => {
                   if (draft.submitting()) return;
                   if (e.open) openPicker('model');
@@ -4688,10 +4690,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       active={() => pickers.open() === 'model'}
                       initialTab="model"
                       embedded
-                      focusSearchRef={fn => {
-                        modelPickerFocusSearch = fn;
-                        if (fn && untracked(pickers.open) === 'model') fn();
-                      }}
                       onCycleAgent={cycleAgent}
                       onDone={() => closePicker(true)}
                     />

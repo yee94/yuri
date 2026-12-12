@@ -41,7 +41,8 @@ import {
   DesktopSpinner,
   DesktopSpringRefreshIcon,
 } from './desktop-motion';
-import { desktopCurrentDirectory, desktopOpenSettings, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   desktopGlassCardStyle,
   desktopGlassHoverFill,
@@ -2071,6 +2072,7 @@ function AppleQuotaCard(props: {
  * combining NSH Mobile's luminous single-column hierarchy with macOS floating glass chrome.
  */
 export function DesktopUsageView() {
+  const { desktopCurrentDirectory, desktopOpenSettings, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false });
   const pageActive = createActive();
@@ -2182,20 +2184,18 @@ export function DesktopUsageView() {
     owner.setRange(r);
     triggerReveal();
   };
-  cleanup(
-    keymap.bind(
-      {
-        '1': () => setRangeAndReveal('24h'),
-        '2': () => setRangeAndReveal('7d'),
-        '3': () => setRangeAndReveal('30d'),
-        '4': () => setRangeAndReveal('90d'),
-        u: () => switchSegment('overview'),
-        l: () => switchSegment('limits'),
-        r: () => { void handleRefresh(); },
-      },
-      { when: 'notEditing' },
-    ),
-  );
+  effect(() => {
+    if (desktopState.activeMainTab() !== 'usage' || !desktopWindowAcceptsKeys()) return;
+    cleanup(keymap.bind({
+      '1': () => setRangeAndReveal('24h'),
+      '2': () => setRangeAndReveal('7d'),
+      '3': () => setRangeAndReveal('30d'),
+      '4': () => setRangeAndReveal('90d'),
+      u: () => switchSegment('overview'),
+      l: () => switchSegment('limits'),
+      r: () => { void handleRefresh(); },
+    }, { when: 'notEditing' }));
+  });
   cleanup(() => { unsubLane(); owner.dispose(); });
 
   const rankedCards = computed(() => rankDesktopQuotaProviders(s.usage().results));

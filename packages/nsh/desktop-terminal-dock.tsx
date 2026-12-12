@@ -18,17 +18,13 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
-  desktopCurrentDirectory,
   desktopRevalidateGitStatus,
-  desktopShowToast,
-  desktopState,
   desktopTerminalScopeKey,
-  desktopToggleBottomTerminal,
   hasPendingDesktopShellLogRequest,
-  schedulePersistDesktopLayout,
   subscribeDesktopShellLogRequests,
   useDesktopWindowState,
   type DesktopShellLogRequest,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   desktopColorWithAlpha,
@@ -100,6 +96,13 @@ function pathBasename(value: string): string {
  * - Read-only Background Shell Preview tabs streaming full history + live tail from OpenCode `/api/shell/:id/output`.
  */
 export function DesktopTerminalDock() {
+  const {
+    desktopCurrentDirectory,
+    desktopShowToast,
+    desktopState,
+    desktopToggleBottomTerminal,
+    schedulePersistDesktopLayout,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const ownerWindowId = useDesktopWindowState().windowId;
   const [dock, setDock] = createStore<{
@@ -620,7 +623,9 @@ export function DesktopTerminalDock() {
       }
       patchTabs(item => item.id === localId, {
         status: 'error',
-        error: err instanceof Error ? err.message : String(err),
+        error: String(err).includes('terminal_create_http_501')
+          ? t('terminalView.error.startSessionFailed')
+          : err instanceof Error ? err.message : String(err),
       });
     }
   }

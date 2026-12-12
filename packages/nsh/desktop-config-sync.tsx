@@ -3,7 +3,7 @@ import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createStore } from './kit';
-import { desktopShowToast } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BTN_TRANSITION,
   DesktopModalOverlay,
@@ -110,6 +110,7 @@ export function DesktopConfigSyncDialog(props: {
   target: () => ConfigSyncTarget | null;
   onClose: () => void;
 }) {
+  const { desktopShowToast } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   let inspectToken = 0;

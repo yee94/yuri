@@ -38,6 +38,23 @@ export function stageWindowsInput(env, args = []) {
   function inject(file, anchor, code) {
     replace(file, anchor, code + '\n' + anchor);
   }
+  // Claim the process-wide mutex before OTA selection. NSH still registers schemes,
+  // the launch URLs and the window property on its separate UI thread in run_app.
+  inject('lib.rs', 'mod text_input;', 'pub use app::yuri_forward_launch;');
+  inject('app.rs', 'fn wait_for_replaced_process() {', `pub fn yuri_forward_launch(id: &str) -> bool {
+    if unregistering(std::env::args_os().skip(1)) {
+        crate::notifications::unregister(id);
+        return true;
+    }
+    wait_for_replaced_process();
+    matches!(crate::linking::start(id, "", &[], &[], true), crate::linking::Start::Forwarded)
+}`);
+  replace('linking.rs', '    let first = unsafe {', `    static PRIMARY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let first = *PRIMARY.get_or_init(|| unsafe {`);
+  replace('linking.rs', '        handle.is_invalid() || GetLastError() != ERROR_ALREADY_EXISTS\n    };',
+    '        !handle.is_invalid() && GetLastError() != ERROR_ALREADY_EXISTS\n    });');
+  replace('linking.rs', '        log::warn!("single instance: the running instance did not answer; opening another");',
+    '        log::warn!("single instance: the running instance did not answer");\n        return Start::Forwarded;');
   inject('lib.rs', 'mod text_input;', '/// Release the packaged Gateway before the updater swaps files.\npub static YURI_BEFORE_UPDATE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();');
   inject('app.rs', '    nsh_core::restart::run_at_exit();', '    if let Some(stop) = crate::YURI_BEFORE_UPDATE.get() { stop(); }');
   inject('lib.rs', 'mod text_input;', '/// Port of the trusted local GUI plugin entry page.\npub static YURI_GUI_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();');

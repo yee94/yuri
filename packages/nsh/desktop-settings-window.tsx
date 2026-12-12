@@ -43,7 +43,7 @@ import {
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopOpenMainTab, desktopShowToast, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -60,7 +60,7 @@ import {
 } from './desktop-theme';
 import {
   DesktopShortcutKbd,
-  desktopShortcutCaptureActive,
+  desktopShortcutsForWindow,
 } from './desktop-shortcuts';
 import {
   DESKTOP_UNASSIGNED_SHORTCUT,
@@ -158,6 +158,7 @@ const desktopSettingsConnectionKey = () => {
 };
 
 export function DesktopSettingsWindow() {
+  const { desktopState } = useDesktopWindowActions();
   const [shell, setShell] = createStore({
     navWidth: 216,
     renamingDevice: null as DesktopRenameDeviceTarget | null,
@@ -255,6 +256,7 @@ function DesktopSettingsWindowBody(props: {
   onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
   onSyncConfig: (target: ConfigSyncTarget) => void;
 }) {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const [ui, setUi] = createStore({
     search: '',
@@ -745,6 +747,7 @@ function DesktopSettingsWindowBody(props: {
 }
 
 function DesktopSettingsCloseButton() {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   return (
     <Button
@@ -981,6 +984,8 @@ function parseQueryAsCombo(query: string): DesktopShortcutCombo | null {
 }
 
 function DesktopShortcutsSettingsPane() {
+  const { desktopState, owner } = useDesktopWindowActions();
+  const { desktopShortcutCaptureActive } = desktopShortcutsForWindow(owner);
   const p = () => desktopPalette();
   const [state, setState] = createStore({
     query: '',
@@ -1546,6 +1551,7 @@ function DesktopAssistantsSettingsPane(props: {
   directory?: string;
   route: () => SettingsRoute;
 }) {
+  const { desktopOpenMainTab, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
   const alive = createActive(undefined, false);
@@ -1861,6 +1867,7 @@ function DesktopHostsSettingsPane(props: {
   onEdit: (id: string) => void;
   onAddHost: () => void;
 }) {
+  const { desktopShowToast, desktopState, owner } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   const [state, setState] = createStore({ busyId: null as string | null });
@@ -2059,7 +2066,7 @@ function DesktopHostsSettingsPane(props: {
                             const targetLabel = label();
                             const sid = resolveSshHostId(target);
                             setState('busyId', target.id);
-                            void switchDesktopWindowConnection(target.id)
+                            void switchDesktopWindowConnection(target.id, owner)
                               .catch(err => {
                                 desktopShowToast(
                                   sid
@@ -2161,7 +2168,7 @@ function DesktopHostsSettingsPane(props: {
                 desktopState.settingsOpen.set(false);
                 openNewDesktopWindow({ connectionId });
               } else {
-                void switchDesktopWindowConnection(connectionId);
+                void switchDesktopWindowConnection(connectionId, owner);
               }
             });
           }}

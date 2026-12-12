@@ -15,7 +15,7 @@ import type { HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
 import type { Point } from 'nsh';
 import { nativeAppearance } from './appearance';
 import { nativeWebThemeForVariant } from './appearance-core';
-import { desktopShowToast, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import { subscribeDesktopPrimaryModifier } from './desktop-shortcuts';
 import { resolveDesktopSessionHoverModel } from './desktop-session-hover-core';
 import {
@@ -560,6 +560,7 @@ export type DesktopRemoteSidebarControllerOptions = {
  * narrow interface consumed by DesktopSidebar.
  */
 export function createDesktopRemoteSidebarController(options: DesktopRemoteSidebarControllerOptions) {
+  const { desktopShowToast, desktopState } = useDesktopWindowActions();
   const { hostLane, alive } = options;
   const revision = signal(0);
   const catalogMeta = signal<RemoteCatalogMeta | null>(null);

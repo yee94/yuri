@@ -14,6 +14,7 @@ export async function createNativeTerminalWorkspace(input: TerminalScope, openPr
   const scope = runtimeScopeFrom(input);
   if (!scope) throw new Error('scope_required');
   const cap = await host.call('terminal.capabilities', { expectedHost: scope });
+  if (cap && typeof cap === 'object' && 'nativeTerminal' in cap && cap.nativeTerminal === false) throw new Error('terminal_unavailable');
   if (!cap || typeof cap !== 'object' || !('scope' in cap) || cap.scope !== 'native-opaque' || !('wsVersion' in cap) || cap.wsVersion !== 2 || !('durableMetadata' in cap) || cap.durableMetadata !== true) throw new Error('terminal_unavailable');
   const catalog = await host.call('terminal.catalog.read', { expectedHost: scope }), snapshot = signal<TerminalSnapshot>({ directory: '', tabs: [], invalidated: false });
   const controller = createTerminalWorkspace({

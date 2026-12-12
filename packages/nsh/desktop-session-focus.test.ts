@@ -376,7 +376,7 @@ describe('Desktop NSH session switch composer focus', () => {
           };
         }
         if (id === './desktop-state') {
-          return {
+          const actions = {
             desktopCurrentDirectory: () => activeChat()?.directory || draftDirectory() || '/repo',
             desktopTerminalScopeKey: (chat: { id?: string } | null, dir: string) =>
               chat?.id ? `session:${chat.id}` : `draft:${dir || '.'}`,
@@ -398,6 +398,7 @@ describe('Desktop NSH session switch composer focus', () => {
             },
             useDesktopWindowState: () => ({ windowId: 'main' }),
           };
+          return { ...actions, useDesktopWindowActions: () => actions };
         }
         if (id === './desktop-theme') {
           return {

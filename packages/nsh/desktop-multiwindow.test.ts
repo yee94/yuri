@@ -126,6 +126,7 @@ import {
   setFocusedDesktopWindowId,
   unfreezeDesktopWindowSession,
   useDesktopWindowState,
+  useDesktopWindowActions,
 } from './desktop-state';
 
 function resetAllWindows() {
@@ -209,6 +210,34 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
     expect(win3.state.activeChat()).toBeNull();
     expect(winMain.state.activeChat()?.id).toBe('ses-local');
     expect(win2.state.activeMainTab()).toBe('usage');
+  });
+
+  it('keeps deferred UI actions in the originating window after focus moves', async () => {
+    const main = createDesktopWindowState('main');
+    const other = createDesktopWindowState('main-2', { initialConnectionId: 'relay-1' });
+    const actions = runWithDesktopWindowState(other, useDesktopWindowActions);
+    setFocusedDesktopWindowId('main');
+    await Promise.resolve();
+    actions.desktopOpenSettings();
+    actions.desktopState.settingsRoute.set({ page: 'providers' });
+    expect(other.state.settingsOpen()).toBe(true);
+    expect(other.state.settingsRoute().page).toBe('providers');
+    expect(main.state.settingsOpen()).toBe(false);
+    expect(main.state.settingsRoute().page).toBe('general');
+    actions.desktopOpenCommandPalette();
+    expect(other.state.commandPaletteOpen()).toBe(true);
+    expect(main.state.commandPaletteOpen()).toBe(false);
+    actions.desktopOpenSession({ id: 'only-other', directory: '/other', title: 'Other', updated: 1 });
+    actions.desktopOpenContextTab({ id: 'file:b', kind: 'file', title: 'b', path: '/other/b', directory: '/other' });
+    expect(other.state.activeChat()?.id).toBe('only-other');
+    expect(other.state.contextTabs().map(tab => tab.id)).toEqual(['file:b']);
+    expect(main.state.activeChat()).toBeNull();
+    expect(main.state.contextTabs()).toEqual([]);
+    disposeDesktopWindowState('main-2');
+    const replacement = createDesktopWindowState('main-2');
+    actions.desktopOpenSettings();
+    expect(replacement.state.settingsOpen()).toBe(false);
+    expect(main.state.settingsOpen()).toBe(false);
   });
 
   it('resolves routing precedence: explicit stack > NSH context > focused window > default main', () => {

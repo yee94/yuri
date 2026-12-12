@@ -4,6 +4,18 @@
 
 ## Ownership
 
+桌面组件在创建时用 `useDesktopWindowActions()` 取得本窗口的状态与操作。点击、定时器和异步完成回调使用已捕获的操作。需要调用其他模块的同步操作时用 `runInWindow`，异步请求仍由发起时捕获的 Host 和 lease 校验。全局菜单才按焦点解析目标，Mini Chat 与设置向导回到所属主窗口。
+
+桌面快捷键命令必须携带目标窗口 ID。组合键、录制状态、侧栏会话序号按窗口隔离，待删除会话按 Host 隔离。隐式主窗口的局部 `keymap.bind` 在 effect 内通过 `desktopWindowAcceptsKeys()` 限制作用范围。模型与 Agent 搜索框由 NSH `autoFocus` 聚焦，关闭后由所属对话恢复输入焦点。
+
+Windows 宿主在选择 OTA 和启动 Gateway 前先等待被替换的进程退出，并通过 NSH 按应用 ID 转发重复启动。窗口、深链接仍由 UI 线程处理。Gateway 直接绑定历史端口，冲突时依次尝试默认端口和系统分配的端口，只保存实际监听地址。宿主在注册连接前检查 `/health`，连续无响应时只重启一次自己启动的 Gateway，退出与更新期间禁止重新拉起。OpenCode 未安装不影响 Gateway 健康判定。
+
+Windows x64 桌面包从仓库已有的 `bun-pty` 复制运行文件和 Windows DLL。打包时用随包 Bun 启动交互终端，验证调整尺寸和命令回显。终端能力按本机 Gateway 的后端资源判定，远程连接由各自的服务处理。
+
+Windows 设置、命令面板等居中弹窗由 `DesktopModalOverlay` 和 `DesktopDialogSheet` 复用 `desktopModalBackdropStyle()`，在动画卡片下方的遮罩上模糊工作区。卡片负责底色、边框和阴影，避免重复采样。
+
+桌面端 HTTPS 下载默认跟随系统手动代理。macOS 的整包和 OTA 更新使用 NSH 的系统 URLSession。Windows 在启动时按当前用户的代理配置初始化 NSH 共享网络池，修改代理后需重启。两端的 OpenCode 安装进程每次启动时读取系统代理，随包 Bun 使用 HTTPS_PROXY。显式代理环境变量优先，系统例外与 NO_PROXY 合并并排除回环地址。`desktop/src/system_proxy.rs` 不解析 PAC、自动发现或 SOCKS 专用配置，也不向常驻 Gateway 和终端注入系统代理。
+
 移动端 Projects 的本地、远程、置顶会话和任务行在 350ms 长按后进入待拖排状态，随后相对长按时的位置纵向移动至少 4pt 才接管滚动、测量行和显示浮层。静止松手保留点击，任务卡仍支持长按菜单。项目卡收起时正文用 160ms 缓出动画，标题按压反馈和箭头旋转独立回弹，重新展开会取消待执行的卸载。
 
 桌面侧栏拖排由 `desktop-sidebar-drag.ts` 和 `projects-order-touch.ts` 处理。行坐标、指针位置和碰撞检测统一使用窗口坐标，列表滚动指令和相邻行位移使用局部坐标。鼠标达到拖拽阈值后若先松手再完成测量，按松手位置提交一次。取消手势、切换窗口数据、改变缩放或排序范围时放弃待提交的拖排。
@@ -461,6 +473,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - 连接列表的重命名/编辑通过独立原生导航页打开；成功的元数据保存只替换 `app.connections`，不写当前 transport authority，不触发重连。跨 origin/Relay 的改变必须显式重新授权，提交携带原 ID/version；仅原生返回 `runtimeInvalidated:true` 才重建当前 Host。编辑器与重新授权共用系统导航，不保留已失效的旧 version 表单。
 - 客户端 OTA 版本来自签名客户端包。远端 SSH Host 的当前版本来自 Host，升级优先采用 Host 自身的计划。旧版托管 Host 缺少更新接口时，npm/Bun 安装按 `@yuriai/web` 的发布渠道选版本，便携安装按远端架构选择同时具备 Linux 归档和校验文件的 GitHub Release。远端首次启动使用对应安装方式的稳定发行版本。
 - NSH 桌面的 Host 更新由本机 Gateway 管理计划与持久任务，经桌面私有消息通道调用 `desktop-host-update.ts`。更新器与桌面本地更新共用签名源、下载和重启机制。完整桌面安装以原生壳版本核验，OTA 以运行包的版本、构建号和试运行结果核验。手机和其他已授权客户端继续使用 `/api/system/update`。
+- 远程更新弹窗在确认后按任务版本和渠道读取更新日志，OTA 兼查专用发布标签。当前页面保留已确认计划的日志作为后备。仅同一 Host、同一任务的连续下载快照保留已知最高百分比，首次收到有效进度前显示不确定进度。
 - Windows 完整更新通过 `installOnQuit` 验证并暂存安装包。应用退出时先停止内置 Gateway，再由 NSH 替换文件并重启。OTA 沿用 `restartToPackage`。发出重启请求后 15 秒仍未退出时恢复重试入口。
 - Windows 上，插件目录探测和页面挂载通过 `plugins.gui.network` 按 Host 和租约共用回环 SOCKS5 监听器。本机直连，远程连接复用 `browser_proxy` 的 `gui-network` 协议，由目标 Host 解析域名并连接。插件 WebView2 单独配置代理，仅绕过本地 GUI 资源服务。最后一个使用者释放或 Host 断开时一并关闭监听器和连接。
 - About 与移动 WebView 共用分组顺序。客户端检查与 Feedback 同排。桌面端连接内置本机服务时隐藏 Yuri Service 行并跳过独立的 Host 更新检查。其余连接可从该版本行检查 Host 更新。桌面端手动检查发现客户端更新时直接打开侧栏下载入口共用的弹窗。设备 Beta 偏好选取两条独立更新链路的检查渠道。Host 更新重新读取精确 plan 并显式确认，未知 POST 只通过 GET 核验。客户端使用安装包配置的签名更新源，下载后在下次启动应用。诊断默认关闭，开关为设备偏好。唯一根 runtime sink 保存有界匿名结构事件，JS 与原生宿主校验白名单。用户可通过系统分享导出日志，Host 失效取消并清理分享租约。具体合同见 `tests/settings-about-contract.md`。

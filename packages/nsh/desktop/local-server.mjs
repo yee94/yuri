@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import net from 'node:net';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,32 +19,6 @@ function emitEvent(payload) {
   } catch {
     // Ignore broken pipe during shutdown.
   }
-}
-
-function isPortFree(port, host) {
-  return new Promise((resolve) => {
-    const server = net.createServer();
-    server.unref();
-    server.once('error', () => resolve(false));
-    server.once('listening', () => {
-      server.close(() => resolve(true));
-    });
-    server.listen(port, host);
-  });
-}
-
-function pickUnusedPort(host) {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.once('error', reject);
-    server.once('listening', () => {
-      const addr = server.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      server.close(() => resolve(port));
-    });
-    server.listen(0, host);
-  });
 }
 
 function resolveAppDataDir() {
@@ -139,6 +114,18 @@ async function installDesktopOpenCode(onStage, progress) {
     // A transient Windows file lock during cleanup must not invalidate an installed CLI.
     try { fs.rmSync(staging, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Best effort. */ }
   }
+}
+
+function hasTerminalBackend(gatewayEntry) {
+  if (process.platform !== 'win32') return true;
+  const require = createRequire(gatewayEntry);
+  if (IS_BUN) {
+    try {
+      const src = path.dirname(require.resolve('bun-pty'));
+      if (fs.existsSync(path.join(src, '../rust-pty/target/release/rust_pty.dll'))) return true;
+    } catch { /* Optional in development. */ }
+  }
+  try { return Boolean(require.resolve('node-pty')); } catch { return false; }
 }
 
 function resolveGatewayEntry() {
@@ -903,7 +890,7 @@ async function main() {
 
   const localStatePath = path.join(appDataDir, 'local-server.json');
   const saved = readLocalState(localStatePath);
-  const storedPort = Number.isInteger(saved.desktopLocalPort) && saved.desktopLocalPort > 0
+  const storedPort = Number.isInteger(saved.desktopLocalPort) && saved.desktopLocalPort > 0 && saved.desktopLocalPort <= 65535
     ? saved.desktopLocalPort
     : null;
   const existingToken = typeof saved.desktopLocalClientToken === 'string'
@@ -922,18 +909,7 @@ async function main() {
   process.env.no_proxy = process.env.no_proxy || 'localhost,127.0.0.1';
 
   const gatewayEntry = resolveGatewayEntry();
-  const resolvePort = async () => {
-    for (const candidate of [storedPort, DEFAULT_DESKTOP_PORT]) {
-      if (candidate && await isPortFree(candidate, LOOPBACK_HOST)) {
-        return candidate;
-      }
-    }
-    return pickUnusedPort(LOOPBACK_HOST);
-  };
-  const [chosenPort, mod] = await Promise.all([
-    resolvePort(),
-    import(pathToFileURL(gatewayEntry).href),
-  ]);
+  const mod = await import(pathToFileURL(gatewayEntry).href);
   const startServer = typeof mod.startWebUiServer === 'function'
     ? mod.startWebUiServer
     : mod.startGatewayServer;
@@ -943,7 +919,7 @@ async function main() {
 
   const remoteHostsAdapter = createNshDesktopRemoteHostsAdapter({
     appDataDir,
-    getSelfPort: () => boundPort || chosenPort,
+    getSelfPort: () => boundPort,
     rpc,
   });
 
@@ -951,7 +927,7 @@ async function main() {
   const remoteConnectionsAdapter = createNshDesktopRemoteConnectionsAdapter({
     appDataDir,
     getLocalHost: () => {
-      const port = boundPort || chosenPort;
+      const port = boundPort;
       if (!port || !localClientToken) return null;
       return {
         apiUrl: `http://${LOOPBACK_HOST}:${port}`,
@@ -968,7 +944,8 @@ async function main() {
     process.env.NODE_ENV === 'development';
 
   const handle = await startServer({
-    port: chosenPort,
+    port: storedPort ?? DEFAULT_DESKTOP_PORT,
+    fallbackPorts: [DEFAULT_DESKTOP_PORT, 0],
     host: LOOPBACK_HOST,
     dataDir: gatewayDataDir,
     devMode,
@@ -1040,6 +1017,7 @@ async function main() {
 
   emitEvent({
     type: 'ready',
+    terminalAvailable: hasTerminalBackend(gatewayEntry),
     url,
     port,
     clientToken: clientToken || '',

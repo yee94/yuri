@@ -9,7 +9,7 @@ export type AboutClient = { version: string | null; build: string | null; update
 export type AboutHost = { version: string | null };
 export type AboutOpenCode = { version: string | null; management: AboutManagement | null; canManage: boolean | null };
 type AboutUpdatePlan = { version: string; kind: 'ota' | 'installer' | 'cli-package'; planId: string; rollback: boolean; restartRequired: boolean; releaseNotes: string | null };
-type AboutUpdateOperation = { id: string; status: typeof aboutOperationStates[number]; version: string; channel: UpdateChannel; kind: AboutUpdatePlan['kind']; progress: number | null };
+type AboutUpdateOperation = { id: string; status: typeof aboutOperationStates[number]; version: string; channel: UpdateChannel; kind: AboutUpdatePlan['kind']; progress: number | null; releaseNotes?: string | null };
 export type AboutHostUpdate = { supported: boolean; currentVersion: string | null; available: boolean | null; availableVersion: string | null; operation: typeof aboutOperationStates[number] | null; checkFailed: boolean; serverId?: string; channel?: UpdateChannel; plan?: AboutUpdatePlan | null; task?: AboutUpdateOperation | null };
 type AboutDiagnostics = { enabled: boolean; mode: 'event-recorder' };
 export type AboutResource<T> = { value: T | null; status: 'unknown' | 'ready' | 'failed'; refreshing: boolean };
@@ -86,7 +86,20 @@ export function createSettingsAbout(initialDeps: AboutDependencies) {
     patch({ [key]: { ...state[key], refreshing: true } } as Partial<AboutState>, guard);
     try {
       let value = parse(await read(d));
-      if (key === 'hostUpdate') { const u = value as AboutHostUpdate, prev = state.hostUpdate.value; if (u.checkFailed && !u.task && aboutUpdateActive(prev)) value = { ...u, operation: prev?.operation ?? null, task: prev?.task } as typeof value; }
+      if (key === 'hostUpdate') {
+        const u = value as AboutHostUpdate, prev = state.hostUpdate.value;
+        if (prev?.serverId === u.serverId && prev?.task) {
+          const last = prev.task, task = u.task;
+          if (u.checkFailed && !task && aboutUpdateActive(prev)) {
+            value = { ...u, operation: prev.operation, task: last } as typeof value;
+          } else if (task && task.id === last.id && task.version === last.version && task.channel === last.channel && task.kind === last.kind) {
+            task.releaseNotes = last.releaseNotes;
+            if (task.status === 'downloading' && last.status === 'downloading' && last.progress != null) {
+              task.progress = Math.max(last.progress, task.progress ?? 0);
+            }
+          }
+        }
+      }
       patch({ [key]: { value, status: 'ready', refreshing: false } } as Partial<AboutState>, guard);
     } catch (failure) {
       const code = failure && typeof failure === 'object' && 'status' in failure ? failure.status : null;
@@ -145,6 +158,7 @@ export function createSettingsAbout(initialDeps: AboutDependencies) {
         if (!g()) return;
         const task = parseAboutUpdateOperation(result.operation);
         if (task.version !== captured.plan.version || task.channel !== captured.channel || task.kind !== captured.plan.kind) throw new Error('about_unexpected_task');
+        task.releaseNotes = captured.plan.releaseNotes;
         patch({ hostUpdate: { value: { ...captured, task, operation: task.status, plan: null }, status: 'ready', refreshing: false }, updateUncertain: false }, g);
       } catch {
         // Lost POST response may already have admitted work. Never auto-replay it.

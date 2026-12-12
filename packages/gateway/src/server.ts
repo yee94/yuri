@@ -137,6 +137,8 @@ import {
 } from './runtime/supervisor.ts';
 
 export interface StartGatewayServerOptions extends Partial<GatewayConfigData> {
+  /** Explicit loopback alternatives for the managed desktop listener. Zero requests an OS-assigned port. */
+  readonly fallbackPorts?: readonly number[];
   /** Set false to run portless in-process (ideal for tests and embedded use). Defaults to true. */
   readonly listen?: boolean;
   readonly attachSignals?: boolean;
@@ -2474,9 +2476,18 @@ export async function startGatewayServer(
   // Start HTTP/WS listener FIRST so activeListener.port is live before Relay connects or background index priming runs
   if (options.listen !== false) {
     const isBun = typeof (globalThis as Record<string, unknown>).Bun !== 'undefined';
-    activeListener = isBun
-      ? await startBunListener(config.host, config.port, router, services.auth, peerIps, internalProxySecret)
-      : await startNodeListener(config.host, config.port, router, services.auth, peerIps, internalProxySecret);
+    const listen = isBun ? startBunListener : startNodeListener;
+    const alternatives = isLoopbackHostname(config.host) ? options.fallbackPorts ?? [] : [];
+    const ports = [...new Set([config.port, ...alternatives])];
+    for (const [index, port] of ports.entries()) {
+      try {
+        activeListener = await listen(config.host, port, router, services.auth, peerIps, internalProxySecret);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (index === ports.length - 1 || (code !== 'EADDRINUSE' && code !== 'EACCES')) throw error;
+      }
+    }
   }
 
   let stopped = false;

@@ -36,7 +36,7 @@ import {
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopShowToast } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -579,6 +579,7 @@ export function DesktopAddDeviceDialog(props: {
   onClose: () => void;
   onClientsChanged: () => void;
 }) {
+  const { desktopShowToast } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const scopeLane = createScopeLane({ active: props.open, requireLifecycleActive: false });
   const [st, setSt] = createStore({
