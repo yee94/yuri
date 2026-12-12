@@ -94,7 +94,7 @@ describe('safe platform detection', () => {
     for (const [platform, abi] of [['Linux armv7l', 'arm32'], ['Linux x86_64', 'x86_64'], ['Linux aarch64', 'arm64']]) {
       const doc = page();
       await initializeDownloads(doc, { userAgent: 'Android', platform }, async () => ({
-        ok: true, json: async () => [release('1.0.0', false, assets)],
+        ok: true, json: async () => release('1.0.0', false, assets),
       }));
       for (const link of doc.querySelectorAll('[data-download-primary], [data-platform="android"]')) {
         expect(link.href).toMatch(new RegExp(`-android-${abi}\\.apk$`));
@@ -145,7 +145,7 @@ describe('download page enhancement', () => {
   it('updates links/version/icons, hides missing assets and keeps iOS when no installers remain', async () => {
     const doc = page();
     await initializeDownloads(doc, windows, async () => ({
-      ok: true, json: async () => [release('1.0.0', false, [asset('1.0.0', 'win-x64.exe')])],
+      ok: true, json: async () => release('1.0.0', false, [asset('1.0.0', 'win-x64.exe')]),
     }));
     expect(doc.querySelector('[data-platform="mac"]').hidden).toBe(true);
     expect(doc.querySelector('[data-platform="mac"]').hasAttribute('href')).toBe(false);
@@ -155,7 +155,7 @@ describe('download page enhancement', () => {
 
     const betaOnly = page();
     const before = betaOnly.querySelector('#downloads').innerHTML;
-    await initializeDownloads(betaOnly, windows, async () => ({ ok: true, json: async () => [release('1.1.0-beta.1', true)] }));
+    await initializeDownloads(betaOnly, windows, async () => ({ ok: true, json: async () => release('1.1.0-beta.1', true) }));
     expect(betaOnly.querySelector('#downloads').innerHTML).toBe(before);
     expect(betaOnly.querySelector('[data-download-primary]').href).toBe(snapshot.targets.windows);
   });
@@ -166,7 +166,7 @@ describe('download page enhancement', () => {
     const hints = new Promise((resolve) => { resolveHints = resolve; });
     const nav = { platform: 'MacIntel', userAgentData: { getHighEntropyValues: () => hints } };
     const done = initializeDownloads(doc, nav, async () => ({
-      ok: true, json: async () => [release('1.0.0', false, [asset('1.0.0', 'mac-arm64.dmg')])],
+      ok: true, json: async () => release('1.0.0', false, [asset('1.0.0', 'mac-arm64.dmg')]),
     }));
     expect(doc.querySelector('[data-download-primary]').getAttribute('href')).toBe('#downloads');
     resolveHints({ architecture: 'arm', bitness: '64' });

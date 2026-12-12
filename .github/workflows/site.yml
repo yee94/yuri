@@ -70,10 +70,6 @@ jobs:
           IDENTITIES_VERIFIED: ${{ vars.YURI_RELEASE_IDENTITIES_VERIFIED }}
         run: |
           test "$IDENTITIES_VERIFIED" = true
-          test -n "$VERCEL_TOKEN"
-          test -n "$VERCEL_ORG_ID"
-          test -n "$VERCEL_PROJECT_ID"
-          test -n "$SITE_URL"
       - name: Refresh verified installer download snapshot
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,13 +79,8 @@ jobs:
         id: build
         working-directory: site
         run: |
-          bunx vercel@65.2.0 pull --yes --environment=production
-          bunx vercel@65.2.0 build --prod
+          node build.mjs
           node verify.mjs
-      - name: Deploy website project
-        id: vercel
-        working-directory: site
-        run: bunx vercel@65.2.0 deploy --prebuilt --prod --yes
       - name: Deploy website mirror to EdgeOne
         id: edgeone
         if: ${{ !cancelled() && steps.build.outcome == 'success' && vars.SITE_EDGEONE_PROJECT_NAME != '' }}
@@ -100,6 +91,18 @@ jobs:
         run: |
           test -n "$EDGEONE_TOKEN"
           bunx edgeone@1.6.46 makers deploy site/dist -n "$EDGEONE_PROJECT_NAME" -t "$EDGEONE_TOKEN" -e production -a global --skip-ai-gateway-sync 2>&1 | sed -E 's/eo_token=[^&[:space:]]*/eo_token=REDACTED/g'
+      - name: Deploy website project
+        id: vercel
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: site
+        run: |
+          test -n "$VERCEL_TOKEN"
+          test -n "$VERCEL_ORG_ID"
+          test -n "$VERCEL_PROJECT_ID"
+          test -n "$SITE_URL"
+          bunx vercel@65.2.0 pull --yes --environment=production
+          bunx vercel@65.2.0 build --prod
+          bunx vercel@65.2.0 deploy --prebuilt --prod --yes
       - name: Verify live pages and versioned assets
         if: ${{ !cancelled() && steps.vercel.outcome == 'success' }}
         shell: bash

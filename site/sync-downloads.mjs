@@ -1,8 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { resolveRelease } from './assets/downloads.js';
+import { releaseEndpoint, resolveRelease } from './assets/downloads.js';
 
-const endpoint = 'https://api.github.com/repos/yee94/yuri/releases?per_page=100';
 const marker = /\/\* release-snapshot:start \*\/[\s\S]*?\/\* release-snapshot:end \*\//g;
 
 export async function syncDownloads({
@@ -18,9 +17,9 @@ export async function syncDownloads({
   }
   const headers = { Accept: 'application/vnd.github+json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetchImpl(endpoint, { headers, signal: AbortSignal.timeout(30000) });
+  const response = await fetchImpl(releaseEndpoint, { headers, signal: AbortSignal.timeout(30000) });
   if (!response.ok) throw new Error(`Release catalog request failed: HTTP ${response.status}`);
-  const snapshot = resolveRelease(await response.json());
+  const snapshot = resolveRelease([await response.json()]);
   if (!snapshot) throw new Error('No published installer release found');
   for (const target of ['mac', 'windows', 'linux', 'linuxArm', 'android']) {
     if (!snapshot.targets[target]) throw new Error(`Release ${snapshot.version} is missing ${target} installer`);

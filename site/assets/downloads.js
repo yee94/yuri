@@ -1,4 +1,4 @@
-const releaseEndpoint = 'https://api.github.com/repos/yee94/yuri/releases?per_page=20';
+export const releaseEndpoint = 'https://api.github.com/repos/yee94/yuri/releases/latest';
 
 // Verified public release: also consumed at build time for the no-JavaScript HTML.
 export const snapshot = /* release-snapshot:start */ Object.freeze({
@@ -148,7 +148,7 @@ export async function initializeDownloads(doc, nav, fetchRelease) {
     try {
       const response = await fetchRelease(releaseEndpoint, { headers: { Accept: 'application/vnd.github+json' } });
       if (!response.ok) return;
-      next = resolveRelease(await response.json());
+      next = resolveRelease([await response.json()]);
     } catch {
       return;
     }

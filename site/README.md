@@ -99,7 +99,8 @@ animation loop, or per-scroll screenshot switching is used.
 The header uses the App-backed icon; hero and footer use the approved SVG wordmark. Inline icon symbols
 are defined in `src/icons.mjs` (Simple Icons GitHub/Apple/Android paths, CC0-1.0).
 `assets/downloads.js` exports a verified release snapshot for static HTML and
-refreshes the catalog from public GitHub release assets in the browser. It uses
+refreshes the catalog from GitHub's `/releases/latest` endpoint in the browser and CI.
+This keeps the stable installer reachable even after hundreds of OTA releases. It uses
 the same installer source as the auto-updater, not the stale repository update
 manifest or OTA web bundles. Only the newest published **stable** release is
 offered: prereleases, drafts and `mobile-*/v*` OTA tags are skipped, so visitors
