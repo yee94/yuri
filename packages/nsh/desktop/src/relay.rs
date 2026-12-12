@@ -1058,6 +1058,53 @@ mod tests {
         tunnel.close().await;
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn relay_dictation_authenticates_before_opening_audio_socket() {
+        let (key, host_enc_pub_jwk) = mock_host_key();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = RelayConfiguration {
+            relay_url: format!("ws://{}", listener.local_addr().unwrap()),
+            server_id: "fixture".into(), host_enc_pub_jwk,
+        };
+        let conn = crate::store::SavedConnection {
+            id: "fixture".into(), label: "Box".into(), url: String::new(),
+            token: "fixture-only".into(), last_used_at: 0.0, relay: Some(config.clone()),
+            ssh_host_id: None, editor_version: None, authorization_id: None, transport_id: None,
+        };
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut ws, mut rx, mut tx) = accept_mock_relay(stream, key).await;
+            while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
+                let frame = rx.decrypt(&bytes).unwrap();
+                let id = u32::from_be_bytes(frame[1..5].try_into().unwrap());
+                match frame[0] {
+                    1 => {
+                        let request: Value = serde_json::from_slice(&frame[5..]).unwrap();
+                        assert_eq!(request["path"], "/auth/url-token");
+                        assert_eq!(request["headers"]["authorization"], "Bearer fixture-only");
+                        send_mock_frame(&mut ws, &mut tx, 3, id, br#"{"status":200}"#).await;
+                        send_mock_frame(&mut ws, &mut tx, 2, id, br#"{"token":"fixture-asr"}"#).await;
+                        send_mock_frame(&mut ws, &mut tx, 4, id, &[]).await;
+                    }
+                    6 => {
+                        let request: Value = serde_json::from_slice(&frame[5..]).unwrap();
+                        assert_eq!(request["path"], "/api/dictation/ws");
+                        assert_eq!(request["query"], "yuri_url_token=fixture-asr");
+                        send_mock_frame(&mut ws, &mut tx, 7, id, b"{}").await;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("missing dictation socket");
+        });
+        let tunnel = RelayTunnel::new(config);
+        tokio::time::timeout(Duration::from_secs(5), crate::voice::test_relay_dictation(&conn, tunnel.clone())).await.unwrap();
+        server.await.unwrap();
+        tunnel.close().await;
+    }
+
     #[tokio::test]
     async fn terminal_rebinds_same_pty_with_a_fresh_token_and_output_cursor() {
         let (host_key, host_enc_pub_jwk) = mock_host_key();

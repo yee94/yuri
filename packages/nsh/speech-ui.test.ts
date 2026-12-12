@@ -50,7 +50,7 @@ test('a reopened speech owner shows read-aloud before preparing native playback'
     writeFileSync(script, [
       'import { expect, open, test } from "nsh/test";',
       'test("speech reopen", async () => {',
-      `const app = await open(${JSON.stringify(path.join(cwd, 'speech-reopen-test-app.tsx'))}, { platform: 'web' });`,
+      `const app = await open(${JSON.stringify(path.join(cwd, 'speech-reopen-test-app.tsx'))}, { platform: 'macos' });`,
       'await app.waitFor("id:speech-neutral-message");',
       'await app.press("id:speech-close");',
       'await app.waitUntil(() => !app.shows("id:speech-neutral-message"));',

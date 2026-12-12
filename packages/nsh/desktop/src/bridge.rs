@@ -147,6 +147,10 @@ impl BridgeState {
         Ok(json!({"owner": owner, "port": network.port}))
     }
 
+    pub(crate) fn selected_scope(&self) -> Option<Value> {
+        self.store.runtime_scope()
+    }
+
     pub(crate) fn selected_and_tunnel(
         &mut self,
     ) -> Result<(SavedConnection, Option<RelayTunnel>), String> {

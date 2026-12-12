@@ -4,6 +4,8 @@
 
 ## Ownership
 
+桌面端语音设置按窗口绑定的 Host 和 lease 读取。聊天、文件朗读与设置试听在准备和分段播放时携带同一作用域。Rust 按朗读 owner 保存配置，每段重新验证准备时的 lease，火山票据与 Host 合成都使用该连接。Relay 听写在打开 `/api/dictation/ws` 前通过同一隧道申请短期 URL 令牌。麦克风和音频输出仍在客户端。
+
 桌面组件在创建时用 `useDesktopWindowActions()` 取得本窗口的状态与操作。点击、定时器和异步完成回调使用已捕获的操作。需要调用其他模块的同步操作时用 `runInWindow`，异步请求仍由发起时捕获的 Host 和 lease 校验。全局菜单才按焦点解析目标，Mini Chat 与设置向导回到所属主窗口。
 
 桌面快捷键命令必须携带目标窗口 ID。组合键、录制状态、侧栏会话序号按窗口隔离，待删除会话按 Host 隔离。隐式主窗口的局部 `keymap.bind` 在 effect 内通过 `desktopWindowAcceptsKeys()` 限制作用范围。模型与 Agent 搜索框由 NSH `autoFocus` 聚焦，关闭后由所属对话恢复输入焦点。

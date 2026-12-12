@@ -164,7 +164,8 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     const isCleanup = name === 'speech.stop' || name === 'speech.release';
     if (!isCleanup && !op?.current()) return Promise.reject(new Error('settings_operation_stale'));
     const key = isCleanup ? JSON.stringify([name, input.owner, input.revision]) : '';
-    const flight = native(name, input);
+    const payload = !isCleanup && platform.desktop && op?.scope ? { ...input, expectedHost: op.scope } : input;
+    const flight = native(name, payload);
     testerFlights.add(flight);
     void flight.then(() => { testerFlights.delete(flight); if (isCleanup) failedTesterCleanup.delete(key); }, () => { testerFlights.delete(flight); if (isCleanup) failedTesterCleanup.set(key, () => testerCall(op)(name, input)); });
     return flight;

@@ -116,7 +116,9 @@ function harness() {
     } });
   });
   const captureHostRequest = () => captureHostOperation().request;
-  const ports = { ...reactive, app, lifecycle, epoch: generation, captureHostOperation, captureHostRequest };
+  const ports = { ...reactive, app, lifecycle, epoch: generation, captureHostOperation, captureHostRequest,
+    platform: { os: 'macos' }, speechVisible: () => lifecycle() !== 'background', resolveActiveHostRuntime: () => null,
+    isSpeechNotConfiguredError: production('speech.tsx', 'isSpeechNotConfiguredError', {}) };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports);
   const makeAbortController = production('kit/scope.ts', 'makeAbortController', {});
   const isLifecycleActive = production('kit/scope.ts', 'isLifecycleActive', { lifecycle });
@@ -331,6 +333,28 @@ describe('application stable display and replaceable operation owners (no engine
     expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(1);
     expect(await fresh.play('current', 'Read this.')).toBe('completed');
     expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(2);
+  });
+
+  it('refreshes dictation on the mounted Relay host even when another window has focus', async () => {
+    const h = setup(), relay = setup();
+    relay.switchHost('B');
+    relay.respond(() => ({ dictationEnabled: true, sttProvider: 'local' }));
+    let focused = relay;
+    const revision = h.signal(0);
+    const observe = production('voice-settings.ts', 'observeNativeVoiceSettings', {
+      ...h, resolveActiveHostRuntime: () => focused, captureHostOperation: () => focused.captureHostOperation(),
+      snapshot: h.signal(undefined), revision, read: createReadSWR(() => 'relay', 0), sameRuntimeScope,
+      record: model.record, retrySpeechSettingsRead, speechSettings,
+    });
+    const voice = observe(relay.app.runtimeScope);
+    await flush();
+    expect(voice()?.dictation).toBe('local');
+    focused = h;
+    relay.respond(() => ({ dictationEnabled: true, sttProvider: 'volcengine' }));
+    revision.set(1);
+    await flush();
+    expect(voice()?.dictation).toBe('volcengine');
+    expect(h.accepted).toHaveLength(0);
   });
 
   it('shares one settings read, keeps the confirmed voice options after a failed refresh, and fences the old Host', async () => {

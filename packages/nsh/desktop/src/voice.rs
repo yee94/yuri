@@ -704,8 +704,8 @@ impl ActiveSystemSpeech {
 }
 
 struct SpeechManager {
-    owner: Option<String>,
-    config: Option<SpeechConfig>,
+    prepared: HashMap<String, (Value, SpeechConfig)>,
+    preparing: HashMap<String, u64>,
     next_token: u64,
     active: Option<ActivePlayback>,
     system_speech: Option<ActiveSystemSpeech>,
@@ -714,12 +714,24 @@ struct SpeechManager {
 impl SpeechManager {
     fn new() -> Self {
         Self {
-            owner: None,
-            config: None,
+            prepared: HashMap::new(),
+            preparing: HashMap::new(),
             next_token: 0,
             active: None,
             system_speech: None,
         }
+    }
+
+    fn segment_settings(
+        &self,
+        owner: &str,
+        expected: Option<&Value>,
+    ) -> Result<&(Value, SpeechConfig), &'static str> {
+        let prepared = self.prepared.get(owner).ok_or("speech_unavailable")?;
+        if expected.is_some_and(|scope| scope != &prepared.0) {
+            return Err("host_scope_stale");
+        }
+        Ok(prepared)
     }
 
     fn alloc_token(&mut self) -> u64 {
@@ -744,11 +756,11 @@ impl SpeechManager {
         }
     }
 
-    fn invalidate(&mut self) -> Option<String> {
+    fn invalidate(&mut self) -> Vec<String> {
         self.stop_active(None);
         self.stop_system_speech();
-        self.config = None;
-        self.owner.take()
+        self.preparing.clear();
+        self.prepared.drain().map(|(owner, _)| owner).collect()
     }
 }
 
@@ -762,11 +774,11 @@ pub(crate) struct VoiceInvalidator {
 
 impl VoiceInvalidator {
     pub(crate) fn invalidate_speech(&self) {
-        let previous_owner = {
+        let previous_owners = {
             let mut mgr = self.speech.lock().unwrap_or_else(|e| e.into_inner());
             mgr.invalidate()
         };
-        if let Some(owner) = previous_owner {
+        for owner in previous_owners {
             let _ = self.host.send("speech.invalidated", json!({ "owner": owner }));
         }
         let _ = self.host.send("voiceSettings.changed", json!({}));
@@ -1225,6 +1237,11 @@ mod asr {
         io_tasks: Vec<JoinHandle<()>>,
     }
 
+    #[cfg(test)]
+    pub(crate) async fn test_relay_dictation(connection: &SavedConnection, relay: RelayTunnel) {
+        DictationWsClient::connect(connection, Some(relay)).await.unwrap();
+    }
+
     impl DictationWsClient {
         async fn connect(
             connection: &SavedConnection,
@@ -1234,8 +1251,11 @@ mod asr {
             let (in_tx, in_rx) = mpsc::unbounded_channel::<Option<String>>();
 
             if let Some(relay) = tunnel {
+                let token = crate::stream::socket_url_token(connection, Some(relay.clone()), "dictation")
+                    .await?
+                    .ok_or_else(|| "dictation_url_token_required".to_owned())?;
                 let (stream_id, inner, mut relay_rx) = relay
-                    .open_ws("/api/dictation/ws", "")
+                    .open_ws("/api/dictation/ws", &format!("yuri_url_token={token}"))
                     .await
                     .map_err(|e| format!("dictation_relay_ws_connect: {e}"))?;
                 let inner_writer = Arc::clone(&inner);
@@ -3072,6 +3092,9 @@ mod asr {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use asr::test_relay_dictation;
+
 pub(crate) fn register(
     host: &HostChannel,
     rt: Handle,
@@ -3096,25 +3119,25 @@ pub(crate) fn register(
                     .unwrap_or("default")
                     .to_owned();
 
-                let expected_host = call.data().get("expectedHost").cloned();
-                let selected = {
+                let (scope, selected) = {
                     let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
-                    if expected_host.is_some() {
-                        st.verify_scope_and_tunnel(expected_host.as_ref(), true)
-                    } else {
-                        st.selected_and_tunnel()
-                    }
+                    let scope = call.data().get("expectedHost").cloned().or_else(|| st.selected_scope());
+                    let selected = st.verify_scope_and_tunnel(scope.as_ref(), true);
+                    (scope, selected)
                 };
 
-                let (connection, tunnel) = match selected {
-                    Ok(v) => v,
-                    Err(_) => {
-                        call.reject("speech_unavailable");
-                        return;
-                    }
+                let (Some(scope), Ok((connection, tunnel))) = (scope, selected) else {
+                    call.reject("speech_unavailable");
+                    return;
+                };
+                let ticket = {
+                    let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                    let ticket = mgr.alloc_token();
+                    mgr.preparing.insert(owner.clone(), ticket);
+                    ticket
                 };
 
-                let config = match perform_http_raw(
+                let response = perform_http_raw(
                     &connection,
                     tunnel,
                     "/api/voice/settings",
@@ -3123,8 +3146,14 @@ pub(crate) fn register(
                     HashMap::new(),
                     15,
                 )
-                .await
-                {
+                .await;
+                let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                if mgr.preparing.get(&owner) != Some(&ticket) {
+                    call.reject("cancelled");
+                    return;
+                }
+                mgr.preparing.remove(&owner);
+                let config = match response {
                     Ok((status, _, _, bytes)) if (200..300).contains(&status) => {
                         match serde_json::from_slice::<Value>(&bytes) {
                             Ok(v) => SpeechConfig::from_settings(&v),
@@ -3141,12 +3170,8 @@ pub(crate) fn register(
                 };
 
                 let public = config.public_value();
-                {
-                    let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
-                    mgr.stop_active(None);
-                    mgr.owner = Some(owner);
-                    mgr.config = Some(config);
-                }
+                mgr.prepared.insert(owner, (scope, config));
+                drop(mgr);
                 call.resolve(public);
             }
         });
@@ -3197,13 +3222,22 @@ pub(crate) fn register(
                     return;
                 }
 
-                let (config, token, slot, cancelled, cancel_rx) = {
+                let (connection, tunnel, config, token, slot, cancelled, cancel_rx) = {
+                    let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
                     let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
-                    mgr.stop_active(None);
-                    let cfg = mgr
-                        .config
-                        .clone()
-                        .unwrap_or_else(SpeechConfig::fallback_default);
+                    let (scope, cfg) = match mgr.segment_settings(&owner, call.data().get("expectedHost")) {
+                        Ok(prepared) => prepared,
+                        Err(error) => {
+                            call.reject(error);
+                            return;
+                        }
+                    };
+                    let Ok((connection, tunnel)) = st.verify_scope_and_tunnel(Some(scope), true) else {
+                        call.reject("host_scope_stale");
+                        return;
+                    };
+                    drop(st);
+                    let cfg = cfg.clone();
                     if !cfg.visible && source != "auto-read" && source != "settings-preview" {
                         call.reject("speech_unavailable");
                         return;
@@ -3217,6 +3251,7 @@ pub(crate) fn register(
                         call.reject("speech_text_too_long");
                         return;
                     }
+                    mgr.stop_active(None);
                     let token = mgr.alloc_token();
                     let slot = ChildSlot::new();
                     let cancelled = Arc::new(AtomicBool::new(false));
@@ -3231,7 +3266,7 @@ pub(crate) fn register(
                         cancelled: Arc::clone(&cancelled),
                         cancel_tx: Some(cancel_tx),
                     });
-                    (cfg, token, slot, cancelled, cancel_rx)
+                    (connection, tunnel, cfg, token, slot, cancelled, cancel_rx)
                 };
 
                 let clear_active = |speech: &Arc<Mutex<SpeechManager>>, token: u64| {
@@ -3258,12 +3293,8 @@ pub(crate) fn register(
                 // ---- Volcengine Direct Streaming TTS + Subtitles + Position Clock (macOS) ----
                 #[cfg(target_os = "macos")]
                 if config.provider == "volcengine" {
-                    let conn_res = {
-                        let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
-                        st.selected_and_tunnel()
-                    };
-                    if let Ok((connection, tunnel)) = conn_res {
-                        match request_tts_ticket(&connection, tunnel).await {
+                    {
+                        match request_tts_ticket(&connection, tunnel.clone()).await {
                             Ok(Some(ticket)) => {
                                 if cancelled.load(Ordering::SeqCst) {
                                     clear_active(&speech, token);
@@ -3504,18 +3535,6 @@ pub(crate) fn register(
                     } else {
                         "/api/tts/speak"
                     };
-                    let conn_res = {
-                        let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
-                        st.selected_and_tunnel()
-                    };
-                    let (connection, tunnel) = match conn_res {
-                        Ok(v) => v,
-                        Err(err) => {
-                            clear_active(&speech, token);
-                            call.reject(err);
-                            return;
-                        }
-                    };
                     let body_bytes = match serde_json::to_vec(&json!({ "text": text })) {
                         Ok(b) => b,
                         Err(err) => {
@@ -3684,9 +3703,12 @@ pub(crate) fn register(
                 .filter(|s| !s.is_empty());
             let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
             mgr.stop_active(owner);
-            if owner.is_none() || mgr.owner.as_deref() == owner {
-                mgr.owner = None;
-                mgr.config = None;
+            if let Some(owner) = owner {
+                mgr.preparing.remove(owner);
+                mgr.prepared.remove(owner);
+            } else {
+                mgr.preparing.clear();
+                mgr.prepared.clear();
             }
             call.resolve(Value::Null);
         });
@@ -3878,6 +3900,33 @@ pub(crate) fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_segments_keep_their_prepared_host_across_windows() {
+        let dir = std::env::temp_dir().join(format!("yuri-voice-{}", random_uuid()));
+        let mut store = crate::store::ConnectionStore::load_from_path(dir.join("hosts.json"));
+        let first = store.save("https://one.example".into(), "fixture".into(), "First".into(), None).unwrap();
+        let second = store.save("https://two.example".into(), "fixture".into(), "Second".into(), None).unwrap();
+        let (_, a) = store.activate(&first.id).unwrap();
+        let b = store.runtime_scope_for(&second.id).unwrap();
+        let mut mgr = SpeechManager::new();
+        for (owner, scope, provider) in [("a", &a, "volcengine"), ("b", &b, "local")] {
+            let cfg = SpeechConfig::from_settings(&json!({"voiceProvider": provider}));
+            mgr.prepared.insert(owner.into(), (scope.clone(), cfg));
+        }
+        assert!(mgr.segment_settings("a", Some(&b)).is_err());
+        let (scope, config) = mgr.segment_settings("a", None).unwrap();
+        assert_eq!(config.provider, "volcengine");
+        assert_eq!(store.verify_scope(Some(scope), true).unwrap().id, first.id);
+        store.remove(&first.id).unwrap();
+        assert!(store.verify_scope(Some(scope), true).is_err());
+        let (scope, config) = mgr.segment_settings("b", Some(&b)).unwrap();
+        assert_eq!(config.provider, "local");
+        assert_eq!(store.verify_scope(Some(scope), true).unwrap().id, second.id);
+        mgr.invalidate();
+        assert!(mgr.segment_settings("b", Some(&b)).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn speech_config_parses_host_voice_settings() {

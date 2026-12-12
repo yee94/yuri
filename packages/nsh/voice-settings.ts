@@ -4,7 +4,7 @@ import { record } from './model';
 import { createReadSWR } from './read-swr';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { retrySpeechSettingsRead, speechSettings, type SpeechSettings } from './speech-core';
-import { app, captureHostOperation } from './state';
+import { captureHostOperation, resolveActiveHostRuntime } from './state';
 
 type VoiceSettings = {
   scope: RuntimeScope;
@@ -17,9 +17,9 @@ type VoiceSettings = {
 const snapshot = signal<readonly VoiceSettings[] | undefined>(undefined), revision = signal(0);
 const reads = new Map<string, ReturnType<typeof createReadSWR>>();
 const read = {
-  load(work: (current: () => boolean) => Promise<boolean>, force: boolean) {
+  load(work: (current: () => boolean) => Promise<boolean>, force: boolean, scope: RuntimeScope) {
     // Resolved while the caller's window context is still active; an async continuation has none.
-    const s = app.runtimeScope(), key = JSON.stringify([s?.hostID, s?.lease]);
+    const key = JSON.stringify([scope.hostID, scope.lease]);
     let owner = reads.get(key);
     if (!owner) reads.set(key, owner = createReadSWR(() => key));
     return owner.load(work, force);
@@ -33,11 +33,12 @@ export function invalidateNativeVoiceSettings() { read.invalidate(); revision.se
 
 /** Read the public settings shared by dictation and read-aloud controls without preparing native audio. */
 export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | undefined) {
+  const runtime = resolveActiveHostRuntime();
   const currentSnapshot = () => { const exp = scope(), all = snapshot(); return exp ? all?.find(val => sameRuntimeScope(exp, val.scope)) : undefined; };
   effect(() => {
     const expected = scope(), requestedRevision = revision();
     if (!expected) return;
-    const operation = captureHostOperation();
+    const operation = runtime ? runtime.captureHostOperation() : captureHostOperation();
     if (!operation.current() || !sameRuntimeScope(operation.scope, expected)) return;
     untracked(() => {
       void read.load(async current => {
@@ -91,7 +92,7 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
           snapshot.set([next, ...(snapshot() ?? []).filter(val => val.scope.hostID !== expected.hostID)]);
         }
         return true;
-      }, false).catch(() => {});
+      }, false, expected).catch(() => {});
     });
   });
   return currentSnapshot;

@@ -407,9 +407,10 @@ impl Drop for TerminalSession {
     }
 }
 
-async fn terminal_url_token(
+pub(crate) async fn socket_url_token(
     connection: &SavedConnection,
     relay: Option<RelayTunnel>,
+    scope: &str,
 ) -> Result<Option<String>, String> {
     if connection.token.is_empty() {
         return Ok(None);
@@ -419,17 +420,17 @@ async fn terminal_url_token(
         relay,
         "/auth/url-token",
         "POST",
-        Some(br#"{"scope":"terminal"}"#.to_vec()),
+        Some(json!({"scope": scope}).to_string().into_bytes()),
         HashMap::from([("content-type".to_owned(), "application/json".to_owned())]),
         10,
     )
     .await?;
     match status {
         200 => Ok(serde_json::from_slice::<Value>(&bytes).ok().and_then(|value| {
-            value.get("token").and_then(Value::as_str).map(str::to_owned)
+            value.get("token").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned)
         })),
-        401 | 403 => Err("terminal_url_token_unauthorized".to_owned()),
-        _ => Err("terminal_url_token_failed".to_owned()),
+        401 | 403 => Err(format!("{scope}_url_token_unauthorized")),
+        _ => Err(format!("{scope}_url_token_failed")),
     }
 }
 
@@ -451,7 +452,7 @@ async fn bind_relay_terminal(
     session_id: &str,
     cursor: u64,
 ) -> Result<RelayTerminalSocket, String> {
-    let token = terminal_url_token(connection, Some(tunnel.clone()))
+    let token = socket_url_token(connection, Some(tunnel.clone()), "terminal")
         .await?
         .ok_or_else(|| "terminal_url_token_required".to_owned())?;
     let query = format!("yuri_url_token={token}");
@@ -621,7 +622,7 @@ pub async fn open_terminal_socket(
         });
     }
 
-    let url_token = terminal_url_token(&connection, None).await.unwrap_or(None);
+    let url_token = socket_url_token(&connection, None, "terminal").await.unwrap_or(None);
     let bind_frame = encode_terminal_control(json!({
         "t": "b",
         "s": session_id,
