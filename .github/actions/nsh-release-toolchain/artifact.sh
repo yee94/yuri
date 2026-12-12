@@ -29,7 +29,7 @@ while IFS=$'\t' read -r id run digest; do
     *) continue ;;
   esac
   gh api "$api/artifacts/$id/zip" > "$tmp/artifact.zip" || continue
-  actual=$(shasum -a 256 "$tmp/artifact.zip" | cut -d ' ' -f 1)
+  actual=$(openssl dgst -sha256 "$tmp/artifact.zip" | awk '{print $NF}')
   [[ sha256:$actual == "$digest" ]] || continue
   unzip -p "$tmp/artifact.zip" "$key.tgz" > "$tmp/tool.tgz" || continue
   tar -xzf "$tmp/tool.tgz" -C "$tmp" "$entry" || continue

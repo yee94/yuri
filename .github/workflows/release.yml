@@ -470,8 +470,17 @@ jobs:
           path: packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
           key: ${{ steps.nsh_win.outputs.cli_key }}
 
+      - name: Restore verified Windows NSH CLI from another tag
+        id: shared_win_cli
+        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && hashFiles('.github/actions/nsh-release-toolchain/artifact.sh') != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP") bash .github/actions/nsh-release-toolchain/artifact.sh restore '${{ steps.nsh_win.outputs.cli_key }}' bin/nsh.exe
+
       - uses: actions/checkout@v4
-        if: steps.nsh_win_cache.outputs.cache-hit != 'true'
+        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && steps.shared_win_cli.outputs.hit != 'true'
         with:
           repository: longbridge/nsh
           ref: ${{ steps.nsh_win.outputs.revision }}
@@ -479,7 +488,7 @@ jobs:
           persist-credentials: false
 
       - name: Build pinned Windows NSH CLI on cache miss
-        if: steps.nsh_win_cache.outputs.cache-hit != 'true'
+        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && steps.shared_win_cli.outputs.hit != 'true'
         shell: bash
         env:
           NSH_CHANNEL: nightly
@@ -490,13 +499,6 @@ jobs:
           mkdir -p packages/nsh/.nsh/ci-toolchain/bin
           cp nsh-upstream/target/debug/nsh.exe packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
 
-      - name: Save verified Windows NSH CLI
-        if: steps.nsh_win_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: packages/nsh/.nsh/ci-toolchain/bin/nsh.exe
-          key: ${{ steps.nsh_win.outputs.cli_key }}
-
       - name: Verify Windows NSH CLI
         shell: bash
         run: |
@@ -504,6 +506,22 @@ jobs:
           NSH_EXE="$(pwd -W)/packages/nsh/.nsh/ci-toolchain/bin/nsh.exe"
           NSH_BIN="$NSH_EXE" node --input-type=module -e 'import { assertNshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; assertNshRevision(process.env.NSH_BIN)'
           printf 'NSH_BIN=%s\n' "$NSH_EXE" >> "$GITHUB_ENV"
+
+      - name: Pack verified Windows NSH CLI for other tags
+        id: pack_win_cli
+        if: steps.nsh_win_cache.outputs.cache-hit != 'true' && steps.shared_win_cli.outputs.hit != 'true' && hashFiles('.github/actions/nsh-release-toolchain/artifact.sh') != ''
+        continue-on-error: true
+        shell: bash
+        run: RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP") bash .github/actions/nsh-release-toolchain/artifact.sh pack '${{ steps.nsh_win.outputs.cli_key }}' bin/nsh.exe
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.pack_win_cli.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ${{ steps.nsh_win.outputs.cli_key }}
+          path: ${{ runner.temp }}/${{ steps.nsh_win.outputs.cli_key }}.tgz
+          compression-level: 0
+          retention-days: 30
 
       - name: Cache Bun packages
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
