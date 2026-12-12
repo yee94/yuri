@@ -1,4 +1,5 @@
-import { cleanup, Clipboard, effect, platform, Text, token, untracked, View, type JSX } from 'nsh';
+import { cleanup, Clipboard, effect, platform, Text, untracked, View, type JSX } from 'nsh';
+import { token } from './appearance-colors';
 import { TextView } from 'nsh/base';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles, nativeDensity } from './appearance';

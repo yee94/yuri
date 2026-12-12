@@ -83,7 +83,7 @@ function loadConfirm(options: { os?: string; version?: string; desktop?: boolean
   };
 
   const baseRequire = (id: string): unknown => {
-    if (id === 'nsh') return nsh;
+    if (id === 'nsh' || id === './appearance-colors') return nsh;
     if (id === 'nsh/base') return { Button: 'Button' };
     if (id === './error-feedback') return { feedbackGeometry: () => ({ top: 75, left: 16, right: 16, maxHeight: 400 }) };
     if (id === './glass-surface') {

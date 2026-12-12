@@ -158,7 +158,7 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
   vm.runInNewContext(output, { exports, jsx, Error, setTimeout, clearTimeout,
     setInterval(work: () => void, period: number) { if (options.realAppearance && period === 30_000) { const id = --appearanceTimerID; appearanceTimers.set(id, work); return id; } if (period !== 420) throw new Error('Unexpected preview timer'); previewTimers.set(++previewTimerID, work); return previewTimerID; },
     clearInterval(id: number) { const appearance = appearanceTimers.get(id); if (appearance) cancelledAppearanceTimers.push(appearance); appearanceTimers.delete(id); const work = previewTimers.get(id); if (work) cancelledPreviewTimers.push(work); previewTimers.delete(id); },
-    If: 'If', Each: 'Each', Fragment: 'Fragment', require: (id: string) => { if (!(id in modules)) throw new Error('Missing production fixture module: ' + id); return modules[id]; } });
+    If: 'If', Each: 'Each', Fragment: 'Fragment', require: (id: string) => { if (id === './appearance-colors') return modules.nsh; if (!(id in modules)) throw new Error('Missing production fixture module: ' + id); return modules[id]; } });
   return exports as T;
   }
   const runtime = evaluate<typeof import('./runtime')>('runtime.ts');

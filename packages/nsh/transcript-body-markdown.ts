@@ -1,4 +1,4 @@
-import { token } from 'nsh';
+import { token } from './appearance-colors';
 import type { TextViewStyles } from 'nsh/base';
 import { nativeChatTextStyle, nativeCodeTextViewStyles } from './appearance';
 

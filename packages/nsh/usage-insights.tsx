@@ -1,4 +1,5 @@
-import { Canvas, cleanup, colorScheme, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeTimeFormat } from './appearance';

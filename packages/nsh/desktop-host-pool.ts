@@ -345,7 +345,7 @@ function createDesktopHostPool() {
   }
 
   function normalizeEventKey(rawKey: unknown, entry: InternalHostEntry): RuntimeEvent['key'] | null {
-    if (rawKey === 'chat') return 'chat';
+    if (rawKey === 'chat' || typeof rawKey === 'string' && rawKey.startsWith('chat:')) return 'chat';
     if (rawKey === 'global' || rawKey === entry.streamKey) return 'global';
     return null;
   }
@@ -531,6 +531,37 @@ function createDesktopHostPool() {
     const catalogDomainRevisions: Record<Domain, number> = { projects: 0, sessions: 0, bots: 0, tasks: 0 };
     const dirtyDomains = new Set<Domain>();
     const eventSubscribers = new Set<HostEventSubscriber>();
+    // Rust replaces a stream with the same (host, key). Give each physical
+    // subscription a unique key, independent of which window leaves first.
+    const chatStreams = new Map<string, {
+      scope: RuntimeScope; path: string; mode: string; ownerID: string;
+      subscribers: Set<string>; ready: boolean; started?: Promise<void>;
+    }>();
+    function closeChatStream(key: string) {
+      const entry = chatStreams.get(key);
+      if (!entry) return;
+      chatStreams.delete(key);
+      void native('runtime.stop', { key, ownerID: entry.ownerID, expectedHost: entry.scope }).catch(() => {});
+    }
+    const acquireChatStream: NonNullable<ActiveHostRuntime['acquireChatStream']> = (scope, path, mode, subscriber) => {
+      const existing = [...chatStreams].find(([, s]) => sameRuntimeScope(s.scope, scope) && s.path === path && s.mode === mode);
+      const key = existing?.[0] ?? `chat:${subscriber}`;
+      if (!existing) chatStreams.set(key, { scope, path, mode, ownerID: subscriber, subscribers: new Set(), ready: false });
+      const entry = chatStreams.get(key)!;
+      entry.subscribers.add(subscriber);
+      return {
+        key, ownerID: entry.ownerID, ready: entry.ready,
+        async start() {
+          if (chatStreams.get(key) !== entry || !entry.subscribers.has(subscriber)) return;
+          entry.started ??= native<void>('runtime.stream', { key, ownerID: entry.ownerID, expectedHost: scope, path, mode })
+            .catch(error => { entry.started = undefined; throw error; });
+          await entry.started;
+        },
+        release() {
+          if (entry.subscribers.delete(subscriber) && !entry.subscribers.size) closeChatStream(key);
+        },
+      };
+    };
 
     let refCount = 0;
     let disposed = false;
@@ -919,6 +950,7 @@ function createDesktopHostPool() {
     }
 
     function stopTransport(options: { sendNativeStop?: boolean } = {}) {
+      for (const key of chatStreams.keys()) closeChatStream(key);
       const sendNativeStop = options.sendNativeStop !== false;
       activationSeq++;
       catalogFallbackTimer.clear();
@@ -1171,6 +1203,11 @@ function createDesktopHostPool() {
 
     function handleEvent(event: RuntimeEvent, envelope: Row) {
       if (disposed || refCount <= 0 || !untracked(readySig)) return;
+      if (event.key === 'chat' && envelope.key !== 'chat') {
+        const entry = chatStreams.get(text(envelope.key));
+        if (!entry || entry.ownerID !== envelope.ownerID) return;
+        if (event.type === 'reconnected') entry.ready = true;
+      }
       const scope = untracked(runtimeScopeSig);
       if (!scope) return;
 
@@ -1271,6 +1308,8 @@ function createDesktopHostPool() {
     function handleDisconnected(envelope: Row) {
       if (disposed || refCount <= 0) return;
       const rawKey = envelope.key;
+      const chat = chatStreams.get(text(rawKey));
+      if (chat && chat.ownerID === envelope.ownerID) chat.ready = false;
       if (rawKey !== streamKey && rawKey !== 'global') return;
       transportOpened = false;
       connectivityRevision++;
@@ -1361,6 +1400,7 @@ function createDesktopHostPool() {
       createSession,
       attention,
       subscribeEvents,
+      acquireChatStream,
       acquire,
       refCount: () => refCount,
       disposed: () => disposed,

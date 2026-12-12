@@ -72,7 +72,7 @@ function harness(os = 'ios') {
     require(name: string) {
       if (name === './text-motion-model') return model;
       if (name === './glass-surface') return { androidMotionInFlight: navigating };
-      if (name !== 'nsh') throw new Error(`Unexpected dependency: ${name}`);
+      if (name !== 'nsh' && name !== './appearance-colors') throw new Error(`Unexpected dependency: ${name}`);
       return { signal, untracked, lifecycle, reduceMotion, platform: { os }, Text: 'Text', View: 'View', ShaderEffect: 'ShaderEffect', token: (name: string) => name,
         cleanup: (fn: () => void) => ownerDisposals.push(fn),
         createAnimatedValue: () => { const value = animated(); values.push(value); return value; },

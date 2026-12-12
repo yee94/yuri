@@ -1,4 +1,5 @@
-import { colorScheme, host, nativeComponent, platform, Text, token, View } from 'nsh';
+import { host, nativeComponent, platform, Text, View } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { desktopGlassPillStyle } from './desktop-theme';
 import { androidFlatSurface } from './glass-surface';

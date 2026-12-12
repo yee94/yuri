@@ -3604,7 +3604,6 @@ export function DesktopSidebar(props: {
     const scopeKey = attentionScopeKey();
     const att = attentionStore();
     const unread = scopeKey ? (att.snapshot(scopeKey).unseenBySession[session.id] ?? 0) > 0 : false;
-    const busy = sessionWork().executing.has(session.id) || sessionWork().running.has(session.id);
     const syncing = syncingSessionIds.peekHas(session.id);
     const { folders } = resolveFolderScope(session.directory);
     const currentFolder = folders.find(f => f.sessionIds.includes(session.id));
@@ -3663,7 +3662,7 @@ export function DesktopSidebar(props: {
       {
         label: t('sessions.sidebar.session.menu.refreshTranscript'),
         icon: menuIcon('refresh'),
-        disabled: !session.directory || busy || syncing,
+        disabled: !session.directory || syncing,
         onSelect: () => { void syncSessionMessages(session); },
       },
       { type: 'separator' },

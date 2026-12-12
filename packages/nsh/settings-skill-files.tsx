@@ -1,4 +1,5 @@
-import { cleanup, platform, Scroll, signal, Text, token } from 'nsh';
+import { cleanup, platform, Scroll, signal, Text } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, TextView } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
@@ -58,7 +59,7 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
     <SettingsFeedback state={state} />
     <SettingsGroup label={t('settings.skills.page.section.supportingFiles')} actions={props.readOnly ? undefined : <SettingsActionButton label={t('settings.skills.page.actions.addFile')} disabled={state.busy() || props.disabled} onPress={() => open()} />}>
       <Each of={s.files()} key={file => text(file.path)}>{(file, i) => <SettingsRow label={text(file().path)} separated={i() > 0} labelDisabled={state.busy() || props.disabled} onLabelPress={() => open(file())}>
-        <If when={!props.readOnly}><Button class={platform?.desktop === true ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40'} accessibilityLabel={t('settings.common.actions.delete')} disabled={state.busy() || props.disabled}
+        <If when={!props.readOnly}><Button class={platform?.desktop === true ? 'size-7 rounded-md items-center justify-center hover:bg-accent disabled:opacity-40' : 'size-11 rounded-full items-center justify-center disabled:opacity-40'} activeStyle={{ backgroundColor: token('accent') }} accessibilityLabel={t('settings.common.actions.delete')} disabled={state.busy() || props.disabled}
           onPress={() => { void state.perform(async op => {
             if (props.readOnly || props.disabled) return;
             const filePath = text(file().path);
@@ -75,12 +76,12 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
         actions={<If when={!props.readOnly}><SettingsConfirmButton testID="settings-skill-file-save" disabled={!s.loaded() || state.busy() || props.disabled} onPress={() => { void save(); }} label={t('settings.plugins.page.action.save')} /></If>} />
       <Scroll testID="settings-skill-file-editor" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
         <SettingsFeedback state={state} />
-        <If when={s.readError()}><Text class="text-sm text-muted-foreground">{t('filesView.error.readFileFailed')}</Text><SettingsActionButton testID="settings-skill-file-retry" label={t('settings.voice.volcengine.retry')} onPress={() => { void load(); }} /></If>
+        <If when={s.readError()}><Text class="text-sm" style={{ color: token('muted-foreground') }}>{t('filesView.error.readFileFailed')}</Text><SettingsActionButton testID="settings-skill-file-retry" label={t('settings.voice.volcengine.retry')} onPress={() => { void load(); }} /></If>
         <If when={s.loaded()}>
           <SettingsGroup><SettingsInputRow label={t('settings.skills.page.fileDialog.field.filePath')} value={s.path()} disabled={s.existing() || state.busy()} onChange={next => setS('path', next)} /></SettingsGroup>
           <SettingsGroup label={t('settings.skills.page.fileDialog.field.content')}><SettingsRow layout="flush">
             <If when={props.readOnly} else={() => <SettingsTextInput testID="settings-skill-file-content" accessibilityLabel={t('settings.skills.page.fileDialog.field.content')} value={content()} multiline inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} disabled={state.busy() || props.disabled} onChange={next => content.set(next)} />}>
-              <TextView markdown={content()} selectable styles={nativeCodeTextViewStyles()} class="text-foreground" />
+              <TextView markdown={content()} selectable styles={{ ...nativeCodeTextViewStyles(), root: { color: token('foreground') } }} />
             </If>
           </SettingsRow></SettingsGroup>
         </If>

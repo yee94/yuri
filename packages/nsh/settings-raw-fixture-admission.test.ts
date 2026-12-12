@@ -38,7 +38,7 @@ vi.mock('nsh', () => {
     } };
     h.stops.push(() => { reaction.stopped = true; pending.delete(reaction); reaction.deps.forEach(deps => deps.delete(reaction)); untracked(() => reaction.dispose?.()); }); reaction.run();
   }
-  return { signal, effect, untracked, lifecycle: () => 'active', cleanup: (work: () => void) => h.cleanups.push(work),
+  return { signal, effect, untracked, context: undefined, platform: { os: 'ios', desktop: false }, lifecycle: () => 'active', cleanup: (work: () => void) => h.cleanups.push(work),
     batch: <T>(work: () => T) => { h.depth++; try { return work(); } finally { h.depth--; flush(); } },
     computed: <T>(work: (previous: T | undefined) => T) => { let previous: T | undefined; return () => (previous = work(previous)); },
     safeArea: () => ({ top: 0, right: 0, bottom: 0, left: 0 }), reduceMotion: () => false,
@@ -72,7 +72,7 @@ async function pageFixture(kind: 'github' | 'git-credentials' | 'about') {
   h.call.mockImplementation(async (name, input) => host.call(name, input));
   expect(state.captureHostOperation().current()).toBe(true);
   const modules: Record<string, unknown> = { nsh, 'nsh/base': { Button: 'Button' }, './state': state, './runtime': runtime,
-    './appearance': { nativeDensity: () => nativeLayoutDensity() },
+    './appearance': { nativeDensity: () => nativeLayoutDensity(), nativeChatTextStyle: () => ({ fontSize: 14 }) },
     './native-select': { NativeSelect: 'NativeSelect' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './native-switch': { NativeSwitch: 'Switch' },
@@ -115,6 +115,9 @@ async function pageFixture(kind: 'github' | 'git-credentials' | 'about') {
     return run('index.ts');
   };
   modules['./kit'] = loadKit(modules);
+  modules['./appearance-colors'] = modules.nsh;
+  modules['./glass-surface'] = { hasMacGlass: () => false };
+  modules['./desktop-theme'] = {};
   modules['./settings-controls'] = evaluate('settings-controls.tsx');
   const github = evaluate<typeof import('./settings-github')>('settings-github.tsx'); modules['./settings-github'] = github;
   const tree = kind === 'github' ? github.SettingsGitHub({ active: true, open: async url => host.call('github.fixture.open', { url }) })

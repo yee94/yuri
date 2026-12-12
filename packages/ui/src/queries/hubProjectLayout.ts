@@ -1,6 +1,4 @@
-import type { DesktopSettings } from '@/lib/desktop';
-
-export type HubProjectLayout = NonNullable<DesktopSettings['hubProjectLayout']>;
+export type HubProjectLayout = { hubId: string; order: string[]; collapsed: Record<string, boolean> };
 
 export function parseHubProjectLayout(value: unknown): HubProjectLayout {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Hub project layout');

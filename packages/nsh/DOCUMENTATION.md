@@ -4,9 +4,15 @@
 
 ## Ownership
 
+桌面端 `desktop-host-pool.ts` 在每个 Host 内按 lease、事件路径（含目录与推理选项）和传输模式共享聊天流。每次激活独立登记订阅者，物理流以首个订阅者生成的 `chat:<ownerID>` 作为固定键。后加入的窗口接收已有 ready 状态，断线和重连按原票据分发。最后一个订阅者退出或 Host 退役才停止原生流。Relay SSE 读取任务退出时释放对应 HTTP 子流，保留同隧道内的其他订阅。
+
+桌面聊天处于运行中且流仍标记在线时，沿用 4 秒安全轮询。连续 5 次可执行轮询没有看到该聊天的流内容更新，就补读一次消息页，沿用历史合并、缺口追平和旧响应保护。侧栏允许在运行期间手动同步，同一会话已有同步请求时禁止重复触发。
+
 Windows 桌面端将 `Ctrl+X`（包括映射为 `Mod+X` 的前缀键）优先交给有选区的原生输入框剪切。聊天和新会话输入框聚焦且没有选区时仍可触发前缀键。选区按窗口跟踪，选区状态变化只更新前缀键绑定。
 
 ### Desktop window restoration
+
+`appearance-colors.ts` resolves shared component colors from the rendering window. Use its `colorScheme()` and `token()` for desktop and shared surfaces, including SVGs, Markdown styles, and overlay content. Semantic NSH classes resolve application-wide, so set window-dependent colors in reactive styles. Only the appearance owner reads the system scheme to implement follow-system mode. Mobile and unowned startup surfaces fall back to NSH.
 
 Desktop appearance belongs to each workspace window and its bound connection. `desktop-appearance.ts` stores theme choices, mode, language, typography, density and date preferences in local NSH Storage under `desktop-appearance-v1.<windowId>.<transportID>`. Restoring the same pair restores its choices. The existing device typography and language provide initial defaults. Sidebar branding reads the legacy transport record until the first window-specific save. No visual field is sent to the Host. The Host still supplies the custom theme catalog and chat behavior. Window shortcuts and settings use the same owner, and readers retire on connection or lease changes. NSH application-wide `setTheme` and `setColorScheme` cannot represent different windows. Desktop surfaces use the window palette and typography directly. The Host-driven `NativeAppearanceSync` and device-wide font writes described below apply to mobile.
 

@@ -152,7 +152,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     const exports = {};
     const output = ts.transpileModule(readFileSync(path.join(root, file), 'utf8') + extra, { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' }, transformers: { after: [lazy] } }).outputText;
     vm.runInNewContext(output, { exports, jsx, Fragment: 'Fragment', Each: 'Each', If: 'If', setTimeout: () => 1, clearTimeout: () => {},
-      require: (id: string) => { if (!(id in modules)) throw Error('Unexpected production import: ' + id); return modules[id]; } });
+      require: (id: string) => { if (id === './appearance-colors') return modules.nsh; if (!(id in modules)) throw Error('Unexpected production import: ' + id); return modules[id]; } });
     return exports as T;
   }
   modules['./mobile-press-motion'] = evaluate('mobile-press-motion.ts');

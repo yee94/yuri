@@ -1,5 +1,6 @@
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
-import { batch, cleanup, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
+import { token } from './appearance-colors';
 import {
   Button,
   DiffView,

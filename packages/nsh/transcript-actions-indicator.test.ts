@@ -75,7 +75,7 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
   vm.runInNewContext(errorNoticeCode, {
     exports: noticeExports, jsx, Fragment: 'Fragment', If: 'If', Each: 'Each', setTimeout: setTimeoutMock, clearTimeout: clearTimeoutMock,
     require(id: string) {
-      if (id === 'nsh') return nshMock;
+      if (id === 'nsh' || id === './appearance-colors') return nshMock;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './error-feedback') return { feedbackGeometry: () => ({ top: 0, left: 0, right: 0, maxHeight: 400 }) };
       if (id === './glass-surface') return {
@@ -96,7 +96,7 @@ function loadTranscriptActions(options: { os?: string; version?: string; scheme?
   vm.runInNewContext(transcriptActionsCode, {
     exports, jsx, Fragment: 'Fragment', If: 'If', Each: 'Each', setTimeout: setTimeoutMock, clearTimeout: clearTimeoutMock,
     require(id: string) {
-      if (id === 'nsh') return nshMock;
+      if (id === 'nsh' || id === './appearance-colors') return nshMock;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './kit') return {
         createActive: (active = () => true) => active,

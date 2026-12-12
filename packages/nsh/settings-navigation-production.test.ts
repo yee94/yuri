@@ -81,6 +81,7 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os:
     './search-recents': { recentSearches: { items: () => [], refresh: async () => {}, record: async () => {}, remove: async () => {}, clear: async () => {} } },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
     './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
+    './mobile-press-motion': { mobilePressClass: () => '' },
     // Settings search never enables remote project results; the inert list keeps the local-only path under test.
     './projects-remote-list': { createRemoteProjectsList: () => ({ current: () => false, search: async () => [] }) },
     './model': model, './projects-search-core': projectsSearchCore, './runtime': { request: send }, './state': { captureHostRequest: () => send, captureHostOperation: () => ({ generation: 1, scope: null, current: () => true, request: send }), epoch: () => 1, app: { connection: () => ({ id: 'settings-navigation-production' }), runtimeScope: () => null, projects: () => [] } },
@@ -175,6 +176,10 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     './native-select': { NativeSelect: 'NativeSelect' },
     './native-switch': { NativeSwitch: 'Switch' },
     './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100) },
+    './desktop-theme': {},
+    './native-action-menu': { NativeActionMenuButton: 'NativeActionMenuButton' },
+    './gui-live-refresh': { notifyGuiPluginsChanged: vi.fn() },
+    './model-picker': { ModelPicker: 'ModelPicker' },
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './model': model, './runtime': fixture.runtime, './state': { captureHostRequest: () => fixture.runtime.bindRequest(runtimeScope()), captureHostOperation, epoch: generation, app: { connection, runtimeScope } },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': settingsProtocol, './settings-collections-core': collectionsCore,
@@ -202,7 +207,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
   const evaluate = (filename: string) => {
     const source = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' }, transformers: { before: [lazy] } }).outputText;
     const exports: Record<string, unknown> = {};
-    vm.runInNewContext(source, { exports, jsx, Fragment: 'Fragment', If: 'If', Each: 'Each', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected callback dependency: ' + id); return modules[id]; } });
+    vm.runInNewContext(source, { exports, jsx, Fragment: 'Fragment', If: 'If', Each: 'Each', require: (id: string) => { if (id === './appearance-colors') return modules.nsh; if (id === './glass-surface') return { hasMacGlass: () => false }; if (!(id in modules)) throw new Error('Unexpected callback dependency: ' + id); return modules[id]; } });
     return exports;
   };
   const loadKit = (mods: Record<string, unknown>) => {

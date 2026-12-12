@@ -116,7 +116,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       return {
         call(name, input) {
           if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
-          if (name === 'runtime.stream' && input.key === 'chat') chatStream = input;
+          if (name === 'runtime.stream' && String(input.key).startsWith('chat:')) chatStream = input;
           if (starPrompt && name === 'desktop.githubStar') {
             if (input.expectedHost?.lease !== runtimeScope.lease) throw new Error('Unexpected Host scope');
             if (input.action === 'idle') return 15_000;
@@ -962,6 +962,33 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('the Git sidebar and reopened model picker follow the workspace through opposite color modes', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      await app.waitFor('Welcome to Yuri Desktop NSH');
+      await app.press('id:desktop-header-right-panel-button');
+      await app.waitFor('index.ts');
+      await app.press('id:desktop-right-rail-git');
+      await app.waitFor('id:changes-working-index.ts');
+      for (const [mode, background, ink] of [['dark','#1a1a1aff','#dededeff'], ['light','#ffffffff','#212121ff'], ['dark','#1a1a1aff','#dededeff']]) {
+        await app.press('id:desktop-sidebar-brand-button');
+        const button = 'id:settings-general-theme-mode-' + mode;
+        await app.waitFor(button);
+        await app.press(button);
+        await app.waitUntil(() => app.viewStyle('id:desktop-app-root')?.backgroundColor === background);
+        await app.press('id:desktop-settings-close');
+        await app.waitFor('id:desktop-settings-window', { state: 'gone' });
+        expect(app.spanStyle('id:changes-working-index.ts >> text:index.ts').color).toBe(ink);
+        await app.press('id:desktop-composer-model-button');
+        await app.waitFor('GPT 5');
+        expect(app.spanStyle('id:desktop-model-picker-modal >> text:GPT 5').color).toBe(ink);
+        await app.keyboard.press('escape');
+        await app.waitFor('id:desktop-model-picker-modal', { state: 'gone' });
+      }
+    `, { platform: 'macos', localConnection: true });
+  }, 30000);
+
   test('isolates the second window palette, brand and typography on the same connection', () => {
     runDesktopSmoke(`
       const first = 'id:desktop-app-root >> nth=0';
@@ -973,14 +1000,18 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press(target + 'desktop-sidebar-brand-button');
       await app.waitFor(target + 'settings-general-theme-mode-dark');
       const background = () => app.viewStyle(second)?.backgroundColor;
+      const highlight = () => app.viewStyle(target + 'settings-target-appearance.sidebar-brand')?.backgroundColor;
       const original = app.viewStyle(first)?.backgroundColor;
       await app.keyboard.press('mod+/');
       await app.waitUntil(() => background() === '#ffffffff');
+      const lightHighlight = highlight();
       await app.keyboard.press('mod+/');
       await app.waitUntil(() => background() === '#1a1a1aff');
+      expect(highlight()).not.toBe(lightHighlight);
       expect(app.viewStyle(first)?.backgroundColor).toBe(original);
       await app.press(target + 'settings-general-theme-mode-light');
       await app.waitUntil(() => background() === '#ffffffff');
+      expect(highlight()).toBe(lightHighlight);
       await app.press(target + 'settings-general-theme-mode-dark');
       await app.waitUntil(() => background() === '#1a1a1aff');
       expect(app.viewStyle(first)?.backgroundColor).toBe(original);
@@ -2276,6 +2307,16 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.chooseMenuItem("Pin");
       await app.waitFor("id:desktop-session-pin-ses_desk_1", { timeout: 5000 });
     `, { platform: 'macos', pinnedSessions: true });
+  }, 60_000);
+
+  test('allows manual message sync from the sidebar while a session is running', () => {
+    runDesktopSmoke(`
+      const row = 'id:desktop-session-row-ses_desk_run';
+      await app.waitFor(row);
+      await app.rightClick(row);
+      await app.chooseMenuItem('Sync messages');
+      await app.waitFor('Messages synced');
+    `, { platform: 'macos' });
   }, 60_000);
 
   test('double-clicking a sidebar session opens a Mini Chat window in Projects, Tasks, and Settled views', () => {

@@ -412,7 +412,7 @@ function createReactiveHarness(os: 'macos' | 'ios' = 'macos') {
       },
       jsx: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
       require(id: string) {
-        if (id === 'nsh') return nsh;
+        if (id === 'nsh' || id === './appearance-colors') return nsh;
         return extraRequire(id);
       },
     });
@@ -544,7 +544,7 @@ describe('NativeMessageText streaming fade integration', () => {
         return { type, props };
       },
       require(id: string) {
-        if (id === 'nsh') return h.nsh;
+        if (id === 'nsh' || id === './appearance-colors') return h.nsh;
         if (id === 'nsh/base') return { TextView };
         if (id === './stream-text-fade') return h.streamFadeModule;
         if (id === '../ui/src/lib/messages/references/detect') return { buildMessageReferenceParts: () => null };

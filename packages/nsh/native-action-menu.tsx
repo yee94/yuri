@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type ViewStyle } from 'nsh';
+import { cleanup, computed, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ViewStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, Menu, MenuItem } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { IconName } from '../ui/src/components/icon/icons';

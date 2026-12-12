@@ -81,7 +81,7 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
     If,
     Each,
     require(id: string) {
-      if (id === 'nsh') {
+      if (id === 'nsh' || id === './appearance-colors') {
         return {
           batch: (fn: () => void) => fn(),
           cleanup: (fn: () => void) => disposals.push(fn),

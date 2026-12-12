@@ -1,4 +1,5 @@
-import { effect, lifecycle, platform, reduceMotion, signal, Text, token, View } from 'nsh';
+import { effect, lifecycle, platform, reduceMotion, signal, Text, View } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, Radio, RadioGroup } from 'nsh/base';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -53,8 +54,9 @@ export function SettingsPreferenceChoiceField(props: { field: PreferenceChoiceFi
       }>
         <View accessible={false} role="radiogroup" accessibilityLabel={t('settings.yuri.visual.section.chatRenderModeAria')} class="flex-row gap-3">
           <Each of={options()}>{o => <Button testID={`settings-preference-chatRenderMode-${o().value}`} role="radio" selected={selected(o().value)} accessibilityLabel={t(o().title)} disabled={props.disabled}
-            class="flex-1 min-w-0 flex-col items-start gap-1 rounded-[10px] border border-border p-3 selected:border-primary selected:bg-accent hover:bg-accent/50 active:bg-accent focus:bg-accent disabled:opacity-40"
-            style={{ borderRadius: 10 }} onPress={() => choose(o().value)}>
+            class="flex-1 min-w-0 flex-col items-start gap-1 rounded-[10px] border p-3 disabled:opacity-40"
+            style={{ borderRadius: 10, borderColor: token(selected(o().value) ? 'primary' : 'border'), backgroundColor: selected(o().value) ? token('accent') : 'transparent' }}
+            hoverStyle={{ backgroundColor: `color-mix(in srgb, ${token('accent')} 50%, transparent)` }} activeStyle={{ backgroundColor: token('accent') }} focusVisibleStyle={{ backgroundColor: token('accent') }} onPress={() => choose(o().value)}>
             <View accessible={false} class="w-full flex-row items-center" style={{ gap: nativeDensity().settings.rowColumns.gap }}>
               <Text class="flex-1 min-w-0" style={{ ...settingsType('label'), fontWeight: '600', color: selected(o().value) ? settingsPalette().label : settingsPalette().secondaryLabel }}>{t(o().title)}</Text>
               <SettingsSelectionMark selected={selected(o().value)} />
@@ -71,10 +73,12 @@ export function SettingsPreferenceChoiceField(props: { field: PreferenceChoiceFi
             <Each of={options()}>{o => <Button testID={`settings-preference-messageStreamTransport-${o().value}`} role="radio" selected={selected(o().value)} accessibilityLabel={t(o().title)} disabled={props.disabled} class="items-center justify-center" style={settingsSegmentedOption(selected(o().value), { fill: true })} onPress={() => choose(o().value)}><Text style={settingsSegmentedText(selected(o().value))}>{t(o().title)}</Text></Button>}</Each>
           </View>
         }>
-          <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)} class="self-start flex-row items-center rounded-lg bg-muted p-0.5 gap-0.5">
+          <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)} class="self-start flex-row items-center rounded-lg p-0.5 gap-0.5" style={{ backgroundColor: token('muted') }}>
             <Each of={options()}>{o => <Button testID={`settings-preference-messageStreamTransport-${o().value}`} role="radio" selected={selected(o().value)} accessibilityLabel={t(o().title)} disabled={props.disabled}
-              class={selected(o().value) ? 'h-7 px-2.5 rounded-md items-center justify-center bg-card disabled:opacity-40' : 'h-7 px-2.5 rounded-md items-center justify-center hover:bg-accent active:bg-accent focus:bg-accent disabled:opacity-40'}
-              onPress={() => choose(o().value)}><Text class={selected(o().value) ? 'text-xs font-medium text-foreground' : 'text-xs text-muted-foreground'}>{t(o().title)}</Text></Button>}</Each>
+              class="h-7 px-2.5 rounded-md items-center justify-center disabled:opacity-40"
+              style={{ backgroundColor: selected(o().value) ? token('card') : 'transparent' }}
+              hoverStyle={{ backgroundColor: token(selected(o().value) ? 'card' : 'accent') }} activeStyle={{ backgroundColor: token('accent') }} focusVisibleStyle={{ backgroundColor: token('accent') }}
+              onPress={() => choose(o().value)}><Text class={selected(o().value) ? 'text-xs font-medium' : 'text-xs'} style={{ color: token(selected(o().value) ? 'foreground' : 'muted-foreground') }}>{t(o().title)}</Text></Button>}</Each>
           </View>
         </If>
         <If when={!!description()}><Text testID="settings-preference-messageStreamTransport-description" style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{description()}</Text></If>

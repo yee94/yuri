@@ -100,7 +100,7 @@ function loadDesktopMotion(reduced: () => boolean) {
     Fragment: 'Fragment',
     If: 'If',
     require: (id: string) => {
-      if (id === 'nsh') return nsh;
+      if (id === 'nsh' || id === './appearance-colors') return nsh;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './error-feedback') return { feedbackGeometry: () => ({ top: 0, left: 0, right: 0, maxHeight: 400 }) };
       if (id === './glass-surface') return { androidMenuSurface: () => ({}) };
@@ -126,7 +126,7 @@ function loadDesktopMotion(reduced: () => boolean) {
     If: 'If',
     require: (id: string) => {
       if (id === './desktop-window-keyboard') return { desktopWindowAcceptsKeys: () => true };
-      if (id === 'nsh') return nsh;
+      if (id === 'nsh' || id === './appearance-colors') return nsh;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './glass-surface') return { hasMacGlass: () => nsh.platform.os === 'macos' };

@@ -362,7 +362,7 @@ type DesktopAssistantPreviewState = {
   lease?: string;
 };
 
-function resolveDesktopChatErrorNotice(raw: string, executionError: string): string {
+function resolveDesktopChatErrorNotice(raw: string, executionError = false): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   if (/\bHTTP\s+(401|403)\b/.test(trimmed)) return t(feedbackErrorKey({ status: 401 }));
@@ -371,7 +371,7 @@ function resolveDesktopChatErrorNotice(raw: string, executionError: string): str
     return t(feedbackErrorKey({ message: trimmed }));
   }
   const firstLine = trimmed.split('\n', 1)[0]?.trim() ?? '';
-  if (executionError && trimmed === executionError.trim() && firstLine.length > 0 && firstLine.length <= 160) {
+  if (executionError && firstLine.length > 0 && firstLine.length <= 160) {
     return firstLine;
   }
   if (!trimmed.includes('\n') && /[\u4e00-\u9fff]/.test(firstLine) && firstLine.length <= 160) {
@@ -984,9 +984,9 @@ export function DesktopChat(props: DesktopChatProps) {
   function showActionToast(
     title: string,
     kind: 'info' | 'success' | 'error' = 'info',
-    options?: { action?: DesktopToastAction; durationMs?: number },
+    options?: { action?: DesktopToastAction; durationMs?: number; description?: string },
   ) {
-    setUi('actionToast', { title, kind, ...(options?.action ? { action: options.action } : {}) });
+    setUi('actionToast', { title, kind, description: options?.description, ...(options?.action ? { action: options.action } : {}) });
     const ms = options?.durationMs ?? (options?.action ? 6000 : 2400);
     toastTimer.schedule(() => { if (mounted()) setUi('actionToast', null); }, ms);
   }
@@ -1838,21 +1838,25 @@ export function DesktopChat(props: DesktopChatProps) {
     if (statusCurrent()) return chat.goal.observe();
   });
 
-  let lastNotifiedChatError = '';
-  effect(() => {
+  // Background reads and stream retries share chat.error(). Only surface it after a failed action.
+  function showChatActionFailure() {
     const raw = chat.error();
-    const isCold = coldHistoryError();
-    if (!raw) {
-      lastNotifiedChatError = '';
-      return;
-    }
-    if (isCold || !viewActive() || raw === lastNotifiedChatError) return;
-    lastNotifiedChatError = raw;
+    if (!raw || !viewActive() || raw === chat.executionError()) return;
     if (
       raw === t('chat.chatInput.toast.queueOperationFailed') ||
       raw === t('chat.chatInput.toast.queueOperationStatusUnknown')
     ) return;
-    const notice = resolveDesktopChatErrorNotice(raw, untracked(chat.executionError));
+    const notice = resolveDesktopChatErrorNotice(raw);
+    if (notice) showActionToast(notice, 'error', { description: raw.match(/^HTTP [45]\d{2}\b/)?.[0] });
+  }
+
+  let lastNotifiedChatError = '';
+  effect(() => {
+    const raw = chat.executionError();
+    if (!raw) { lastNotifiedChatError = ''; return; }
+    if (coldHistoryError() || !viewActive() || raw === lastNotifiedChatError) return;
+    lastNotifiedChatError = raw;
+    const notice = resolveDesktopChatErrorNotice(raw, true);
     if (notice) untracked(() => showActionToast(notice, 'error'));
   });
 
@@ -2059,13 +2063,10 @@ export function DesktopChat(props: DesktopChatProps) {
             keepDispatchUntilEcho();
             return;
           }
-          if (failedSend()?.id !== initialFirstSend.messageID) {
-            clearDispatch();
-            if (chat.active() && (chat.error() || result.silent) && chat.draftStatus() !== 'error') {
-              showActionToast(t('chat.chatInput.toast.messageSendFailed'), 'error');
-            }
-          } else if (result.silent && chat.active() && viewActive() && chat.draftStatus() !== 'error') {
-            showActionToast(t('chat.chatInput.toast.messageSendFailed'), 'error');
+          if (failedSend()?.id !== initialFirstSend.messageID) clearDispatch();
+          if (chat.active() && viewActive() && chat.draftStatus() !== 'error') {
+            if (result.silent) showActionToast(t('chat.chatInput.toast.messageSendFailed'), 'error');
+            else showChatActionFailure();
           }
         },
       })
@@ -2102,11 +2103,8 @@ export function DesktopChat(props: DesktopChatProps) {
         keepDispatchUntilEcho();
         return;
       }
-      if (failedSend()?.id === pending.id) return;
-      clearDispatch();
-      if (chat.active() && chat.error() && chat.draftStatus() !== 'error') {
-        showActionToast(t('chat.chatInput.toast.messageSendFailed'), 'error');
-      }
+      if (failedSend()?.id !== pending.id) clearDispatch();
+      if (chat.active() && chat.draftStatus() !== 'error') showChatActionFailure();
     });
   };
   const canEditFailedSend = () => !!failedSend() && !failedSend()!.uncertain && !readOnlyPrompt();
@@ -2698,7 +2696,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (!session || readOnlyPrompt()) return;
     showActionToast(t('chat.activity.compacting'), 'info');
     try {
-      await chat.compact?.();
+      if (await chat.compact?.() === false && mounted()) showActionToast(t('chat.chatInput.toast.compactFailed'), 'error');
     } catch (cause) {
       if (mounted()) {
         showActionToast(
@@ -3821,6 +3819,7 @@ export function DesktopChat(props: DesktopChatProps) {
     const held = submittedComposer();
     if (held && !held.id && held.revision === capturedRevision) submittedComposer.set(null);
     if (!activeLane.current()) return ok;
+    if (!ok && chat.draftStatus() !== 'error') showChatActionFailure();
     if (!presentedID || sendDispatch()?.message.id !== presentedID) return ok;
     if (ok) {
       if (!assistantSurface()) keepDispatchUntilEcho();

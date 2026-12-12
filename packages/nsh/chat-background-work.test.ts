@@ -169,7 +169,7 @@ function loadBackgroundWork(options: {
     Each: 'Each',
     Date,
     require(id: string) {
-      if (id === 'nsh') return nshMock;
+      if (id === 'nsh' || id === './appearance-colors') return nshMock;
       if (id === 'nsh/base') return { Button: 'Button', Popover: 'Popover' };
       if (id === '../ui/src/components/chat/work-status/workStatusSubagents') {
         return { mergeWorkStatusSubagents, projectTranscriptSubagents };

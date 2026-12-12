@@ -67,7 +67,11 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
     if (type === 'Each') return { type: 'View', props: {}, children: (props.of as unknown[]).map(value => (children[0] as (read: () => unknown) => Node)(() => value)) };
     return { type, props, children };
   },
-    require: (name: string) => { if (!(name in modules)) throw Error('Unexpected import: ' + name); return modules[name]; } });
+    require: (name: string) => {
+      if (name === './appearance-colors') return { token: (key: string) => key };
+      if (!(name in modules)) throw Error('Unexpected import: ' + name);
+      return modules[name];
+    } });
   const open = vi.fn(), remove = vi.fn();
   const tree = exports.NativeAttachmentCard!({ get file() { return file; }, target, compact: options?.compact, messageThumbnail: options?.messageThumbnail, maxWidth: options?.maxWidth, current: () => active, onOpen: open, onRemove: remove, removeTestID: 'remove' });
   const nodes = (value: unknown): Node[] => {

@@ -1,4 +1,5 @@
-import { computed, locale, platform, signal, Text, token, View } from 'nsh';
+import { computed, locale, platform, signal, Text, View } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, TextView } from 'nsh/base';
 import { nativeAgentPaletteTokens, nativeCodeTextViewStyles } from './appearance';
 import { Icon } from './Icon';
@@ -38,16 +39,16 @@ export function RunOverview(props: { run: ScheduledTaskRun; assistants?: readonl
         <SettingsSpinner size={16} color={accent()} />
       </If>
       <Text class="flex-1 text-sm font-semibold" style={{ color: accent() }}>{runStatusLabel(props.run)}</Text>
-      <If when={props.run.durationMs !== null}><Text class="font-mono text-sm text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{formatTraceMs(props.run.durationMs ?? 0)}</Text></If>
+      <If when={props.run.durationMs !== null}><Text class="font-mono text-sm" style={{ color: token('foreground'), fontVariant: ['tabular-nums'] }}>{formatTraceMs(props.run.durationMs ?? 0)}</Text></If>
     </View>
     <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
-      <Text class="text-xs text-muted-foreground" style={{ fontVariant: ['tabular-nums'] }}>{formatRunTimestamp(props.run.startedAt)}</Text>
-      <Text class="text-xs text-muted-foreground">·</Text>
-      <Text class="text-xs text-muted-foreground">{trigger()}</Text>
+      <Text class="text-xs" style={{ color: token('muted-foreground'), fontVariant: ['tabular-nums'] }}>{formatRunTimestamp(props.run.startedAt)}</Text>
+      <Text class="text-xs" style={{ color: token('muted-foreground') }}>·</Text>
+      <Text class="text-xs" style={{ color: token('muted-foreground') }}>{trigger()}</Text>
       <If when={showCaller()}>
-        <Text class="text-xs text-muted-foreground">·</Text>
+        <Text class="text-xs" style={{ color: token('muted-foreground') }}>·</Text>
         <Button class="flex-row items-center gap-1 rounded-md px-1 py-0.5" style={{ backgroundColor: 'transparent' }} hoverStyle={{ backgroundColor: settingsPalette().rowHover }} hitSlop={6} accessibilityLabel={`${t('sessions.scheduledTasks.script.run.caller')} ${caller()}`} onPress={() => expanded.set(!expanded())}>
-          <Text class="shrink text-xs text-foreground">{caller()}</Text>
+          <Text class="shrink text-xs" style={{ color: token('foreground') }}>{caller()}</Text>
           <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={12} color={settingsPalette().chevron} />
         </Button>
       </If>
@@ -62,7 +63,7 @@ function RawValue(props: { value: string }) {
       return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
     } catch { return props.value; }
   });
-  return <TextView document={{ blocks: [{ type: 'codeBlock', code: formatted() }] }} selectable codeBlockActions={[{ id: 'copy' }]} styles={nativeCodeTextViewStyles()} class="text-xs text-foreground" />;
+  return <TextView document={{ blocks: [{ type: 'codeBlock', code: formatted() }] }} selectable codeBlockActions={[{ id: 'copy' }]} styles={{ ...nativeCodeTextViewStyles(), root: { color: token('foreground') } }} class="text-xs" />;
 }
 
 function ResultRecord(props: { value: unknown; separated: boolean }) {
@@ -72,8 +73,8 @@ function ResultRecord(props: { value: unknown; separated: boolean }) {
   return <SettingsRow separated={props.separated} layout="stacked">
     <If when={!!body()} else={<Each of={preview().fields} key={field => field.name}>{field =>
       <View class="flex-row items-start justify-between gap-3 py-1">
-        <If when={!!field().name}><Text class="shrink text-xs text-muted-foreground" style={{ maxWidth: '42%' }}>{field().name}</Text></If>
-        <Text class="shrink text-sm text-foreground" style={{ numberOfLines: 3 }}>{field().value}</Text>
+        <If when={!!field().name}><Text class="shrink text-xs" style={{ color: token('muted-foreground'), maxWidth: '42%' }}>{field().name}</Text></If>
+        <Text class="shrink text-sm" style={{ color: token('foreground'), numberOfLines: 3 }}>{field().value}</Text>
       </View>}
     </Each>}>
       <TextView markdown={full() || body().length <= 640 ? body() : `${body().slice(0, 640)}…`} selectable styles={nativeTranscriptMarkdownStyles('assistant')} class="text-sm text-foreground" />
@@ -130,37 +131,37 @@ export function RunTimeline(props: { run: ScheduledTaskRun; projects?: readonly 
             <View class="flex-1 min-w-0 gap-1.5">
               <View class="flex-row items-center gap-2 min-w-0">
                 <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                  <Text class="text-sm font-semibold text-foreground shrink-0">{summary().title}</Text>
+                  <Text class="text-sm font-semibold shrink-0" style={{ color: token('foreground') }}>{summary().title}</Text>
                   <If when={!!summary().target}>
-                    <Text class="text-xs text-muted-foreground shrink-0">·</Text>
-                    <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{summary().target}</Text>
+                    <Text class="text-xs shrink-0" style={{ color: token('muted-foreground') }}>·</Text>
+                    <Text class="flex-1 min-w-0 text-sm font-medium" style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis' }}>{summary().target}</Text>
                   </If>
                 </View>
                 <View class="flex-row items-center gap-1.5 shrink-0">
-                  <Text class="font-mono text-xs text-muted-foreground" style={{ fontVariant: ['tabular-nums'] }}>{formatTraceMs(entry().durationMs)}</Text>
+                  <Text class="font-mono text-xs" style={{ color: token('muted-foreground'), fontVariant: ['tabular-nums'] }}>{formatTraceMs(entry().durationMs)}</Text>
                   <Icon name={entry().ok ? 'check' : 'error-warning'} size={13} color={accent()} />
                 </View>
               </View>
               <If when={!!summary().meta}>
-                <Text class="font-mono text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{summary().meta}</Text>
+                <Text class="font-mono text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis' }}>{summary().meta}</Text>
               </If>
               <If when={summary().details.length > 0}>
                 <View class="gap-1 pt-0.5">
                   <Each of={summary().details} key={(d, i) => `${i}:${d.label}`}>{detail =>
                     <View class="flex-row items-start gap-2 min-w-0">
                       <If when={!!detail().label}>
-                        <Text class="text-xs text-muted-foreground shrink-0" style={{ minWidth: 28, lineHeight: 17 }}>{detail().label}</Text>
+                        <Text class="text-xs shrink-0" style={{ color: token('muted-foreground'), minWidth: 28, lineHeight: 17 }}>{detail().label}</Text>
                       </If>
                       <Text
-                        class={`flex-1 min-w-0 text-xs ${detail().mono ? 'font-mono' : ''} ${detail().tone === 'error' ? 'text-destructive' : detail().tone === 'muted' ? 'text-muted-foreground' : 'text-foreground'}`}
-                        style={{ lineHeight: 17, numberOfLines: 3, textOverflow: 'ellipsis' }}
+                        class={`flex-1 min-w-0 text-xs ${detail().mono ? 'font-mono' : ''}`}
+                        style={{ color: token(detail().tone === 'error' ? 'destructive' : detail().tone === 'muted' ? 'muted-foreground' : 'foreground'), lineHeight: 17, numberOfLines: 3, textOverflow: 'ellipsis' }}
                       >{detail().value}</Text>
                     </View>
                   }</Each>
                 </View>
               </If>
               <If when={!entry().ok && !!summary().errorText}>
-                <Text class="text-xs text-destructive" style={{ lineHeight: 17 }}>{summary().errorText}</Text>
+                <Text class="text-xs" style={{ color: token('destructive'), lineHeight: 17 }}>{summary().errorText}</Text>
               </If>
               <View class="flex-row items-center justify-between gap-2 pt-0.5">
                 <View class="flex-row items-center gap-2">
@@ -180,19 +181,19 @@ export function RunTimeline(props: { run: ScheduledTaskRun; projects?: readonly 
                   accessibilityLabel={`${summary().title}, ${t('sessions.scheduledTasks.script.run.details')}`}
                   onPress={() => selected.set(opened() ? null : entry().seq)}
                 >
-                  <Text class="text-xs text-muted-foreground">{t(opened() ? 'inlineComment.actions.showLess' : 'sessions.scheduledTasks.script.run.details')}</Text>
+                  <Text class="text-xs" style={{ color: token('muted-foreground') }}>{t(opened() ? 'inlineComment.actions.showLess' : 'sessions.scheduledTasks.script.run.details')}</Text>
                   <Icon name={opened() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={settingsPalette().chevron} />
                 </Button>
               </View>
               <If when={opened()}>
                 <View class="gap-2 pt-2.5 mt-0.5" style={{ borderTopWidth: 0.5, borderTopColor: settingsPalette().divider }}>
-                  <Text class="font-mono text-xs text-muted-foreground">
+                  <Text class="font-mono text-xs" style={{ color: token('muted-foreground') }}>
                     {entry().line > 0 ? `${traceCallName(entry())} · ${t('sessions.scheduledTasks.script.run.errorLine', { line: entry().line })}` : traceCallName(entry())}
                   </Text>
-                  <Text class="text-xs text-muted-foreground">{t('chat.modelControls.input')}</Text>
+                  <Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('chat.modelControls.input')}</Text>
                   <RawValue value={entry().args} />
                   <If when={!!entry().result || !!entry().error}>
-                    <Text class="text-xs text-muted-foreground">{t('chat.toolPart.output')}</Text>
+                    <Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('chat.toolPart.output')}</Text>
                     <RawValue value={entry().result ?? JSON.stringify(entry().error)} />
                   </If>
                 </View>
@@ -210,11 +211,11 @@ export function RunLogs(props: { logs: string }) {
   const lines = computed(() => props.logs.split(/\r?\n/));
   const limit = signal(pageSize);
   return <SettingsGroup label={`${t('sessions.scheduledTasks.script.run.logs')} · ${lines().length}`}>
-    <View class="bg-secondary py-2" testID="run-console">
+    <View class="py-2" style={{ backgroundColor: token('secondary') }} testID="run-console">
       <Each of={lines().slice(0, limit())}>{(line, index) => {
         const level = () => /^\[(error|warn|warning)\]/i.exec(line())?.[1]?.toLowerCase();
         return <View class="flex-row items-start gap-2 px-3 py-1">
-          <Text class="w-8 text-right text-xs font-mono text-muted-foreground">{index() + 1}</Text>
+          <Text class="w-8 text-right text-xs font-mono" style={{ color: token('muted-foreground') }}>{index() + 1}</Text>
           <Text class="flex-1 min-w-0 text-xs font-mono text-foreground" style={{ color: level() ? tone(level() === 'error' ? 'error' : 'warning') : token('foreground') }}>{line()}</Text>
         </View>;
       }}</Each>

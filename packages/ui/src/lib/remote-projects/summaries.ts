@@ -1,4 +1,4 @@
-import type { SessionIndexSession } from '@/lib/session-index-api';
+import type { SessionIndexSession } from '@/types/session-index';
 import { normalizeDirectoryKey } from '../pathNormalization';
 
 export interface RemoteWorktreeTopology {

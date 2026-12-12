@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, effect, signal, Text, token, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, signal, Text, untracked, View, type ViewRef } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';

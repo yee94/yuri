@@ -41,7 +41,7 @@ vi.mock('nsh', () => {
     } };
     h.stops.push(() => { reaction.stopped = true; pending.delete(reaction); reaction.deps.forEach(deps => deps.delete(reaction)); untracked(() => reaction.dispose?.()); }); reaction.run();
   }
-  return { signal, effect, untracked, computed: <T>(work: () => T) => work, List: 'List', Scroll: 'Scroll', lifecycle: Object.assign(() => phase(), { set: phase.set }), cleanup: (work: () => void) => h.cleanups.push(work),
+  return { signal, effect, untracked, context: undefined, platform: { os: 'ios', desktop: false }, computed: <T>(work: () => T) => work, List: 'List', Scroll: 'Scroll', lifecycle: Object.assign(() => phase(), { set: phase.set }), cleanup: (work: () => void) => h.cleanups.push(work),
     batch: <T>(work: () => T) => { h.depth++; try { return work(); } finally { h.depth--; flush(); } },
     Storage: { getItem: async () => null, setItem: async () => { throw new Error('Fixture must not persist real Storage'); } },
     host: { available: () => true, call: h.call, on: () => () => {} }, Text: 'Text', View: 'View' };
@@ -113,8 +113,9 @@ for (const [kind, create, resource] of scenarios) {
     const source = ts.transpileModule(readFileSync(path.join(root, 'settings-controls.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
     const modules: Record<string, unknown> = { nsh, 'nsh/base': {}, './native-select': {}, './native-switch': {}, './i18n': { t: (key: string) => key }, './state': state, './settings-protocol': protocol,
       './appearance': { nativeDensity: () => nativeLayoutDensity() }, './Icon': { Icon: 'Icon' }, './navigation-actions': { navigationIconActionClass: () => '' }, './error-notice': { NativeToast: 'NativeToast' }, './navigation-inset': { androidNavigationHeaderTopInset: () => 0 } };
+    modules['./desktop-theme'] = {};
     modules['./kit'] = loadKit(root, nsh as Record<string, unknown>, state);
-    vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected fixture import ' + id); return modules[id]; } });
+    vm.runInNewContext(source, { exports, require: (id: string) => { if (id === './appearance-colors') return modules.nsh; if (id === './glass-surface') return { hasMacGlass: () => false }; if (!(id in modules)) throw new Error('Unexpected fixture import ' + id); return modules[id]; } });
     let page!: ReturnType<typeof import('./settings-controls').settingsPageLifetime>;
     nsh.effect(() => {
       if (boot.mounted()) nsh.untracked(() => {
@@ -163,7 +164,7 @@ it('actual scheduled catalog/history wait for fixture admission, retain snapshot
   function evaluate<T>(filename: string): T {
     const exports = {};
     vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText,
-      { exports, require(id: string) { if (!(id in modules)) throw new Error('Unexpected schedule fixture import ' + id); return modules[id]; } });
+      { exports, require(id: string) { if (id === './appearance-colors') return modules.nsh; if (!(id in modules)) throw new Error('Unexpected schedule fixture import ' + id); return modules[id]; } });
     return exports as T;
   }
   modules['./page-operations'] = evaluate('page-operations.ts');
@@ -223,7 +224,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     const exports = {};
     vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' } }).outputText,
       { exports, If: 'If', Each: 'Each', setTimeout, clearTimeout, jsx: (type: string, props: Node['props'], ...children: unknown[]) => ({ type, props: props || {}, children }),
-        require(id: string) { if (!(id in modules)) throw new Error('Unexpected Assistant fixture import ' + id); return modules[id]; } });
+        require(id: string) { if (id === './appearance-colors') return modules.nsh; if (!(id in modules)) throw new Error('Unexpected Assistant fixture import ' + id); return modules[id]; } });
     return exports as T;
   }
   modules['./page-operations'] = evaluate('page-operations.ts');

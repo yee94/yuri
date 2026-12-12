@@ -36,7 +36,7 @@ function loadNotice(options: { os?: string; version?: string; scheme?: 'light' |
   vm.runInNewContext(transpiled, {
     exports, jsx, Fragment: 'Fragment', If: 'If', setTimeout, clearTimeout,
     require(id: string) {
-      if (id === 'nsh') return {
+      if (id === 'nsh' || id === './appearance-colors') return {
         cleanup: () => {},
         colorScheme: () => scheme,
         createAnimatedValue,

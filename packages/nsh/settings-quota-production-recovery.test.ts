@@ -72,6 +72,9 @@ async function fixture() {
     return run('index.ts');
   };
   modules['./kit'] = loadKit(modules);
+  modules['./appearance-colors'] = modules.nsh;
+  modules['./glass-surface'] = { hasMacGlass: () => false };
+  modules['./desktop-theme'] = {};
   const controls = evaluate<typeof import('./settings-controls')>('settings-controls.tsx');
   const quotaSyntax = ts.createSourceFile('settings-quota-credentials.tsx', readFileSync(path.join(root, 'settings-quota-credentials.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
   const owner = quotaSyntax.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'quotaOwner')!;

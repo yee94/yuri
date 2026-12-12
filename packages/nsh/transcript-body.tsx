@@ -1,5 +1,6 @@
 import { unique } from 'radashi';
-import { cleanup, colorScheme, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
+import { cleanup, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, type TextViewImage, type TextViewRef, type TextViewSelectionEvent, type TextViewStyles } from 'nsh/base';
 import { createKeySet, createTimeout } from './kit';
 import { chatPressFeedback } from './chat-haptics';
@@ -24,7 +25,7 @@ import type { ActivityMaterialization } from './transcript-materialization';
 import { AssistantTextBubble, assistantContactTextStyle } from './assistants-bubble';
 import { NativeConversationMessageText, NativeMessageText, NativeMessageReference } from './message-text';
 import { nativeMessageReferenceContext, type NativeMessageReferenceSession } from './message-references';
-import { NativeAttachmentCard } from './attachment-card';
+import { messageThumbnailStyle, NativeAttachmentCard } from './attachment-card';
 import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import type { NativeMessageImageGallery } from './native-image-preview';
 import { extractMarkdownMediaFromText, sessionAttachmentMediaKey, sessionGalleryOrder, sessionMarkdownMediaKey } from './native-media-gallery-core';
@@ -50,7 +51,7 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   sessions?: () => readonly NativeMessageReferenceSession[];
 };
 
-const rowToggleBtn = 'min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6', metaStyle = (extra?: Record<string, unknown>) => ({ ...nativeChatTextStyle('meta'), ...extra }), labelStyle = (extra?: Record<string, unknown>) => ({ ...nativeToolLabelStyle(), ...extra });
+const rowToggleBtn = 'min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6', metaStyle = (extra?: Record<string, unknown>) => ({ ...nativeChatTextStyle('meta'), color: token('muted-foreground'), ...extra }), labelStyle = (extra?: Record<string, unknown>) => ({ ...nativeToolLabelStyle(), ...extra });
 export const createNativeCompactionDisclosure = () => { const s = createKeySet<string>(); return { expanded: (id: string) => s.has(id), toggle: (id: string) => { s.toggle(id); } }; };
 /** Row state by key, outliving the virtualized rows that show it. A chat owns one, so it also survives whole turns leaving the List. */
 export type NativeRetainedState = <T>(key: string, create: () => Signal<T>) => Signal<T>;
@@ -293,7 +294,7 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
       <If when={preview()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: nativeChatTextStyle('user').lineHeight, pointerEvents: 'none', backgroundImage: `linear-gradient(to bottom, transparent, ${nativeSessionUserBubbleStyle().backgroundColor ?? token('chat-user')})` }} /></If>
     </View>
     <If when={preview()}><Button testID={`user-show-more-${props.part.key}`} class="min-h-0 flex-row items-center gap-1" style={{ alignSelf: 'flex-start' }} accessibilityLabel={t('chat.message.userText.showMore')} onPress={() => { if (props.current()) choice.set(true); }}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('user'), color: token('muted-foreground') }}>{t('chat.message.userText.showMore')}</Text><View style={{ width: 14, height: 14, flexShrink: 0 }} onLayout={props.onFlightReady ? () => props.onFlightReady?.(props.part.key) : undefined}><Icon name="arrow-down-s" size={14} /></View></Button></If>
-    <If when={expanded()}><Button testID={`user-collapse-${props.part.key}`} class="min-h-0 min-w-0 bg-card rounded-sm items-center justify-center" style={{ position: 'absolute', top: 0, right: 0, width: 18, height: 18, padding: 2 }} hitSlop={8} accessibilityLabel={t('chat.message.userText.collapseAria')} onPress={() => { if (props.current()) choice.set(false); }}><Icon name="arrow-up-s" size={14} /></Button></If>
+    <If when={expanded()}><Button testID={`user-collapse-${props.part.key}`} class="min-h-0 min-w-0 rounded-sm items-center justify-center" style={{ backgroundColor: token('card'), position: 'absolute', top: 0, right: 0, width: 18, height: 18, padding: 2 }} hitSlop={8} accessibilityLabel={t('chat.message.userText.collapseAria')} onPress={() => { if (props.current()) choice.set(false); }}><Icon name="arrow-up-s" size={14} /></Button></If>
   </View>;
 }
 
@@ -301,9 +302,9 @@ function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps; messageT
   const slim = () => props.part.source.slim === true, image = () => nativeAttachmentImage(props.part.source), ids = () => [props.part.messageID], fill = () => props.body.activityMaterialization?.state(ids());
   effect(() => { if (slim() && props.body.current() && props.body.activityMaterialization) untracked(() => { void props.body.activityMaterialization?.request(ids(), { automatic: true }); }); });
   return <If when={slim()} else={<NativeAttachmentCard file={props.part.source} target={props.body.target} current={props.body.current} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.body.stagedAttachmentPreview} maxWidth={props.messageThumbnail ? undefined : markdownImageMaxWidth(props.body, props.body.target.kind === 'assistant' ? { contact: true, outgoing: nativeMessageRole(props.body.row.head) === 'user' } : undefined)} messageGallery={props.body.imageGallery?.(props.part.messageID)} galleryKey={sessionAttachmentMediaKey(props.part.key)} galleryOrder={imageGalleryOrder(props.body, props.part)} onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
-    <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full overflow-hidden rounded-lg border border-border/40 bg-muted/10' : 'w-full overflow-hidden rounded-xl bg-secondary'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44 }}>
+    <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full overflow-hidden rounded-lg border' : 'w-full overflow-hidden rounded-xl'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44, ...(props.messageThumbnail && image() ? messageThumbnailStyle() : { backgroundColor: token('secondary') }) }}>
       <If when={image() && props.body.current() && !!props.body.activityMaterialization && !fill()?.failed && !fill()?.empty}><NativeImageLoadingPlaceholder active={props.body.current()} /></If>
-      <If when={!image() || fill()?.failed || fill()?.empty}><Text class="text-xs text-muted-foreground">{fill()?.loading ? '' : t('mobile.files.error.readUnavailable')}</Text><If when={!fill()?.loading && !!props.body.activityMaterialization}><Button class="min-h-8 px-2" onPress={() => { if (props.body.current()) void props.body.activityMaterialization?.request(ids()); }}><Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If></If>
+      <If when={!image() || fill()?.failed || fill()?.empty}><Text class="text-xs" style={{ color: token('muted-foreground') }}>{fill()?.loading ? '' : t('mobile.files.error.readUnavailable')}</Text><If when={!fill()?.loading && !!props.body.activityMaterialization}><Button class="min-h-8 px-2" onPress={() => { if (props.body.current()) void props.body.activityMaterialization?.request(ids()); }}><Text class="text-xs" style={{ color: token('foreground') }}>{t('chat.questionDelegate.retry')}</Text></Button></If></If>
     </View>
   </If>;
 }
@@ -373,10 +374,10 @@ function CompactionSeparator(props: { part: SessionCompactionPart; body: BodyPro
   const label = () => t(failed() ? 'chat.activity.compactionFailed' : running() ? 'chat.activity.compacting' : 'chat.activity.compactionCompleted');
   return <View testID={`compaction-${props.part.messageID}`}>
     <View class="min-h-7 flex-row items-center gap-3" accessibilityLiveRegion={running() ? 'polite' : undefined}>
-      <View class="flex-1 border-t border-border" accessibilityElementsHidden />
+      <View class="flex-1 border-t" style={{ borderColor: token('border') }} accessibilityElementsHidden />
       <If when={!!summary()} else={<Text class="text-muted-foreground" accessibilityLabel={(failed() ? resolveAssistantErrorPresentation(props.part.error, t)?.text : undefined) ?? label()} style={metaStyle({ opacity: failed() ? 0.85 : 1 })}>{label()}</Text>}>
-        <View role="button" accessible testID={`compaction-toggle-${props.part.messageID}`} class="min-h-7 px-2 flex-row items-center gap-1 rounded-lg active:bg-foreground/6" accessibilityLabel={label()} accessibilityState={{ expanded: expanded() }} onPress={() => { if (!props.body.current()) return; chatPressFeedback(); if (props.body.compactionDisclosure) props.body.compactionDisclosure.toggle(props.part.id); else local.set(!expanded()); }}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{label()}</Text><View accessible={false} style={{ transform: [{ rotate: expanded() ? 180 : 0 }] }}><Icon name="arrow-down-s" size={16} color={token('muted-foreground')} /></View></View>
-      </If><View class="flex-1 border-t border-border" accessibilityElementsHidden />
+        <View role="button" accessible testID={`compaction-toggle-${props.part.messageID}`} class="min-h-7 px-2 flex-row items-center gap-1 rounded-lg" activeStyle={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 6%, transparent)` }} accessibilityLabel={label()} accessibilityState={{ expanded: expanded() }} onPress={() => { if (!props.body.current()) return; chatPressFeedback(); if (props.body.compactionDisclosure) props.body.compactionDisclosure.toggle(props.part.id); else local.set(!expanded()); }}><Text style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{label()}</Text><View accessible={false} style={{ transform: [{ rotate: expanded() ? 180 : 0 }] }}><Icon name="arrow-down-s" size={16} color={token('muted-foreground')} /></View></View>
+      </If><View class="flex-1 border-t" style={{ borderColor: token('border') }} accessibilityElementsHidden />
     </View>
     <If when={expanded() && !!summary()}><View class="py-2"><NativeMessageText testID={`compaction-summary-${props.part.messageID}`} markdown={summary()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, running())} current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} messageID={props.part.messageID} maxWidth={markdownImageMaxWidth(props.body)} />} streamFade={running()} streamFadeKey={`compaction:${props.part.id}`} class="text-foreground" style={stableMarkdownTextStyle('assistant')} styles={stableTranscriptMarkdownStyles('assistant')} codeBlockActions={CODE_BLOCK_ACTIONS} /></View></If>
   </View>;
@@ -407,7 +408,7 @@ function ContactBody(props: { body: BodyProps }) {
   const outgoing = () => message().role === 'user' && message().contextRaw?.role !== 'peer';
   const showSendMark = () => outgoing() && !!body.userSendState;
   const content = () => <>
-    <If when={message().contextRaw?.role === 'peer'}><Text class="px-1 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('assistants.contact.peer.from', { name: text(message().contextRaw?.fromAssistantName) || text(message().contextRaw?.fromAssistantID) })}</Text></If>
+    <If when={message().contextRaw?.role === 'peer'}><Text class="px-1" style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{t('assistants.contact.peer.from', { name: text(message().contextRaw?.fromAssistantName) || text(message().contextRaw?.fromAssistantID) })}</Text></If>
     <If when={excerpt() !== undefined}><Text testID={`assistant-reply-origin-${parts()[0]?.key}`} class="px-1 text-muted-foreground" style={metaStyle({ numberOfLines: 1 })}>{excerpt() ? t('assistants.contact.turn.replyTo', { excerpt: excerpt()! }) : t('assistants.contact.turn.replyToAttachment')}</Text></If>
     <Each of={parts()} key={p => p.key}>{(p, i) => <Part part={p()} body={body} inActivity={false} filesHidden={false} onClamp={() => {}} joinedBefore={i() === 0 ? body.row.contact?.joinedBefore : isContactBubblePart(parts()[i() - 1])} joinedAfter={i() === parts().length - 1 ? body.row.contact?.joinedAfter : isContactBubblePart(parts()[i() + 1])} />}</Each>
   </>;
@@ -419,7 +420,7 @@ function ContactBody(props: { body: BodyProps }) {
           <View class="gap-2 min-w-0" style={{ flexShrink: 1 }}>{content()}</View>
         </View>
       </If>
-    }><Text role="alert" class="self-center text-center text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{t('assistants.contact.sendFailed')}</Text></If>
+    }><Text role="alert" class="self-center text-center" style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 16 }}>{t('assistants.contact.sendFailed')}</Text></If>
   </View>;
 }
 
@@ -464,7 +465,7 @@ function SessionBody(props: BodyProps) {
         <If when={!plan().locked && plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} size={12} /></If>
       </Button></If>
       <If when={activityNodes().length > 0}><View><Nodes nodes={activityNodes()} body={props} inActivity replyNodes={replyNodes()} /></View></If>
-      <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} class="min-h-9 flex-row items-center gap-2"><If when={fill()?.loading} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}><NativeToolOrb current={props.current} /></If></View></If>
+      <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} class="min-h-9 flex-row items-center gap-2"><If when={fill()?.loading} else={<Text style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}><NativeToolOrb current={props.current} /></If></View></If>
     </If>
     <If when={inlineVisible()}><If when={userAttachments()} else={<Nodes nodes={plan().inline} body={props} filesHidden={filesHidden()} onClamp={setUserClamp} replyNodes={replyNodes()} />}>{g => <><SessionUserAttachmentsBubble body={props} texts={g().texts} files={g().files} filesHidden={filesHidden()} onClamp={setUserClamp} /><Nodes nodes={g().remaining} body={props} replyNodes={replyNodes()} /></>}</If></If>
     <If when={!props.target.remote && !!props.autoRead && !!props.autoReadScope && props.autoRead.state().running}><NativeAutoReadBody autoRead={props.autoRead!} scope={props.autoReadScope!} sessionID={props.target.id} row={props.row} plan={plan()} streaming={props.streaming === true} /></If>

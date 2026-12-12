@@ -1,4 +1,5 @@
-import { colorScheme, Image, lifecycle, reduceMotion, Text, token, View } from 'nsh';
+import { Image, lifecycle, reduceMotion, Text, View } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';

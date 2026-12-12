@@ -92,6 +92,7 @@ function createRuntime(modules: Record<string, unknown>) {
       If,
       Each,
       require(id: string) {
+        if (id === './appearance-colors') return modules.nsh;
         if (id in modules) return modules[id];
         if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
           const nshMod = modules.nsh as Record<string, unknown> | undefined;

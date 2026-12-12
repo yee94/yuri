@@ -185,7 +185,7 @@ test('mounts once but keeps Registration.config live across refs, edits, inactiv
   imports['./chat-identity-core'] = await import('./chat-identity-core');
   const exports: { desktopUsesInlineChips?: () => boolean; NativeComposerInlineChips?: (props: unknown) => { type: string; props: Record<string, unknown> } } = {};
   const h = (type: string, props: Record<string, unknown>) => ({ type, props });
-  vm.runInNewContext(js, { exports, h, require: (name: string) => { if (!(name in imports)) throw new Error(`Unmocked import ${name}`); return imports[name]; } }, { filename: 'native-composer-inline-chips.tsx' });
+  vm.runInNewContext(js, { exports, h, require: (name: string) => { if (name === './appearance-colors') return imports.nsh; if (!(name in imports)) throw new Error(`Unmocked import ${name}`); return imports[name]; } }, { filename: 'native-composer-inline-chips.tsx' });
   expect(components).toEqual(['yuri.composer.inlineChips']);
   expect(exports.desktopUsesInlineChips!()).toBe(true);
   platform.os = 'linux';

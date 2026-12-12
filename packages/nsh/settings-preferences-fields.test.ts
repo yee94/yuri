@@ -26,7 +26,7 @@ vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
 }).outputText, { exports, jsx, If: 'If', Each: 'Each', require: (id: string) => {
   imports.push(id);
-  if (id === 'nsh') return { Text: 'Text', View: 'View', token: (name: string) => name, effect: () => {}, lifecycle: () => 'active', reduceMotion: () => false, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+  if (id === 'nsh' || id === './appearance-colors') return { Text: 'Text', View: 'View', token: (name: string) => name, effect: () => {}, lifecycle: () => 'active', reduceMotion: () => false, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
   if (id === 'nsh/base') return { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup' };
   if (id === './i18n') return { t: (key: string) => key };
   if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
@@ -37,7 +37,7 @@ function nodes(value: unknown): Node[] {
   if (Array.isArray(value)) return value.flatMap(nodes);
   if (!value || typeof value !== 'object' || !('props' in value)) return [];
   const node = value as Node;
-  if (node.type === 'If') return node.props.when ? nodes(node.children) : [];
+  if (node.type === 'If') return nodes(node.props.when ? node.children : node.props.else);
   if (node.type === 'Each') return (node.props.of as unknown[]).flatMap((item, index) => node.children.flatMap(child => nodes((child as (item: () => unknown, index: () => number) => unknown)(() => item, () => index))));
   if (typeof node.type === 'function') return nodes(node.type(node.props));
   return [node, ...nodes(node.children)];
@@ -53,7 +53,7 @@ const controls = (rendered: Node[]) => rendered.filter(node => node.type === 'Bu
 test('scope matches exactly four keys and has no persistence/runtime/component-owner dependency', () => {
   expect(fields.map(field => field.key)).toEqual(['fileEditorKeymap', 'chatRenderMode', 'messageStreamTransport', 'diffLayoutPreference']);
   expect(exports.hasPreferenceChoicePresentation('followUpBehavior')).toBe(false);
-  expect(imports).toEqual(['nsh', 'nsh/base', './i18n', './appearance', './settings-controls']);
+  expect(imports).toEqual(['nsh', './appearance-colors', 'nsh/base', './i18n', './appearance', './settings-controls']);
 });
 
 test.each(fields)('$key renders its real options once and delivers exact raw values only on explicit activation', field => {
@@ -220,7 +220,7 @@ function animatedFixture(key = 'chatRenderMode') {
     setInterval(work: () => void, period: number) { periods.push(period); retained.push(work); timers.set(++timerID, work); return timerID; },
     clearInterval(id: number) { timers.delete(id); },
     require(id: string) {
-      if (id === 'nsh') return { View: 'View', Text: 'Text', token: (name: string) => name, signal: <T>(value: T) => {
+      if (id === 'nsh' || id === './appearance-colors') return { View: 'View', Text: 'Text', token: (name: string) => name, signal: <T>(value: T) => {
         const result = signal(value), set = result.set;
         result.set = next => { publications++; published.push(next); set(next); }; return result;
       }, effect, cleanup: (work: () => void) => finalizers.push(work), lifecycle, reduceMotion: reduced };

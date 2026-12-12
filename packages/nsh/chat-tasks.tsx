@@ -1,4 +1,5 @@
-import { cleanup, computed, createMotion, effect, Image, lifecycle, List, Overlay, platform, reduceMotion, signal, Text, token, View, windowSize, type ListRef, type TextStyle, type ViewRef } from 'nsh';
+import { cleanup, computed, createMotion, effect, Image, lifecycle, List, Overlay, platform, reduceMotion, signal, Text, View, windowSize, type ListRef, type TextStyle, type ViewRef } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import type { TodoStatus } from '../ui/src/components/chat/todo/todoStatus';
 import { nativeToolPaletteTokens } from './appearance';

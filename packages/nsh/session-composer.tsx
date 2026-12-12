@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, effect, keymap, platform, signal, Text, token, untracked, View, type JSX, type ViewRef } from 'nsh';
+import { cleanup, effect, keymap, platform, signal, Text, untracked, View, type JSX, type ViewRef } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, Input, type InputProps } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { chatPressFeedback } from './chat-haptics';

@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, keyboardFrame, platform, reduceMotion, safeArea, signal, Scroll, Text, token, View, type ViewStyle } from 'nsh';
+import { cleanup, computed, keyboardFrame, platform, reduceMotion, safeArea, signal, Scroll, Text, View, type ViewStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet as Sheet } from './native-sheet';

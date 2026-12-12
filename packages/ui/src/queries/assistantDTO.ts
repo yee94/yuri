@@ -1,5 +1,17 @@
 import type { Message, Part } from '@/lib/opencode/v2-types';
-import type { AssistantAttachmentDescriptor } from '@/lib/assistant-attachment-upload';
+
+/**
+ * Frozen structural descriptor stored in the assistant contact DB after upload.
+ * UI never invents a second attachment store — this is the durable reference.
+ */
+export type AssistantAttachmentDescriptor = {
+  type: 'file';
+  attachmentID: string;
+  sha256: string;
+  size: number;
+  mime: string;
+  filename?: string;
+};
 
 export type AssistantSource = 'composer' | 'ios-share' | 'android-share';
 export type AssistantMode = 'continuous' | 'stateless';

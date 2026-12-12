@@ -197,7 +197,10 @@ it('keeps unrelated partial status failure independent, but failed session bound
     if (path.includes('/message?')) return page(20, null, 1);
     return normal(path, method, body);
   };
-  await chat.load(); expect(notices.at(-1)?.authority).toBe('successful-history'); expect(chat.error()).toContain('status');
+  await chat.load();
+  expect(notices.at(-1)?.authority).toBe('successful-history');
+  expect(chat.messages().length).toBeGreaterThan(0);
+  expect(chat.error()).toBe('');
   footprint.set(0);
   read = (path, method, body) => {
     if (path.startsWith(`/api/session/${target.id}?`)) throw new Error('fixture boundary failure');
@@ -205,6 +208,7 @@ it('keeps unrelated partial status failure independent, but failed session bound
     return normal(path, method, body);
   };
   await chat.load(false, ['messages']); expect(notices.at(-1)?.authority).toBe('failure'); expect(footprint()).toBe(0);
+  expect(chat.error()).toContain('fixture boundary failure');
 });
 
 it('stages disjoint sliding tails without adopting their rows and clears gap only with the final successful batch', async () => {

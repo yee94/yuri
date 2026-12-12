@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, effect, signal, token, untracked, windowSize, List, Text, View, type Accessor, type JSX, type ListRef } from 'nsh';
+import { cleanup, computed, effect, signal, untracked, windowSize, List, Text, View, type Accessor, type JSX, type ListRef } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { createMixedReferenceSearch, type MixedReferenceSearchState, type ReferenceCandidate, type ReferenceScope } from './composer-references';

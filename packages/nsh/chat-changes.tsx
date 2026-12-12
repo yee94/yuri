@@ -1,5 +1,6 @@
 import { mobilePressClass } from './mobile-press-motion';
 import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, safeArea, Scroll, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { navigationIconActionClass } from './navigation-actions';
@@ -33,7 +34,7 @@ let wrapPreferenceSave = Promise.resolve();
 let diffLayoutOverride: 'unified' | 'split' | null = null;
 
 const ComposerChangeStats = (p: { insertions: number; deletions: number }) => (
-  <><If when={p.insertions > 0}><Text class="shrink-0 text-xs font-mono text-success" style={{ numberOfLines: 1 }}>+{p.insertions}</Text></If><If when={p.deletions > 0}><Text class="shrink-0 text-xs font-mono text-destructive" style={{ numberOfLines: 1 }}>−{p.deletions}</Text></If></>
+  <><If when={p.insertions > 0}><Text class="shrink-0 text-xs font-mono" style={{ color: token('success'), numberOfLines: 1 }}>+{p.insertions}</Text></If><If when={p.deletions > 0}><Text class="shrink-0 text-xs font-mono" style={{ color: token('destructive'), numberOfLines: 1 }}>−{p.deletions}</Text></If></>
 );
 
 /** Same authoritative workspace status and pure summary rules as PendingChangesBar. */
@@ -73,22 +74,22 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
       <Sheet testID="composer-changed-files" open={expanded() && !ui.pendingFile()} detents={[.5, 1]} closeOnSwipe onOpenChange={e => { if (!e.open && !ui.pendingFile()) setExpanded(false); }} onClose={summaryDismissed} popupClass="bg-background">
         <View class="flex-1" style={{ paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
           <View testID="composer-changes-summary" class="min-h-14 shrink-0 flex-row items-center gap-2 px-4">
-            <Text class="min-w-0 shrink text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{fileCount()}</Text>
+            <Text class="min-w-0 shrink text-sm font-semibold" style={{ color: token('foreground'), numberOfLines: 1 }}>{fileCount()}</Text>
             <ComposerChangeStats insertions={summary().insertions} deletions={summary().deletions} /><View class="flex-1" />
             <Button testID="composer-changes-close" class={diffAction()} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => setExpanded(false)}><Icon name="close" size={18} /></Button>
           </View>
           <Each of={failed()} key={([d]) => d}>{item => {
             const [d, o] = item(), label = labels ? labels.get(d) ?? d : '';
-            return <View class="gap-1 px-4 pb-2"><Text role="alert" class="text-xs text-muted-foreground">{label ? `${label}: ${t('gitView.toast.refreshRepositoryFailed')}` : t('gitView.toast.refreshRepositoryFailed')}</Text><Button testID={multi ? `composer-changes-expanded-retry-${d}` : 'composer-changes-expanded-retry'} class="self-start min-h-8 px-2 rounded-lg bg-secondary items-center justify-center" disabled={o.state().loading} onPress={() => { void o.reader.refresh(); }}><Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></View>;
+            return <View class="gap-1 px-4 pb-2"><Text role="alert" class="text-xs" style={{ color: token('muted-foreground') }}>{label ? `${label}: ${t('gitView.toast.refreshRepositoryFailed')}` : t('gitView.toast.refreshRepositoryFailed')}</Text><Button testID={multi ? `composer-changes-expanded-retry-${d}` : 'composer-changes-expanded-retry'} class="self-start min-h-8 px-2 rounded-lg items-center justify-center" style={{ backgroundColor: token('secondary') }} disabled={o.state().loading} onPress={() => { void o.reader.refresh(); }}><Text class="text-xs" style={{ color: token('foreground') }}>{t('chat.questionDelegate.retry')}</Text></Button></View>;
           }}</Each>
           <List testID="composer-changes-list" class="flex-1 px-2" contentInset={{ bottom: safeArea().bottom }} each={fileKeys()} keyExtractor={k => k}>{k => {
             const file = () => filesByKey().get(k());
-            return <If when={!!file()}><Button testID={`composer-change-${file()?.displayPath}`} class={`min-h-11 px-2 flex-row items-center gap-2 ${mobilePressClass('row')} rounded-xl`} onPress={() => { const i = file(); if (i) openFile(i.directory, i.relativePath, i.hasStagedChanges && !i.hasWorkingChanges); }}><NativeFileTypeIcon path={file()?.relativePath ?? ''} size={14} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file()?.displayPath}</Text><ComposerChangeStats insertions={file()?.insertions ?? 0} deletions={file()?.deletions ?? 0} /></Button></If>;
+            return <If when={!!file()}><Button testID={`composer-change-${file()?.displayPath}`} class={`min-h-11 px-2 flex-row items-center gap-2 ${mobilePressClass('row')} rounded-xl`} onPress={() => { const i = file(); if (i) openFile(i.directory, i.relativePath, i.hasStagedChanges && !i.hasWorkingChanges); }}><NativeFileTypeIcon path={file()?.relativePath ?? ''} size={14} /><Text class="min-w-0 flex-1 text-sm" style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file()?.displayPath}</Text><ComposerChangeStats insertions={file()?.insertions ?? 0} deletions={file()?.deletions ?? 0} /></Button></If>;
           }}</List>
         </View>
       </Sheet>
-      <If when={summary().count > 0}><Button testID="composer-changes" class="min-h-7 min-w-0 self-start max-w-full flex-row items-center justify-start gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => { if (!expanded() && !ui.pendingFile() && !ui.openedDirectory() && admitted()) { Keyboard.dismiss(); setExpanded(true); refresh(); } }}><Icon name="file-edit" size={12} /><Text class="shrink-0 text-xs text-foreground">{fileCount()}</Text><ComposerChangeStats insertions={summary().insertions} deletions={summary().deletions} /><Icon name="arrow-right-s" size={12} /></Button></If>
-      <If when={failed().length > 0 && (multi ? summary().count === 0 : noSnapshot()) && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={failed().every(([, o]) => o.state().loading)} onPress={() => { for (const [, o] of failed()) if (!o.state().loading) void o.reader.refresh(); }}><Text class="text-xs text-muted-foreground">{t('mobile.menu.changes')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
+      <If when={summary().count > 0}><Button testID="composer-changes" class="min-h-7 min-w-0 self-start max-w-full flex-row items-center justify-start gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => { if (!expanded() && !ui.pendingFile() && !ui.openedDirectory() && admitted()) { Keyboard.dismiss(); setExpanded(true); refresh(); } }}><Icon name="file-edit" size={12} /><Text class="shrink-0 text-xs" style={{ color: token('foreground') }}>{fileCount()}</Text><ComposerChangeStats insertions={summary().insertions} deletions={summary().deletions} /><Icon name="arrow-right-s" size={12} /></Button></If>
+      <If when={failed().length > 0 && (multi ? summary().count === 0 : noSnapshot()) && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={failed().every(([, o]) => o.state().loading)} onPress={() => { for (const [, o] of failed()) if (!o.state().loading) void o.reader.refresh(); }}><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('mobile.menu.changes')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
     </View>
     <If when={ui.openedDirectory() !== null}><NativeChangesSheet source={{ kind: 'workspace', directory: ui.openedDirectory()!, workspaceDirectories: directories }} workspace={workspace} open active={props.active} onClose={() => setUi('openedDirectory', null)} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
@@ -131,7 +132,7 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
       <If when={multi && !owner().state().path}>
         <View style={{ height: 52 }}><Scroll horizontal contentClass="px-3 py-1 flex-row gap-2 items-center"><Each of={directories}>{dir => {
           const bound = owners.get(dir())!, isSelected = () => sheet.selected() === dir(), count = () => bound.snapshot()?.isClean === false ? bound.snapshot()?.files.length ?? 0 : 0;
-          return <Button testID={`changes-repo-${dir()}`} accessibilityLabel={dir()} class={`min-h-11 rounded-lg px-3 flex-row items-center gap-2 ${isSelected() ? 'bg-secondary' : ''} ${mobilePressClass('row')}`} onPress={() => selectDirectory(dir())}><Text class={isSelected() ? 'text-sm font-semibold text-foreground' : 'text-sm text-muted-foreground'} style={{ numberOfLines: 1 }}>{labels?.get(dir()) ?? dir()}</Text><If when={count() > 0}><Text class="text-xs text-muted-foreground">{count()}</Text></If><If when={!!bound.state().error}><Icon name="error-warning" size={14} /></If></Button>;
+          return <Button testID={`changes-repo-${dir()}`} accessibilityLabel={dir()} class={`min-h-11 rounded-lg px-3 flex-row items-center gap-2 ${mobilePressClass('row')}`} style={{ backgroundColor: isSelected() ? token('secondary') : 'transparent' }} onPress={() => selectDirectory(dir())}><Text class={isSelected() ? 'text-sm font-semibold' : 'text-sm'} style={{ color: isSelected() ? token('foreground') : token('muted-foreground'), numberOfLines: 1 }}>{labels?.get(dir()) ?? dir()}</Text><If when={count() > 0}><Text class="text-xs" style={{ color: token('muted-foreground') }}>{count()}</Text></If><If when={!!bound.state().error}><Icon name="error-warning" size={14} /></If></Button>;
         }}</Each></Scroll></View>
       </If>
       <Each of={[owner().reader]} key={r => r}>{() => {
@@ -152,8 +153,8 @@ function NativeChangesHeader(props: { owner: Owner; repoLabel?: string; onClose:
   return <View testID="changes-header" class="min-h-14 shrink-0 flex-row items-center gap-2 px-4">
     <If when={!!state().path}><Button testID="changes-back" class={diffAction()} accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={18} /></Button></If>
     <View class="flex-1 min-w-0">
-      <Text class={`${isList() ? 'text-base' : 'text-sm'} font-semibold text-foreground`} style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{state().path.split('/').pop() || t('mobile.nav.changes')}</Text>
-      <If when={!!subtitle()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{subtitle()}</Text></If>
+      <Text class={`${isList() ? 'text-base' : 'text-sm'} font-semibold`} style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{state().path.split('/').pop() || t('mobile.nav.changes')}</Text>
+      <If when={!!subtitle()}><Text class="text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{subtitle()}</Text></If>
     </View>
     {props.actions}
     <Button testID="changes-close" class={diffAction()} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={18} /></Button>
@@ -167,9 +168,9 @@ function NativeChangesContent(props: { owner: Owner; active: boolean; bottomInse
     <If when={!state().path && reader.source.kind === 'turn'}>
       <List class="flex-1 px-2" contentInset={{ bottom: props.bottomInset }} each={history()} keyExtractor={f => f.path}>{file => {
         const p = () => file().path, dir = () => p().slice(0, Math.max(0, p().lastIndexOf('/')));
-        return <Button testID={`changes-history-file-${p()}`} class={`min-h-11 px-2.5 flex-row items-center gap-2 rounded-xl ${mobilePressClass('row')}`} onPress={() => { void reader.select(p()); }}><NativeFileTypeIcon path={p()} /><View class="flex-1 min-w-0"><Text class="text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{p().split('/').pop()}</Text><If when={!!dir()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{dir()}</Text></If></View><ComposerChangeStats insertions={file().additions ?? 0} deletions={file().deletions ?? 0} /></Button>;
+        return <Button testID={`changes-history-file-${p()}`} class={`min-h-11 px-2.5 flex-row items-center gap-2 rounded-xl ${mobilePressClass('row')}`} onPress={() => { void reader.select(p()); }}><NativeFileTypeIcon path={p()} /><View class="flex-1 min-w-0"><Text class="text-sm" style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{p().split('/').pop()}</Text><If when={!!dir()}><Text class="text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{dir()}</Text></If></View><ComposerChangeStats insertions={file().additions ?? 0} deletions={file().deletions ?? 0} /></Button>;
       }}</List>
-      <If when={history().length === 0}><Text class="p-4 text-muted-foreground">{t('diffView.state.noLastTurnChanges')}</Text></If>
+      <If when={history().length === 0}><Text class="p-4" style={{ color: token('muted-foreground') }}>{t('diffView.state.noLastTurnChanges')}</Text></If>
     </If>
     <If when={!!state().path}><NativeChangeDiff owner={props.owner} bottomInset={props.bottomInset} onOpenPreview={props.onOpenPreview} diffLayoutPreference={props.diffLayoutPreference} repoLabel={props.repoLabel} onClose={props.onClose} /></If>
   </View>;
@@ -202,18 +203,18 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
   const imageSides = () => [{ side: 'before', value: state().diff?.before }, { side: 'after', value: state().diff?.after }].filter(i => typeof i.value === 'string' && dataImagePattern.test(i.value));
   return <View class="flex-1">
     <NativeChangesHeader owner={props.owner} repoLabel={props.repoLabel} onClose={props.onClose} actions={actions} />
-    <If when={state().diffTooLarge}><Text testID="changes-diff-too-large" role="alert" class="px-4 text-sm text-muted-foreground">{t('mobile.changes.diffDetail.tooLarge')}</Text></If>
+    <If when={state().diffTooLarge}><Text testID="changes-diff-too-large" role="alert" class="px-4 text-sm" style={{ color: token('muted-foreground') }}>{t('mobile.changes.diffDetail.tooLarge')}</Text></If>
     <If when={!!state().diffError && !state().diff}><NativeFilePreviewUnavailable error testID="changes-diff-unavailable" message={t(state().diffUnavailable ? 'mobile.changes.diffDetail.historyUnavailable' : 'diffView.state.failedToLoadDiff')} retry={state().diffUnavailable ? undefined : () => { void reader.retryDiff(); }} retryTestID="changes-diff-refresh" retryLabel={t('diffView.actions.retry')} /></If>
     <NativeToast testID="changes-diff-error" message={inlineError() ? { kind: 'error', title: inlineError(), action: state().diffLoading ? undefined : { label: t('diffView.actions.retry'), onPress: () => { void reader.retryDiff(); } } } : null} />
-    <If when={state().diff?.isBinary}><Text class="p-4 text-muted-foreground">{t('diffView.binary.unavailable')}</Text></If>
+    <If when={state().diff?.isBinary}><Text class="p-4" style={{ color: token('muted-foreground') }}>{t('diffView.binary.unavailable')}</Text></If>
     <If when={!!state().diff && !state().diff?.isBinary && image()}>
-      <If when={reader.source.kind === 'turn' && imageSides().length > 0} else={<Text testID="changes-image-unavailable" class="p-4 text-muted-foreground">{t('mobile.changes.diffDetail.imageUnavailable')}</Text>}>
-        <Scroll testID="changes-history-images" class="flex-1" contentInset={{ bottom: props.bottomInset }}><Each of={imageSides()}>{i => <View class="p-4 gap-2"><Text class="text-xs text-muted-foreground">{t(i().side === 'before' ? 'diffView.image.original' : state().diff?.before ? 'diffView.image.modified' : 'diffView.image.new')}</Text><Image src={i().value!} accessibilityLabel={t(i().side === 'before' ? 'diffView.image.originalAlt' : 'diffView.image.modifiedAlt', { path: state().path })} style={{ width: windowSize().width - 32, height: windowSize().height * .45, objectFit: 'contain' }} onError={() => setDiffUi('viewError', t('diffView.state.failedToLoadDiff'))} /></View>}</Each></Scroll>
+      <If when={reader.source.kind === 'turn' && imageSides().length > 0} else={<Text testID="changes-image-unavailable" class="p-4" style={{ color: token('muted-foreground') }}>{t('mobile.changes.diffDetail.imageUnavailable')}</Text>}>
+        <Scroll testID="changes-history-images" class="flex-1" contentInset={{ bottom: props.bottomInset }}><Each of={imageSides()}>{i => <View class="p-4 gap-2"><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t(i().side === 'before' ? 'diffView.image.original' : state().diff?.before ? 'diffView.image.modified' : 'diffView.image.new')}</Text><Image src={i().value!} accessibilityLabel={t(i().side === 'before' ? 'diffView.image.originalAlt' : 'diffView.image.modifiedAlt', { path: state().path })} style={{ width: windowSize().width - 32, height: windowSize().height * .45, objectFit: 'contain' }} onError={() => setDiffUi('viewError', t('diffView.state.failedToLoadDiff'))} /></View>}</Each></Scroll>
       </If>
     </If>
     <If when={textDiff()}>
       <Each of={state().diff ? [state().diff!] : []} key={d => d}>{d => <NativeDiffDocument diff={d()} wrap={diffUi.wrap()} layout={layout()} current={() => reader.current() && state().diff === d()} targetLine={reader.source.targetLine} onReady={(_r, h) => setDiffUi({ hunks: h, ready: true, viewError: '' })} onError={() => setDiffUi('viewError', t('diffView.state.failedToLoadDiff'))} />}</Each>
-      <If when={diffUi.ready() && !first()}><Text class="p-4 text-muted-foreground">{t('diffView.state.cleanWorkingTree')}</Text></If>
+      <If when={diffUi.ready() && !first()}><Text class="p-4" style={{ color: token('muted-foreground') }}>{t('diffView.state.cleanWorkingTree')}</Text></If>
     </If>
   </View>;
 }

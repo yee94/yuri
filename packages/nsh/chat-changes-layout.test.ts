@@ -40,6 +40,7 @@ function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight
       lifecycle: () => 'active', platform: { os }, host: { on: () => () => {} }, Keyboard: { dismiss: () => {} }, Clipboard: { writeText: vi.fn(async () => {}) },
       Storage: { getItem: async () => null, setItem: async () => {} }, View: 'View', Text: 'Text', Scroll: 'Scroll', List: 'List', Overlay: 'Overlay', Image: 'Image' },
     'nsh/base': { Button: 'Button', DiffView: 'DiffView' }, './native-sheet': { NativeSheet: 'Sheet' },
+    './appearance-colors': { token: (name: string) => `var(--${name})` },
     './error-notice': { NativeToast: 'NativeToast' },
     '../ui/src/components/chat/changedFiles': { extractGitChangedFiles: () => [], summarizeGitChangedFiles: () => ({ count: 1, insertions: 1, deletions: 1 }) },
     '../ui/src/components/chat/lib/turns/workspaceTurnChanges': {},
@@ -421,7 +422,7 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
     };
     vm.runInNewContext(javascript, {
       exports,
-      require: (name: string) => { if (!(name in imports)) throw new Error('Unbound workspace import: ' + name); return imports[name]; },
+      require: (name: string) => { if (name === './appearance-colors') return imports.nsh; if (!(name in imports)) throw new Error('Unbound workspace import: ' + name); return imports[name]; },
       h, Fragment: 'Fragment', If: 'If', Each: 'Each',
     });
     const draft = createChangesDraft();

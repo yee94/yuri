@@ -1,7 +1,7 @@
-import type { useI18n } from '../../lib/i18n';
+import type { I18nContextValue } from '../../lib/i18n/react-context';
 import type { ContextItem, ContextPartKind } from './contextWindowMap';
 
-type Translate = ReturnType<typeof useI18n>['t'];
+type Translate = I18nContextValue['t'];
 
 export const PART_LABEL_KEYS = {
   system: 'contextSidebar.window.part.system',

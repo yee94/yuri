@@ -1,4 +1,5 @@
 import type { Session } from '@/lib/opencode/v2-types';
+import type { SessionIndexSession } from '@/types/session-index';
 
 import { subscribeYuriEvents } from '@/lib/yuriEvents';
 import { runtimeFetch } from './runtime-fetch';
@@ -6,17 +7,7 @@ import { getRuntimeGeneration, getRuntimeTransportIdentity } from './runtime-swi
 import { normalizePath } from './pathNormalization';
 import type { SessionCheckout } from './worktrees/sessionWorktreeMetadata';
 
-/**
- * Session-index summary row. `time.pinned` is ISO/null (null or absent = unpinned).
- * `time.settled` is a Host-projected timestamp, present only while the session is settled.
- */
-export type SessionIndexSession = Session & {
-  hasChildren?: boolean;
-  time: Session['time'] & {
-    pinned?: string | number | null;
-    settled?: number | null;
-  };
-};
+export type { SessionIndexSession };
 
 export type SessionIndexDirectory = {
   directory: string;

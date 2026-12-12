@@ -150,7 +150,7 @@ async function productionFixture(initialActive = true) {
     const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename,
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
     const exports: Record<string, unknown> = {};
-    vm.runInNewContext(output, { exports, jsx, If: 'If', Each: 'Each', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected production component import: ' + id); return modules[id]; } });
+    vm.runInNewContext(output, { exports, jsx, If: 'If', Each: 'Each', require: (id: string) => { if (id === './appearance-colors') return modules.nsh; if (id === './glass-surface') return { hasMacGlass: () => false }; if (!(id in modules)) throw new Error('Unexpected production component import: ' + id); return modules[id]; } });
     return exports;
   };
   const runtime = evaluate('runtime.ts'); modules['./runtime'] = runtime;

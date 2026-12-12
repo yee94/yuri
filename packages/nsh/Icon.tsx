@@ -1,4 +1,5 @@
-import { Image, platform, token, type ImageStyle } from 'nsh';
+import { Image, platform, type ImageStyle } from 'nsh';
+import { token } from './appearance-colors';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { nativeControlScale } from './native-density';
 

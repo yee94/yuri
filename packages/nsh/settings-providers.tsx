@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, effect, platform, Scroll, Text, token, untracked, View } from 'nsh';
+import { cleanup, effect, platform, Scroll, Text, untracked, View } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
 import { nativeDensity } from './appearance';

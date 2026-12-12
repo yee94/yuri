@@ -1,4 +1,5 @@
-import { Clipboard, colorScheme, computed, platform, safeArea, Scroll, signal, Text, token, View, type JSX, type TextStyle } from 'nsh';
+import { Clipboard, computed, platform, safeArea, Scroll, signal, Text, View, type JSX, type TextStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, Menu, MenuButton, MenuItem } from 'nsh/base';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { chatPressFeedback } from './chat-haptics';

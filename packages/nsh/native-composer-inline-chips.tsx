@@ -1,4 +1,5 @@
-import { colorScheme, nativeComponent, platform, token } from 'nsh';
+import { nativeComponent, platform } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import * as appearanceModule from './appearance';
 import { nativeAppearance } from './appearance';
 import { nativeAgentAvatarKey, nativeAgentAvatarSvg } from './chat-identity-core';

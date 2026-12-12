@@ -1,4 +1,5 @@
-import { cleanup, createAnimatedValue, createMotion, effect, lifecycle, platform, reduceMotion, ShaderEffect, signal, Text, token, untracked, View, type TextStyle } from 'nsh';
+import { cleanup, createAnimatedValue, createMotion, effect, lifecycle, platform, reduceMotion, ShaderEffect, signal, Text, untracked, View, type TextStyle } from 'nsh';
+import { token } from './appearance-colors';
 import { androidMotionInFlight } from './glass-surface';
 import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFadeDelay, characterFadePlan, characterFadeTotal, flipPlan, FLIP_DURATION, opaqueGlyphColor } from './text-motion-model';
 

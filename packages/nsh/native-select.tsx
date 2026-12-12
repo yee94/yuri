@@ -1,4 +1,5 @@
-import { cleanup, computed, effect, keymap, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type ListRef } from 'nsh';
+import { cleanup, computed, effect, keymap, List, platform, safeArea, signal, Text, untracked, View, windowSize, type ListRef } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, Popover, Select, type OpenChangeReason, type SelectProps } from 'nsh/base';
 import { NativeSheetSearch } from './sheet-search';
 import { NativeSheet } from './native-sheet';

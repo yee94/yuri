@@ -7,20 +7,10 @@
  * Response must be a complete server JSON descriptor — empty/HTML/204/partial bodies fail closed.
  */
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import type { AssistantAttachmentDescriptor } from '@/queries/assistantDTO';
 import { isRecord } from './value-helpers';
 
-/**
- * Frozen structural descriptor stored in the assistant contact DB after upload.
- * UI never invents a second attachment store — this is the durable reference.
- */
-export type AssistantAttachmentDescriptor = {
-  type: 'file';
-  attachmentID: string;
-  sha256: string;
-  size: number;
-  mime: string;
-  filename?: string;
-};
+export type { AssistantAttachmentDescriptor };
 
 export class AssistantAttachmentUploadError extends Error {
   readonly status: number;

@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, createAnimatedValue, effect, Image, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ViewStyle, type WheelEvent } from 'nsh';
+import { cleanup, createAnimatedValue, effect, Image, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Text, View, windowSize, type JSX, type ViewStyle, type WheelEvent } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { feedbackGeometry } from './error-feedback';
 import { androidMenuSurface } from './glass-surface';

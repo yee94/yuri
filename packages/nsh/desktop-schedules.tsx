@@ -16,6 +16,7 @@ import { Button, Input, TextView } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { formatCompactRunDuration, resolveRunDurationMs } from '../ui/src/lib/scheduledTaskRunDuration';
 import { nativeCodeTextViewStyles } from './appearance';
+import { token } from './appearance-colors';
 import { showNativeConfirm } from './confirm-dialog';
 import { NativeActionMenuButton, showNativeActionSheet, type NativeActionMenuItem } from './native-action-menu';
 import {
@@ -410,7 +411,7 @@ function DesktopRunCard(props: {
             </Button>
           </If>}>
             <Button testID={`desktop-run-open-${props.run.id}`} style={desktopButtonStyle('secondary', 'sm')} hoverStyle={desktopButtonHoverStyle('secondary')} onPress={props.onOpenRun}>
-              <Text class="text-xs text-foreground">{t('sessions.scheduledTasks.script.run.open')}</Text>
+              <Text class="text-xs" style={{ color: p().foreground }}>{t('sessions.scheduledTasks.script.run.open')}</Text>
             </Button>
           </If>
         </View>
@@ -959,8 +960,8 @@ function DesktopScheduleDetailInspector(props: {
               <TextView
                 markdown={text(exec().prompt)}
                 selectable
-                styles={nativeCodeTextViewStyles()}
-                class="text-sm text-foreground"
+                styles={{ ...nativeCodeTextViewStyles(), root: { color: token('foreground') } }}
+                class="text-sm"
               />
             </SettingsRow>
           </SettingsGroup>}><SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')}><ScheduleDependencyWarning dependencies={task().missingDependencies} /><ScheduleCode source={text(exec().source)} label={t('sessions.scheduledTasks.script.editor.code.label')} minRows={24} maxRows={48} /></SettingsGroup></If>

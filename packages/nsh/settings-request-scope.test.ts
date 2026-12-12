@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import * as model from './model';
+import * as modelIdentifier from '../ui/src/lib/modelIdentifier';
 import * as protocol from './settings-protocol';
 import * as collections from './settings-collections-core';
 import * as collectionOperations from './settings-collection-operations';
@@ -72,6 +73,10 @@ function productionPages() {
     './settings-retention-controller': retention,
     './settings-retention-scheduler': { createRetentionScheduler: () => { throw new Error('Unexpected scheduler'); } },
     '../ui/src/lib/session-retention-policy': { RETENTION_DEFAULT_DAYS: 30, RETENTION_MIN_DAYS: 1, RETENTION_MAX_DAYS: 365 },
+    './native-action-menu': { NativeActionMenuButton: 'NativeActionMenuButton' },
+    './gui-live-refresh': { notifyGuiPluginsChanged: vi.fn() },
+    './model-picker': { ModelPicker: 'ModelPicker' },
+    '../ui/src/lib/modelIdentifier': modelIdentifier,
     './desktop-theme': {
       DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}),
       desktopColorWithAlpha: (c: string) => c, desktopGlassActiveFill: () => 'transparent',
@@ -90,7 +95,7 @@ function productionPages() {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' } }).outputText;
     const exports = {};
     vm.runInNewContext(output, { exports, jsx, If: 'If', Each: 'Each', Fragment: 'Fragment', clearTimeout: () => undefined, setTimeout: () => { throw new Error('Unexpected timer'); }, require: (id: string) => {
-      if (!(id in modules)) throw new Error('Unexpected page dependency: ' + id);
+      if (id === './appearance-colors') return modules.nsh; if (id === './glass-surface') return { hasMacGlass: () => false }; if (!(id in modules)) throw new Error('Unexpected page dependency: ' + id);
       return modules[id];
     } });
     return exports as T;
@@ -156,7 +161,7 @@ function productionPages() {
     expand();
     const target = [...nodes].reverse().find(node => node.type === 'SettingsTarget' && node.props.id === id);
     const button = target?.children.find((child): child is Node =>
-      !!child && typeof child === 'object' && 'type' in child && child.type === 'Button');
+      !!child && typeof child === 'object' && 'type' in child && (child.type === 'Button' || child.type === controls.SettingsActionButton));
     if (typeof button?.props.onPress !== 'function') throw new Error('Missing production action in settings target: ' + id);
     return button.props.onPress as () => void;
   };

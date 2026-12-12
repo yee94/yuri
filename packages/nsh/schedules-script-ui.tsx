@@ -1,4 +1,5 @@
 import { computed, lifecycle, locale, signal, Text, View } from 'nsh';
+import { token } from './appearance-colors';
 import { StaticAssistantAvatar } from './assistants-avatar-live';
 import { orderedAssistants, assistantRequest, assistantURL, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
 import { Editor, type EditorDecoration, type EditorRef } from 'nsh/base';
@@ -83,11 +84,11 @@ export function ScheduleAssistantRequest(props: {
           onChange={value => { prompt.set(value); failed.set(false); }} />
         <View class="flex-row items-center gap-2">
           <StaticAssistantAvatar testID="scheduled-assistant-avatar" bot={bot()} size={28} />
-          <Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{text(bot().name)}</Text>
+          <Text class="flex-1 min-w-0 text-sm" style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis' }}>{text(bot().name)}</Text>
           <SettingsActionButton testID="scheduled-script-ai-submit" compact spinning={sending()} disabled={disabled() || !prompt().trim()}
             label={t(failed() ? 'sessions.scheduledTasks.history.retry' : 'chat.dictation.send')} onPress={() => send(bot())} />
         </View>
-        <If when={failed()}><Text testID="scheduled-script-ai-error" role="alert" class="text-xs text-destructive">{t('sessions.scheduledTasks.script.assistant.failed')}</Text></If>
+        <If when={failed()}><Text testID="scheduled-script-ai-error" role="alert" class="text-xs" style={{ color: token('destructive') }}>{t('sessions.scheduledTasks.script.assistant.failed')}</Text></If>
       </View>
     </SettingsGroup>
   }</Each>;
@@ -96,7 +97,7 @@ export function ScheduleAssistantRequest(props: {
 export function ScheduleDependencyWarning(props: { dependencies: unknown }) {
   const labels = computed(() => missingScriptToolLabels(props.dependencies));
   return <If when={labels().length > 0}><SettingsRow layout="stacked">
-    <Text testID="scheduled-script-missing-dependencies" class="text-sm text-destructive">{t('sessions.scheduledTasks.script.dependencies.unavailable', { tools: labels().join(', ') })}</Text>
+    <Text testID="scheduled-script-missing-dependencies" class="text-sm" style={{ color: token('destructive') }}>{t('sessions.scheduledTasks.script.dependencies.unavailable', { tools: labels().join(', ') })}</Text>
   </SettingsRow></If>;
 }
 
@@ -143,8 +144,8 @@ export function ScheduleRunReport(props: { run: ScheduledTaskRun; snapshot?: boo
   return <View class="gap-3" testID="scheduled-script-report">
     <SettingsGroup>
       <RunOverview run={props.run} assistants={props.assistants} />
-      <If when={!!reason()}><SettingsRow separated layout="stacked"><Text class="text-sm text-muted-foreground">{reason()}</Text></SettingsRow></If>
-      <If when={!!error()}><SettingsRow separated layout="stacked"><Text class={props.run.status === 'error' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{error()?.line ? `${t('sessions.scheduledTasks.script.run.errorLine', { line: error()!.line! })} · ` : ''}{error()?.title}</Text><If when={!!error()?.detail || !!error()?.hint}><Text class="text-sm text-foreground">{error()?.detail ?? error()?.hint}</Text></If></SettingsRow></If>
+      <If when={!!reason()}><SettingsRow separated layout="stacked"><Text class="text-sm" style={{ color: token('muted-foreground') }}>{reason()}</Text></SettingsRow></If>
+      <If when={!!error()}><SettingsRow separated layout="stacked"><Text class="text-sm" style={{ color: props.run.status === 'error' ? token('destructive') : token('muted-foreground') }}>{error()?.line ? `${t('sessions.scheduledTasks.script.run.errorLine', { line: error()!.line! })} · ` : ''}{error()?.title}</Text><If when={!!error()?.detail || !!error()?.hint}><Text class="text-sm" style={{ color: token('foreground') }}>{error()?.detail ?? error()?.hint}</Text></If></SettingsRow></If>
       <If when={showTopSessionAction()}><SettingsRow separated><SettingsActionButton compact icon="arrow-right-up" label={t('sessions.scheduledTasks.history.openSession')} onPress={() => { const session = target(); if (session) props.onOpenSession?.(session); }} /></SettingsRow></If>
     </SettingsGroup>
     <If when={!!props.run.trace?.length}><RunTimeline run={props.run} projects={app.projects()} assistants={props.assistants} onOpenSession={props.onOpenSession} /></If>
@@ -189,7 +190,7 @@ export function ScheduleRunDetail(props: { initial: ScheduledTaskRun; active: ()
       cancelling.set(true); cancelError.set(false);
       void cancel.mutateAsync().then(result => { cancelError.set(result === undefined || !!cancel.error()); refresh(); }).finally(() => cancelling.set(false));
     }} /></If>
-    <If when={cancelError()}><Text class="text-sm text-destructive">{t('native.feedback.operation')}</Text></If>
+    <If when={cancelError()}><Text class="text-sm" style={{ color: token('destructive') }}>{t('native.feedback.operation')}</Text></If>
     <ScheduleRunReport run={run()} snapshot assistants={assistantsQuery.data()} onOpenSession={props.onOpenSession} />
   </View>;
 }
@@ -209,14 +210,14 @@ export function ScheduleDryRun(props: { source: string; name: string; disabled: 
   const busy = () => ['starting', 'running', 'cancelling'].includes(test.phase());
   createInterval(() => { void test.refresh(); }, () => test.phase() === 'running' || test.phase() === 'cancelling' ? 2000 : false, { active: visible, immediate: true });
   return <View class="gap-3">
-    <Text class="text-xs text-muted-foreground">{t('sessions.scheduledTasks.script.run.warning')}</Text>
+    <Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('sessions.scheduledTasks.script.run.warning')}</Text>
     <View class="flex-row flex-wrap items-center gap-2">
       <SettingsActionButton compact icon="play" label={t('sessions.scheduledTasks.script.run.try')} disabled={props.disabled || busy() || !props.source.trim()} onPress={() => { void test.start(props.source, props.name, props.extraBody?.()); }} />
-      <If when={busy()}><SettingsSpinner active={visible()} size={15} /><Text class="text-sm text-muted-foreground">{t('sessions.scheduledTasks.script.run.running')}</Text></If>
+      <If when={busy()}><SettingsSpinner active={visible()} size={15} /><Text class="text-sm" style={{ color: token('muted-foreground') }}>{t('sessions.scheduledTasks.script.run.running')}</Text></If>
       <If when={busy() && !!test.run()}><SettingsActionButton compact label={t(test.phase() === 'cancelling' ? 'sessions.scheduledTasks.script.run.cancelling' : 'sessions.scheduledTasks.script.run.cancel')} disabled={test.phase() === 'cancelling'} onPress={() => { void test.cancel(); }} /></If>
     </View>
-    <If when={test.failed()}><Text class="text-sm text-destructive">{t('sessions.scheduledTasks.script.run.startFailed')}</Text></If>
-    <If when={test.cancelFailed()}><Text class="text-sm text-destructive">{t('native.feedback.operation')}</Text></If>
+    <If when={test.failed()}><Text class="text-sm" style={{ color: token('destructive') }}>{t('sessions.scheduledTasks.script.run.startFailed')}</Text></If>
+    <If when={test.cancelFailed()}><Text class="text-sm" style={{ color: token('destructive') }}>{t('native.feedback.operation')}</Text></If>
     <If when={!!test.run() && !busy()}><ScheduleRunReport run={test.run()!} snapshot={test.run()?.sourceSnapshot !== props.source} /></If>
   </View>;
 }

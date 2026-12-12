@@ -1,4 +1,5 @@
-import { platform, Text, token, View } from 'nsh';
+import { platform, Text, View } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { nativeDensity } from './appearance';

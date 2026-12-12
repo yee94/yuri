@@ -1,4 +1,5 @@
-import { Clipboard, computed, effect, platform, signal, Text, token, untracked, View } from 'nsh';
+import { Clipboard, computed, effect, platform, signal, Text, untracked, View } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
@@ -185,16 +186,15 @@ export function NativeUserShellCard(props: NativeUserShellCardProps) {
           </Text>
           <Text
             testID={`user-shell-command-${props.partKey}`}
-            class="flex-1 min-w-0 text-foreground font-medium"
-            style={{ ...inspectorCodeTextStyle(), numberOfLines: 1, textOverflow: 'ellipsis' }}
+            class="flex-1 min-w-0 font-medium"
+            style={{ color: token('foreground'), ...inspectorCodeTextStyle(), numberOfLines: 1, textOverflow: 'ellipsis' }}
           >
             {commandPreview()}
           </Text>
           <If when={!!durationText()}>
             <Text
               testID={`user-shell-duration-${props.partKey}`}
-              class="text-muted-foreground"
-              style={{ ...inspectorMicroCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}
+              style={{ color: token('muted-foreground'), ...inspectorMicroCodeStyle(), flexShrink: 0, fontVariant: ['tabular-nums'] }}
             >
               {durationText()}
             </Text>
@@ -313,7 +313,7 @@ export function NativeUserShellCard(props: NativeUserShellCardProps) {
                     class="rounded px-1.5 py-0.5"
                     style={{ backgroundColor: desktop ? desktopGlassHoverFill() : token('secondary') }}
                   >
-                    <Text class="text-muted-foreground font-medium" style={inspectorMicroCodeStyle()}>
+                    <Text class="font-medium" style={{ ...inspectorMicroCodeStyle(), color: token('muted-foreground') }}>
                       JSON
                     </Text>
                   </View>
@@ -323,7 +323,7 @@ export function NativeUserShellCard(props: NativeUserShellCardProps) {
                     class="rounded px-1.5 py-0.5"
                     style={{ backgroundColor: desktop ? desktopGlassHoverFill() : token('secondary') }}
                   >
-                    <Text class="text-muted-foreground font-medium" style={inspectorMicroCodeStyle()}>
+                    <Text class="font-medium" style={{ ...inspectorMicroCodeStyle(), color: token('muted-foreground') }}>
                       {t('chat.toolPart.shell.view.events')}
                     </Text>
                   </View>
@@ -337,8 +337,7 @@ export function NativeUserShellCard(props: NativeUserShellCardProps) {
                 </If>
                 <If when={preview().remainingLines > 0}>
                   <Text
-                    class="text-muted-foreground"
-                    style={{ ...nativeChatTextStyle('meta'), fontSize: 11.5, numberOfLines: 1 }}
+                    style={{ color: token('muted-foreground'), ...nativeChatTextStyle('meta'), fontSize: 11.5, numberOfLines: 1 }}
                   >
                     {moreLinesText()}
                   </Text>
@@ -346,8 +345,8 @@ export function NativeUserShellCard(props: NativeUserShellCardProps) {
               </View>
               <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
                 <Text
-                  class="text-muted-foreground font-medium"
-                  style={{ ...nativeChatTextStyle('meta'), fontSize: 11.5 }}
+                  class="font-medium"
+                  style={{ color: token('muted-foreground'), ...nativeChatTextStyle('meta'), fontSize: 11.5 }}
                 >
                   {inspectorCtaLabel()}
                 </Text>

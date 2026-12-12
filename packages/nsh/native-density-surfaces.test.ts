@@ -54,7 +54,7 @@ function settingsControls(density: ReturnType<typeof nativeLayoutDensity>) {
   const exports = {} as typeof import('./settings-controls');
   const inert = (name: string) => () => { throw new Error('Unexpected settings-controls call: ' + name); };
   vm.runInNewContext(compile(read('settings-controls.tsx')), { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
-    if (id === 'nsh') return { View: 'View', Text: 'Text', token: () => '#ffffffff', platform: { os: 'ios' }, colorScheme: () => 'light', reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+    if (id === 'nsh' || id === './appearance-colors') return { View: 'View', Text: 'Text', token: () => '#ffffffff', platform: { os: 'ios' }, colorScheme: () => 'light', reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Radio: 'Radio', RadioGroup: 'RadioGroup' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
@@ -192,7 +192,7 @@ describe('real NativeSheet decoration and presentation', () => {
     const exports = {} as typeof import('./native-sheet');
     const signal = <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } });
     vm.runInNewContext(compile(read('native-sheet.tsx')), { exports, jsx, Each: 'Each', require(id: string) {
-      if (id === 'nsh') return { View: 'View', platform: { os: 'ios' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', effect: (work: () => void) => work(), cleanup: () => {}, untracked: (work: () => void) => work(), keymap: { bind: () => () => {} } };
+      if (id === 'nsh' || id === './appearance-colors') return { View: 'View', platform: { os: 'ios' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', effect: (work: () => void) => work(), cleanup: () => {}, untracked: (work: () => void) => work(), keymap: { bind: () => () => {} } };
       if (id === 'nsh/base') return { Dialog: 'Dialog', Sheet: 'Sheet' };
       if (id === './sheet-presentation') return { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents };
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
@@ -200,6 +200,7 @@ describe('real NativeSheet decoration and presentation', () => {
       if (id === './navigation-inset') return { AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children };
       if (id === './confirm-dialog') return { NativeConfirmDialogHost: 'NativeConfirmDialogHost' };
       if (id === './i18n') return { t: (key: string) => key };
+      if (id === './desktop-theme') return {};
       throw new Error(id);
     } });
     const onOpen = vi.fn(), onClose = vi.fn(), change = vi.fn(), child = { identity: 'same-input-owner' };
@@ -233,7 +234,7 @@ describe('real NativeSheet decoration and presentation', () => {
       requestAnimationFrame: (callback: () => void) => { pending.set(++nextFrame, callback); return nextFrame; },
       cancelAnimationFrame: (frame: number) => pending.delete(frame),
       require(id: string) {
-        if (id === 'nsh') return { View: 'View', platform: { os: 'android' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', reduceMotion: () => reduced, cleanup: (callback: () => void) => { dispose = callback; } };
+        if (id === 'nsh' || id === './appearance-colors') return { View: 'View', platform: { os: 'android' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', reduceMotion: () => reduced, cleanup: (callback: () => void) => { dispose = callback; } };
         if (id === 'nsh/base') return { Sheet: 'Sheet' };
         if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(100) };
         if (id === './native-density') return { nativeSheetSpacing };
@@ -241,6 +242,7 @@ describe('real NativeSheet decoration and presentation', () => {
         if (id === './sheet-presentation') return {};
         if (id === './confirm-dialog') return { NativeConfirmDialogHost: 'NativeConfirmDialogHost' };
         if (id === './i18n') return { t: (key: string) => key };
+        if (id === './desktop-theme') return {};
         throw new Error(id);
       },
     });

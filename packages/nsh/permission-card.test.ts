@@ -81,7 +81,7 @@ function createFixture(options: { desktop?: boolean; os?: 'ios' | 'android' | 'm
       {
         exports: modExports,
         require: (name: string) => {
-          if (!(name in imports)) throw new Error(`Unbound ${filename} import: ${name}`);
+          if (name === './appearance-colors') return imports.nsh; if (!(name in imports)) throw new Error(`Unbound ${filename} import: ${name}`);
           return imports[name];
         },
         h,

@@ -1,4 +1,5 @@
-import { colorScheme, Keyboard, platform, token, View } from 'nsh';
+import { Keyboard, platform, View } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { nativeAppearance } from './appearance';
 import { Icon } from './Icon';

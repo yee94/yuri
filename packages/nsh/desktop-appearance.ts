@@ -1,5 +1,5 @@
 import { colorScheme, effect, host, lifecycle, signal, Storage, untracked } from 'nsh';
-import { appearanceFromSettings, type AppliedNativeAppearance, type NativeAppearanceMode } from './appearance-core';
+import { appearanceFromSettings, nativeCssVarsForVariant, type AppliedNativeAppearance, type NativeAppearanceMode } from './appearance-core';
 import { deviceAppearance, loadDeviceAppearance } from './device-appearance';
 import { runtimeEventFrom, type Row } from './model';
 import { settingsObject } from './settings-protocol';
@@ -31,6 +31,10 @@ export function createDesktopAppearance(windowId: string) {
   const pending = signal<NativeAppearanceMode | null>(null);
   const mode = () => pending() ?? current()?.mode ?? 'system';
   const scheme = () => { const m = mode(); return m === 'system' ? colorScheme() : m; };
+  const colors = (): Partial<import('nsh').Tokens> | undefined => {
+    const appearance = current();
+    return appearance ? nativeCssVarsForVariant(appearance, scheme()) : undefined;
+  };
   const merge = (settings: Row) => ({ ...Object.fromEntries(Object.entries(settings).filter(([key]) => !visual.has(key))), ...preferences() });
   let binding: ReturnType<typeof connect> | undefined;
   let revision = 0, modeRevision = 0;
@@ -155,7 +159,7 @@ export function createDesktopAppearance(windowId: string) {
       };
     });
   }
-  return { windowId, current, preferences, language, showReasoningTraces, error, saving, mode, scheme, merge, mount, refresh, save, saveMode,
+  return { windowId, current, preferences, language, showReasoningTraces, error, saving, mode, scheme, colors, merge, mount, refresh, save, saveMode,
     currentHost, currentTransportID, ready: () => ready, owns: (key: string) => visual.has(key) };
 }
 

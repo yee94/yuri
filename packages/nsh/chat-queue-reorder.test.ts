@@ -443,7 +443,7 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
       Each: 'Each',
       require(id: string) {
         if (id === './glass-surface') return { hasMacGlass: () => options.os === 'macos' };
-        if (id === 'nsh') return nshStub;
+        if (id === 'nsh' || id === './appearance-colors') return nshStub;
         if (id === 'nsh/base') return { Button: 'Button' };
         if (id === 'nsh/mobile') return { Haptics: { impact: hapticsImpact } };
         if (id === '../ui/src/lib/messages/references/detect') return { buildMessageReferenceParts: () => null };

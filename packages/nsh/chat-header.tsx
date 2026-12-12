@@ -1,4 +1,5 @@
-import { colorScheme, effect, Image, lifecycle, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX, type TouchProps } from 'nsh';
+import { effect, Image, lifecycle, platform, reduceMotion, safeArea, signal, Text, View, windowSize, type JSX, type TouchProps } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, MenuButton, Toggle } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { mobilePressActiveStyle, mobilePressClass, mobilePressTransition } from './mobile-press-motion';

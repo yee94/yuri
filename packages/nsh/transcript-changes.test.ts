@@ -45,7 +45,7 @@ function loadChangesCard(options: {
     Fragment: 'Fragment',
     If: 'If',
     require(id: string) {
-      if (id === 'nsh') {
+      if (id === 'nsh' || id === './appearance-colors') {
         const signal = <T,>(value: T) =>
           Object.assign(() => value, {
             set(next: T) {

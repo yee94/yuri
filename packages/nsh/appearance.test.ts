@@ -334,6 +334,32 @@ describe('NativeAppearanceSync root integration', () => {
     expect(harness.request.mock.calls.filter(([, method]) => method === 'PUT')).toHaveLength(0);
     expect(appearance.nativeAppearance.saving()).toBe(false);
   });
+  it('resolves artwork, table rules and card colors in the rendering window even against the system scheme', async () => {
+    harness.platform = { os: 'macos', desktop: true };
+    harness.scheme = 'dark';
+    const { createDesktopAppearance } = await import('./desktop-appearance');
+    const { colorScheme, token, setWindowColorReader } = await import('./appearance-colors');
+    const { nativeMarkdownTableStyles } = await import('./transcript-body-markdown');
+    const main = createDesktopAppearance('main'), second = createDesktopAppearance('second');
+    main.mount(); second.mount(); await flush();
+    await second.save({ useSystemTheme: false, themeVariant: 'light', lightThemeId: 'flexoki-light' }, () => true);
+    let owner = second;
+    setWindowColorReader(() => owner);
+    try {
+      const light = second.current()!.cssVars.light;
+      expect(colorScheme()).toBe('light');
+      expect(nativeMarkdownTableStyles({}, 'reply').tableRow).toMatchObject({ borderColor: light.border });
+      expect(token('background')).toBe(light.background);
+      expect(token('foreground')).toBe(light.foreground);
+      owner = main;
+      expect(colorScheme()).toBe('dark');
+      expect(token('accent')).toBe(main.current()!.cssVars.dark.accent);
+      harness.scheme = 'light';
+      expect(token('background')).toBe(main.current()!.cssVars.light.background);
+      owner = second;
+      expect(token('background')).toBe(light.background);
+    } finally { setWindowColorReader(); }
+  });
   it('keeps appearance on the client per window and connection across refresh and reopen', async () => {
     harness.platform = { os: 'windows', desktop: true };
     const { createDesktopAppearance } = await import('./desktop-appearance');

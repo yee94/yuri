@@ -1,4 +1,5 @@
-import { Clipboard, colorScheme, computed, signal, View, windowSize } from 'nsh';
+import { Clipboard, computed, signal, View, windowSize } from 'nsh';
+import { colorScheme } from './appearance-colors';
 import { Button, TextView, type TextViewStyles } from 'nsh/base';
 import { DualLimitLru } from '../ui/src/lib/dualLimitLru';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';

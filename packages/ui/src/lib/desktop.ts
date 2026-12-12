@@ -1,4 +1,6 @@
 import type { ProjectEntry } from '@/lib/api/types';
+import type { ProjectSortOrder } from '@/lib/projectOrder';
+import type { HubProjectLayout } from '@/queries/hubProjectLayout';
 import { getInjectedBootOutcome } from '@/lib/desktopBoot';
 import type { DraftStarterRef } from '@/lib/draftStarters';
 import type { MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
@@ -78,8 +80,8 @@ export type DesktopSettings = {
   desktopUiPassword?: string;
   projects?: ProjectEntry[];
   hasRemoteProjects?: boolean;
-  hubProjectLayout?: { hubId: string; order: string[]; collapsed: Record<string, boolean> };
-  projectSortOrder?: 'manual' | 'a-z' | 'z-a' | 'date-added' | 'recent';
+  hubProjectLayout?: HubProjectLayout;
+  projectSortOrder?: ProjectSortOrder;
   activeProjectId?: string;
   securityScopedBookmarks?: string[];
   pinnedDirectories?: string[];

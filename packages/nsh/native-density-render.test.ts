@@ -19,7 +19,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
   }).outputText, { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
-    if (id === 'nsh') return { View: 'View', Text: 'Text', Image: 'Image', token: () => '#ffffffff', colorScheme: () => 'dark', platform: { os: platformOs, version: platformOs === 'ios' ? '26' : '15' }, safeArea: () => ({ top: 0, bottom: 16, left: 0, right: 0 }), lifecycle: () => 'active', nativeComponent: (name: string) => name, reduceMotion: () => true, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+    if (id === 'nsh' || id === './appearance-colors') return { View: 'View', Text: 'Text', Image: 'Image', token: () => '#ffffffff', colorScheme: () => 'dark', platform: { os: platformOs, version: platformOs === 'ios' ? '26' : '15' }, safeArea: () => ({ top: 0, bottom: 16, left: 0, right: 0 }), lifecycle: () => 'active', nativeComponent: (name: string) => name, reduceMotion: () => true, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
     if (id === 'nsh/mobile') return { TabBar: 'TabBar' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };

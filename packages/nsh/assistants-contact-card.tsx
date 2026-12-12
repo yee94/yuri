@@ -1,4 +1,5 @@
-import { computed, effect, platform, signal, Text, token, untracked, View, type JSX } from 'nsh';
+import { computed, effect, platform, signal, Text, untracked, View, type JSX } from 'nsh';
+import { token } from './appearance-colors';
 import { getScheduleCardPresentation, resolveScheduleCard } from '../ui/src/components/assistants/scheduleCardPresentation';
 import { readSessionChangeSummary, readSessionModelLabel } from '../ui/src/lib/sessionChangeSummary';
 import { nativeAgentPaletteTokens, nativeDensity } from './appearance';
@@ -54,7 +55,7 @@ export function createContactCardBranches(operation: () => PageOperation | null)
   };
 }
 
-const ModelLine = (props: { value: string }) => <If when={!!props.value}><View class="min-w-0 flex-1 flex-row items-center gap-1.5"><Icon name="brain-ai-3" size={14} color={token('muted-foreground')} /><Text class="min-w-0 shrink text-muted-foreground" style={meta}>{props.value}</Text></View></If>;
+const ModelLine = (props: { value: string }) => <If when={!!props.value}><View class="min-w-0 flex-1 flex-row items-center gap-1.5"><Icon name="brain-ai-3" size={14} color={token('muted-foreground')} /><Text class="min-w-0 shrink" style={{ ...meta, color: token('muted-foreground') }}>{props.value}</Text></View></If>;
 
 export function AssistantContactCard(props: { card: Row; disabled: boolean; onOpen: () => void; branches?: ContactBranches; operation?: () => PageOperation | null }) {
   const kind = () => props.card.cardType === 'assistant' ? 'assistant' : props.card.cardType === 'schedule' ? 'schedule' : 'session';
@@ -101,19 +102,19 @@ export function AssistantContactCard(props: { card: Row; disabled: boolean; onOp
     <AssistantBubbleSurface variant="card" />
     <View class="flex-row items-center gap-2" style={{ height: 32 * scale(), marginBottom: 8 * scale() }}>
       <If when={kind() === 'assistant'} else={<Icon name={kind() === 'session' ? 'chat-thread' : 'calendar'} size={16} color={token('muted-foreground')} />}><AssistantAvatar bot={bot() ?? { id: props.card.assistantID }} size={32} active /></If>
-      <Text class="flex-1 min-w-0 text-muted-foreground" style={meta}>{label()}</Text>
+      <Text class="flex-1 min-w-0" style={{ ...meta, color: token('muted-foreground') }}>{label()}</Text>
       <If when={kind() === 'session'} else={arrow()}><If when={!!statusLabel()}><View class="flex-row items-center gap-1.5"><View class="size-1.5 rounded-full" style={{ backgroundColor: statusColor() }} /><Text style={{ ...meta, color: statusColor() }}>{statusLabel()}</Text></View></If></If>
     </View>
-    <View class="justify-center" style={{ height: (kind() === 'assistant' ? 40 : 20) * scale() }}><Text class="font-medium text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{title()}</Text></View>
+    <View class="justify-center" style={{ height: (kind() === 'assistant' ? 40 : 20) * scale() }}><Text class="font-medium" style={{ color: token('foreground'), fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{title()}</Text></View>
     <If when={kind() === 'session'}><View class="flex-1 min-w-0 gap-1.5 py-1">
       <View class="flex-row items-center gap-2" style={{ height: 16 }}>
-        <View class="flex-row items-center gap-1.5 shrink" style={{ maxWidth: branch() ? '45%' : '100%' }}><Icon name="folder" size={14} color={token('muted-foreground')} /><Text class="text-foreground shrink" style={meta}>{nameOf(directory())}</Text></View>
-        <If when={!!branch()}><View class="flex-row items-center gap-1 flex-1 min-w-0"><Icon name="git-branch" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground shrink" style={meta}>{branch()}</Text></View></If>
+        <View class="flex-row items-center gap-1.5 shrink" style={{ maxWidth: branch() ? '45%' : '100%' }}><Icon name="folder" size={14} color={token('muted-foreground')} /><Text class="shrink" style={{ ...meta, color: token('foreground') }}>{nameOf(directory())}</Text></View>
+        <If when={!!branch()}><View class="flex-row items-center gap-1 flex-1 min-w-0"><Icon name="git-branch" size={12} color={token('muted-foreground')} /><Text class="shrink" style={{ ...meta, color: token('muted-foreground') }}>{branch()}</Text></View></If>
       </View>
-      <If when={changes()}>{s => <View class="flex-row items-center gap-1.5" style={{ height: 16 }}><Icon name="code" size={14} color={token('muted-foreground')} /><If when={s().additions !== undefined}><Text class="text-success" style={meta}>+{s().additions}</Text></If><If when={s().deletions !== undefined}><Text class="text-destructive" style={meta}>−{s().deletions}</Text></If><If when={s().files !== undefined}><Text class="text-muted-foreground" style={meta}>{t(s().files === 1 ? 'assistants.contact.card.session.changes.filesSingle' : 'assistants.contact.card.session.changes.filesPlural', { count: s().files! })}</Text></If></View>}</If>
+      <If when={changes()}>{s => <View class="flex-row items-center gap-1.5" style={{ height: 16 }}><Icon name="code" size={14} color={token('muted-foreground')} /><If when={s().additions !== undefined}><Text style={{ ...meta, color: token('success') }}>+{s().additions}</Text></If><If when={s().deletions !== undefined}><Text style={{ ...meta, color: token('destructive') }}>−{s().deletions}</Text></If><If when={s().files !== undefined}><Text style={{ ...meta, color: token('muted-foreground') }}>{t(s().files === 1 ? 'assistants.contact.card.session.changes.filesSingle' : 'assistants.contact.card.session.changes.filesPlural', { count: s().files! })}</Text></If></View>}</If>
       <View class="mt-auto min-w-0 flex-row items-center justify-end gap-2" style={{ height: 16 }}><ModelLine value={readSessionModelLabel(session()) ?? readSessionModelLabel(props.card) ?? model()} />{arrow()}</View>
     </View></If>
     <If when={kind() === 'assistant'}><View class="flex-1 flex-row items-end pb-1"><ModelLine value={model()} /></View></If>
-    <If when={kind() === 'schedule'}><Text class="text-muted-foreground pt-1" style={{ ...meta, height: 20 * scale() }}>{text(props.card.prompt)}</Text><View class="flex-1 min-w-0 flex-row items-end gap-1.5"><If when={!!schedule().cadence}><Text class="text-muted-foreground shrink" style={{ ...meta, maxWidth: '36%' }}>{schedule().cadence}</Text></If><Text class="text-foreground shrink" style={{ ...meta, fontSize: schedule().clock ? 18 : 12, lineHeight: 22 }}>{schedule().value}</Text></View></If>
+    <If when={kind() === 'schedule'}><Text class="pt-1" style={{ color: token('muted-foreground'), ...meta, height: 20 * scale() }}>{text(props.card.prompt)}</Text><View class="flex-1 min-w-0 flex-row items-end gap-1.5"><If when={!!schedule().cadence}><Text class="shrink" style={{ color: token('muted-foreground'), ...meta, maxWidth: '36%' }}>{schedule().cadence}</Text></If><Text class="shrink" style={{ color: token('foreground'), ...meta, fontSize: schedule().clock ? 18 : 12, lineHeight: 22 }}>{schedule().value}</Text></View></If>
   </View>;
 }

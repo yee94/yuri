@@ -77,7 +77,7 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
     If: 'If',
     Each: 'Each',
     require: (id: string) => {
-      if (id === 'nsh') return nsh;
+      if (id === 'nsh' || id === './appearance-colors') return nsh;
       if (id === 'nsh/base') return nshBase;
       if (id === 'nsh/mobile') return nshMobile;
       if (id === './Icon') return { Icon: 'Icon' };

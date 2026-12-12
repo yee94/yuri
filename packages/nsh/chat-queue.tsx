@@ -1,4 +1,5 @@
-import { batch, cleanup, colorScheme, computed, effect, lifecycle, Overlay, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type GestureResponderEvent, type JSX, type ScrollEvent, type ScrollRef, type ViewRef, type ViewStyle } from 'nsh';
+import { batch, cleanup, computed, effect, lifecycle, Overlay, platform, reduceMotion, Scroll, signal, Text, untracked, View, type GestureResponderEvent, type JSX, type ScrollEvent, type ScrollRef, type ViewRef, type ViewStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { hasMacGlass } from './glass-surface';
 import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
@@ -274,7 +275,8 @@ export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; v
           overflow: 'hidden',
         };
       }
-      const dark = colorScheme() === 'dark';
+      const palette = p(), dark = palette.dark;
+      const fill = desktopColorWithAlpha(palette.elevated, dark ? 0.78 : 0.86);
       return hasMacGlass()
         ? {
             marginHorizontal: 14,
@@ -284,7 +286,8 @@ export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; v
             borderCurve: 'continuous',
             borderWidth: 0,
             backgroundColor: 'transparent',
-            glassEffect: 'regular',
+            glassEffect: dark ? 'regular' : 'clear',
+            glassTintColor: fill,
             backdropFilter: 'blur(22px) saturate(1.4)',
             boxShadow: dark
               ? '0 -1px 12px rgba(0, 0, 0, 0.14)'
@@ -304,7 +307,7 @@ export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; v
             borderWidth: 0.5,
             borderBottomWidth: 0,
             borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)',
-            backgroundColor: dark ? 'rgba(28, 28, 32, 0.78)' : 'rgba(248, 248, 250, 0.86)',
+            backgroundColor: fill,
             backdropFilter: 'blur(20px) saturate(1.35)',
             paddingHorizontal: 6,
             paddingTop: 5,

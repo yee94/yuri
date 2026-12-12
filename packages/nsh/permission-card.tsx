@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, effect, platform, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, platform, Scroll, signal, Text, untracked, View } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { nativeAgentPaletteTokens, nativeAppearance } from './appearance';
 import {
   BlockingCardFailure,
@@ -108,7 +109,7 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
   const android = platform?.os === 'android';
   const sectionPad = desktop ? 'px-2.5 py-2' : 'px-3 py-2.5';
   const codeTextClass = desktop ? 'text-xs leading-4' : 'text-xs leading-5';
-  const valueTextClass = desktop ? 'text-xs text-foreground' : 'text-sm text-foreground';
+  const valueTextClass = desktop ? 'text-xs' : 'text-sm';
 
   const req = props.request;
   const scope = () => permissionScope(req());
@@ -201,7 +202,7 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
             style={{ backgroundColor: android ? token('secondary') : blockingCardLayer(9) }}
           >
             <Icon name={view().toolIcon} size={12} color={String(token('muted-foreground'))} />
-            <Text class="text-xs font-medium text-muted-foreground" style={{ numberOfLines: 1 }}>
+            <Text class="text-xs font-medium" style={{ color: token('muted-foreground'), numberOfLines: 1 }}>
               {view().toolDisplayName}
             </Text>
           </View>
@@ -216,15 +217,15 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
         <If when={requestLine()}>
           {line => (
             <View testID="permission-request-line" class={`${sectionPad} gap-1.5`}>
-              <Text class="text-xs text-muted-foreground">{stripTrailingColon(t('chat.permissionCard.request'))}</Text>
+              <Text class="text-xs" style={{ color: token('muted-foreground') }}>{stripTrailingColon(t('chat.permissionCard.request'))}</Text>
               <View class="flex-row items-start gap-2">
-                <View class="shrink-0 px-1.5 py-0.5 rounded bg-primary/15">
-                  <Text class="text-xs font-semibold text-primary" style={{ fontFamily: 'monospace' }}>
+                <View class="shrink-0 px-1.5 py-0.5 rounded" style={{ backgroundColor: `color-mix(in srgb, ${token('primary')} 15%, transparent)` }}>
+                  <Text class="text-xs font-semibold" style={{ color: token('primary'), fontFamily: 'monospace' }}>
                     {line().method}
                   </Text>
                 </View>
                 <View selectable class="flex-1 min-w-0">
-                  <Text class={`${codeTextClass} text-foreground`} style={{ fontFamily: 'monospace' }}>
+                  <Text class={codeTextClass} style={{ color: token('foreground'), fontFamily: 'monospace' }}>
                     {line().url}
                   </Text>
                 </View>
@@ -237,7 +238,7 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
           <View testID="permission-replace-all" class={`${sectionPad} flex-row items-center gap-2`}>
             <If when={hasRequestLine()}><BlockingCardSeparator inset={12} /></If>
             <Icon name="error-warning" size={14} color={warningColor()} />
-            <Text class={desktop ? 'text-xs font-medium text-foreground' : 'text-sm font-medium text-foreground'}>
+            <Text class={desktop ? 'text-xs font-medium' : 'text-sm font-medium'} style={{ color: token('foreground') }}>
               {t('chat.permissionCard.replaceAll')}
             </Text>
           </View>
@@ -251,8 +252,8 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
                 <View class="flex-row items-center gap-1.5">
                   <NativeFileTypeIcon path={header()} size={13} />
                   <Text
-                    class="flex-1 min-w-0 text-xs font-medium text-muted-foreground"
-                    style={{ fontFamily: 'monospace', numberOfLines: 1, textOverflow: 'ellipsis-middle' }}
+                    class="flex-1 min-w-0 text-xs font-medium"
+                    style={{ color: token('muted-foreground'), fontFamily: 'monospace', numberOfLines: 1, textOverflow: 'ellipsis-middle' }}
                   >
                     {header()}
                   </Text>
@@ -279,7 +280,7 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
                       }}
                     </Each>
                     <If when={block().truncatedLines > 0}>
-                      <Text class="px-2 pt-1 text-xs text-muted-foreground" style={{ fontFamily: 'monospace' }}>
+                      <Text class="px-2 pt-1 text-xs" style={{ color: token('muted-foreground'), fontFamily: 'monospace' }}>
                         {`… (+${block().truncatedLines})`}
                       </Text>
                     </If>
@@ -292,12 +293,12 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
                 <View class="overflow-hidden" style={codeSurfaceStyle()}>
                   <Scroll style={{ maxHeight: desktop ? 200 : 160 }} contentClass="px-2.5 py-2">
                     <View selectable>
-                      <Text class={`${codeTextClass} text-foreground`} style={{ fontFamily: 'monospace' }}>
+                      <Text class={codeTextClass} style={{ color: token('foreground'), fontFamily: 'monospace' }}>
                         {block().text}
                       </Text>
                     </View>
                     <If when={textBlockTruncated() > 0}>
-                      <Text class="pt-1 text-xs text-muted-foreground" style={{ fontFamily: 'monospace' }}>
+                      <Text class="pt-1 text-xs" style={{ color: token('muted-foreground'), fontFamily: 'monospace' }}>
                         {`… (+${textBlockTruncated()})`}
                       </Text>
                     </If>
@@ -311,12 +312,12 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
         <If when={hasPatterns()}>
           <View testID="permission-patterns" class={`${sectionPad} gap-1`}>
             <If when={hasRequestLine() || hasReplaceAll() || hasCodeBlock()}><BlockingCardSeparator inset={12} /></If>
-            <Text class="text-xs text-muted-foreground">{stripTrailingColon(t('chat.permissionCard.patterns'))}</Text>
+            <Text class="text-xs" style={{ color: token('muted-foreground') }}>{stripTrailingColon(t('chat.permissionCard.patterns'))}</Text>
             <View class="gap-1">
               <Each of={view().patterns} key={(line, index) => `${index}:${line}`}>
                 {line => (
                   <View selectable>
-                    <Text class={`${codeTextClass} text-foreground`} style={{ fontFamily: 'monospace' }}>
+                    <Text class={codeTextClass} style={{ color: token('foreground'), fontFamily: 'monospace' }}>
                       {line()}
                     </Text>
                   </View>
@@ -329,12 +330,12 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
         <If when={hasAlwaysRules()}>
           <View testID="permission-always-rules" class={`${sectionPad} gap-1`}>
             <If when={hasRequestLine() || hasReplaceAll() || hasCodeBlock() || hasPatterns()}><BlockingCardSeparator inset={12} /></If>
-            <Text class="text-xs text-muted-foreground">{stripTrailingColon(t('chat.permissionCard.alwaysAgree'))}</Text>
+            <Text class="text-xs" style={{ color: token('muted-foreground') }}>{stripTrailingColon(t('chat.permissionCard.alwaysAgree'))}</Text>
             <View class="gap-1">
               <Each of={view().alwaysRules} key={(line, index) => `${index}:${line}`}>
                 {line => (
                   <View selectable>
-                    <Text class={`${codeTextClass} text-muted-foreground`} style={{ fontFamily: 'monospace' }}>
+                    <Text class={codeTextClass} style={{ color: token('muted-foreground'), fontFamily: 'monospace' }}>
                       {line()}
                     </Text>
                   </View>
@@ -352,11 +353,11 @@ function PermissionBody(props: { request: () => PermissionRequestItem; scope: Pe
             <Each of={view().metaRows} key={entry => entry.key}>
               {entry => (
                 <View class="gap-0.5">
-                  <Text class="text-xs text-muted-foreground">{metaRowLabel(entry())}</Text>
+                  <Text class="text-xs" style={{ color: token('muted-foreground') }}>{metaRowLabel(entry())}</Text>
                   <View selectable>
                     <Text
-                      class={entry().mono ? `${codeTextClass} text-foreground` : valueTextClass}
-                      style={entry().mono ? { fontFamily: 'monospace' } : undefined}
+                      class={entry().mono ? codeTextClass : valueTextClass}
+                      style={{ color: token('foreground'), fontFamily: entry().mono ? 'monospace' : undefined }}
                     >
                       {entry().value}
                     </Text>

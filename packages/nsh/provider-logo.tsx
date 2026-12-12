@@ -1,4 +1,5 @@
-import { computed, Image, platform, signal, token, View } from 'nsh';
+import { computed, Image, platform, signal, View } from 'nsh';
+import { token } from './appearance-colors';
 import { getProviderLogoCandidates } from '../ui/src/lib/providerBrand';
 import { nativeControlScale } from './native-density';
 import anthropic from './assets/provider-logos/anthropic.svg';

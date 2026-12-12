@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, effect, Image, locale, platform, signal, Text, token, untracked, View, type AnimatedNode, type JSX, type ViewRef, type ViewStyle } from 'nsh';
+import { cleanup, computed, effect, Image, locale, platform, signal, Text, untracked, View, type AnimatedNode, type JSX, type ViewRef, type ViewStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { assistantAvatarMessageColors } from '../ui/src/lib/assistant-avatar/palette';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { nativeChatTextStyle } from './appearance';

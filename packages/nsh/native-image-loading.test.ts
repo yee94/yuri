@@ -132,6 +132,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
       return { type, props, children };
     },
     require: (name: string) => {
+      if (name === './appearance-colors') return modules.nsh;
       if (!(name in modules)) throw Error('Unexpected import: ' + name);
       return modules[name];
     },

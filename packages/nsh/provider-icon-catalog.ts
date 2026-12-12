@@ -1,4 +1,5 @@
-import { colorScheme, signal } from 'nsh';
+import { signal } from 'nsh';
+import { colorScheme } from './appearance-colors';
 import type { GuiProviderIcon } from './gui-plugin-preview';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 

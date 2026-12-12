@@ -112,6 +112,8 @@ function fixture(kind: 'git' | 'providers', options?: { desktop?: boolean }) {
     return run('index.ts');
   };
   modules['./kit'] = loadKit(modules);
+  modules['./appearance-colors'] = modules.nsh;
+  modules['./glass-surface'] = { hasMacGlass: () => false };
   const controls = evaluate('settings-controls.tsx');
   for (const name of ['SettingsInput', 'SettingsChoice', 'SettingsToggle', 'SettingsGroup', 'SettingsFeedback', 'SettingsActionHeader', 'SettingsField', 'SettingsRow', 'SettingsSelect', 'SettingsTextInput', 'SettingsToggleRow']) controls[name] = name;
   controls.SettingsInputRow = (props: Node['props']) => ({ type: 'SettingsRow', props, children: [{ type: 'SettingsTextInput', props: Object.create(props, { accessibilityLabel: { get: () => props.accessibilityLabel ?? props.label } }), children: [] }] });

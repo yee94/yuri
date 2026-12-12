@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, effect, lifecycle, locale, platform, Scroll, token, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, lifecycle, locale, platform, Scroll, Text, untracked, View, type ScrollRef } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, Progress } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeAppearance, nativeTimeFormat } from './appearance';

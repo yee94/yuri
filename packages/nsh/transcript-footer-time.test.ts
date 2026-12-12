@@ -35,7 +35,7 @@ function loadTurnMetrics() {
     If: 'If',
     Each: 'Each',
     require(id: string) {
-      if (id === 'nsh') {
+      if (id === 'nsh' || id === './appearance-colors') {
         return {
           batch: (fn: () => void) => fn(),
           cleanup: () => {},

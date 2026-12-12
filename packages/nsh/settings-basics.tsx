@@ -1,4 +1,5 @@
-import { cleanup, effect, host, lifecycle, platform, Scroll, Text, token, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, effect, host, lifecycle, platform, Scroll, Text, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { pendingPasswordTarget, scanWelcomeConnection, welcomeSharedProps } from './connection-surface';
@@ -97,16 +98,16 @@ function SettingsConnections(props: SettingsCallbacks & { state: ReturnType<type
   return <>
     <SettingsErrorToast testID="settings-instances-error" title={s.failure()?.message || s.scanError()} />
     <SettingsTarget id="instances.manage" target={props.target} onReveal={props.onReveal}><SettingsGroup>
-      <If when={state.ready() && !app.connections().length}><SettingsRow layout="stacked"><Text class="text-center text-xs text-muted-foreground">{t('mobile.connect.saved.empty')}</Text></SettingsRow></If>
+      <If when={state.ready() && !app.connections().length}><SettingsRow layout="stacked"><Text class="text-center text-xs" style={{ color: token('muted-foreground') }}>{t('mobile.connect.saved.empty')}</Text></SettingsRow></If>
       <Each of={app.connections()} key={c => c.id}>{(c, index) => {
         const selected = () => app.connection()?.id === c().id, connecting = () => s.switchingId() === c().id, connected = () => selected() && app.online();
         const status = () => t(connecting() ? 'mobile.connect.connecting' : connected() ? 'mobile.instances.status.connected' : 'mobile.instances.status.saved');
         return <SettingsRow testID={`connection-row-${c().id}`} separated={index() > 0}>
-          <Button testID={`connection-switch-${c().id}`} class={isDesktop() ? 'flex-1 min-w-0 h-9 px-2 flex-row items-center gap-2.5 rounded-md hover:bg-accent active:bg-accent' : 'flex-1 min-w-0 min-h-11 flex-row items-center gap-3 rounded-xl active:bg-accent'} disabled={disabled() || selected()} accessibilityLabel={t('desktopHostSwitcher.actions.switchToAria', { instance: c().label })} accessibilityDescription={status()} onPress={() => { void selectConnection(c()); }}>
-            <View class={isDesktop() ? 'size-7 shrink-0 items-center justify-center rounded-md bg-accent' : 'size-9 shrink-0 items-center justify-center rounded-xl bg-accent'}><Icon name="server" size={isDesktop() ? 15 : 18} /></View>
+          <Button testID={`connection-switch-${c().id}`} hoverStyle={{ backgroundColor: token('accent') }} class={isDesktop() ? 'flex-1 min-w-0 h-9 px-2 flex-row items-center gap-2.5 rounded-md' : 'flex-1 min-w-0 min-h-11 flex-row items-center gap-3 rounded-xl'} activeStyle={{ backgroundColor: token('accent') }} disabled={disabled() || selected()} accessibilityLabel={t('desktopHostSwitcher.actions.switchToAria', { instance: c().label })} accessibilityDescription={status()} onPress={() => { void selectConnection(c()); }}>
+            <View class={isDesktop() ? 'size-7 shrink-0 items-center justify-center rounded-md' : 'size-9 shrink-0 items-center justify-center rounded-xl'} style={{ backgroundColor: token('accent') }}><Icon name="server" size={isDesktop() ? 15 : 18} /></View>
             <View class="flex-1 min-w-0">
-              <Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{c().label}</Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 12, lineHeight: 16, color: connected() && !connecting() ? token('success') : undefined }}>{status()}</Text>
+              <Text style={{ color: token('foreground'), ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{c().label}</Text>
+              <Text style={{ fontSize: 12, lineHeight: 16, color: token(connected() && !connecting() ? 'success' : 'muted-foreground') }}>{status()}</Text>
             </View>
           </Button>
           <View class="flex-row shrink-0 items-center gap-0.5">

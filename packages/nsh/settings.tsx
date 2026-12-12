@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, computed, effect, keymap, lifecycle, nativeComponent, platform, Scroll, signal, Text, token, untracked, View, type InputRef, type NativeComponentRef, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, keymap, lifecycle, nativeComponent, platform, Scroll, signal, Text, untracked, View, type InputRef, type NativeComponentRef, type ScrollRef, type ViewRef } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { runningPackage, shellInfo } from 'nsh/updater';
 import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
 import { outerHeaderContentTop } from './outer-header-core';

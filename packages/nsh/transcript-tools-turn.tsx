@@ -1,4 +1,5 @@
-import { batch, cleanup, computed, createMotion, effect, lifecycle, locale, platform, reduceMotion, signal, Text, token, untracked, View, type JSX } from 'nsh';
+import { batch, cleanup, computed, createMotion, effect, lifecycle, locale, platform, reduceMotion, signal, Text, untracked, View, type JSX } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { createInterval, createScopeLane, createTimeout } from './kit';
 import { record, list, type Message } from './model';
@@ -59,8 +60,8 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
   const headerHeight = () => Math.max(16, Math.ceil(Number(modelStyle().lineHeight)));
   return <View testID={`turn-header-${props.message.id}`} class="mb-1.5 flex-row items-center gap-2" style={{ height: headerHeight() }}>
     <NativeModelLogo modelID={identity().modelID} providerID={identity().providerID} size={16} />
-    <Text class="font-semibold text-foreground" style={{ ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || (identity().modelID ? '' : t('commandPalette.message.assistant'))}</Text>
-    <If when={!!variant()}><Text class="text-xs text-muted-foreground" style={{ fontWeight: '300', ...(palette()?.mutedForeground ? { color: palette()!.mutedForeground } : {}) }}>{variant()}</Text></If>
+    <Text class="font-semibold" style={{ color: token('foreground'), ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || (identity().modelID ? '' : t('commandPalette.message.assistant'))}</Text>
+    <If when={!!variant()}><Text class="text-xs" style={{ color: token('muted-foreground'), fontWeight: '300', ...(palette()?.mutedForeground ? { color: palette()!.mutedForeground } : {}) }}>{variant()}</Text></If>
     <If when={!!identity().agent}><View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded" style={{ backgroundColor: nativeAgentAccent(identity().agent) + '1a' }}><NativeAgentAvatar name={identity().agent} size={10} /><Text class="text-xs" style={{ color: nativeAgentAccent(identity().agent), fontSize: 10, lineHeight: 12 }}>{identity().agent ? identity().agent!.charAt(0).toUpperCase() + identity().agent!.slice(1) : ''}</Text></View></If>
   </View>;
 }
@@ -71,7 +72,7 @@ export function NativeTurnMetrics(props: { messageID?: string; tps?: string; dur
   return <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
     <If when={!!props.tps}><View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}><Icon name="pulse" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.tps}</Text></View></If>
     <If when={!!props.duration}><If when={!!props.messageID && Number.isFinite(startDate()?.getTime())} else={<View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}><Icon name="hourglass" size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{props.duration}</Text></View>}>
-      <Button testID={`history-time-${props.messageID}`} class="h-6 flex-row items-center gap-1 rounded-lg active:bg-accent" style={{ flexShrink: 0 }} hitSlop={{ top: 8, bottom: 8 }} accessibilityLabel={showStart() ? `${t('sessions.scheduledTasks.history.meta.started')}, ${startTime()}` : t('chat.activity.completed', { duration: props.duration ?? '' })} onPress={() => showStart.set(!showStart())}><Icon name={showStart() ? 'time' : 'hourglass'} size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{showStart() ? startTime() : props.duration}</Text></Button>
+      <Button testID={`history-time-${props.messageID}`} class="h-6 flex-row items-center gap-1 rounded-lg" activeStyle={{ backgroundColor: token('accent') }} style={{ flexShrink: 0 }} hitSlop={{ top: 8, bottom: 8 }} accessibilityLabel={showStart() ? `${t('sessions.scheduledTasks.history.meta.started')}, ${startTime()}` : t('chat.activity.completed', { duration: props.duration ?? '' })} onPress={() => showStart.set(!showStart())}><Icon name={showStart() ? 'time' : 'hourglass'} size={12} color={color()} /><Text class="text-xs text-muted-foreground" style={textStyle()}>{showStart() ? startTime() : props.duration}</Text></Button>
     </If></If>
     <If when={!!props.timestamp && props.timestampVisible !== false}>
       <Text testID={props.messageID ? `history-timestamp-${props.messageID}` : 'history-timestamp'} class="text-xs text-muted-foreground" style={textStyle()}>{props.timestamp}</Text>
@@ -253,7 +254,7 @@ export function NativeTurnError(props: { row: NativeBodyRow; executionError?: st
         <Text class={err().variant === 'error' ? 'shrink min-w-0 text-destructive font-medium' : 'shrink min-w-0 text-muted-foreground font-medium'} style={nativeChatTextStyle('meta')}>{err().text}</Text>
       </View>
       <If when={!!err().rawMessage && err().rawMessage !== err().text}>
-        <Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), opacity: 0.85 }}>{err().rawMessage}</Text>
+        <Text style={{ color: token('muted-foreground'), ...nativeChatTextStyle('meta'), opacity: 0.85 }}>{err().rawMessage}</Text>
       </If>
     </View>
   )}</If>;

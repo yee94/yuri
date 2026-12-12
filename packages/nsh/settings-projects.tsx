@@ -1,4 +1,5 @@
-import { colorScheme, effect, host, Picker, platform, Scroll, signal, Text, View } from 'nsh';
+import { effect, host, Picker, platform, Scroll, signal, Text, View } from 'nsh';
+import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { parseModelIdentifier } from '../ui/src/lib/modelIdentifier';
 import { nativeAppearance } from './appearance';

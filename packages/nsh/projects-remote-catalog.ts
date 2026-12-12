@@ -3,7 +3,7 @@ import { parseRemoteHostSummaries, resolveRemoteProjectOwner, type RemoteHostSum
 import { parseHostCatalog, type HostCatalog, type RemoteHost, type RemoteProject } from '../ui/src/lib/remote-projects/types';
 import { readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
-import type { DesktopSettings } from '../ui/src/lib/desktop';
+import type { ProjectSortOrder } from '../ui/src/lib/projectOrder';
 import { nameOf, record, text, type RemoteProjectDraftTarget, type Row } from './model';
 import { createReadSWR } from './read-swr';
 import { parseSessionOrderSnapshot } from './session-order';
@@ -81,7 +81,7 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
 /** Page-owned Hub catalog and bounded directory reads. All publications and actions recheck the captured lane. */
 export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collapse') => void) {
   let lane: CatalogLane | undefined, hubId: string | undefined, observationHub: string | undefined, lastScope: string | CatalogLane | undefined;
-  let entries: RemoteProjectEntry[] = [], layout: HubProjectLayout | null = null, layoutRev = 0, sortOrder: DesktopSettings['projectSortOrder'];
+  let entries: RemoteProjectEntry[] = [], layout: HubProjectLayout | null = null, layoutRev = 0, sortOrder: ProjectSortOrder | undefined;
   let supportsLayout = false, admitted = false, refreshing = false, queuedRefresh = false, ready = false;
   let since = Infinity, activityById: Row = {};
   const pendingActivity = new Map<string, number>();
@@ -183,7 +183,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       const res = remoteProjectEntries(payload, hubId);
       hubId = res.hubId; entries = res.entries; supportsLayout = res.supported; observationHub = res.supported && entries.length ? hubId : undefined;
       const sv = settings?.value && typeof settings.value === 'object' && !Array.isArray(settings.value) ? record(settings.value) : undefined;
-      if (sv) sortOrder = ['a-z', 'z-a', 'date-added', 'recent'].includes(sv.projectSortOrder as string) ? sv.projectSortOrder as DesktopSettings['projectSortOrder'] : 'manual';
+      if (sv) sortOrder = ['a-z', 'z-a', 'date-added', 'recent'].includes(sv.projectSortOrder as string) ? sv.projectSortOrder as ProjectSortOrder : 'manual';
       if (sv && rev === layoutRev) {
         try {
           const next = sv.hubProjectLayout === undefined ? null : parseHubProjectLayout(sv.hubProjectLayout);

@@ -1,4 +1,5 @@
-import { Image, colorScheme, type ViewStyle } from 'nsh';
+import { Image, type ViewStyle } from 'nsh';
+import { colorScheme } from './appearance-colors';
 import markBlack from './assets/brand/yuri-b-mark-black.svg';
 import markWhite from './assets/brand/yuri-b-mark-white.svg';
 import wordmarkBlack from './assets/brand/yuri-wordmark-black.svg';
@@ -23,7 +24,7 @@ function BrandImage(props: YuriBrandProps & { src: () => typeof markBlack; width
     style={{ width: props.width(), height: props.height(), objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }} />;
 }
 
-/** The approved Yuri B silhouette; the native image follows system appearance. */
+/** The approved Yuri B silhouette follows the rendering window's appearance. */
 export function YuriMark(props: YuriBrandProps) {
   const dimension = () => props.pixelSize ?? yuriBrandSizes.mark[props.size ?? 'standard'];
   const isDark = () => props.dark ?? (colorScheme() === 'dark');

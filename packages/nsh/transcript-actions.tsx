@@ -1,4 +1,5 @@
-import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, token, View, type Signal, type ViewStyle } from 'nsh';
+import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, View, type Signal, type ViewStyle } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { createActive, createTimeout } from './kit';
 import { feedbackErrorKey } from './error-feedback';
@@ -48,16 +49,16 @@ export function NativeRevertIndicator(props: { revert: () => NativeRevert | null
     if (marker !== lastMarker) { lastMarker = marker; const deadline = Date.now() + REVERT_UNDO_MS; undoDeadline.set(deadline); timer.schedule(() => { if (undoDeadline() === deadline) undoDeadline.set(null); }, REVERT_UNDO_MS); }
   });
   const expanded = () => props.items().length > 0 && !props.collapsed(), title = () => props.items().length > 0 ? `${t('chat.revertPopover.title')} · ${props.items().length}` : t('chat.revertPopover.title');
-  const header = () => <><NoticeBadge kind="warning" icon="arrow-go-back" compact /><View class="flex-1 min-w-0"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{title()}</Text><If when={!!props.fileSummary()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{`${t('chat.revertPopover.files')}: ${props.fileSummary()}`}</Text></If></View><If when={props.items().length > 0}><Icon name={props.collapsed() ? 'arrow-down-s' : 'arrow-up-s'} size={15} color={token('muted-foreground')} /></If></>;
+  const header = () => <><NoticeBadge kind="warning" icon="arrow-go-back" compact /><View class="flex-1 min-w-0"><Text class="text-sm font-semibold" style={{ color: token('foreground'), numberOfLines: 1 }}>{title()}</Text><If when={!!props.fileSummary()}><Text class="text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1 }}>{`${t('chat.revertPopover.files')}: ${props.fileSummary()}`}</Text></If></View><If when={props.items().length > 0}><Icon name={props.collapsed() ? 'arrow-down-s' : 'arrow-up-s'} size={15} color={token('muted-foreground')} /></If></>;
   return <View class="px-3 pb-1.5"><View testID="history-revert-indicator" style={noticeSurfaceStyle(expanded() ? 22 : 999)}>
     <View class="flex-row items-center" style={{ paddingLeft: 10, paddingRight: 8, paddingVertical: 7, gap: 8, minHeight: 46 }}>
       <If when={props.items().length > 0} else={<View class="flex-1 min-w-0 flex-row items-center gap-2">{header()}</View>}><Button testID="history-revert-toggle" class="flex-1 min-w-0 flex-row items-center gap-2 active:opacity-80" onPress={props.onToggleCollapsed}>{header()}</Button></If>
-      <Button testID="history-redo" class={revertPrimaryPill} accessibilityLabel={t('chat.revertIndicator.redoAria')} disabled={props.busy()} onPress={props.onRedo}><Text class="text-xs font-semibold text-primary-foreground">{t('chat.revertIndicator.redo')}</Text><If when={!!undoDeadline() && !props.busy() ? undoDeadline() : null} else={<Icon name="arrow-go-forward" size={13} color={token('primary-foreground')} />}>{deadline => <UndoCountdown deadline={deadline()} duration={REVERT_UNDO_MS} />}</If></Button>
+      <Button testID="history-redo" class={revertPrimaryPill} accessibilityLabel={t('chat.revertIndicator.redoAria')} disabled={props.busy()} onPress={props.onRedo}><Text class="text-xs font-semibold" style={{ color: token('primary-foreground') }}>{t('chat.revertIndicator.redo')}</Text><If when={!!undoDeadline() && !props.busy() ? undoDeadline() : null} else={<Icon name="arrow-go-forward" size={13} color={token('primary-foreground')} />}>{deadline => <UndoCountdown deadline={deadline()} duration={REVERT_UNDO_MS} />}</If></Button>
     </View>
     <If when={expanded()}><View style={{ height: 0.5, backgroundColor: token('border'), marginHorizontal: 12, opacity: 0.6 }} /><View class="px-3 pt-2 pb-2.5 gap-2"><Each of={props.items()}>{item => <View class="flex-row items-center gap-2">
-      <Text class="flex-1 min-w-0 text-xs text-foreground" style={{ numberOfLines: 1 }}>{item().text}</Text>
-      <Button testID={`history-revert-fork-${item().id}`} class={revertSecondaryPill} disabled={props.busy()} onPress={() => props.onFork(item())}><Icon name="git-branch" size={12} color={token('foreground')} /><Text class="text-xs font-medium text-foreground">{t('chat.revertPopover.fork')}</Text></Button>
-      <Button testID={`history-revert-restore-${item().id}`} class={revertSecondaryPill} disabled={props.busy()} onPress={() => props.onRestore(item().id)}><Icon name="arrow-go-forward" size={12} color={token('foreground')} /><Text class="text-xs font-medium text-foreground">{t('chat.revertPopover.restore')}</Text></Button>
+      <Text class="flex-1 min-w-0 text-xs" style={{ color: token('foreground'), numberOfLines: 1 }}>{item().text}</Text>
+      <Button testID={`history-revert-fork-${item().id}`} class={revertSecondaryPill} disabled={props.busy()} onPress={() => props.onFork(item())}><Icon name="git-branch" size={12} color={token('foreground')} /><Text class="text-xs font-medium" style={{ color: token('foreground') }}>{t('chat.revertPopover.fork')}</Text></Button>
+      <Button testID={`history-revert-restore-${item().id}`} class={revertSecondaryPill} disabled={props.busy()} onPress={() => props.onRestore(item().id)}><Icon name="arrow-go-forward" size={12} color={token('foreground')} /><Text class="text-xs font-medium" style={{ color: token('foreground') }}>{t('chat.revertPopover.restore')}</Text></Button>
     </View>}</Each></View></If>
   </View></View>;
 }
@@ -181,8 +182,8 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   const historyDisabled = () => disabled() || !!props.provisional;
   return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'} accessibilityElementsHidden={props.concealed} style={props.concealed || props.style ? { ...props.style, ...(props.concealed ? { pointerEvents: 'none' as const, opacity: 0 } : undefined) } : undefined}>
     <View testID={`history-actions-${message().id}-${message().role}`} class={isUser() && !isShellUser() ? 'flex-row items-center justify-end gap-2' : props.desktop ? 'flex-row items-center gap-2' : 'flex-row flex-wrap items-center gap-2'}>
-      <If when={isEditCommitting()}><Text testID={`history-editing-${message().id}`} class="text-xs text-primary">{t('chat.messageBody.actions.editing')}</Text></If>
-      <If when={isEditStaged()}><View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5"><Icon name="edit" size={actionIconSize()} color={token('primary')} /><Text class="text-xs text-primary">{t('chat.messageBody.actions.editStaged')}</Text><ActionIcon testID={`history-edit-cancel-${message().id}`} icon="close" label={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }} /></View></If>
+      <If when={isEditCommitting()}><Text testID={`history-editing-${message().id}`} class="text-xs" style={{ color: token('primary') }}>{t('chat.messageBody.actions.editing')}</Text></If>
+      <If when={isEditStaged()}><View testID={`history-edit-staged-${message().id}`} class="flex-row items-center gap-1.5"><Icon name="edit" size={actionIconSize()} color={token('primary')} /><Text class="text-xs" style={{ color: token('primary') }}>{t('chat.messageBody.actions.editStaged')}</Text><ActionIcon testID={`history-edit-cancel-${message().id}`} icon="close" label={t('chat.messageBody.actions.cancelEdit')} onPress={() => { props.history.cancelEdit?.(); }} /></View></If>
       <If when={!isEditCommitting() && !isEditStaged()}>
         <If when={isSession() && isUser() && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
         <If when={!isUser() && !!(message().text || message().error)}>

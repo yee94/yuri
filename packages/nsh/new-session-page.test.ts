@@ -168,7 +168,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     return ts.visitNode(root, visit) as ts.SourceFile;
   };
   const transpile = (source: string) => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' }, transformers: { before: [observeControlProps] } }).outputText;
-  const ports = { require: (name: string) => { if (!(name in imports)) throw new Error(`Unmocked page import ${name}`); return imports[name]; }, h, Fragment: 'Fragment', If: 'If', Each: 'Each', console, Promise, Error, setTimeout, clearTimeout };
+  const ports = { require: (name: string) => { if (name === './appearance-colors') return imports.nsh; if (!(name in imports)) throw new Error(`Unmocked page import ${name}`); return imports[name]; }, h, Fragment: 'Fragment', If: 'If', Each: 'Each', console, Promise, Error, setTimeout, clearTimeout };
   imports['./new-session-modal-owner'] = await import('./new-session-modal-owner');
   const pickerPresentation = {};
   imports['../ui/src/components/ui/heightSnapPhysics'] = await import('../ui/src/components/ui/heightSnapPhysics');

@@ -208,6 +208,10 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     return run('index.ts');
   };
   modules['./kit'] = loadKit(modules);
+  modules['./appearance-colors'] = modules.nsh;
+  modules['./native-action-menu'] = { NativeActionMenuButton: 'NativeActionMenuButton' };
+  modules['./gui-live-refresh'] = { notifyGuiPluginsChanged: vi.fn() };
+  modules['./glass-surface'] = { hasMacGlass: () => false };
   modules['./settings-controls'] = evaluate('settings-controls.tsx');
   if (options.rootToken && !options.initialTokenGap) token.set(captureHostOperation());
   let basics: ((props: Record<string, unknown>) => Node) | undefined;

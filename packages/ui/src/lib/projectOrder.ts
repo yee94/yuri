@@ -1,5 +1,6 @@
 import type { ProjectEntry } from '@/lib/api/types';
-import type { DesktopSettings } from '@/lib/desktop';
+
+export type ProjectSortOrder = 'manual' | 'a-z' | 'z-a' | 'date-added' | 'recent';
 
 /** Apply the Hub's ID order, retaining registry order for entries it does not rank. */
 export function orderProjectsById<T extends { id: string }>(projects: T[], ids: readonly string[] | undefined): T[] {
@@ -15,7 +16,7 @@ export function orderProjectsById<T extends { id: string }>(projects: T[], ids: 
 }
 
 /** Shared desktop/mobile projection; ties retain authoritative registry order. */
-export function sortProjectEntries<T extends ProjectEntry>(projects: T[], mode: DesktopSettings['projectSortOrder']): T[] {
+export function sortProjectEntries<T extends ProjectEntry>(projects: T[], mode: ProjectSortOrder | undefined): T[] {
   if (!mode || mode === 'manual') return projects;
   return [...projects].sort((a, b) => {
     switch (mode) {

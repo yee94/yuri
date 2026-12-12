@@ -140,6 +140,9 @@ export type ActiveHostRuntime = Readonly<{
   refresh: () => Promise<void>;
   createSession?: (project: Project) => Promise<ChatTarget>;
   subscribeEvents: (handler: (event: RuntimeEvent, payload: Row) => void) => () => void;
+  acquireChatStream?: (scope: RuntimeScope, path: string, mode: NativeMessageStreamTransport, ownerID: string) => {
+    key: string; ownerID: string; ready: boolean; start: () => Promise<void>; release: () => void;
+  };
 }>;
 
 let activeHostRuntimeResolver: (() => ActiveHostRuntime | null) | null = null;
@@ -1889,6 +1892,7 @@ export function createChat(target: ChatTarget, dependencies: {
     if (!older) pub.loading.set(!messagesLoaded && pub.messages().length === 0);
     const errors: unknown[] = [], apply = async (work: () => Promise<void>) => { try { await work(); } catch (f) { errors.push(f); } };
     let historyReadFailed = false, adoptedMessages = false, assistantReadPage: ReturnType<typeof messagesFrom> | undefined, assistantReadSnapshot: Row | undefined;
+    let historyFailure: unknown;
     let historyValidation: { revision: number; at: number } | undefined;
 
     const sessionStatusRead = !older && isSession && selected.includes('status') ? apply(async () => {
@@ -1902,7 +1906,7 @@ export function createChat(target: ChatTarget, dependencies: {
       && (!passive || !nativeStreamReady || streamDisconnected || !priv.parentAuthority().fresh || !historyMetadataSWR.isFresh())
       ? apply(async () => {
         try { await refreshHistory(valid, lane); }
-        catch (failure) { historyReadFailed = true; if (valid()) { invalidateHistoryMetadata(); if (historyPresentationListener) batch(() => presentHistory('failure')); } throw failure; }
+        catch (failure) { historyReadFailed = true; historyFailure = failure; if (valid()) { invalidateHistoryMetadata(); if (historyPresentationListener) batch(() => presentHistory('failure')); } throw failure; }
       }) : Promise.resolve();
 
     const messageRead = selected.includes('messages') ? apply(async () => {
@@ -1954,6 +1958,7 @@ export function createChat(target: ChatTarget, dependencies: {
         if (!older && isAssistant) assistantReadPage = page;
         if (!historyReadFailed) { rememberHistory(); if (!older) historyValidation = { revision: validationAtStart, at: Date.now() }; }
       } catch (failure) {
+        if (!passive) historyFailure = failure;
         if (valid()) { const msg = errMsg(failure); batch(() => { recordHistoryReadFailure(msg, older); if (initialFill?.generation === pub.historyGeneration() && initialFill.hasAuthoredUser) finishInitialHistory(); }); snapshotCommitted(msg); }
         throw failure;
       }
@@ -1989,7 +1994,10 @@ export function createChat(target: ChatTarget, dependencies: {
       ]);
       if (valid() && assistantReadPage && assistantReadSnapshot && assistantReadPage.generation === contactGeneration) void confirmAssistantRead(lane, assistantReadPage, assistantReadSnapshot);
       if (valid() && historyValidation?.revision === historyValidationRevision && laneForeground(lane) && !pub.olderLoading() && !initialHistoryPending() && !pendingRefresh.has('messages')) rememberHistory(historyValidation.at);
-      if (valid() && (errors.length || pub.error() === errorAtStart)) pub.error.set(errors.length ? errors.map(errMsg).join('\n') : pub.executionError());
+      if (valid() && pub.error() === errorAtStart) {
+        if (!errors.length) pub.error.set(pub.executionError());
+        else if (historyFailure && !pub.executionError() && selected.includes('messages')) fail(historyFailure);
+      }
     })();
     flightDomains = selected; flightActivation = activation; flight = work;
     try { await work; }
@@ -2596,12 +2604,12 @@ export function createChat(target: ChatTarget, dependencies: {
     if (curr() && res.interrupted !== true) await lane.request(scoped(`form/${encodeURIComponent(formID)}/cancel`), 'POST');
   });
 
-  let streamOwnerID: string | undefined;
+  let streamOwnerID: string | undefined, streamKey = 'chat';
   function acceptsStream(payload: unknown) {
     const env = record(payload);
     try { const received = runtimeScopeFrom(env.expectedHost); if (!received || !sameRuntimeScope(received, operationLane.scope)) return false; } catch { return false; }
     const isGlobalKey = env.key === 'global' || (typeof env.key === 'string' && env.key.startsWith('global:'));
-    return isGlobalKey || !remote && env.key === 'chat' && isSession && !!streamOwnerID && env.ownerID === streamOwnerID;
+    return isGlobalKey || !remote && env.key === streamKey && isSession && !!streamOwnerID && env.ownerID === streamOwnerID;
   }
   const unsubscribe = remote || detached ? () => {} : chatSubscribeEvents((event, payload) => { if (foreground() && acceptsStream(payload)) receiveEvent(event); });
   function receiveEvent(event: RuntimeEvent) {
@@ -2739,7 +2747,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const disconnected = remote ? () => {} : host.on('runtime.disconnected', payload => {
     const disconnectedKey = record(payload).key;
     const matchesKey = isSession
-      ? disconnectedKey === 'chat'
+      ? disconnectedKey === streamKey
       : disconnectedKey === 'global' || (typeof disconnectedKey === 'string' && disconnectedKey.startsWith('global:'));
     if (!foreground() || !acceptsStream(payload) || !matchesKey) return;
     streamDisconnected = true; nativeStreamReady = false; idleConfirmed = false;
@@ -2807,7 +2815,10 @@ export function createChat(target: ChatTarget, dependencies: {
     nativeStreamReady = false; idleConfirmed = false;
     warmOpening = !!(retainedOpening || (isSession && messagesLoaded && historySWR.isFresh()));
     retainedOpening = false;
-    if (useChatStream) streamOwnerID = ownerID;
+    const path = `/api/event?${query(target.directory)}${reasoning ? '' : '&includeReasoning=false'}`;
+    const shared = useChatStream && lane.scope ? boundRuntime?.acquireChatStream?.(lane.scope, path, mode, ownerID) : undefined;
+    streamKey = shared?.key ?? 'chat';
+    if (useChatStream) streamOwnerID = shared?.ownerID ?? ownerID;
     if (isSession) streamDisconnected = !!remote || mode === null;
     pub.streamState.set(!remote && isSession && mode === null ? 'inactive' : 'connecting');
     const relayOpeningTimer = createTimer();
@@ -2856,31 +2867,42 @@ export function createChat(target: ChatTarget, dependencies: {
       onDisconnected: remoteLease.disconnect,
       onHostStatus: remoteLease.hostStatus,
     }) : undefined;
-    const chatStreamGuard = () => useChatStream && laneCurrent(lane) && streamOwnerID === ownerID;
+    const streamActivation = activation;
+    const chatStreamGuard = () => useChatStream && laneCurrent(lane) && activation === streamActivation;
     const chatStreamRetry = createBackoffRetry(1000, 30_000, async () => {
-      try { await native('runtime.stream', { path: `/api/event?${query(target.directory)}${reasoning ? '' : '&includeReasoning=false'}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }); }
+      try {
+        if (shared) await shared.start();
+        else await native('runtime.stream', { path, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) });
+      }
       catch (f) { if (chatStreamGuard()) { streamDisconnected = true; pub.streamState.set('disconnected'); fail(f); } throw f; }
     });
+    if (shared?.ready) untracked(() => receiveEvent({ key: 'chat', type: 'reconnected', body: {}, directory: '' }));
     if (useChatStream) void chatStreamRetry.attempt(chatStreamGuard);
     retryFailedActivity();
+    let observedRevision = streamRevision, quietPolls = 0;
     const interval = setInterval(() => {
       if (!laneForeground(lane)) return;
       if (remote ? nativeStreamReady : chatOnline() || nativeStreamReady) retryFailedActivity();
       if (flight || olderFlight || refreshTimer.active()) return;
-      // Live deltas own running text. Safety polls keep status/blocking authority without
-      // racing token contents; disconnected/idle reads still recover missed output.
-      void loadSnapshot(false, isSession && pub.busy() && nativeStreamReady && !streamDisconnected ? liveChatDomains : allChatDomains, lane, !!cacheKey && isSession);
+      // A desktop stream can silently stall while status requests still succeed.
+      const live = isSession && pub.busy() && nativeStreamReady && !streamDisconnected;
+      quietPolls = shared && live && observedRevision === streamRevision ? quietPolls + 1 : 0;
+      observedRevision = streamRevision;
+      const probe = quietPolls >= 5;
+      if (probe) quietPolls = 0;
+      void loadSnapshot(false, live && !probe ? liveChatDomains : allChatDomains, lane, !!cacheKey && isSession);
     }, 4000);
     return () => {
       relayOpeningTimer.clear(); chatStreamRetry.clear(); initialHistoryTimer.clear();
       if (startRelayOpening === loadOpening) startRelayOpening = undefined;
       if (activeRemoteUnread === remoteUnread) activeRemoteUnread = undefined;
       remoteUnread?.dispose(); remoteLease?.close(); stopRemoteObservation?.();
-      if (streamOwnerID === ownerID) streamOwnerID = undefined;
+      streamOwnerID = undefined;
       nativeStreamReady = false; resetAssistantQueue();
       void durable.flush().catch(() => {}); activation++; pub.streamState.set('inactive');
       cancelTransientWork(); clearStreamingSelection(); clearInterval(interval); refreshTimer.clear(); deltaTimer.clear();
-      if (useChatStream) void native('runtime.stop', { key: 'chat', ownerID, ...(lane.scope ? { expectedHost: lane.scope } : {}) }).catch(f => { if (laneCurrent(lane)) fail(f); });
+      if (shared) shared.release();
+      else if (useChatStream) void native('runtime.stop', { key: 'chat', ownerID, ...(lane.scope ? { expectedHost: lane.scope } : {}) }).catch(f => { if (laneCurrent(lane)) fail(f); });
     };
   });
 

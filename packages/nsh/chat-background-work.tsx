@@ -1,5 +1,6 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { computed, effect, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
+import { computed, effect, lifecycle, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, Popover } from 'nsh/base';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { NativeAgentAvatar, NativeAgentAvatarStack, type NativeAgentAvatarStackItem } from './chat-identity';

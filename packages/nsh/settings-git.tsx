@@ -1,4 +1,5 @@
-import { Keyboard, safeArea, Scroll, Text, token, View, type ScrollRef } from 'nsh';
+import { Keyboard, safeArea, Scroll, Text, View, type ScrollRef } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -81,7 +82,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
       <SettingsConfirmButton testID="settings-git-save" icon={s.pending() ? 'refresh' : 'check'} label={t(s.pending() ? 'settings.voice.volcengine.retry' : props.create ? 'settings.gitIdentities.editor.actions.create' : 'settings.gitIdentities.editor.actions.save')} disabled={state.busy()} onPress={() => { void save(); }} />
     </View></If>} />
     <Scroll testID="settings-git-editor-scroll" class="flex-1" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent(safeArea().bottom)}>
-      <Text class="text-xs text-muted-foreground">{description()}</Text>
+      <Text class="text-xs" style={{ color: token('muted-foreground') }}>{description()}</Text>
       <SettingsFeedback state={state} />
       <If when={state.ready()}><If when={readOnly} else={<GitIdentityFields draft={s.draft()} disabled={editorDisabled()} onChange={update} onSignCommits={next => update('signCommits', next)} />}>
         <SettingsGroup><SettingsRow label={t('settings.gitIdentities.editor.field.userName')}><SettingsValue>{text(s.global().userName)}</SettingsValue></SettingsRow><SettingsRow label={t('settings.gitIdentities.editor.field.emailAddress')} separated><SettingsValue>{text(s.global().userEmail)}</SettingsValue></SettingsRow></SettingsGroup>
@@ -96,14 +97,14 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
     <If when={state.ready()}>
       <SettingsGroup label={t('settings.gitIdentities.page.section.title')} actions={<SettingsActionButton testID="settings-git-new" compact icon="add" label={t('settings.common.badge.new')} onPress={() => openEditor({ page: 'git', create: true })} />}>
         <If when={hasGlobal()}><SettingsRow label={profileName(s.global())} description={text(s.global().userEmail)} onLabelPress={() => openEditor({ page: 'git', entity: 'global' })}>
-          <Text class="text-xs text-muted-foreground">{t('settings.agents.sidebar.badge.system')}</Text>
-          <If when={s.defaultID() === 'global'}><Text class="text-xs text-muted-foreground">{t('settings.gitIdentities.page.badge.default')}</Text></If>
+          <Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('settings.agents.sidebar.badge.system')}</Text>
+          <If when={s.defaultID() === 'global'}><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('settings.gitIdentities.page.badge.default')}</Text></If>
         </SettingsRow></If>
         <Each of={s.profiles()} key={r => text(r.id)}>{(p, i) => <SettingsRow separated={hasGlobal() || i() > 0} layout="stacked"><Button testID={`settings-git-identity-${text(p().id)}`} class="min-w-0 flex-row items-center gap-3" onPress={() => openEditor({ page: 'git', entity: text(p().id) })}>
           <Icon name={identityIcons[text(p().icon)] ?? 'git-branch'} size={16} color={gitIdentityColor(text(p().color))} />
-          <View class="flex-1 min-w-0"><Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>{profileName(p())}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{p().authType === 'token' ? text(p().host) || text(p().userEmail) : text(p().userEmail)}</Text></View>
-          <Text class="text-xs text-muted-foreground">{p().authType === 'token' ? t('settings.gitIdentities.editor.field.authToken') : 'SSH'}</Text>
-          <If when={s.defaultID() === p().id}><Text class="text-xs text-muted-foreground">{t('settings.gitIdentities.page.badge.default')}</Text></If>
+          <View class="flex-1 min-w-0"><Text class="text-sm" style={{ color: token('foreground'), numberOfLines: 1 }}>{profileName(p())}</Text><Text class="text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1 }}>{p().authType === 'token' ? text(p().host) || text(p().userEmail) : text(p().userEmail)}</Text></View>
+          <Text class="text-xs" style={{ color: token('muted-foreground') }}>{p().authType === 'token' ? t('settings.gitIdentities.editor.field.authToken') : 'SSH'}</Text>
+          <If when={s.defaultID() === p().id}><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('settings.gitIdentities.page.badge.default')}</Text></If>
         </Button></SettingsRow>}</Each>
         <If when={!hasGlobal() && !s.profiles().length}><SettingsRow label={t('settings.gitIdentities.page.empty.title')} description={t('settings.gitIdentities.page.empty.description')} layout="stacked" /></If>
         <SettingsSelectRow label={t('settings.gitIdentities.page.badge.default')} separated value={s.defaultID()} disabled={state.busy()} searchable items={[{ value: '', title: t('settings.yuri.defaults.option.default') }, { value: 'global', title: t('settings.gitIdentities.editor.description.globalReadOnly') }, ...s.profiles().map(r => ({ value: text(r.id), title: text(r.name) }))]} onChange={next => { void state.perform(async op => { await op.transaction('/api/config/settings', 'PUT', { defaultGitIdentityId: next }); setS('defaultID', next); }); }} />

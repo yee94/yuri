@@ -131,6 +131,7 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'android' | 'windows
       Each: 'Each',
       Fragment: 'Fragment',
       require: (id: string) => {
+        if (id === './appearance-colors') return mods.nsh;
         if (id in mods) return mods[id];
         throw new Error(`Unexpected module: ${id}`);
       },

@@ -1,6 +1,5 @@
 import {
   cleanup,
-  colorScheme,
   computed,
   createAnimatedValue,
   Easing,
@@ -25,6 +24,7 @@ import {
   type ViewStyle,
   type WheelEvent,
 } from 'nsh';
+import { colorScheme } from './appearance-colors';
 import { hasMacGlass } from './glass-surface';
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
@@ -177,6 +177,7 @@ export type NativeContentImageProps = {
   hidePendingIcon?: boolean;
   radius?: number;
   frameClass?: string;
+  frameStyle?: ViewStyle;
   thumbnailPosition?: 'left' | 'center';
   testID?: string;
   save?: NativeMediaSaveHandler;
@@ -2348,7 +2349,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
     onPress={openViewer}
     activeStyle={{ opacity: 0.88 }}
     class={`overflow-hidden ${props.frameClass ?? (fittedSize() ? '' : 'bg-secondary')}`}
-    style={{ width: displayW(), height: frameH(), maxWidth: '100%', borderRadius: props.radius ?? (compact() ? 8 : 16) }}
+    style={{ width: displayW(), height: frameH(), maxWidth: '100%', borderRadius: props.radius ?? (compact() ? 8 : 16), ...props.frameStyle }}
   >
     <If when={customThumb()}><View style={FILL}>{props.renderImage ? props.renderImage(false) : null}</View></If>
     <If when={!customThumb() && !!props.src && !state.failed()}>

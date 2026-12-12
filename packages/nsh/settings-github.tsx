@@ -1,4 +1,5 @@
-import { Image, openUrl, platform, Text, token, View, type ViewRef } from 'nsh';
+import { Image, openUrl, platform, Text, View, type ViewRef } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { bindRawRequest } from './runtime';
@@ -27,7 +28,7 @@ export function gitSettingsNativeRequest(current: () => boolean, scope = app.run
 
 function GitHubAvatar(props: { user?: GitHubUser; small?: boolean }) {
   const size = () => props.small ? 24 : 40;
-  return <View class="shrink-0 items-center justify-center bg-muted border border-border overflow-hidden" style={{ width: size(), height: size(), borderRadius: size() / 2 }}>
+  return <View class="shrink-0 items-center justify-center border overflow-hidden" style={{ backgroundColor: token('muted'), borderColor: token('border'), width: size(), height: size(), borderRadius: size() / 2 }}>
     <If when={!!props.user?.avatarUrl} else={<Icon name="github-fill" size={props.small ? 12 : 16} color={token('muted-foreground')} />}>
       <Image src={props.user?.avatarUrl || ''} style={{ width: size(), height: size() }} accessibilityLabel={props.user?.login ? t('settings.github.page.avatarAlt.withLogin', { login: props.user.login }) : t('settings.github.page.avatarAlt.fallback')} />
     </If>
@@ -105,7 +106,7 @@ export function SettingsGitHub(props: { active: boolean; target?: string; onReve
               <If when={a().source === 'oauth'}>
                 <Button
                   testID={`github-remove-${a().source}-${a().id}`}
-                  class={isDesktop() ? 'size-7 rounded-lg hover:bg-accent items-center justify-center disabled:opacity-40' : 'size-9 items-center justify-center disabled:opacity-40'}
+                  hoverStyle={{ backgroundColor: token('accent') }} class={isDesktop() ? 'size-7 rounded-lg items-center justify-center disabled:opacity-40' : 'size-9 items-center justify-center disabled:opacity-40'}
                   accessibilityLabel={t('settings.common.actions.delete')}
                   disabled={disabled()}
                   onPress={() => controller.requestRemoval(a())}

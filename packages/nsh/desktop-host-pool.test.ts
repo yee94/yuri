@@ -236,7 +236,7 @@ import {
   useHostRuntime,
 } from './desktop-host-pool';
 import { createScopeLane } from './kit/scope';
-import { app, captureHostOperation, captureHostRequest, createSession, epoch, refresh } from './state';
+import { app, captureHostOperation, captureHostRequest, createChat, createSession, epoch, refresh } from './state';
 import type { Connection } from './model';
 
 async function flushMicrotasks(rounds = 8) {
@@ -438,6 +438,91 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     desktopHostPool.disposeAll();
     hoisted.resetRuntime();
     vi.useRealTimers();
+  });
+
+  it('shares desktop Relay chats, isolates directories and repairs a silent running session', async () => {
+    const mock = createMultiHostMock();
+    mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
+    let advanced = false, reads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      const path = String(body.path);
+      if (name === 'runtime.request' && path === '/api/session/active') return { status: 200, body: { s: { type: 'running' } } };
+      if (name === 'runtime.request' && path.startsWith('/api/session/s/')) {
+        if (!path.includes('/message?')) return { status: 200, body: [] };
+        reads++;
+        return { status: 200, body: { data: [{ id: advanced ? 'new' : 'old', type: 'user', text: 'test' }] } };
+      }
+      if (name === 'runtime.request' && path.startsWith('/api/session/s?')) return { status: 200, body: { id: 's' } };
+      return mock.handler(name, body);
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire(); await flushMicrotasks(40);
+    const open = (directory = '/repo') => runWithHostRuntime(rt, () => createChat({ kind: 'session', id: 's', title: 'test', directory }));
+    const streams = (name = 'runtime.stream') => mock.calls.filter(c => c.name === name && c.body.ownerID).map(c => c.body);
+    const first = open(); await flushMicrotasks();
+    const wire = streams()[0]!;
+    hoisted.rt.host.emit('runtime.event', { ...wire, type: 'reconnected' });
+    await vi.advanceTimersByTimeAsync(300);
+    const second = open(); await vi.advanceTimersByTimeAsync(300);
+    expect(streams()).toHaveLength(1);
+    expect(second.streamState()).toBe('live');
+    const other = open('/other'); await flushMicrotasks();
+    expect(streams()[1]?.key).not.toBe(wire.key);
+    const data = JSON.stringify({ type: 'session.text.delta', data: { sessionID: 's', assistantMessageID: 'm', ordinal: 0, delta: 'hello' } });
+    hoisted.rt.host.emit('runtime.events', { ...wire, items: [data] });
+    await vi.advanceTimersByTimeAsync(100);
+    for (const chat of [first, second]) expect(chat.messages().some(m => m.id === 'm')).toBe(true);
+    expect(other.messages().some(m => m.id === 'm')).toBe(false);
+    first.active.set(false); other.active.set(false); await flushMicrotasks();
+    expect(streams('runtime.stop').map(s => s.key)).toEqual([streams()[1]?.key]);
+    expect(second.busy()).toBe(true);
+    reads = 0;
+    for (let i = 0; i < 50; i++) {
+      hoisted.rt.host.emit('runtime.event', { ...wire, data });
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(reads).toBe(0);
+    expect(streams()).toHaveLength(2);
+    advanced = true;
+    await vi.advanceTimersByTimeAsync(12000); expect(reads).toBe(0);
+    await vi.advanceTimersByTimeAsync(12000); expect(reads).toBe(1);
+    expect(second.messages().some(m => m.id === 'new')).toBe(true);
+    hoisted.rt.host.emit('runtime.disconnected', wire);
+    expect(second.streamState()).toBe('disconnected');
+    hoisted.rt.host.emit('runtime.event', { ...wire, type: 'reconnected' });
+    expect(second.streamState()).toBe('live');
+    second.active.set(false); await flushMicrotasks();
+    expect(streams('runtime.stop').filter(s => s.key === wire.key)).toHaveLength(1);
+    release();
+  });
+
+  it('routes concurrent direct sessions by id, rejects retired tickets and separates reasoning modes', async () => {
+    const mock = createMultiHostMock();
+    hoisted.setCallHandler(mock.handler);
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire(); await flushMicrotasks(40);
+    const open = (id: string, reasoning = true) => runWithHostRuntime(rt, () => createChat(
+      { kind: 'session', id, title: id, directory: '/repo' }, { includeReasoning: () => reasoning },
+    ));
+    const streams = () => mock.calls.filter(c => c.name === 'runtime.stream' && c.body.ownerID).map(c => c.body);
+    const a = open('a'), b = open('b'); await flushMicrotasks(40);
+    expect(streams()).toHaveLength(1);
+    const wire = streams()[0]!;
+    const send = (ticket: Record<string, unknown>, sessionID: string, id: string) => hoisted.rt.host.emit('runtime.event', {
+      ...ticket, data: JSON.stringify({ type: 'session.text.delta', data: { sessionID, assistantMessageID: id, ordinal: 0, delta: 'hello' } }),
+    });
+    hoisted.rt.host.emit('runtime.event', { ...wire, type: 'reconnected' });
+    send(wire, 'a', 'one'); send(wire, 'b', 'two');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(a.messages().map(m => m.id)).toEqual(['one']);
+    expect(b.messages().map(m => m.id)).toEqual(['two']);
+    a.active.set(false); b.active.set(false);
+    const next = open('c'); open('d', false); await flushMicrotasks(40);
+    expect(new Set(streams().map(s => s.key)).size).toBe(3);
+    send(wire, 'c', 'retired'); send(streams()[1]!, 'c', 'current');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(next.messages().map(m => m.id)).toEqual(['current']);
+    release();
   });
 
   it('maintains isolated projects, sessions, runtimeScope, streams, and scope lanes for two concurrent hosts', async () => {

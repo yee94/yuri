@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, context, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { cleanup, context, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { hasMacGlass } from './glass-surface';
 import { AlertDialog, Button, Editor, Input, type InputProps, type SelectItem } from 'nsh/base';
 import { createInterval, createPullToRefresh, createScopeLane, createStore, createTimeout, createToastSignal, queryClient, type QueryKey } from './kit';
@@ -173,8 +174,8 @@ export function SettingsEditorSheetHeader(props: { title: string; onClose: () =>
   }
   return <View class="flex-row items-center" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, minHeight: 48 }}>
     <Button testID={props.closeTestID} accessibilityLabel={t('mobile.surface.closeAria')} disabled={props.closeDisabled} onPress={props.onClose}
-      class="size-10 shrink-0 items-center justify-center rounded-full bg-secondary active:bg-accent disabled:opacity-40"><Icon name="close" size={20} /></Button>
-    <Text class="flex-1 min-w-0 text-center text-foreground font-semibold" style={{ numberOfLines: 1 }}>{props.title}</Text>
+      class="size-10 shrink-0 items-center justify-center rounded-full disabled:opacity-40" style={{ backgroundColor: token('secondary') }} activeStyle={{ backgroundColor: token('accent') }}><Icon name="close" size={20} /></Button>
+    <Text class="flex-1 min-w-0 text-center font-semibold" style={{ color: token('foreground'), numberOfLines: 1 }}>{props.title}</Text>
     <View class="min-w-10 flex-row justify-end items-center gap-2">{props.actions}</View>
   </View>;
 }
@@ -521,7 +522,7 @@ export function SettingsActionRow(props: { label: string; onPress: () => void; d
   }
   return <SettingsRow layout="flush" separated={props.separated} dividerInset={0}>
     <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label} disabled={props.disabled} onPress={props.onPress}
-      class="flex-row items-center justify-center active:bg-accent disabled:opacity-40" style={nativeDensity().settings.row}
+      class="flex-row items-center justify-center disabled:opacity-40" activeStyle={{ backgroundColor: token('accent') }} style={nativeDensity().settings.row}
       hoverStyle={isDesktop() && !props.disabled ? { backgroundColor: settingsInteraction() } : undefined}>
       <Text class="text-center" style={{ ...settingsType('label'), fontWeight: '500', color: color() }}>{props.label}</Text>
     </Button>
@@ -572,7 +573,7 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
           onChange={event => props.onChange(event.value)}
         />
         <If when={hasSuffix()}>
-          <Text class="shrink-0 text-xs text-muted-foreground" style={{ lineHeight: 16 }}>
+          <Text class="shrink-0 text-xs" style={{ color: token('muted-foreground'), lineHeight: 16 }}>
             {props.suffix}
           </Text>
         </If>

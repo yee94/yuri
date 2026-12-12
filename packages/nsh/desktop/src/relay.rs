@@ -261,6 +261,22 @@ impl Drop for TunnelInner {
     }
 }
 
+// Aborting the reader task must also retire the HTTP stream on the shared tunnel.
+pub(crate) struct SseLease {
+    inner: std::sync::Weak<TunnelInner>,
+    id: u32,
+}
+
+impl Drop for SseLease {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            release_stream(&inner, self.id, |tunnel, id| {
+                let _ = tunnel.outbound.send((5, id, Vec::new()));
+            });
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct RelayTunnel {
     config: RelayConfiguration,
@@ -735,11 +751,11 @@ impl RelayTunnel {
         }
     }
 
-    pub async fn open_sse(
+    pub(crate) async fn open_sse(
         &self,
         path: &str,
         headers: HashMap<String, String>,
-    ) -> Result<(oneshot::Receiver<u16>, mpsc::UnboundedReceiver<Vec<u8>>, oneshot::Receiver<Result<RelayHttpResponse, String>>), String> {
+    ) -> Result<(oneshot::Receiver<u16>, mpsc::UnboundedReceiver<Vec<u8>>, oneshot::Receiver<Result<RelayHttpResponse, String>>, SseLease), String> {
         let inner = self.ensure_connected().await?;
         let id = {
             let mut n = inner.next_id.lock().await;
@@ -749,6 +765,7 @@ impl RelayTunnel {
         };
         let (head_tx, head_rx) = oneshot::channel();
         let (chunk_tx, chunk_rx) = mpsc::unbounded_channel();
+        let lease = SseLease { inner: Arc::downgrade(&inner), id };
         let (done_tx, done_rx) = oneshot::channel();
         inner.streams.lock().await.insert(
             id,
@@ -779,7 +796,7 @@ impl RelayTunnel {
             .outbound
             .send((4, id, Vec::new()))
             .map_err(|_| "relay_closed".to_owned())?;
-        Ok((head_rx, chunk_rx, done_rx))
+        Ok((head_rx, chunk_rx, done_rx, lease))
     }
 
     pub(crate) async fn open_ws(
@@ -884,15 +901,19 @@ pub(crate) fn close_relay_ws(inner: &TunnelInner, id: u32) {
 }
 
 pub(crate) fn release_relay_ws(inner: &Arc<TunnelInner>, id: u32) {
+    release_stream(inner, id, close_relay_ws);
+}
+
+fn release_stream(inner: &Arc<TunnelInner>, id: u32, close: fn(&TunnelInner, u32)) {
     if let Ok(mut streams) = inner.streams.try_lock() {
         if streams.remove(&id).is_some() {
-            close_relay_ws(inner, id);
+            close(inner, id);
         }
     } else {
         let inner = inner.clone();
         tokio::spawn(async move {
             if inner.streams.lock().await.remove(&id).is_some() {
-                close_relay_ws(&inner, id);
+                close(&inner, id);
             }
         });
     }
@@ -1001,6 +1022,46 @@ mod tests {
         assert_eq!(flag2, 9);
         assert_eq!(id2, 9);
         assert_eq!(part2.len(), 17);
+    }
+
+    #[tokio::test]
+    async fn releasing_sse_aborts_only_its_stream_on_the_shared_tunnel() {
+        let (key, host_enc_pub_jwk) = mock_host_key();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel = RelayTunnel::new(RelayConfiguration {
+            relay_url: format!("ws://{}", listener.local_addr().unwrap()),
+            server_id: "fixture".into(), host_enc_pub_jwk,
+        });
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (mut ws, mut rx, mut tx) = accept_mock_relay(socket, key).await;
+            let mut ids = Vec::new();
+            while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
+                let frame = rx.decrypt(&bytes).unwrap();
+                let id = u32::from_be_bytes(frame[1..5].try_into().unwrap());
+                match frame[0] {
+                    1 => ids.push(id),
+                    4 => send_mock_frame(&mut ws, &mut tx, 3, id, br#"{"status":200}"#).await,
+                    5 => {
+                        assert_eq!(id, ids[0]);
+                        send_mock_frame(&mut ws, &mut tx, 2, ids[1], b"data: ok\n\n").await;
+                        return;
+                    }
+                    _ => panic!("unexpected frame"),
+                }
+            }
+            panic!("missing stream abort");
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (head, _, _, first) = tunnel.open_sse("/api/event?directory=a", HashMap::new()).await.unwrap();
+            assert_eq!(head.await.unwrap(), 200);
+            let (head, mut chunks, _, _second) = tunnel.open_sse("/api/event?directory=b", HashMap::new()).await.unwrap();
+            assert_eq!(head.await.unwrap(), 200);
+            drop(first);
+            assert_eq!(chunks.recv().await.unwrap(), b"data: ok\n\n");
+            server.await.unwrap();
+        }).await.unwrap();
+        tunnel.close().await;
     }
 
     #[tokio::test]

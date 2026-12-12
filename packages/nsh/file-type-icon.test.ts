@@ -13,7 +13,7 @@ function render(iconName: string, color: string) {
   const h = (type: unknown, props: Record<string, unknown> | null) => ({ type, props: props ?? {} });
   const js = ts.transpileModule(readFileSync(path.join(root, 'file-type-icon.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
   vm.runInNewContext(js, { exports, h, Object, String, encodeURIComponent, require: (id: string) => {
-    if (id === 'nsh') return { colorScheme: () => 'light', computed: (work: () => unknown) => work, Image: 'Image', token: () => color };
+    if (id === 'nsh' || id === './appearance-colors') return { colorScheme: () => 'light', computed: (work: () => unknown) => work, Image: 'Image', token: () => color };
     if (id === '../ui/src/lib/fileTypeIconResolution') return { getFileTypeIconHref: () => `#${iconName}` };
     if (id === './assets/file-type-icons.json') return { default: { document: '<svg/>', folder: '<svg><path fill="currentColor"/></svg>' } };
     throw new Error(`Unexpected module ${id}`);
@@ -43,7 +43,7 @@ describe('NativeFileTypeIcon', () => {
       }
     };
     vm.runInNewContext(js, { exports, h, Map: TrackedMap, Object, String, encodeURIComponent, require: (id: string) => {
-      if (id === 'nsh') return { colorScheme: () => 'light', computed: (work: () => unknown) => work, Image: 'Image', token: () => currentColor };
+      if (id === 'nsh' || id === './appearance-colors') return { colorScheme: () => 'light', computed: (work: () => unknown) => work, Image: 'Image', token: () => currentColor };
       if (id === '../ui/src/lib/fileTypeIconResolution') return { getFileTypeIconHref: () => `#${currentIcon}` };
       if (id === './assets/file-type-icons.json') return { default: { document: '<svg><path fill="currentColor"/></svg>' } };
       throw new Error(`Unexpected module ${id}`);

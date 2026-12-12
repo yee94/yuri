@@ -1,4 +1,5 @@
-import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, token, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
+import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
 import { language, t } from './i18n';
@@ -516,7 +517,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
           </SettingsGroup>
         }>
           <View testID="settings-preferences-group-render" class="flex-col min-w-0" style={nativeDensity().settings.group}>
-            <Text class="text-xs text-muted-foreground" style={nativeDensity().settings.groupCaption}>{t(field().title)}</Text>
+            <Text class="text-xs" style={{ ...nativeDensity().settings.groupCaption, color: token('muted-foreground') }}>{t(field().title)}</Text>
             <SettingsPreferenceChoiceField field={field()} value={value(field().key)} previewVisible={s.previewVisible()} active={props.active !== false && state.current()} disabled={fieldUnavailable(field().key) || !state.current()} onChange={next => { if (state.current() && !fieldUnavailable(field().key)) update(field().key, next); }} />
           </View>
         </If>
@@ -529,15 +530,15 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
             <Button
               testID="settings-reload-themes"
               disabled={s.themeBusy()}
-              class="h-6 px-1.5 rounded-md hover:bg-accent active:bg-accent disabled:opacity-40 flex-row items-center gap-1"
+              class="h-6 px-1.5 rounded-md disabled:opacity-40 flex-row items-center gap-1" hoverStyle={{ backgroundColor: token('accent') }} activeStyle={{ backgroundColor: token('accent') }}
               onPress={() => { void loadThemes(); }}
             >
-              <Text class="text-xs text-muted-foreground" style={{ textDecorationLine: 'underline' }}>
+              <Text class="text-xs" style={{ color: token('muted-foreground'), textDecorationLine: 'underline' }}>
                 {t(s.themeBusy() ? 'settings.yuri.visual.actions.reloadingThemes' : 'settings.yuri.visual.actions.reloadThemes')}
               </Text>
             </Button>
           </If>
-          <Button accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')} class={isDesktop() ? 'h-6 w-6 items-center justify-center rounded-md hover:bg-accent active:bg-accent' : 'size-9 items-center justify-center rounded-full active:bg-accent'}
+          <Button accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')} hoverStyle={{ backgroundColor: token('accent') }} class={isDesktop() ? 'h-6 w-6 items-center justify-center rounded-md' : 'size-9 items-center justify-center rounded-full'} activeStyle={{ backgroundColor: token('accent') }}
             onPress={() => { void showNativeConfirm({ title: t('settings.yuri.visual.field.themeImportInfoAria'), description: t('settings.yuri.visual.field.themeImportInfoTooltip'), actions: [{ id: 'close', label: t('dialog.common.actions.close'), role: 'cancel' }] }); }}>
             <Icon name="information" size={isDesktop() ? 13 : 14} color={isDesktop() ? token('muted-foreground') : undefined} />
           </Button>
@@ -577,13 +578,13 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                       <SettingsTextInput testID={`settings-basics-${field().key}`} accessibilityLabel={t(field().title)} accessibilityDescription={field().kind === 'number' ? `${field().min}–${field().max}` : undefined} keyboardType={field().kind === 'number' ? 'decimal-pad' : undefined} suffix={isDesktop() && (field().key === 'codeFontSize' || field().key === 'fontSize') ? '%' : undefined} inputStyle={isDesktop() && field().kind === 'number' ? { width: field().key === 'codeFontSize' || field().key === 'fontSize' ? 76 : 68 } : undefined} autoCapitalize="none" autoCorrect={false} value={value(field().key) === undefined ? '' : String(value(field().key))} placeholder={isDeviceFontSize(field().key) && !deviceAppearance() && !s.codeReadBusy() ? '—' : undefined} disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
                       <If when={!isDesktop() && (field().key === 'codeFontSize' || field().key === 'fontSize')}>
-                        <Text class="text-xs text-muted-foreground">%</Text>
+                        <Text class="text-xs" style={{ color: token('muted-foreground') }}>%</Text>
                       </If>
                     </View>
                   </If>
                   <If when={field().key === 'sidebarBrandName' && !brand.value() && !brand.readBusy() || field().key === 'iosNativeUiEnabled' && !ios.value() && !ios.readBusy()}><SettingsValue>—</SettingsValue></If>
                   <If when={field().kind !== 'boolean' && !!resetLabels[field().key]}>
-                    <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')} class={isDesktop() ? 'h-7 w-7 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-9 items-center justify-center rounded-full active:bg-accent disabled:opacity-40'} disabled={fieldUnavailable(field().key)} onPress={() => update(field().key, field().key === 'monoFont' ? DEFAULT_MONO_FONT : field().initial)}><Icon name="restart" size={isDesktop() ? 13 : 14} /></Button>
+                    <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')} hoverStyle={{ backgroundColor: token('accent') }} class={isDesktop() ? 'h-7 w-7 items-center justify-center rounded-md disabled:opacity-40' : 'size-9 items-center justify-center rounded-full disabled:opacity-40'} activeStyle={{ backgroundColor: token('accent') }} disabled={fieldUnavailable(field().key)} onPress={() => update(field().key, field().key === 'monoFont' ? DEFAULT_MONO_FONT : field().initial)}><Icon name="restart" size={isDesktop() ? 13 : 14} /></Button>
                   </If>
                 </SettingsRow>
               }>

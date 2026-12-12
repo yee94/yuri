@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, windowSize, type ViewStyle } from 'nsh';
+import { cleanup, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, windowSize, type ViewStyle } from 'nsh';
+import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { NoticeBadge, noticeSurfaceStyle, type NoticeIcon, type NoticeKind } from './error-notice';
 

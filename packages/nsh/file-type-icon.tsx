@@ -1,4 +1,5 @@
-import { colorScheme, computed, Image, token } from 'nsh';
+import { computed, Image } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { getFileTypeIconHref } from '../ui/src/lib/fileTypeIconResolution';
 import artwork from './assets/file-type-icons.json';
 

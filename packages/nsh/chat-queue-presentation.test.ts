@@ -231,7 +231,7 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
       Each: 'Each',
       require(id: string) {
         if (id === './glass-surface') return { hasMacGlass: () => plat.os === 'macos' };
-        if (id === 'nsh') return nshStub;
+        if (id === 'nsh' || id === './appearance-colors') return nshStub;
         if (id === 'nsh/base') return { Button: 'Button' };
         if (id === 'nsh/mobile') return { Haptics: { impact: hapticsImpact } };
         if (id === '../ui/src/lib/messages/references/detect') return { buildMessageReferenceParts: () => null };
@@ -308,6 +308,10 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
     paddingTop: 5,
   });
   expect(overlap.props.style).toMatchObject({ height: 20, pointerEvents: 'none' });
+  const lightQueue = loadDesktopQueue('macos', 'light');
+  const lightShell = collect(lightQueue.NativeChatQueue({ chat })).find(n => n.props.testID === 'chat-queue-shell')!;
+  expect(lightShell.props.style).toMatchObject({ glassEffect: 'clear', glassTintColor: expect.any(String) });
+  expect((lightShell.props.style as Record<string, unknown>).glassTintColor).not.toBe((shell.props.style as Record<string, unknown>).glassTintColor);
   expect(row.props.style).toMatchObject({ paddingHorizontal: 8, borderRadius: 10, minHeight: 30, alignItems: 'center' });
   expect(editBtn.props.style).toMatchObject({ height: 26, borderRadius: 999 });
   expect(steerBtn.props.style).toMatchObject({ height: 26, borderRadius: 999 });

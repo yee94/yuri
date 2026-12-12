@@ -6,7 +6,7 @@
 
 - `runtime.ts` 导出 `NativeMessageStreamTransport = 'auto' | 'ws' | 'sse'`。
 - `createChat` option：`messageStreamTransport?: () => NativeMessageStreamTransport | null`。已装配 getter 返回 `nativeAppearance.current()?.messageStreamTransport ?? null`。null 仅不启动流，独立初始历史 GET 和 safety poll 仍运行；省略 option 的历史调用保持 SSE。确认空 Host settings 的 auto 默认由现有 canonical root 解析，不由 Chat 猜测。Chat 本地仅对 primitive mode 发布变化，50 次无关 appearance 更新不重开流、不新增 GET。
-- 不新增 capability：沿用 `runtime.stream` / `runtime.stop`。global envelope 完全不变。Chat start 严格收 `{path,key:'chat',expectedHost,ownerID,mode}`；stop 严格收 `{key:'chat',expectedHost,ownerID}`。
+- 沿用 `runtime.stream` / `runtime.stop`。Chat start 收 `{path,key,expectedHost,ownerID,mode}`，stop 收 `{key,expectedHost,ownerID}`。移动端 key 为 `chat`。桌面 Host 池按 lease、path、mode 共享物理流，原生 key 为 `chat:<ownerID>`，分发时将事件的逻辑 key 归一为 `chat`，保留原始 envelope 校验订阅。
 - Native Chat 事件为 `runtime.event` 的 `{key:'chat',expectedHost,ownerID,data}` 或 `{...,type:'reconnected'}`；断线发同票据 `runtime.disconnected`。data 是保留 payload/directory 的 JSON，不把 transport eventId 伪造成 domain event.id。
 - `main.swift` 无需挂第二个 bridge 或 lifecycle owner。controller Task 就在原 `streams['chat']` registry；现有 `setForeground`、`stop`、`retireResources` 负责取消和 fence。
 - 正式 `build-ios.mjs` 动态发现 `ios/*.swift`，无需改入口。显式 compile-input lists 已补 `SessionMessageStream.swift` 和 `SessionMessageStreamDirect.swift`，未执行这些网络/SDK/engine suites。

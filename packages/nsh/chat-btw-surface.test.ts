@@ -80,7 +80,7 @@ function fixture(immediate = false) {
       compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { after: [lazy] } }).outputText;
     const exports = {};
     vm.runInNewContext(output, { exports, jsx, Each: 'Each', If: 'If', require: (id: string) => {
-      if (!(id in modules)) throw new Error('Unexpected BTW dependency: ' + id);
+      if (id === './appearance-colors') return modules.nsh; if (!(id in modules)) throw new Error('Unexpected BTW dependency: ' + id);
       return modules[id];
     } });
     return exports;
@@ -183,7 +183,7 @@ describe('NativeBtwPage NavPage surface and quote alignment', () => {
     expect(page.props.hidesBottomBarWhenPushed).toBe(true);
     expect(page.props.overlayContent).toBe(true);
     expect(f.nodes().find(node => node.props.testID === 'chat-btw-close')).toBeUndefined();
-    expect(find('composer-quote-chip-0').props.class).toContain('bg-muted');
+    expect(find('composer-quote-chip-0').props.style).toMatchObject({ backgroundColor: '#888888' });
     expect(find('composer-quote-bar-0').props.class).toContain('border-l-2');
     expect(find('composer-quote-bar-0').props.style).toEqual({ borderLeftColor: '#84848473' });
     expect(f.generate).not.toHaveBeenCalled();

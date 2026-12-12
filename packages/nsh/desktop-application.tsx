@@ -32,6 +32,7 @@ import { projectsFrom, record, unwrap, type Connection, type Session } from './m
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { nativeAppearance } from './appearance';
 import { createDesktopAppearance } from './desktop-appearance';
+import { setWindowColorReader } from './appearance-colors';
 import { assistantChatTarget } from './assistants';
 import { orderedAssistants } from './assistants-core';
 import { deepLinkSettingsPage, findDeepLinkSession, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
@@ -2561,8 +2562,9 @@ const windowAppearances = new WeakMap<ReturnType<typeof useDesktopWindowState>, 
  */
 export function YuriDesktopApp() {
   nativeAppearance.desktop = () => windowAppearances.get(useDesktopWindowState());
+  setWindowColorReader(nativeAppearance.desktop);
   setWindowLanguageReader(() => nativeAppearance.desktop?.()?.language());
-  cleanup(() => { nativeAppearance.desktop = undefined; setWindowLanguageReader(); });
+  cleanup(() => { nativeAppearance.desktop = undefined; setWindowColorReader(); setWindowLanguageReader(); });
   // Initial bounds events can precede async layout and connection hydration.
   setDesktopWindowSessionRestoring(true);
   const deferredMenuCommandTimer = createTimeout();

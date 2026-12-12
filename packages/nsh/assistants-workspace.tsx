@@ -1,4 +1,5 @@
-import { colorScheme, computed, Image, lifecycle, locale, platform, reduceMotion, safeArea, signal, Text, token, View, windowSize, type JSX } from 'nsh';
+import { computed, Image, lifecycle, locale, platform, reduceMotion, safeArea, signal, Text, View, windowSize, type JSX } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import pattern from './assets/assistant-wallpaper/telegram-pattern.png';
 import { nativeAgentPaletteTokens } from './appearance';
 import { assistantPanelColor } from './assistants-presentation';
@@ -53,13 +54,13 @@ export function AssistantWallpaper() {
 export function AssistantIdentity(props: { bot: Row; active: boolean; pauseAvatar?: boolean; onPress: () => void }) {
   return <View testID="assistant-chat-identity" class="items-center gap-0.5" role="button" accessibilityLabel={t('assistants.conversation.openSettings')} onPress={props.onPress} style={{ maxWidth: '100%', alignSelf: 'center' }}>
     <View testID="assistant-header-avatar" style={{ filter: platform.os !== 'android' && colorScheme() === 'dark' ? `drop-shadow(0 3px 5px ${String(token('background')).slice(0, 7)}99)` : undefined }}><AssistantAvatar bot={props.bot} size={assistantAvatarSize} active={props.active} paused={props.pauseAvatar} /></View>
-    <View class="rounded-full px-3.5 py-1" style={{ ...assistantPanelStyle(), maxWidth: '100%', borderWidth: 1, borderColor: String(token('border')) }}><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{text(props.bot.name)}</Text></View>
+    <View class="rounded-full px-3.5 py-1" style={{ ...assistantPanelStyle(), maxWidth: '100%', borderWidth: 1, borderColor: String(token('border')) }}><Text class="text-sm font-medium" style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis' }}>{text(props.bot.name)}</Text></View>
   </View>;
 }
 
 function AssistantContactDatePill(props: { date: number }) {
   const format = computed(() => createNativeContactDateFormatter(language() === 'system' ? locale() : language(), t('common.date.today'), t('common.date.yesterday'), new Date()));
-  return <View class="self-center py-4"><View class="px-3 py-1 rounded-full" style={assistantPanelStyle()}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{format()(props.date)}</Text></View></View>;
+  return <View class="self-center py-4"><View class="px-3 py-1 rounded-full" style={assistantPanelStyle()}><Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 16 }}>{format()(props.date)}</Text></View></View>;
 }
 
 export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: boolean; bot: Row; active: boolean; pauseAvatar?: boolean; date?: number; joinedBefore?: boolean; joinedAfter?: boolean; failed?: boolean; children?: JSX.Element }) {
@@ -79,7 +80,7 @@ export function AssistantProcessing(props: { bot: Row; active: boolean; pauseAva
   const animate = () => props.active && lifecycle() === 'active' && !reduceMotion();
   return <View testID="assistant-contact-processing" accessible accessibilityLabel={t('assistants.contact.processing')} class="flex-row items-end gap-2 self-start px-2 pt-2">
     <AssistantAvatar bot={props.bot} size={32} active={props.active} paused={props.pauseAvatar} />
-    <View class="h-9 flex-row items-center gap-1 px-4 rounded-full" style={assistantPanelStyle()}><Each of={[-450, -220, 0]}>{delay => <View class="size-1.5 rounded-full bg-muted-foreground" style={{ animationName: animate() ? 'pulse' : 'none', animationDuration: 1400, animationDelay: delay(), animationIterationCount: 'infinite' }} />}</Each></View>
+    <View class="h-9 flex-row items-center gap-1 px-4 rounded-full" style={assistantPanelStyle()}><Each of={[-450, -220, 0]}>{delay => <View class="size-1.5 rounded-full" style={{ backgroundColor: token('muted-foreground'), animationName: animate() ? 'pulse' : 'none', animationDuration: 1400, animationDelay: delay(), animationIterationCount: 'infinite' }} />}</Each></View>
   </View>;
 }
 

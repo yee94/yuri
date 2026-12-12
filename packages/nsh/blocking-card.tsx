@@ -1,4 +1,5 @@
-import { platform, Text, token, View, type JSX } from 'nsh';
+import { platform, Text, View, type JSX } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, Input } from 'nsh/base';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { androidFlatSurface } from './glass-surface';
@@ -16,14 +17,13 @@ export const blockingCardRowClass = (desktop = isBlockingDesktop()) =>
     ? 'w-full min-h-8 px-2.5 py-1.5 flex-row items-center gap-2'
     : 'w-full min-h-11 px-3 py-2 flex-row items-center gap-2.5';
 
-export const blockingCardRowHoverClass = (desktop = isBlockingDesktop()) =>
-  desktop ? 'hover:bg-accent active:bg-accent' : 'active:bg-accent';
+export const blockingCardRowHighlight = () => ({ backgroundColor: token('accent') });
 
 export function BlockingCardSeparator(props: { inset?: number }) {
   return (
     <View
-      class="absolute right-0 top-0 bg-border/60"
-      style={{ left: props.inset ?? 12, height: 0.5, pointerEvents: 'none' }}
+      class="absolute right-0 top-0"
+      style={{ backgroundColor: `color-mix(in srgb, ${token('border')} 60%, transparent)`, left: props.inset ?? 12, height: 0.5, pointerEvents: 'none' }}
     />
   );
 }
@@ -60,8 +60,8 @@ export function BlockingCardHeader(props: {
       <Icon name={props.icon} size={14} color={props.iconColor ?? String(token('muted-foreground'))} />
       <Text
         testID={props.captionTestID}
-        class="flex-1 min-w-0 text-xs font-semibold text-muted-foreground"
-        style={{ numberOfLines: 1 }}
+        class="flex-1 min-w-0 text-xs font-semibold"
+        style={{ color: token('muted-foreground'), numberOfLines: 1 }}
       >
         {props.caption}
       </Text>
@@ -77,10 +77,10 @@ export function BlockingCardPrompt(props: { testID?: string; text: string }) {
     <Text
       testID={props.testID}
       class={
-        desktop
-          ? 'px-2.5 pt-0.5 pb-2 text-xs font-semibold text-foreground'
-          : 'px-2.5 pt-0.5 pb-2 text-sm font-semibold text-foreground'
-      }
+          desktop
+          ? 'px-2.5 pt-0.5 pb-2 text-xs font-semibold'
+          : 'px-2.5 pt-0.5 pb-2 text-sm font-semibold'
+      } style={{ color: token('foreground') }}
     >
       {props.text}
     </Text>
@@ -120,7 +120,6 @@ export function BlockingCardInlineInputRow(props: {
 }) {
   const desktop = isBlockingDesktop();
   const row = blockingCardRowClass(desktop);
-  const rowHover = blockingCardRowHoverClass(desktop);
   const inset = props.separatorInset ?? 12;
 
   return (
@@ -129,7 +128,9 @@ export function BlockingCardInlineInputRow(props: {
       else={
         <Button
           testID={props.toggleTestID}
-          class={`${row} ${rowHover} disabled:opacity-60`}
+          class={`${row} disabled:opacity-60`}
+          hoverStyle={desktop ? blockingCardRowHighlight() : undefined}
+          activeStyle={blockingCardRowHighlight()}
           disabled={props.disabled}
           onPress={props.onOpen}
         >
@@ -137,7 +138,7 @@ export function BlockingCardInlineInputRow(props: {
           <View class="w-5 items-center">
             <Icon name="edit" size={14} color={String(token('muted-foreground'))} />
           </View>
-          <Text class={desktop ? 'text-xs text-muted-foreground' : 'text-sm text-muted-foreground'}>
+          <Text class={desktop ? 'text-xs' : 'text-sm'} style={{ color: token('muted-foreground') }}>
             {props.toggleLabel}
           </Text>
         </Button>
@@ -152,9 +153,9 @@ export function BlockingCardInlineInputRow(props: {
           testID={props.inputTestID}
           class={
             desktop
-              ? 'flex-1 min-w-0 text-xs text-foreground'
-              : 'flex-1 min-w-0 text-sm text-foreground android:placeholder:text-foreground/70'
-          }
+              ? 'flex-1 min-w-0 text-xs'
+              : 'flex-1 min-w-0 text-sm android:placeholder:text-foreground/70'
+          } style={{ color: token('foreground') }}
           multiline
           autoFocus
           value={props.value}
@@ -177,7 +178,7 @@ export function BlockingCardFailure(props: { testID: string; message: string; de
     <If when={!!props.message}>
       <Text
         testID={props.testID}
-        class={props.destructive ? 'px-2.5 pt-2 text-xs text-destructive' : 'px-2.5 pt-2 text-xs text-muted-foreground'}
+        class="px-2.5 pt-2 text-xs" style={{ color: props.destructive ? token('destructive') : token('muted-foreground') }}
       >
         {props.message}
       </Text>

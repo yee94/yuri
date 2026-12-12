@@ -178,7 +178,7 @@ pub fn spawn_event_stream(
                     );
                 }
                 match tunnel.open_sse(&path, headers).await {
-                    Ok((head_rx, mut chunks, done_rx)) => {
+                    Ok((head_rx, mut chunks, done_rx, _lease)) => {
                         match tokio::time::timeout(Duration::from_secs(15), head_rx).await {
                             Ok(Ok(200)) => {
                                 send_reconnected();

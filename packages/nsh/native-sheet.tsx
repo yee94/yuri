@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, createMotion, effect, keymap, nativeComponent, platform, reduceMotion, signal, token, untracked, View, windowSize, type NativeComponentRef, type ViewStyle } from 'nsh';
+import { cleanup, createMotion, effect, keymap, nativeComponent, platform, reduceMotion, signal, untracked, View, windowSize, type NativeComponentRef, type ViewStyle } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
 import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
 import { nativeDensity } from './appearance';

@@ -1,4 +1,5 @@
-import { effect, platform, safeArea, Scroll, Text, token, untracked, View, type JSX, type ScrollRef, type ViewRef } from 'nsh';
+import { effect, platform, safeArea, Scroll, Text, untracked, View, type JSX, type ScrollRef, type ViewRef } from 'nsh';
+import { token } from './appearance-colors';
 import { Button, Editor, TextView } from 'nsh/base';
 import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { t } from './i18n';
@@ -99,12 +100,12 @@ export function SettingsCollection(props: Props) {
   const set = (key: string, val: unknown) => { if (!locked()) setS({ draft: { ...s.draft(), [key]: val }, changed: { ...s.changed(), [key]: val } }); };
 
   const draft = s.draft;
-  const target = (id: string, content: () => JSX.Element) => <View testID={`settings-target-${id}`} ref={r => { targets.set(id, r); }} onLayout={() => { const ref = targets.get(id); if (props.target === id && ref) void navigation.reveal(ref); }} class={props.target === id ? 'bg-accent' : undefined}>{content()}</View>;
+  const target = (id: string, content: () => JSX.Element) => <View testID={`settings-target-${id}`} ref={r => { targets.set(id, r); }} onLayout={() => { const ref = targets.get(id); if (props.target === id && ref) void navigation.reveal(ref); }} style={props.target === id ? { backgroundColor: token('accent') } : undefined}>{content()}</View>;
   function input(key: string, title: I18nKey, separated = false, stacked = false) {
     return <SettingsRow label={t(title)} separated={separated} layout={stacked ? 'stacked' : 'inline'}><SettingsTextInput testID={`settings-${key}`} accessibilityLabel={t(title)} value={value(key)} disabled={locked()} autoCapitalize="none" autoCorrect={false} multiline={stacked} onChange={next => set(key, next)} /></SettingsRow>;
   }
   function editor(id: string, key: string, title: I18nKey) {
-    return target(id, () => <SettingsGroup label={t(title)}><SettingsRow layout="flush"><If when={!readOnly()} else={<TextView markdown={value(key)} selectable styles={nativeCodeTextViewStyles()} class="text-foreground" />}><SettingsTextInput testID={`settings-${key}`} accessibilityLabel={t(title)} value={value(key)} multiline inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} disabled={locked()} onChange={n => set(key, n)} /></If></SettingsRow></SettingsGroup>);
+    return target(id, () => <SettingsGroup label={t(title)}><SettingsRow layout="flush"><If when={!readOnly()} else={<TextView markdown={value(key)} selectable styles={{ ...nativeCodeTextViewStyles(), root: { color: token('foreground') } }} />}><SettingsTextInput testID={`settings-${key}`} accessibilityLabel={t(title)} value={value(key)} multiline inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} disabled={locked()} onChange={n => set(key, n)} /></If></SettingsRow></SettingsGroup>);
   }
   const choice = (key: string, title: I18nKey, values: string[], separated?: boolean) => <SettingsRow label={t(title)} separated={separated}><SettingsSelect label={t(title)} value={value(key)} disabled={locked()} items={values.map(i => ({ value: i, title: CHOICE_LABELS[i] ? t(CHOICE_LABELS[i]) : i }))} onChange={n => set(key, n)} /></SettingsRow>;
   const toggle = (key: string, title: I18nKey, defaultOn = false) => <SettingsToggleRow label={t(title)} checked={defaultOn ? s.draft()[key] !== false : s.draft()[key] === true} disabled={locked()} separated onChange={n => set(key, n)} />;
@@ -317,7 +318,7 @@ export function SettingsCollection(props: Props) {
         onBusy={busy => setS('pluginBusy', busy)} onUpdated={spec => { setS({ ...(spec ? { original: { ...s.original(), spec }, draft: { ...s.draft(), spec } } : {}), committed: true }); invalidate(); }} />
     </If>
     <SettingsFeedback state={state} />
-    <If when={s.writePending()}><Text class="text-muted-foreground">{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text></If>
+    <If when={s.writePending()}><Text style={{ color: token('muted-foreground') }}>{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text></If>
     <If when={supportsProjectScope && !isDesktop()}><SettingsCollectionDirectory directory={directory} disabled={s.writePending()} selectingDisabled={state.busy() || s.writePending()} current={current} onChange={next => { void changeDirectory(next); }} /></If>
     <If when={!editing}>
       <If when={domain === 'agents'}><SettingsSavedPermissions directory={directory} /></If>

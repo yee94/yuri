@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, platform, Text, View, untracked, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
+import { token } from './appearance-colors';
 import { createActive, createStore } from './kit';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
@@ -16,6 +17,11 @@ import { native } from './runtime';
 import { sameRuntimeScope, runtimeScopeFrom } from './runtime-scope';
 import { id, type ChatTarget, type Row } from './model';
 import { t } from './i18n';
+
+export const messageThumbnailStyle = () => ({
+  borderColor: `color-mix(in srgb, ${token('border')} 40%, transparent)`,
+  backgroundColor: `color-mix(in srgb, ${token('muted')} 10%, transparent)`,
+});
 
 type AttachmentCardProps = {
   file: Row; target: ChatTarget; current: () => boolean; compact?: boolean; messageThumbnail?: boolean; stagedAttachmentPreview?: boolean; maxWidth?: number;
@@ -139,29 +145,32 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   };
   return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
     <If when={image() && !(props.target.remote && source().kind === 'unavailable')} else={
-      <Button testID="attachment-file-open" disabled={!canOpen()} onPress={() => { if (canOpen()) props.onOpen?.(); }} class={props.messageThumbnail ? 'min-h-0 flex-row items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border/30 bg-muted/30' : `flex-row items-center gap-2.5 px-3 py-2 rounded-xl bg-secondary${platform.desktop && props.onRemove ? ' pr-8' : ''}`} style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined}>
+      <Button testID="attachment-file-open" disabled={!canOpen()} onPress={() => { if (canOpen()) props.onOpen?.(); }} class={props.messageThumbnail ? 'min-h-0 flex-row items-center gap-1.5 px-2.5 py-1 rounded-lg border' : `flex-row items-center gap-2.5 px-3 py-2 rounded-xl${platform.desktop && props.onRemove ? ' pr-8' : ''}`} style={{
+        ...(props.messageThumbnail ? { borderColor: `color-mix(in srgb, ${token('border')} 30%, transparent)`, backgroundColor: `color-mix(in srgb, ${token('muted')} 30%, transparent)` } : { backgroundColor: token('secondary') }),
+        ...(contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : {}),
+      }}>
         <If when={video() || audio()} else={<NativeFileTypeIcon path={name()} isDirectory={props.file.mime === 'application/x-directory'} size={props.messageThumbnail ? 14 : 16} />}>
-          <View class="items-center justify-center rounded-md bg-foreground/10" style={{ width: props.messageThumbnail ? 20 : 24, height: props.messageThumbnail ? 20 : 24 }}>
+          <View class="items-center justify-center rounded-md" style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 10%, transparent)`, width: props.messageThumbnail ? 20 : 24, height: props.messageThumbnail ? 20 : 24 }}>
             <Icon name={audio() ? 'file-music' : 'play'} size={props.messageThumbnail ? 11 : 13} />
           </View>
         </If>
-        <Text class="text-sm text-foreground" style={{ ...(props.messageThumbnail ? { maxWidth: 140 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
+        <Text class="text-sm" style={{ color: token('foreground'), ...(props.messageThumbnail ? { maxWidth: 140 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
       </Button>}>
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
-        <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border border-border/40 bg-muted/10' : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : defaultFrameWidth()} maxFrameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : maxFrameWidth()} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && (source().kind === 'direct' || (!props.target.remote && ['file', 'contact', 'local'].includes(source().kind)))} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} save={imageSaver()} saveKey={`${scope?.hostID ?? ''}\n${sourceKey() ?? name()}`} />
+        <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border' : undefined} frameStyle={props.messageThumbnail ? messageThumbnailStyle() : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : defaultFrameWidth()} maxFrameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : maxFrameWidth()} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && (source().kind === 'direct' || (!props.target.remote && ['file', 'contact', 'local'].includes(source().kind)))} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} save={imageSaver()} saveKey={`${scope?.hostID ?? ''}\n${sourceKey() ?? name()}`} />
         <If when={state.error()}>
           <If
             when={platform.desktop}
             else={() => (
-              <View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{cropped() ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View>
+              <View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs" style={{ color: token('destructive'), textAlign: 'center' }}>{cropped() ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View>
             )}
           >
             <View class="absolute inset-0 items-center justify-center" style={{ paddingHorizontal: cropped() ? 4 : 12 }}>
-              <View class={cropped() ? 'flex-row items-center gap-1 rounded-lg border border-border/50 bg-muted/40 px-2 py-1' : 'flex-row items-center gap-2 rounded-lg border border-border/50 bg-muted/40 px-3 py-2'} style={{ maxWidth: '100%' }}>
+              <View class={cropped() ? 'flex-row items-center gap-1 rounded-lg border px-2 py-1' : 'flex-row items-center gap-2 rounded-lg border px-3 py-2'} style={{ backgroundColor: `color-mix(in srgb, ${token('muted')} 40%, transparent)`, borderColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`, maxWidth: '100%' }}>
                 <If when={!cropped()}><Icon name="file-image" size={14} /></If>
-                <If when={!cropped()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, flexShrink: 1 }}>{t('chat.fileAttachment.image.loadFailed')}</Text></If>
-                <Button testID="attachment-preview-retry" class="min-h-6 px-2 rounded-md bg-secondary" style={{ flexShrink: 0 }} onPress={() => { void load(); }}>
-                  <Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text>
+                <If when={!cropped()}><Text class="text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1, flexShrink: 1 }}>{t('chat.fileAttachment.image.loadFailed')}</Text></If>
+                <Button testID="attachment-preview-retry" class="min-h-6 px-2 rounded-md" style={{ backgroundColor: token('secondary'), flexShrink: 0 }} onPress={() => { void load(); }}>
+                  <Text class="text-xs" style={{ color: token('foreground') }}>{t('chat.questionDelegate.retry')}</Text>
                 </Button>
               </View>
             </View>
@@ -169,6 +178,6 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
         </If>
       </View>
     </If>
-    <If when={!!props.onRemove}><Button testID={props.removeTestID} disabled={props.removeDisabled || !active()} class={platform.desktop ? 'absolute top-1 right-1 w-5 h-5 rounded-full bg-secondary/95 items-center justify-center' : 'absolute top-0 right-0 min-w-8 min-h-8 rounded-full bg-secondary items-center justify-center'} accessibilityLabel={t('chat.fileAttachment.actions.removeNamed', { name: name() })} onPress={() => { if (active() && !props.removeDisabled) props.onRemove?.(); }}><Icon name="close" size={platform.desktop ? 11 : 14} /></Button></If>
+    <If when={!!props.onRemove}><Button testID={props.removeTestID} disabled={props.removeDisabled || !active()} class={platform.desktop ? 'absolute top-1 right-1 w-5 h-5 rounded-full items-center justify-center' : 'absolute top-0 right-0 min-w-8 min-h-8 rounded-full items-center justify-center'} style={{ backgroundColor: platform.desktop ? `color-mix(in srgb, ${token('secondary')} 95%, transparent)` : token('secondary') }} accessibilityLabel={t('chat.fileAttachment.actions.removeNamed', { name: name() })} onPress={() => { if (active() && !props.removeDisabled) props.onRemove?.(); }}><Icon name="close" size={platform.desktop ? 11 : 14} /></Button></If>
   </View>;
 }

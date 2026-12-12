@@ -140,6 +140,8 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
     return run('index.ts');
   };
   modules['./kit'] = loadKit(modules);
+  modules['./appearance-colors'] = modules.nsh;
+  modules['./glass-surface'] = { hasMacGlass: () => false };
   modules['./settings-controls'] = evaluate('settings-controls.tsx');
   const github = evaluate<typeof import('./settings-github')>('settings-github.tsx'); modules['./settings-github'] = github;
   const props = { get active() { return active(); } };

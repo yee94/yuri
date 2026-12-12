@@ -136,6 +136,10 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     return run('index.ts');
   };
   modules['./kit'] = loadKit(modules);
+  modules['./appearance-colors'] = modules.nsh;
+  modules['./gui-live-refresh'] = { notifyGuiPluginsChanged: () => {} };
+  modules['./glass-surface'] = { hasMacGlass: () => false };
+  modules['./desktop-theme'] = {};
   modules['./settings-controls'] = evaluate('./settings-controls.tsx');
   const { SettingsCollection } = evaluate<typeof import('./settings-collections')>('./settings-collections.tsx');
 

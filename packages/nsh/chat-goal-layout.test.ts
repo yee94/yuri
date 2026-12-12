@@ -48,7 +48,7 @@ function fixture(geometry = { width: 402, height: 874, top: 59, bottom: 34, keyb
     NativeGoalPanel?: (props: { owner: GoalOwner; open: boolean; active: boolean; onClose: () => void }) => Element;
     NativeGoalRow?: (props: { owner: GoalOwner; enabled: boolean; active: boolean; open: boolean; onOpenChange: (open: boolean) => void; renderPanel?: boolean }) => Element;
   } = {};
-  vm.runInNewContext(javascript, { exports, require: (name: string) => { if (!(name in imports)) throw new Error('Unbound Goal fixture import: ' + name); return imports[name]; }, h, If: 'If' }, { filename: file });
+  vm.runInNewContext(javascript, { exports, require: (name: string) => { if (name === './appearance-colors') return imports.nsh; if (!(name in imports)) throw new Error('Unbound Goal fixture import: ' + name); return imports[name]; }, h, If: 'If' }, { filename: file });
   const host = createHost(), saved = host.call('connection.list');
   const requests: Array<{ path: string; method: string; body: unknown }> = [];
   const transport = goalModel.createGoalTransport(async (path, method, body) => {

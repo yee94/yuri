@@ -52,7 +52,7 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
   const source = ts.transpileModule(readFileSync(filename, 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
   Object.assign(modules.nsh as object, { platform: { os, desktop: os === 'macos' || os === 'windows' || os === 'linux' }, safeArea: () => ({ bottom: 0 }), windowSize: () => ({ height: 844 }) });
   const exports: { NativeSelect?: (props: NativeSelectProps) => Node } = {};
-  vm.runInNewContext(source, { exports, jsx, If: 'If', require: (key: string) => { if (!(key in modules)) throw new Error('Unexpected dependency ' + key); return modules[key]; } });
+  vm.runInNewContext(source, { exports, jsx, If: 'If', require: (key: string) => { if (key === './appearance-colors') return modules.nsh; if (!(key in modules)) throw new Error('Unexpected dependency ' + key); return modules[key]; } });
   let tree: Node;
   if (pickerProps) {
     modules['./native-select'] = exports;
@@ -60,7 +60,7 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     const pickerFile = path.join(path.dirname(filename), 'projects-worktree-picker.tsx');
     const pickerSource = ts.transpileModule(readFileSync(pickerFile, 'utf8'), { fileName: pickerFile, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
     const pickerExports: { WorktreeBranchPicker?: (props: Parameters<typeof WorktreeBranchPicker>[0]) => Node } = {};
-    vm.runInNewContext(pickerSource, { exports: pickerExports, jsx, If: 'If', require: (key: string) => { if (!(key in modules)) throw new Error('Unexpected dependency ' + key); return modules[key]; } });
+    vm.runInNewContext(pickerSource, { exports: pickerExports, jsx, If: 'If', require: (key: string) => { if (key === './appearance-colors') return modules.nsh; if (!(key in modules)) throw new Error('Unexpected dependency ' + key); return modules[key]; } });
     tree = pickerExports.WorktreeBranchPicker!(pickerProps);
   } else tree = exports.NativeSelect!(props);
   const mounted = new Map<Node, Node>();

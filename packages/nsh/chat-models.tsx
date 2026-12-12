@@ -1,5 +1,6 @@
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
-import { cleanup, Clipboard, colorScheme, computed, effect, keymap, List, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, Clipboard, computed, effect, keymap, List, Overlay, platform, safeArea, signal, Scroll, Text, untracked, View, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { colorScheme, token } from './appearance-colors';
 import { Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { NativeToast } from './error-notice';
@@ -69,8 +70,8 @@ function DesktopGlassSearch(props: {
         onSubmit={props.onSubmit}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
-        class="flex-1 bg-transparent text-foreground"
-        style={{
+        class="flex-1 bg-transparent"
+        style={{ color: token('foreground'),
           height: 32,
           fontSize: 12.5,
           placeholderColor: token('muted-foreground'),
@@ -202,17 +203,17 @@ function DesktopModelDetailOverlay(props: {
         >
           <If when={!!providerName()}>
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
+              <Text style={{ color: token('muted-foreground'), fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
                 {t('chat.modelControls.provider')}
               </Text>
-              <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 16, flexShrink: 1, textAlign: 'right', numberOfLines: 1, textOverflow: 'ellipsis' }}>
+              <Text style={{ color: token('foreground'), fontSize: 12.5, lineHeight: 16, flexShrink: 1, textAlign: 'right', numberOfLines: 1, textOverflow: 'ellipsis' }}>
                 {providerName()}
               </Text>
             </View>
           </If>
           <If when={capabilities().length > 0}>
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
+              <Text style={{ color: token('muted-foreground'), fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
                 {t('chat.modelControls.capabilities')}
               </Text>
               <View class="flex-row items-center justify-end gap-1.5">
@@ -232,23 +233,23 @@ function DesktopModelDetailOverlay(props: {
           </If>
           <If when={!!cost()}>
             <View class="flex-row items-start justify-between gap-4">
-              <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
+              <Text style={{ color: token('muted-foreground'), fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 0 }}>
                 {t('chat.modelControls.costPerMillion')}
               </Text>
               <View style={{ alignItems: 'flex-end', gap: 2, minWidth: 0 }}>
                 <View class="flex-row items-center justify-end gap-1.5">
-                  <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16 }}>
+                  <Text style={{ color: token('muted-foreground'), fontSize: 12.5, lineHeight: 16 }}>
                     {t('chat.modelControls.costInput')}
                   </Text>
-                  <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontVariant: ['tabular-nums'] }}>
+                  <Text style={{ color: token('foreground'), fontSize: 12.5, lineHeight: 16, fontVariant: ['tabular-nums'] }}>
                     {formatModelCost(cost()?.input, effectiveLocale())}
                   </Text>
                 </View>
                 <View class="flex-row items-center justify-end gap-1.5">
-                  <Text class="text-muted-foreground" style={{ fontSize: 12.5, lineHeight: 16 }}>
+                  <Text style={{ color: token('muted-foreground'), fontSize: 12.5, lineHeight: 16 }}>
                     {t('chat.modelControls.costOutput')}
                   </Text>
-                  <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 16, fontVariant: ['tabular-nums'] }}>
+                  <Text style={{ color: token('foreground'), fontSize: 12.5, lineHeight: 16, fontVariant: ['tabular-nums'] }}>
                     {formatModelCost(cost()?.output, effectiveLocale())}
                   </Text>
                 </View>
@@ -262,7 +263,7 @@ function DesktopModelDetailOverlay(props: {
             hoverStyle={{ opacity: 0.95 }}
             onPress={copyIdentifier}
           >
-            <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, textAlign: 'right', opacity: 0.78, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+            <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, textAlign: 'right', opacity: 0.78, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
               {copiedID() === identifier() ? t('contextSidebar.actions.copied') : identifier()}
             </Text>
           </Button>
@@ -362,7 +363,7 @@ function DesktopModelVariantOverlay(props: {
             }}
           >
             <Icon name="brain-ai-3" size={12} color={token('muted-foreground')} opacity={0.8} />
-            <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500' }}>
+            <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, fontWeight: '500' }}>
               {t('chat.modelControls.thinking')}
             </Text>
           </View>
@@ -395,8 +396,7 @@ function DesktopModelVariantOverlay(props: {
                   }}
                 >
                   <Text
-                    class={!variant() && !selected() ? 'text-muted-foreground' : 'text-foreground'}
-                    style={{ fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}
+                    style={{ color: !variant() && !selected() ? token('muted-foreground') : token('foreground'), fontSize: 12.5, lineHeight: 16, fontWeight: '500', flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}
                   >
                     {label()}
                   </Text>
@@ -925,11 +925,11 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...fb} class="flex-1 min-w-0 justify-center disabled:opacity-40" style={{ ...desktopModelButtonStyle, gap: 1 }} disabled={busyOrLocked()} onPress={() => selectModel(entry(), effectiveResolveVariant(entry(), showProvider()))}>
           <View class="flex-row items-center gap-1.5">
             <NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={14} />
-            <Text class="text-foreground" style={{ fontSize: 12.5, lineHeight: 17, fontWeight: '500', flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{modelLabel(entry())}</Text>
+            <Text style={{ color: token('foreground'), fontSize: 12.5, lineHeight: 17, fontWeight: '500', flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{modelLabel(entry())}</Text>
             <If when={isSelected()}><Icon name="check" size={13} color={token('primary')} /></If>
           </View>
           <If when={!!subtitle()}>
-            <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, paddingLeft: 20, numberOfLines: 1, textOverflow: 'ellipsis', opacity: 0.78 }}>{subtitle()}</Text>
+            <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, paddingLeft: 20, numberOfLines: 1, textOverflow: 'ellipsis', opacity: 0.78 }}>{subtitle()}</Text>
           </If>
         </Button>
         <If when={showVariants() && modelVariants(entry()).length > 0}>
@@ -967,7 +967,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             }}
           >
             <Icon name="brain-ai-3" size={12} color={token('muted-foreground')} />
-            <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500' }}>{variantLabel(effectiveDisplayVariant(entry(), showProvider()))}</Text>
+            <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, fontWeight: '500' }}>{variantLabel(effectiveDisplayVariant(entry(), showProvider()))}</Text>
             <Icon name="arrow-right-s" size={11} color={token('muted-foreground')} opacity={0.75} />
           </Button>
         </If>
@@ -977,15 +977,15 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       </View>;
     }
     return <View>
-      <View class="mx-1 px-2 rounded-lg flex-row items-center gap-1.5 hover:bg-accent" classList={{ 'bg-accent': pressed() }}>
+      <View class="mx-1 px-2 rounded-lg flex-row items-center gap-1.5" hoverStyle={{ backgroundColor: token('accent') }} style={{ backgroundColor: pressed() ? token('accent') : 'transparent' }}>
         <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...fb} class="min-w-0 flex-1 flex-row items-center disabled:opacity-40" style={{ minHeight: showProvider() ? rowLayout.minHeightWithProvider : rowLayout.minHeight, paddingVertical: rowLayout.paddingVertical }} disabled={busyOrLocked()} onPress={() => selectModel(entry(), resolveVariant(entry(), showProvider()))}>
           <View class="min-w-0 flex-1 gap-0.5">
-            <If when={showProvider()}><Text class="text-muted-foreground" style={{ ...rowLayout.meta, lineHeight: rowLayout.providerLineHeight, opacity: 0.6, numberOfLines: 1 }}>{text(entry().provider.name) || entry().providerID}</Text></If>
-            <View class="flex-row items-center gap-1.5"><NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={rowLayout.logoSize} /><Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.title, fontWeight: '500' }}>{modelLabel(entry())}</Text><If when={sameModel(entry(), selectedModel())}><Icon name="check" size={rowLayout.checkSize} /></If></View>
-            <View class="flex-row items-center gap-1.5"><If when={ctx()}><Text class="text-muted-foreground" style={rowLayout.meta}>{ctx()}</Text></If><If when={ctx() && modelCapabilities(entry().model).length > 0}><View class="bg-border/50" style={{ width: 1, height: rowLayout.dividerHeight }} /></If><View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{cap => <View class="items-center justify-center" style={{ width: rowLayout.capabilityBox, height: rowLayout.capabilityBox, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${cap().label}`)}><Icon name={cap().icon} size={rowLayout.capabilitySize} /></View>}</Each></View></View>
+            <If when={showProvider()}><Text style={{ color: token('muted-foreground'), ...rowLayout.meta, lineHeight: rowLayout.providerLineHeight, opacity: 0.6, numberOfLines: 1 }}>{text(entry().provider.name) || entry().providerID}</Text></If>
+            <View class="flex-row items-center gap-1.5"><NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={rowLayout.logoSize} /><Text style={{ color: token('foreground'), minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.title, fontWeight: '500' }}>{modelLabel(entry())}</Text><If when={sameModel(entry(), selectedModel())}><Icon name="check" size={rowLayout.checkSize} /></If></View>
+            <View class="flex-row items-center gap-1.5"><If when={ctx()}><Text style={{ ...rowLayout.meta, color: token('muted-foreground') }}>{ctx()}</Text></If><If when={ctx() && modelCapabilities(entry().model).length > 0}><View style={{ backgroundColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`, width: 1, height: rowLayout.dividerHeight }} /></If><View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{cap => <View class="items-center justify-center" style={{ width: rowLayout.capabilityBox, height: rowLayout.capabilityBox, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${cap().label}`)}><Icon name={cap().icon} size={rowLayout.capabilitySize} /></View>}</Each></View></View>
           </View>
         </Button>
-        <If when={showVariants() && modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 px-1 flex-row items-center gap-0.5" style={compact ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={rowLayout.chevronSize} /></Button></If>
+        <If when={showVariants() && modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 px-1 flex-row items-center gap-0.5" style={compact ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text style={{ color: token('muted-foreground'), minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={rowLayout.chevronSize} /></Button></If>
         <Button testID={`model-favorite-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry()) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry()); }}><Icon name={favorite(entry()) ? 'star-fill' : 'star'} size={rowLayout.starSize} opacity={favorite(entry()) ? undefined : 0.6} /></Button>
       </View>
       <If when={showVariants() && expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={busyOrLocked()} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={v => selectModel(entry(), v)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
@@ -1003,7 +1003,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             ? <DesktopGlassSearch testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} autoFocus={isActive()} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} onSubmit={() => desktopSelectHighlighted?.()} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} onClear={() => { if (current()) updateSearch(''); }} />
             : <NativeSheetSearch compact testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'} value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }} placeholder={searchPlaceholder()} accessibilityLabel={searchPlaceholder()} registration={draft ? <NativeNewSessionInputAX field="selection" label={searchPlaceholder()} /> : undefined} clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} />}
         </If>
-        <If when={partial() && tab === 'model'}><Text class={desktop ? 'px-1 pt-1.5 text-xs text-muted-foreground' : 'text-sm text-muted-foreground'}>{t('chat.modelControls.partialCatalog')}</Text></If>
+        <If when={partial() && tab === 'model'}><Text class={desktop ? 'px-1 pt-1.5 text-xs' : 'text-sm'} style={{ color: token('muted-foreground') }}>{t('chat.modelControls.partialCatalog')}</Text></If>
       </View>
     </If>
     <View class={`${autoHeight ? 'w-full' : 'flex-1'} flex-row ${desktop ? '' : 'gap-1'} ${inset}`}>
@@ -1026,7 +1026,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
               disabled={busyOrLocked()}
               onPress={clearControlledModel}
             >
-              <Text class="flex-1 min-w-0 text-muted-foreground" style={desktop ? { fontSize: 12.5, lineHeight: 17, fontWeight: '500', numberOfLines: 1, textOverflow: 'ellipsis' } : { ...rowLayout.title, fontWeight: '500', numberOfLines: 1 }}>
+              <Text class="flex-1 min-w-0 text-muted-foreground" style={desktop ? { color: token('muted-foreground'), fontSize: 12.5, lineHeight: 17, fontWeight: '500', numberOfLines: 1, textOverflow: 'ellipsis' } : { ...rowLayout.title, fontWeight: '500', numberOfLines: 1 }}>
                 {controlled?.clearLabel || t('settings.agents.modelSelector.notSelected')}
               </Text>
               <If when={!selectedModel().modelID}>
@@ -1052,7 +1052,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             <NativeAgentAvatar name={name} size={desktop ? 20 : 18} />
             <View class="flex-1" style={{ gap: desktop ? 2 : 6 }}>
               <Text style={{ color: desktop ? token('foreground') : nativeAgentAccent(name), fontSize: desktop ? 12.5 : 14, lineHeight: desktop ? 16 : 18, fontWeight: '600' }}>{draftAgentLabel(a())}</Text>
-              <Text class="text-muted-foreground" style={{ fontSize: desktop ? 11.5 : 13, lineHeight: desktop ? 15 : 19, numberOfLines: desktop ? 2 : undefined }}>{text(a().description)}</Text>
+              <Text style={{ color: token('muted-foreground'), fontSize: desktop ? 11.5 : 13, lineHeight: desktop ? 15 : 19, numberOfLines: desktop ? 2 : undefined }}>{text(a().description)}</Text>
             </View>
             <If when={sel()}><Icon name="check" size={desktop ? 14 : 16} color={desktop ? token('primary') : undefined} /></If>
           </Button>;
@@ -1078,18 +1078,18 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
           <View class="flex-row items-center gap-1">
             <DesktopKbd token="↑↓" variant="hint" />
-            <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintNavigate').replace(/^↑↓\s*/, '')}</Text>
+            <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintNavigate').replace(/^↑↓\s*/, '')}</Text>
           </View>
           <If when={!controlled}>
             <View class="flex-row items-center gap-1">
               <DesktopKbd token="Tab" variant="hint" />
-              <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
+              <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
             </View>
           </If>
           <If when={highlightedHasVariants()}>
             <View class="flex-row items-center gap-1">
               <DesktopKbd token="←→" variant="hint" />
-              <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintThinking').replace(/^←→\s*/, '')}</Text>
+              <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, opacity: 0.78, numberOfLines: 1 }}>{t('chat.modelControls.keyboardHintThinking').replace(/^←→\s*/, '')}</Text>
             </View>
           </If>
         </View>
@@ -1115,7 +1115,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
           <View style={{ borderTopWidth: 0.5, borderTopColor: desktopGlassDividerColor(), padding: 6 }}>
             <Button testID="agent-picker-reset-default" class="flex-row items-center gap-2 disabled:opacity-40" style={{ height: 28, paddingHorizontal: 8, borderRadius: 8, borderWidth: 0 }} hoverStyle={{ backgroundColor: desktopGlassHoverFill() }} disabled={busyOrLocked()} onPress={() => { void save({ agent: 'build' }); }}>
               <Icon name="arrow-go-back" size={13} color={token('muted-foreground')} />
-              <Text class="text-foreground" style={{ fontSize: 12, lineHeight: 16 }}>{t('chat.modelControls.resetToDefault')}</Text>
+              <Text style={{ color: token('foreground'), fontSize: 12, lineHeight: 16 }}>{t('chat.modelControls.resetToDefault')}</Text>
             </Button>
           </View>
         </If>
@@ -1132,7 +1132,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
           }}
         >
           <DesktopKbd token="Tab" variant="hint" />
-          <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, opacity: 0.78 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
+          <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, opacity: 0.78 }}>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</Text>
         </View>
       </View>
     </If>
