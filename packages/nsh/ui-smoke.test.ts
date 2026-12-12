@@ -52,7 +52,7 @@ test('next prompt leaves a normal tap editable and only the check accepts in the
   ]);
 }, 60_000);
 
-test('next prompt disappears on manual typing and cannot return on clearing the draft', () => {
+test('next prompt hides on typing, returns on clearing and accepts Tab while focused', () => {
   runWithHost('tests/next-prompt-host.js', [
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
@@ -62,7 +62,9 @@ test('next prompt disappears on manual typing and cannot return on clearing the 
     'await app.type("id:composer", "my own message");',
     'expect(app.shows("id:composer-accept-suggestion")).toBe(false);',
     'await app.clear("id:composer");',
-    'expect(app.shows("id:composer-accept-suggestion")).toBe(false);',
+    'await app.waitFor("id:composer-accept-suggestion");',
+    'await app.keyboard.press("tab");',
+    'await app.waitUntil(() => app.value("id:composer") === "Verify the new title");',
   ]);
 }, 60_000);
 

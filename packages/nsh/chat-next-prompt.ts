@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, untracked } from 'nsh';
+import { cleanup, computed, effect, signal, untracked } from 'nsh';
 import { createBtwGenerate } from './chat-btw-model';
 import { createTimeout } from './kit/primitives';
 import type { ChatTarget } from './model';
@@ -19,36 +19,40 @@ const requested = new Set<string>();
 export function createNextPrompt(chat: ReturnType<typeof createChat>, target: ChatTarget, available: () => boolean) {
   const timer = createTimeout();
   const active = signal<null | (() => boolean)>(null);
-  const text = signal('');
-  function dismiss() {
+  const predictionText = signal('');
+  function reset() {
     timer.clear();
     active.set(null);
-    text.set('');
+    predictionText.set('');
   }
-  function eligible() {
+  function sameTurn() {
     return chat.streamState() === 'live' && !chat.busy() && !chat.sending() && !chat.inbox().length && !chat.pendingInboxAdmission()
-      && !chat.permissions().length && !chat.forms().length && !chat.pendingSend() && !chat.queueEdit() && !chat.stagedEdit()
-      && chat.draftStatus() === 'ready' && !chat.draft() && !chat.attachments().length && !chat.references().length && available();
+      && !chat.permissions().length && !chat.forms().length && !chat.pendingSend();
   }
+  // Editing only masks the placeholder. The prediction belongs to the completed turn.
+  function canShow() {
+    return !chat.draft() && chat.draftStatus() === 'ready' && !chat.attachments().length && !chat.references().length
+      && !chat.queueEdit() && !chat.stagedEdit() && available();
+  }
+  const text = computed(() => predictionText() && active()?.() && canShow() ? predictionText() : '');
   effect(() => {
     const current = active();
-    if (current && !current()) untracked(dismiss);
+    if (current && !current()) untracked(reset);
   });
-  cleanup(dismiss);
+  cleanup(reset);
   cleanup(chat.observeLiveSuccess(id => {
     const op = chat.captureOperation();
     if (!op.scope || !op.current()) return;
     const key = JSON.stringify([op.scope.hostID, op.scope.lease, target.remote, target.directory, target.id, id]);
     if (requested.has(key)) return;
-    dismiss();
-    if (!eligible()) return;
-    const revision = chat.draftRevision();
-    const current = () => op.current() && chat.draftRevision() === revision && eligible();
+    reset();
+    const current = () => op.current() && sameTurn();
+    if (!current() || !canShow()) return;
     const generate = createBtwGenerate({ runtime: op.scope, sessionID: target.id, directory: target.directory }, op.request);
     active.set(current);
     timer.schedule(async () => {
       if (active() !== current) return;
-      if (!current() || requested.has(key)) return dismiss();
+      if (!current() || requested.has(key)) return reset();
       requested.add(key);
       if (requested.size > 256) {
         const oldest = requested.values().next();
@@ -57,14 +61,9 @@ export function createNextPrompt(chat: ReturnType<typeof createChat>, target: Ch
       let result = '';
       try { result = cleanSuggestion(await generate(prediction)); } catch { /* Optional prediction. */ }
       if (active() !== current) return;
-      if (!result || !current()) return dismiss();
-      text.set(result);
+      if (!result || !current()) return reset();
+      predictionText.set(result);
     }, 150);
   }));
-  function take() {
-    const value = text() && active()?.() ? text() : '';
-    dismiss();
-    return value;
-  }
-  return { text, take, dismiss };
+  return { text };
 }

@@ -1,18 +1,97 @@
-import { computed, effect, lifecycle, signal, Text, View } from 'nsh';
-import { ModelPicker } from './model-picker';
-import type { ModelRef } from './chat-models-helpers';
+import { computed, lifecycle, locale, signal, Text, View } from 'nsh';
+import { StaticAssistantAvatar } from './assistants-avatar-live';
+import { assistantContacts, assistantRequest, assistantURL, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
 import { Editor, type EditorDecoration, type EditorRef } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
-import { t } from './i18n';
+import { language, t } from './i18n';
 import { createInterval, createMutation, createQuery, createRuntimeEvent } from './kit';
 import { SettingsActionButton, SettingsGroup, SettingsRow, SettingsSpinner, SettingsTextInput } from './settings-controls';
 import { RunLogs, RunOverview, RunResult, RunTimeline } from './schedules-run-view';
-import { scheduledRunTarget, type ScheduledTaskRun } from './schedules-state';
-import { createScriptAiGenerator, createScriptDryRun, readScriptRun, runCancelPath, runDetailPath, scriptErrorInfo, skipReasonText, traceMarks, type GeneratedTaskDraft } from './schedules-script';
-import { record, text, type ChatTarget } from './model';
+import { scheduledRunTarget, taskIdentity, type ScheduledTaskRun } from './schedules-state';
+import { createScriptDryRun, describeRunTrace, readScriptRun, runCancelPath, runDetailPath, scriptErrorInfo, skipReasonText, traceMarks } from './schedules-script';
+import { id, record, text, type ChatTarget, type Row } from './model';
 import { missingScriptToolLabels, readScriptCompletions, scriptCompletions } from './schedules-script-api';
+import { app } from './state';
 
 const completionTriggers = ['.'];
+
+async function pinnedAssistant(fence: AssistantFence) {
+  const snapshot = await readAssistantSnapshot(fence);
+  return snapshot.enabled ? assistantContacts(snapshotBots(snapshot)).pinned ?? null : null;
+}
+
+export function ScheduleAssistantRequest(props: {
+  item?: Row; active: boolean; disabled: boolean;
+  submit?: (work: () => Promise<void>) => void; onOpen: (target: ChatTarget) => void;
+}) {
+  const recipient = createQuery<Row | null>({
+    active: () => props.active, key: () => ['schedule-pinned-assistant'], keepPreviousData: false,
+    invalidateOn: { events: ['assistants-changed', 'yuri:assistants-changed', 'reconnected'], debounceMs: 120 },
+    queryFn: pinnedAssistant,
+  });
+  const prompt = signal(''), failed = signal(false), sending = signal(false);
+  const disabled = () => props.disabled || sending() || !props.active;
+  const taskName = () => text(record(props.item?.task).name);
+  const placeholder = (bot: Row) => props.item
+    ? t('sessions.scheduledTasks.script.assistant.editPlaceholder', { name: text(bot.name), task: taskName() })
+    : t('sessions.scheduledTasks.script.assistant.placeholder', { name: text(bot.name) });
+  let pending: { botID: string; messageID: string; content: string } | undefined;
+  function send(bot: Row) {
+    const botID = text(bot.id), input = prompt().trim();
+    if (disabled() || !input) return;
+    let request = t('sessions.scheduledTasks.script.assistant.request');
+    if (props.item) {
+      const { projectId, taskId } = taskIdentity(props.item);
+      if (!taskId) return;
+      request = `${t('sessions.scheduledTasks.script.assistant.edit', { task: taskName() })}\n${JSON.stringify({ projectID: projectId, taskID: taskId })}`;
+    }
+    const content = `${request}\n${input}`;
+    const deliver = async () => {
+      if (sending() || !recipient.lane.current()) return;
+      const fence = recipient.lane.capture();
+      sending.set(true);
+      failed.set(false);
+      let current: Row | null;
+      try {
+        current = await pinnedAssistant(fence);
+        if (!props.active || !current || current.id !== botID) { recipient.invalidate(); return; }
+        if (pending?.botID !== botID || pending.content !== content) pending = { botID, content, messageID: id() };
+        const { messageID } = pending;
+        const ack = await assistantRequest(fence, assistantURL(botID, '/messages'), 'POST', {
+          messageID, parts: [{ type: 'text', text: content }], language: language() === 'system' ? locale() : language(),
+        });
+        if (ack.admitted !== true || ack.messageID !== messageID) throw new Error('invalid_admission');
+      } catch {
+        if (fence.current()) failed.set(true);
+        return;
+      } finally {
+        sending.set(false);
+      }
+      pending = undefined;
+      prompt.set('');
+      if (props.active) props.onOpen({ kind: 'assistant', id: botID, title: text(current.name), directory: text(current.effectiveWorkspacePath) });
+    };
+    if (props.submit) props.submit(deliver);
+    else void deliver();
+  }
+  return <Each of={recipient.data() ? [recipient.data()!] : []} key={bot => text(bot.id)}>{bot =>
+    <SettingsGroup testID="scheduled-assistant-request">
+      <View class="p-3 gap-3">
+        <SettingsTextInput testID="scheduled-script-ai-prompt" value={prompt()} multiline disabled={disabled()}
+          inputStyle={{ height: 72, paddingHorizontal: 6, paddingVertical: 4 }}
+          placeholder={placeholder(bot())} accessibilityLabel={placeholder(bot())}
+          onChange={value => { prompt.set(value); failed.set(false); }} />
+        <View class="flex-row items-center gap-2">
+          <StaticAssistantAvatar testID="scheduled-assistant-avatar" bot={bot()} size={28} />
+          <Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{text(bot().name)}</Text>
+          <SettingsActionButton testID="scheduled-script-ai-submit" compact spinning={sending()} disabled={disabled() || !prompt().trim()}
+            label={t(failed() ? 'sessions.scheduledTasks.history.retry' : 'chat.dictation.send')} onPress={() => send(bot())} />
+        </View>
+        <If when={failed()}><Text testID="scheduled-script-ai-error" role="alert" class="text-xs text-destructive">{t('sessions.scheduledTasks.script.assistant.failed')}</Text></If>
+      </View>
+    </SettingsGroup>
+  }</Each>;
+}
 
 export function ScheduleDependencyWarning(props: { dependencies: unknown }) {
   const labels = computed(() => missingScriptToolLabels(props.dependencies));
@@ -46,19 +125,29 @@ export function ScheduleCode(props: { source: string; label: string; onChange?: 
     onChange={event => props.onChange?.(event.value)} />;
 }
 
-export function ScheduleRunReport(props: { run: ScheduledTaskRun; snapshot?: boolean; onOpenSession?: (target: ChatTarget) => void }) {
+export function ScheduleRunReport(props: { run: ScheduledTaskRun; snapshot?: boolean; assistants?: readonly Row[]; onOpenSession?: (target: ChatTarget) => void }) {
   const error = computed(() => scriptErrorInfo(props.run));
   const reason = () => skipReasonText(props.run);
   const target = () => scheduledRunTarget(props.run);
+  const traceLinkedSessionIds = computed(() => new Set(
+    describeRunTrace(props.run, { projects: app.projects(), assistants: props.assistants })
+      .map(step => step.summary.action?.target)
+      .filter((item): item is ChatTarget => item?.kind === 'session')
+      .map(item => item.id),
+  ));
+  const showTopSessionAction = () => {
+    const t = target();
+    return !!t && !!props.onOpenSession && !(t.kind === 'session' && traceLinkedSessionIds().has(t.id));
+  };
   const sourceOpen = signal(false);
   return <View class="gap-3" testID="scheduled-script-report">
     <SettingsGroup>
-      <RunOverview run={props.run} />
+      <RunOverview run={props.run} assistants={props.assistants} />
       <If when={!!reason()}><SettingsRow separated layout="stacked"><Text class="text-sm text-muted-foreground">{reason()}</Text></SettingsRow></If>
       <If when={!!error()}><SettingsRow separated layout="stacked"><Text class={props.run.status === 'error' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{error()?.line ? `${t('sessions.scheduledTasks.script.run.errorLine', { line: error()!.line! })} · ` : ''}{error()?.title}</Text><If when={!!error()?.detail || !!error()?.hint}><Text class="text-sm text-foreground">{error()?.detail ?? error()?.hint}</Text></If></SettingsRow></If>
-      <If when={!!target() && !!props.onOpenSession}><SettingsRow separated><SettingsActionButton compact label={t('sessions.scheduledTasks.history.openSession')} onPress={() => { const session = target(); if (session) props.onOpenSession?.(session); }} /></SettingsRow></If>
+      <If when={showTopSessionAction()}><SettingsRow separated><SettingsActionButton compact icon="arrow-right-up" label={t('sessions.scheduledTasks.history.openSession')} onPress={() => { const session = target(); if (session) props.onOpenSession?.(session); }} /></SettingsRow></If>
     </SettingsGroup>
-    <If when={!!props.run.trace?.length}><RunTimeline run={props.run} onOpenSession={props.onOpenSession} /></If>
+    <If when={!!props.run.trace?.length}><RunTimeline run={props.run} projects={app.projects()} assistants={props.assistants} onOpenSession={props.onOpenSession} /></If>
     <If when={props.run.result != null}><RunResult value={props.run.result} label={t('sessions.scheduledTasks.script.run.result')} /></If>
     <If when={!!props.run.logs}><RunLogs logs={props.run.logs ?? ''} /></If>
     <If when={!!props.run.event}><RunResult value={props.run.event} label={t('sessions.scheduledTasks.script.run.event')} /></If>
@@ -68,6 +157,10 @@ export function ScheduleRunReport(props: { run: ScheduledTaskRun; snapshot?: boo
     </SettingsGroup></If>
   </View>;
 }
+
+const runMentionsAssistant = (run: ScheduledTaskRun) =>
+  run.caller?.kind === 'assistant'
+  || (run.trace ?? []).some(entry => entry.name.startsWith('assistants.') || entry.name === 'sessions.watch' || entry.name === 'sessions.watchProject');
 
 export function ScheduleRunDetail(props: { initial: ScheduledTaskRun; active: () => boolean; onOpenSession: (target: ChatTarget) => void }) {
   const visible = () => props.active() && lifecycle() === 'active';
@@ -79,6 +172,13 @@ export function ScheduleRunDetail(props: { initial: ScheduledTaskRun; active: ()
     },
   });
   const run = () => query.data() ?? props.initial;
+  const assistantsQuery = createQuery<Row[]>({
+    active: () => visible() && runMentionsAssistant(run()),
+    key: () => ['schedule-run-assistants'],
+    staleTime: 60_000,
+    invalidateOn: { events: ['assistants-changed', 'yuri:assistants-changed', 'reconnected'], debounceMs: 120 },
+    queryFn: async ctx => snapshotBots(await readAssistantSnapshot(ctx)),
+  });
   const refresh = () => { if (!query.isFetching()) query.invalidate(); };
   const cancelling = signal(false), cancelError = signal(false);
   const cancel = createMutation({ lane: query.lane, mutationFn: async (_: void, { request }) => request(runCancelPath(props.initial.id), 'POST') });
@@ -90,7 +190,7 @@ export function ScheduleRunDetail(props: { initial: ScheduledTaskRun; active: ()
       void cancel.mutateAsync().then(result => { cancelError.set(result === undefined || !!cancel.error()); refresh(); }).finally(() => cancelling.set(false));
     }} /></If>
     <If when={cancelError()}><Text class="text-sm text-destructive">{t('native.feedback.operation')}</Text></If>
-    <ScheduleRunReport run={run()} snapshot onOpenSession={props.onOpenSession} />
+    <ScheduleRunReport run={run()} snapshot assistants={assistantsQuery.data()} onOpenSession={props.onOpenSession} />
   </View>;
 }
 
@@ -119,67 +219,4 @@ export function ScheduleDryRun(props: { source: string; name: string; disabled: 
     <If when={test.cancelFailed()}><Text class="text-sm text-destructive">{t('native.feedback.operation')}</Text></If>
     <If when={!!test.run() && !busy()}><ScheduleRunReport run={test.run()!} snapshot={test.run()?.sourceSnapshot !== props.source} /></If>
   </View>;
-}
-
-export function ScheduleAiGenerator(props: {
-  initialModel?: ModelRef;
-  onBusy: (busy: boolean) => void;
-  disabled: boolean;
-  request: Parameters<typeof createScriptAiGenerator>[0]['request'];
-  current: () => boolean;
-  active?: boolean;
-  buildPayload: (prompt: string) => Record<string, unknown>;
-  onApply: (draft: GeneratedTaskDraft) => void;
-}) {
-  const prompt = signal('');
-  const visible = () => props.current() && props.active !== false && lifecycle() === 'active';
-  const gen = createScriptAiGenerator({ request: props.request, current: props.current, active: visible, onApplied: props.onApply });
-  const busy = () => ['starting', 'running', 'cancelling'].includes(gen.phase());
-  const chosen = signal<ModelRef | undefined>(props.initialModel?.providerID && props.initialModel.modelID ? props.initialModel : undefined);
-  const fallback = createQuery<ModelRef | null>({
-    active: () => visible() && !chosen(), key: () => ['schedule-generation-model'], keepPreviousData: false,
-    queryFn: async ({ request }) => {
-      const body = record(await request('/api/yuri/scripts/generation-model'));
-      if (body.model === null) return null;
-      const model = record(body.model), providerID = text(model.providerID), modelID = text(model.modelID);
-      if (!providerID || !modelID) throw new Error('invalid_generation_model');
-      return { providerID, modelID };
-    },
-  });
-  const model = () => chosen() ?? fallback.data();
-  const generate = () => {
-    const selected = model();
-    if (!selected || busy() || props.disabled || !prompt().trim()) return;
-    chosen.set(selected);
-    void gen.start({ ...props.buildPayload(prompt().trim()), preferredProviderID: selected.providerID, preferredModelID: selected.modelID });
-  };
-  effect(() => props.onBusy(busy()));
-  createInterval(() => { void gen.refresh(); }, () => gen.phase() === 'running' ? 1500 : false, { active: visible, immediate: true });
-  return <SettingsGroup testID="scheduled-script-ai">
-    <View class="p-3 gap-3">
-      <SettingsTextInput testID="scheduled-script-ai-prompt" value={prompt()} disabled={props.disabled || busy()} multiline inputStyle={{ minHeight: 72, height: 80, paddingHorizontal: 6, paddingVertical: 4 }}
-        placeholder={t('sessions.scheduledTasks.script.ai.placeholder')}
-        accessibilityLabel={t('sessions.scheduledTasks.script.ai.label')}
-        onChange={value => { prompt.set(value); gen.resetFeedback(); }} />
-      <View class="flex-row items-center gap-3">
-        <View class="flex-1 min-w-0">
-          <ModelPicker testID="scheduled-script-ai-model" fullWidth align="start" showVariants={false} rememberRecent={false}
-            value={model() ?? { providerID: '', modelID: '' }} current={props.current} disabled={props.disabled || busy()}
-            emptyLabel={t(fallback.isLoading() ? 'common.loading' : 'chat.modelControls.selectModel')}
-            accessibilityLabel={t('sessions.scheduledTasks.script.ai.model')}
-            onChange={next => { chosen.set(next); gen.resetFeedback(); }} />
-        </View>
-        <If when={busy()} else={<SettingsActionButton testID="scheduled-script-ai-submit" compact icon="sparkling"
-          label={t(gen.phase() === 'failed' ? 'sessions.scheduledTasks.history.retry' : 'sessions.scheduledTasks.script.ai.action')}
-          disabled={props.disabled || !model() || !prompt().trim()} onPress={generate} />}>
-          <SettingsSpinner active={visible()} size={15} />
-          <SettingsActionButton testID="scheduled-script-ai-cancel" compact disabled={gen.phase() !== 'running'} label={t('sessions.scheduledTasks.script.ai.cancel')} onPress={() => { void gen.cancel(); }} />
-        </If>
-      </View>
-      <If when={gen.phase() === 'done'}><Text testID="scheduled-script-ai-applied" class="text-xs text-muted-foreground">{t('sessions.scheduledTasks.script.ai.applied')}</Text></If>
-      <If when={!model() && fallback.data() === null}><Text class="text-xs text-destructive">{t('sessions.scheduledTasks.script.ai.noModel')}</Text></If>
-      <If when={!model() && !!fallback.error()}><SettingsActionButton compact label={t('sessions.scheduledTasks.history.retry')} onPress={() => fallback.invalidate()} /></If>
-      <If when={gen.phase() === 'failed'}><Text role="alert" testID="scheduled-script-ai-error" class="text-xs text-destructive">{t(gen.errorKey() === 'noModel' ? 'sessions.scheduledTasks.script.ai.noModel' : gen.errorKey() === 'invalidOutput' ? 'sessions.scheduledTasks.script.ai.invalidOutput' : 'sessions.scheduledTasks.script.ai.failed')}</Text></If>
-    </View>
-  </SettingsGroup>;
 }

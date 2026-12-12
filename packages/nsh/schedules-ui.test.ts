@@ -100,7 +100,7 @@ test('native scheduled tasks support filters, menus, paging, detail and session 
     'expect(app.texts()).toContain("[info] test log");',
     'await app.type("id:scheduled-script-ai-prompt", "Daily check at 8:30");',
     'await app.press("id:scheduled-script-ai-submit");',
-    'await app.waitFor("id:scheduled-script-ai-applied");',
+    'await app.waitFor("text:pinned");',
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected request|Invalid native response/);',
   ];
   const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-host.js', steps, 60_000);
@@ -108,24 +108,34 @@ test('native scheduled tasks support filters, menus, paging, detail and session 
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
-test.each(['ios', 'android', 'macos'])('%s run detail shows a compact interactive timeline and separate log', platform => {
+test.each(['ios', 'android', 'macos'])('%s run detail shows scannable step cards with targets, previews, jump actions and expandable raw details', platform => {
   const steps = [
     `await app.setViewport(${platform === 'macos' ? '1024, 900' : '350, 780'});`,
     'await app.waitFor("id:scheduled-history-tab");',
     'await app.press("id:scheduled-history-tab");',
     'await app.waitFor("id:scheduled-run-older");',
     'await app.press("id:scheduled-run-older");',
-    'await app.waitFor("id:run-step-2");',
-    'expect(app.texts()).toContain("Reuse session");',
-    'expect(app.texts()).toContain("Send instructions");',
-    'expect(app.texts().join(" ")).not.toContain("Long instruction");',
-    'const step = app.layout("id:run-step-2"), page = app.layout("id:scheduled-run-page");',
-    'expect(step.x + step.width).toBeLessThanOrEqual(page.x + page.width + 1);',
-    'expect(step.height).toBeLessThan(110);',
+    'await app.waitFor("id:run-step-3");',
+    'await app.waitFor("text:Morning Bot");',
+    'const initialTexts = app.texts();',
+    'expect(initialTexts).toContain("Reuse session");',
+    'expect(initialTexts).toContain("Native workspace");',
+    'expect(initialTexts).toContain("Send instructions");',
+    'expect(initialTexts).toContain("Message assistant");',
+    'expect(initialTexts).toContain("Say hi to user");',
+    'expect(initialTexts).toContain("Hi there!");',
+    'expect(initialTexts).not.toContain("You");',
+    'expect(initialTexts.some(item => item.startsWith("Long instruction"))).toBe(true);',
+    'const card = app.layout("id:run-step-card-2"), page = app.layout("id:scheduled-run-page");',
+    'expect(card.x + card.width).toBeLessThanOrEqual(page.x + page.width + 1);',
+    'expect(card.height).toBeLessThan(180);',
     'await app.press("id:run-step-2");',
-    'await app.waitFor("text:yuri.sessions.prompt");',
+    'await app.waitFor("text:yuri.sessions.prompt · Line 11");',
     'await app.press("id:run-step-2");',
-    'await app.waitFor("text:yuri.sessions.prompt", {state:"gone"});',
+    'await app.waitFor("text:yuri.sessions.prompt · Line 11", {state:"gone"});',
+    'await app.press("text:Open chat");',
+    'await app.waitFor("text:pinned");',
+    'await app.back();',
     'await app.waitFor("id:run-console");',
     'expect(app.texts()).toContain("[warn] delayed response");',
     'await app.press("id:run-result-toggle");',
@@ -137,7 +147,7 @@ test.each(['ios', 'android', 'macos'])('%s run detail shows a compact interactiv
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
-test.each(['windows', 'ios'])('%s AI draft shows the actual model, spaces actions and clears outdated errors', platform => {
+test.each(['windows', 'ios'])('%s sends a schedule request to the pinned assistant and retries with the same message ID', platform => {
   const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-host.js', [
     `await app.setViewport(${platform === 'windows' ? '460, 830' : '350, 780'});`,
     'await app.waitFor("id:scheduled-create");',
@@ -145,19 +155,29 @@ test.each(['windows', 'ios'])('%s AI draft shows the actual model, spaces action
     'await app.waitFor("id:scheduled-script-ai-prompt");',
     'const input = app.layout("id:scheduled-script-ai-prompt"), action = app.layout("id:scheduled-script-ai-submit");',
     'expect(action.y - input.y - input.height).toBeGreaterThanOrEqual(8);',
-    'await app.waitUntil(() => app.texts().some(s => s.includes("draft-model")));',
-    'await app.type("id:scheduled-script-ai-prompt", "bad response");',
+    'await app.waitFor("id:scheduled-assistant-avatar");',
+    'await app.waitFor("text:Morning Bot");',
+    'await app.type("id:scheduled-script-ai-prompt", "每天早上助手给我打招呼");',
     'await app.press("id:scheduled-script-ai-submit");',
     'await app.waitFor("id:scheduled-script-ai-error");',
-    'await app.press("id:scheduled-script-ai-model");',
-    'await app.waitFor("text:Alternate writer");',
-    'await app.press("text:Alternate writer");',
-    'await app.waitFor("id:scheduled-script-ai-error", {state:"gone"});',
-    'await app.type("id:scheduled-script-ai-prompt", "每天早上助手给我打招呼");',
-    'await app.waitFor("id:scheduled-script-ai-error", {state:"gone"});',
     'await app.press("id:scheduled-script-ai-submit");',
-    'await app.waitFor("id:scheduled-script-ai-applied");',
+    'await app.waitFor("text:pinned");',
+    'await app.waitFor("text:/morning");',
   ], 60_000, [], platform);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
+test.each(['detail', 'editor'])('schedule %s sends the pinned assistant the existing task identity', page => {
+  const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-host.js', [
+    'await app.waitFor("text:Native daily schedule");',
+    'await app.press("text:Native daily schedule");',
+    'await app.waitFor("id:scheduled-task-edit");',
+    ...(page === 'editor' ? ['await app.press("id:scheduled-task-edit");', 'await app.waitFor("id:scheduled-script-source");'] : []),
+    'await app.waitFor("id:scheduled-assistant-avatar");',
+    'await app.type("id:scheduled-script-ai-prompt", "改成每天早上八点");',
+    'await app.press("id:scheduled-script-ai-submit");',
+    'await app.waitFor("text:pinned");',
+  ], 60_000, [], 'ios');
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 

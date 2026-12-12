@@ -1,37 +1,55 @@
-import { computed, platform, signal, Text, token, View } from 'nsh';
+import { computed, locale, platform, signal, Text, token, View } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { nativeAgentPaletteTokens, nativeCodeTextViewStyles } from './appearance';
 import { Icon } from './Icon';
-import { t } from './i18n';
-import type { ChatTarget } from './model';
-import { SettingsActionButton, SettingsGroup, SettingsRow, settingsPalette } from './settings-controls';
-import { callerLabel, formatTraceMs, runResultPreview, runStatusLabel, runTimeline, traceCallName, traceFailure, traceLabel, traceSession } from './schedules-script';
+import { language, t } from './i18n';
+import type { ChatTarget, Project, Row } from './model';
+import { SettingsActionButton, SettingsGroup, SettingsRow, SettingsSpinner, settingsPalette } from './settings-controls';
+import { callerLabel, describeRunTrace, formatTraceMs, runResultPreview, runStatusLabel, traceCallName } from './schedules-script';
 import type { ScheduledTaskRun } from './schedules-state';
 import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 
 const tone = (kind: 'success' | 'error' | 'warning') => nativeAgentPaletteTokens()[`--status-${kind}`] ?? token('foreground');
+const toneBg = (kind: 'success' | 'error' | 'warning') => nativeAgentPaletteTokens()[`--status-${kind}-background`] ?? settingsPalette().inset;
+const toneBorder = (kind: 'success' | 'error' | 'warning') => nativeAgentPaletteTokens()[`--status-${kind}-border`] ?? settingsPalette().cardBorder;
 const pageSize = platform.desktop ? 24 : 12;
 
-export function RunOverview(props: { run: ScheduledTaskRun }) {
+function formatRunTimestamp(timestamp: number): string {
+  try {
+    const tag = language() === 'system' ? locale() : language();
+    return new Intl.DateTimeFormat(tag || undefined, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).format(timestamp);
+  } catch {
+    return new Date(timestamp).toLocaleString();
+  }
+}
+
+export function RunOverview(props: { run: ScheduledTaskRun; assistants?: readonly Row[] }) {
   const expanded = signal(false);
-  const accent = () => props.run.status === 'success' ? tone('success') : props.run.status === 'error' ? tone('error') : token('foreground');
-  const caller = () => callerLabel(props.run, !expanded());
+  const accent = () => props.run.status === 'success' ? tone('success') : props.run.status === 'error' ? tone('error') : props.run.status === 'running' ? tone('warning') : token('muted-foreground');
+  const iconName = () => props.run.status === 'success' ? 'checkbox-circle' : props.run.status === 'error' ? 'error-warning' : props.run.status === 'skipped' ? 'pause-circle' : props.run.status === 'cancelled' ? 'stop-circle' : 'time';
+  const showCaller = () => !!props.run.caller && props.run.caller.kind !== 'user';
+  const caller = () => callerLabel(props.run, !expanded(), props.assistants);
   const trigger = () => t(`sessions.scheduledTasks.history.trigger.${props.run.trigger}`);
   return <SettingsRow layout="stacked">
     <View class="flex-row items-center gap-2">
-      <Icon name={props.run.status === 'success' ? 'checkbox-circle' : props.run.status === 'error' ? 'error-warning' : 'time'} size={18} color={accent()} />
+      <If when={props.run.status === 'running'} else={<Icon name={iconName()} size={17} color={accent()} />}>
+        <SettingsSpinner size={16} color={accent()} />
+      </If>
       <Text class="flex-1 text-sm font-semibold" style={{ color: accent() }}>{runStatusLabel(props.run)}</Text>
-      <If when={props.run.durationMs !== null}><Text class="font-mono text-sm text-foreground">{formatTraceMs(props.run.durationMs ?? 0)}</Text></If>
+      <If when={props.run.durationMs !== null}><Text class="font-mono text-sm text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{formatTraceMs(props.run.durationMs ?? 0)}</Text></If>
     </View>
-    <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-      <Text class="text-xs text-muted-foreground">{new Date(props.run.startedAt).toLocaleString()}</Text>
+    <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
+      <Text class="text-xs text-muted-foreground" style={{ fontVariant: ['tabular-nums'] }}>{formatRunTimestamp(props.run.startedAt)}</Text>
+      <Text class="text-xs text-muted-foreground">·</Text>
       <Text class="text-xs text-muted-foreground">{trigger()}</Text>
-      <If when={!!props.run.caller}>
-        <If when={props.run.caller?.kind !== 'user'} else={<Text class="text-xs text-muted-foreground">{caller()}</Text>}>
-          <Button class="flex-row items-center gap-1 rounded-lg px-1 py-1 active:bg-accent hover:bg-accent" hitSlop={6} accessibilityLabel={`${t('sessions.scheduledTasks.script.run.caller')} ${caller()}`} onPress={() => expanded.set(!expanded())}>
-            <Text class="shrink text-xs text-foreground">{caller()}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={12} color={settingsPalette().chevron} />
-          </Button>
-        </If>
+      <If when={showCaller()}>
+        <Text class="text-xs text-muted-foreground">·</Text>
+        <Button class="flex-row items-center gap-1 rounded-md px-1 py-0.5" style={{ backgroundColor: 'transparent' }} hoverStyle={{ backgroundColor: settingsPalette().rowHover }} hitSlop={6} accessibilityLabel={`${t('sessions.scheduledTasks.script.run.caller')} ${caller()}`} onPress={() => expanded.set(!expanded())}>
+          <Text class="shrink text-xs text-foreground">{caller()}</Text>
+          <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={12} color={settingsPalette().chevron} />
+        </Button>
       </If>
     </View>
   </SettingsRow>;
@@ -75,47 +93,111 @@ export function RunResult(props: { value: unknown; label: string }) {
   </SettingsGroup>;
 }
 
-export function RunTimeline(props: { run: ScheduledTaskRun; onOpenSession?: (target: ChatTarget) => void }) {
-  const steps = computed(() => runTimeline(props.run));
+export function RunTimeline(props: { run: ScheduledTaskRun; projects?: readonly Project[]; assistants?: readonly Row[]; onOpenSession?: (target: ChatTarget) => void }) {
+  const steps = computed(() => describeRunTrace(props.run, { projects: props.projects, assistants: props.assistants }));
   const limit = signal(pageSize), selected = signal<number | null>(null);
-  return <SettingsGroup label={`${t('sessions.scheduledTasks.script.run.trace')} · ${steps().length}`}>
-    <View class="px-3 py-1" testID="run-timeline">
+  const groupLabel = () => steps().length > 1 ? `${t('sessions.scheduledTasks.script.run.trace')} · ${steps().length}` : t('sessions.scheduledTasks.script.run.trace');
+  return <SettingsGroup label={groupLabel()}>
+    <View testID="run-timeline">
       <Each of={steps().slice(0, limit())} key={step => step.entry.seq}>{(step, index) => {
         const entry = () => step().entry;
+        const summary = () => step().summary;
         const opened = () => selected() === entry().seq;
         const accent = () => tone(entry().ok ? 'success' : 'error');
-        const status = () => t(entry().ok ? 'sessions.scheduledTasks.dialog.status.success' : 'sessions.scheduledTasks.dialog.status.error');
-        const session = computed(() => traceSession(entry()));
-        const label = computed(() => traceLabel(entry()));
-        return <View class="flex-row gap-2.5">
-          <View class="w-5 items-center">
-            <View class="w-px h-3" style={{ backgroundColor: index() ? token('border') : undefined }} />
-            <Icon name={entry().ok ? 'checkbox-circle' : 'error-warning'} size={17} color={accent()} />
-            <If when={index() + 1 < steps().length}><View class="flex-1 w-px bg-border" /></If>
-          </View>
-          <View class="flex-1 min-w-0">
-            <Button testID={`run-step-${entry().seq}`} class="gap-1.5 py-2.5 px-1 rounded-lg hover:bg-accent active:bg-accent" accessibilityLabel={`${label()}, ${status()}, ${formatTraceMs(entry().durationMs)}`} onPress={() => selected.set(opened() ? null : entry().seq)}>
-              <View class="flex-row items-center gap-2">
-                <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 2 }}>{label()}</Text>
-                <Text class="font-mono text-xs text-muted-foreground">{formatTraceMs(entry().durationMs)}</Text>
-                <Icon name={opened() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={settingsPalette().chevron} />
+        const hasMore = () => index() + 1 < Math.min(steps().length, limit());
+        const badgeStyle = () => ({
+          width: 28,
+          height: 28,
+          borderRadius: 8,
+          borderWidth: 0.5,
+          backgroundColor: entry().ok ? settingsPalette().inset : toneBg('error'),
+          borderColor: entry().ok ? settingsPalette().cardBorder : toneBorder('error'),
+          alignItems: 'center' as const,
+          justifyContent: 'center' as const,
+          flexShrink: 0,
+        });
+        return <View testID={`run-step-card-${entry().seq}`} class="relative px-3.5 py-3">
+          <If when={index() > 0}><View accessible={false} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 0.5, backgroundColor: settingsPalette().divider, pointerEvents: 'none' }} /></If>
+          <View class="flex-row items-start gap-2.5 min-w-0">
+            <View class="items-center shrink-0" style={{ width: 28, alignSelf: 'stretch' }}>
+              <View style={badgeStyle()}>
+                <Icon name={summary().icon} size={14} color={entry().ok ? token('foreground') : tone('error')} />
               </View>
-              <View class="flex-row items-center gap-2">
-                <Text class="text-xs" style={{ color: accent() }}>{status()}</Text>
-                <If when={entry().line > 0}><Text class="font-mono text-xs text-muted-foreground">{`L${entry().line}`}</Text></If>
-                <If when={!!step().bar}><View class="flex-1 h-1 rounded-full bg-border overflow-hidden"><View class="absolute top-0 bottom-0 rounded-full" style={{ ...step().bar, minWidth: 2, backgroundColor: accent() }} /></View></If>
+              <If when={steps().length > 1 && hasMore()}>
+                <View accessible={false} class="flex-1 mt-1.5" style={{ width: 1, minHeight: 8, backgroundColor: settingsPalette().divider }} />
+              </If>
+            </View>
+            <View class="flex-1 min-w-0 gap-1.5">
+              <View class="flex-row items-center gap-2 min-w-0">
+                <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                  <Text class="text-sm font-semibold text-foreground shrink-0">{summary().title}</Text>
+                  <If when={!!summary().target}>
+                    <Text class="text-xs text-muted-foreground shrink-0">·</Text>
+                    <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{summary().target}</Text>
+                  </If>
+                </View>
+                <View class="flex-row items-center gap-1.5 shrink-0">
+                  <Text class="font-mono text-xs text-muted-foreground" style={{ fontVariant: ['tabular-nums'] }}>{formatTraceMs(entry().durationMs)}</Text>
+                  <Icon name={entry().ok ? 'check' : 'error-warning'} size={13} color={accent()} />
+                </View>
               </View>
-              <If when={!entry().ok}><Text class="text-xs text-destructive">{traceFailure(entry())}</Text></If>
-            </Button>
-            <If when={opened()}><View class="gap-2 pb-3">
-              <Text class="font-mono text-xs text-muted-foreground">{traceCallName(entry())}</Text>
-              <Text class="text-xs text-muted-foreground">{t('chat.modelControls.input')}</Text>
-              <RawValue value={entry().args} />
-              <If when={!!entry().result || !!entry().error}><Text class="text-xs text-muted-foreground">{t('chat.toolPart.output')}</Text><RawValue value={entry().result ?? JSON.stringify(entry().error)} /></If>
-              <If when={!!props.onOpenSession && !!session()}><View class="items-start"><SettingsActionButton compact label={t('sessions.scheduledTasks.history.openSession')} onPress={() => {
-                const value = session(); if (value) props.onOpenSession?.({ kind: 'session', ...value, title: props.run.taskName });
-              }} /></View></If>
-            </View></If>
+              <If when={!!summary().meta}>
+                <Text class="font-mono text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{summary().meta}</Text>
+              </If>
+              <If when={summary().details.length > 0}>
+                <View class="gap-1 pt-0.5">
+                  <Each of={summary().details} key={(d, i) => `${i}:${d.label}`}>{detail =>
+                    <View class="flex-row items-start gap-2 min-w-0">
+                      <If when={!!detail().label}>
+                        <Text class="text-xs text-muted-foreground shrink-0" style={{ minWidth: 28, lineHeight: 17 }}>{detail().label}</Text>
+                      </If>
+                      <Text
+                        class={`flex-1 min-w-0 text-xs ${detail().mono ? 'font-mono' : ''} ${detail().tone === 'error' ? 'text-destructive' : detail().tone === 'muted' ? 'text-muted-foreground' : 'text-foreground'}`}
+                        style={{ lineHeight: 17, numberOfLines: 3, textOverflow: 'ellipsis' }}
+                      >{detail().value}</Text>
+                    </View>
+                  }</Each>
+                </View>
+              </If>
+              <If when={!entry().ok && !!summary().errorText}>
+                <Text class="text-xs text-destructive" style={{ lineHeight: 17 }}>{summary().errorText}</Text>
+              </If>
+              <View class="flex-row items-center justify-between gap-2 pt-0.5">
+                <View class="flex-row items-center gap-2">
+                  <If when={!!props.onOpenSession && !!summary().action}>
+                    <SettingsActionButton compact icon="arrow-right-up" label={summary().action!.label} onPress={() => {
+                      const act = summary().action; if (act) props.onOpenSession?.(act.target);
+                    }} />
+                  </If>
+                </View>
+                <Button
+                  testID={`run-step-${entry().seq}`}
+                  class="flex-row items-center gap-1 rounded-md px-1.5 py-1"
+                  style={{ backgroundColor: 'transparent' }}
+                  hoverStyle={{ backgroundColor: settingsPalette().rowHover }}
+                  activeStyle={{ opacity: 0.7 }}
+                  hitSlop={6}
+                  accessibilityLabel={`${summary().title}, ${t('sessions.scheduledTasks.script.run.details')}`}
+                  onPress={() => selected.set(opened() ? null : entry().seq)}
+                >
+                  <Text class="text-xs text-muted-foreground">{t(opened() ? 'inlineComment.actions.showLess' : 'sessions.scheduledTasks.script.run.details')}</Text>
+                  <Icon name={opened() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={settingsPalette().chevron} />
+                </Button>
+              </View>
+              <If when={opened()}>
+                <View class="gap-2 pt-2.5 mt-0.5" style={{ borderTopWidth: 0.5, borderTopColor: settingsPalette().divider }}>
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {entry().line > 0 ? `${traceCallName(entry())} · ${t('sessions.scheduledTasks.script.run.errorLine', { line: entry().line })}` : traceCallName(entry())}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">{t('chat.modelControls.input')}</Text>
+                  <RawValue value={entry().args} />
+                  <If when={!!entry().result || !!entry().error}>
+                    <Text class="text-xs text-muted-foreground">{t('chat.toolPart.output')}</Text>
+                    <RawValue value={entry().result ?? JSON.stringify(entry().error)} />
+                  </If>
+                </View>
+              </If>
+            </View>
           </View>
         </View>;
       }}</Each>

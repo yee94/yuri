@@ -3,6 +3,7 @@ import { fixtureRequest } from './new-session-request.js';
 /** Scheduled-task native engine fixture; never loaded by the production Host. */
 export function createHost() {
   const scope = settingsEngineFixtureScope('schedule-host');
+  let retryID;
   let requests = 0, toggles = 0, runs = 0, deletes = 0, auditReads = 0, scriptApiReads = 0;
   const makeTask = (id, name, enabled) => ({
     id, name, enabled,
@@ -28,23 +29,27 @@ export function createHost() {
       route.expect('GET'); scriptApiReads++;
       return { status: 200, body: { methods: [{ name: 'yuri.plugins.demo.readItem', signature: 'readItem(input)', description: 'Read one item.' }] } };
     }
-    if (path === '/api/config/catalog/providers') {
+    if (path === '/api/yuri/assistants/snapshot') {
       route.expect('GET');
-      return { status: 200, body: { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture', models: {
-        'draft-model': { id: 'draft-model', name: 'draft-model', variants: {} },
-        alternate: { id: 'alternate', name: 'Alternate writer', variants: {} },
-      } }] } };
+      return { status: 200, body: { enabled: true, revision: 2, assistants: [
+        { id: 'other', name: 'Other', revision: 1 },
+        { id: 'pinned', name: 'Morning Bot', revision: 1, pinnedAt: 5, effectiveWorkspacePath: '/morning' },
+      ] } };
     }
-    if (path === '/api/yuri/scripts/generation-model') {
-      route.expect('GET');
-      return { status: 200, body: { model: { providerID: 'fixture', modelID: 'draft-model' } } };
-    }
-    if (path === '/api/yuri/scripts/generate') {
+    if (path === '/api/yuri/assistants/pinned/messages') {
       route.expect('POST');
-      if (!body?.prompt || typeof body.prompt !== 'string') throw new Error('Missing AI prompt');
-      if (body.preferredProviderID !== 'fixture' || body.preferredModelID !== (body.prompt.includes('打招呼') ? 'alternate' : 'draft-model')) throw new Error('Wrong generation model');
-      if (body.prompt === 'bad response') return { status: 200, body: { job: { id: 'invalid', status: 'error', errorCode: 'invalid_output' } } };
-      return { status: 200, body: { job: { id: 'gen_1', status: 'done', draft: { name: 'AI Generated Task', projectId: 'project', schedule: { kind: 'daily', times: ['08:30'], timezone: 'UTC' }, source: "const model = await yuri.models.match('auto deepseek flash');\nawait yuri.sessions.create({ project: 'project', prompt: 'AI prompt', model, wait: true });\n" } } } };
+      const content = body.parts[0].text;
+      if (!body.messageID) throw new Error('Missing message ID');
+      if (content.endsWith('改成每天早上八点')) {
+        const [request, ref] = content.split('\n');
+        const target = JSON.parse(ref);
+        if (request !== 'Please update the existing scheduled task “Native daily schedule”.' || target.taskID !== 'daily' || target.projectID !== 'project') throw new Error('Wrong edit target');
+      } else if (!content.startsWith('Please create a scheduled task for me.\n')) throw new Error('Missing creation request');
+      if (content.endsWith('每天早上助手给我打招呼')) {
+        if (!retryID) { retryID = body.messageID; return { status: 503, body: { error: 'offline' } }; }
+        if (retryID !== body.messageID) throw new Error('Duplicate request');
+      }
+      return { status: 200, body: { admitted: true, messageID: body.messageID } };
     }
     if (path === '/api/yuri/scripts/run') {
       route.expect('POST');
@@ -61,6 +66,7 @@ export function createHost() {
         trace: [
           { seq: 1, line: 2, name: 'sessions.create', args: '[{"project":"project"}]', ok: true, startedAt: 1700000000000, durationMs: 13, result: '{"reused":true,"sessionID":"session-older","directory":"/workspace/recorded-worktree"}' },
           { seq: 2, line: 11, name: 'sessions.prompt', args: JSON.stringify(['session-older', 'Long instruction '.repeat(150)]), ok: true, startedAt: 1700000000013, durationMs: 4900, result: '{"status":"idle"}' },
+          { seq: 3, line: 15, name: 'assistants.send', args: JSON.stringify(['pinned', 'Say hi to user']), ok: true, startedAt: 1700000004913, durationMs: 85, result: '{"replied":true,"text":"Hi there!"}' },
         ],
       } } };
     }

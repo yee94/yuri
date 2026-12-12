@@ -358,13 +358,14 @@ export function Chat(props: ChatPageProps) {
     && !conversationQuotes().length && !overlays.recording() && !overlays.attaching() && !dispatch.composerComposing()
     && dispatch.inputMode() === 'normal' && !dispatch.displayingSubmittedDraft() && !chat.historyBusy());
   function editSuggestedDraft() {
-    const value = nextPrompt.take();
-    if (value) dispatch.setComposerText(value);
-    editCompactDraft(value ? value.length : undefined);
+    const value = nextPrompt.text();
+    if (!value || chat.draft()) return;
+    dispatch.setComposerText(value);
+    editCompactDraft(value.length);
   }
   effect(() => {
     if (!nextPrompt.text() || !pageUi.editorFocused() || typeof keymap?.bind !== 'function') return;
-    cleanup(keymap.bind({ tab: editSuggestedDraft, escape: nextPrompt.dismiss }, { when: 'always', overFocused: true }));
+    cleanup(keymap.bind('tab', editSuggestedDraft, { when: 'always', overFocused: true }));
   });
 
   // 5. Facade: speech playback, auto-read, voice dictation, hold-to-talk, attachments, route sync/active.

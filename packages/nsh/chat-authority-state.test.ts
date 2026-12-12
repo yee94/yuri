@@ -12,7 +12,7 @@ vi.mock('nsh', () => {
   return {
     signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { if (!Object.is(value, next)) { value = next; notify(); } } }),
     batch: <T>(work: () => T) => { h.depth++; try { return work(); } finally { if (!--h.depth && h.pending) { h.pending = false; notify(); } } },
-    untracked: <T>(work: () => T) => work(), lifecycle: () => h.lifecycle,
+    computed: <T>(read: () => T) => read, untracked: <T>(work: () => T) => work(), lifecycle: () => h.lifecycle,
     cleanup: (work: () => void) => h.cleanups.push(work),
     effect: (work: () => void | (() => void)) => { h.effects.push(work); const stop = work(); if (stop) h.disposers.push(stop); },
     Storage: {
@@ -52,10 +52,11 @@ async function open(assistant = false) {
 }
 function changes<T>(reader: () => T) { let previous = reader(); const values: T[] = []; h.observers.push(() => { const next = reader(); if (!Object.is(previous, next)) { values.push(next); previous = next; } }); return values; }
 
-it('predicts once per live success and rejects replay, busy, stale draft and empty suggestions', async () => {
+it('retains one prediction per live turn through editing and rejects replay, busy and stale results', async () => {
   const { chat } = await open();
   const { createNextPrompt } = await import('./chat-next-prompt');
-  const suggestion = createNextPrompt(chat, target, () => true);
+  let available = true;
+  const suggestion = createNextPrompt(chat, target, () => available);
   const success = (id: string) => {
     for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), data: JSON.stringify({ id, type: 'session.execution.succeeded', data: { sessionID: target.id } }) });
   };
@@ -70,17 +71,23 @@ it('predicts once per live success and rejects replay, busy, stale draft and emp
   await vi.advanceTimersByTimeAsync(200);
   expect(generate).toHaveBeenCalledTimes(1);
   expect(chat.draft()).toBe('');
-  expect(suggestion.take()).toBe('跑一下回归测试');
-  expect(suggestion.take()).toBe('');
+  expect(suggestion.text()).toBe('跑一下回归测试');
+  available = false;
+  expect(suggestion.text()).toBe('');
+  available = true;
+  expect(suggestion.text()).toBe('跑一下回归测试');
   chat.setDraftText('mine'); success('draft'); await vi.advanceTimersByTimeAsync(200);
   chat.setDraftText(''); success('busy'); emit('session.execution.started'); await vi.advanceTimersByTimeAsync(200);
   expect(generate).toHaveBeenCalledTimes(1);
   const late = deferred<{ data: { text: string } }>();
   generate.mockReturnValueOnce(late.promise);
   success('late'); await vi.advanceTimersByTimeAsync(200);
-  chat.setDraftText('typed'); chat.setDraftText('');
-  late.resolve({ data: { text: 'stale' } }); await flush();
+  chat.setDraftText('typed');
+  late.resolve({ data: { text: 'Follow up' } }); await flush();
   expect(suggestion.text()).toBe('');
+  chat.setDraftText('');
+  expect(suggestion.text()).toBe('Follow up');
+  expect(generate).toHaveBeenCalledTimes(2);
   for (const text of ['<NONE>', '/undo', 'one\ntwo', '继续']) {
     generate.mockResolvedValueOnce({ data: { text } }); success(text); await vi.advanceTimersByTimeAsync(200);
     expect(suggestion.text()).toBe('');
@@ -97,7 +104,7 @@ it('predicts once per live success and rejects replay, busy, stale draft and emp
   slow.resolve({ data: { text: 'old' } }); await flush();
   expect(suggestion.text()).toBe('跑一下回归测试');
   chat.active.set(false);
-  expect(suggestion.take()).toBe('');
+  expect(suggestion.text()).toBe('');
 });
 
 it('adopts live and recovered titles without reloading history for title events', async () => {

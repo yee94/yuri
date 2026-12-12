@@ -113,7 +113,7 @@ export type DesktopComposerControllerOptions = {
   request: (path: string) => Promise<unknown>;
   /** Draft mutation callbacks from `chat`. */
   setDraftText: (text: string) => void;
-  nextPrompt?: { text: () => string; take: () => string; dismiss: () => void };
+  nextPrompt?: { text: () => string };
   setReferenceDocument: (next: ScopedReferenceDocument, expected?: ScopedReferenceDocument) => boolean;
   insertReference: (candidate: ReferenceCandidate, start?: number, end?: number) => boolean;
   /** Atomic inline attachment citation reconciliation (matches mobile `createNativeReferenceKeyboard`). */
@@ -1059,11 +1059,9 @@ export function createDesktopComposerController(options: DesktopComposerControll
     return dispatchSend(intent);
   }
 
-  const hasNextPrompt = () => !!options.nextPrompt?.text() && !options.draft() && inputMode() === 'normal' && !composing() && activePopup() === null;
   function acceptNextPrompt() {
-    if (!hasNextPrompt()) return false;
-    const value = options.nextPrompt?.take();
-    if (!value) return false;
+    const value = options.nextPrompt?.text();
+    if (!value || options.draft() || inputMode() !== 'normal' || composing() || activePopup() !== null) return false;
     options.setDraftText(value);
     restoreFocusAndCaret(value.length);
     return true;
@@ -1079,7 +1077,6 @@ export function createDesktopComposerController(options: DesktopComposerControll
     if (inputMode() === 'shell') {
       return options.draft().length === 0 ? DESKTOP_SHELL_EMPTY_CAPTURE_KEYS : DESKTOP_SHELL_CAPTURE_KEYS;
     }
-    if (hasNextPrompt()) return [...DESKTOP_SESSION_CAPTURE_KEYS, 'escape'];
     return options.commandContext().hasSession ? DESKTOP_SESSION_CAPTURE_KEYS : DESKTOP_BASE_CAPTURE_KEYS;
   });
 
@@ -1207,7 +1204,6 @@ export function createDesktopComposerController(options: DesktopComposerControll
     if (!keyboardEligible() || activePopup() !== null || !options.commandContext().hasSession || !options.onCycleAgent) {
       return;
     }
-    if (hasNextPrompt()) cleanup(keymap.bind('escape', () => options.nextPrompt?.dismiss(), keymapBindOptions()));
     cleanup(
       keymap.bind(
         {
@@ -1340,10 +1336,6 @@ export function createDesktopComposerController(options: DesktopComposerControll
       return false;
     }
 
-    if (e.key === 'Escape' && hasNextPrompt()) {
-      options.nextPrompt?.dismiss();
-      return true;
-    }
     if (
       e.key === 'Tab' &&
       !mods.control &&

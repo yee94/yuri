@@ -234,7 +234,7 @@ function makeScope(overrides: Partial<ReferenceScope> = {}): ReferenceScope {
 }
 
 function createFixture(opts?: {
-  nextPrompt?: { text: () => string; take: () => string; dismiss: () => void };
+  nextPrompt?: { text: () => string };
   initialText?: string;
   commands?: Row[];
   loadCommands?: () => Promise<void>;
@@ -916,16 +916,18 @@ describe('Desktop Composer Liquid Glass Styling', () => {
 });
 
 describe('Desktop Composer Native Keymap Navigation & Focus Preservation', () => {
-  it('accepts a single hint without sending, dismisses on Escape and preserves agent cycling', () => {
+  it('retains the placeholder across focus and Escape, only accepting Tab on an empty draft', () => {
     const text = signal('Run tests');
-    const dismiss = () => text.set('');
-    const fx = createFixture({ nextPrompt: { text, dismiss, take: () => { const value = text(); dismiss(); return value; } } });
+    const fx = createFixture({ nextPrompt: { text } });
     fx.controller.handleFocus();
-    expect(mockRuntime.pressKeymap('escape')).toBe(true);
-    expect(text()).toBe('');
+    expect(mockRuntime.pressKeymap('escape')).toBe(false);
+    fx.controller.handleBlur();
+    fx.controller.handleFocus();
+    fx.controller.handleChange('mine');
     expect(mockRuntime.pressKeymap('tab')).toBe(true);
+    expect(fx.docSig().text).toBe('mine');
     expect(fx.cycleAgent).toHaveBeenCalledWith(1);
-    text.set('Run tests');
+    fx.controller.handleChange('');
     expect(mockRuntime.pressKeymap('shift+tab')).toBe(true);
     expect(fx.cycleAgent).toHaveBeenCalledWith(-1);
     expect(mockRuntime.pressKeymap('tab')).toBe(true);

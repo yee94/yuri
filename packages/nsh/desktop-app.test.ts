@@ -1778,6 +1778,12 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(Math.abs(tag.x - text.x - text.width - 6)).toBeLessThan(2);
       expect(tag.x).toBeLessThan(text.x + 280);
       await app.keyboard.press("mod+i");
+      await app.keyboard.press("escape");
+      expect(app.shows("id:desktop-next-prompt-key")).toBe(true);
+      await app.type(input, "my draft");
+      expect(app.shows("id:desktop-next-prompt-key")).toBe(false);
+      await app.clear(input);
+      await app.waitFor("id:desktop-next-prompt-key");
       expect(app.value(input)).toBe("");
       await app.keyboard.press("tab");
       await app.waitUntil(() => app.value(input) === "Run the regression tests");
