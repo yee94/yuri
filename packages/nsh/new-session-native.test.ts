@@ -98,6 +98,8 @@ test('production projects and session switcher follow PC project ordering on the
     'await update();',
     'await waitOrder(first, second, local);',
     'await update();',
+    'await waitOrder(local, first, second);',
+    'await update();',
     'await waitOrder(local, second, first);',
     'await update();',
     'await app.waitFor("id:session-switcher-content");',

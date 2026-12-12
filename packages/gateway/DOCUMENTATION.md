@@ -104,6 +104,8 @@ Script and assistant documentation lives in the built-in `yuri` skill: `referenc
 
 ## Hard Invariants
 
+`PUT /api/config/settings` accepts `promoteProjects.activity` keyed by Hub project ID (milliseconds). The settings lock merges newer activity into `hubProjectLayout.order` while preserving unranked projects, ties and collapse state. `projectOrderActivity` is read-only to clients. A non-empty manual layout write resets its baseline, while collapse-only patches retain it. A legacy layout without a baseline ignores activity preceding Gateway startup. Alphabetical and date-added sorting ignore promotions.
+
 1. **Route precedence (`RouteTier`):** All Yuri-owned routes (`YURI_STATUS_AND_AUTH` through `YURI_PLUGINS`) execute before `RUNTIME_EXTENSION`, `RUNTIME_FALLBACK`, and `SPA_FALLBACK`.
 2. **Single SSE/WS allowlist:** `SSE_PATH_PREFIXES` and `ALLOWED_WS_PATHS` / `isAllowedWsPath` in `src/core/router.ts` are the single source of truth across compression bypass, realtime proxy, relay tunnel dispatcher, and URL-token WebSocket auth.
 3. **Fail-closed security:** Remote targets never fall back to local execution when `target` is missing or malformed; `url-token` auth never escalates to cookie/bearer/loopback privileges; non-loopback binds refuse startup without UI authentication unless explicitly opted out.

@@ -1532,6 +1532,7 @@ export function DesktopSidebar(props: {
   let pendingSessionOrderWrites = 0;
   const latestSessionOrderWriteSeqByScope = new Map<string, number>();
   type PendingDebouncedOrderWrite = {
+    projectId?: string;
     timer: ReturnType<typeof setTimeout> | undefined;
     epoch: number;
     seq: number;
@@ -2280,8 +2281,21 @@ export function DesktopSidebar(props: {
     return result;
   });
 
+  effect(() => {
+    if (searchQuery() || sidebar.optimisticProjectOrder()) return;
+    // Ownership buckets preserve displaySessions' activity order before manual session ranking.
+    const activity = new Map<string, number>();
+    for (const [id, sessions] of projectOwnership().sessionsByProject) {
+      const latest = sessions.find(s => !s.archivedAt || s.archivedAt <= 0);
+      if (latest) activity.set(id, sessionActivityAt(latest));
+    }
+    for (const source of remoteSidebar.snapshot().projects) activity.set(source.entry.project.id, source.latestActivity ?? 0);
+    untracked(() => { void remoteSidebar.promote(activity); });
+  });
+
   const unifiedProjects = computed(() =>
     projectUnifiedProjects({
+      activityAt: remoteSidebar.activityAt,
       localGroups: localProjectGroups(),
       remoteProjects: remoteSidebar.snapshot().projects,
       layoutOrder: effectiveLayoutOrder(),
@@ -2538,7 +2552,7 @@ export function DesktopSidebar(props: {
 
   function enqueueSessionOrderPersist(
     scopeKey: string,
-    pending: Pick<PendingDebouncedOrderWrite, 'epoch' | 'seq' | 'lane' | 'order' | 'activity'>,
+    pending: PendingDebouncedOrderWrite,
   ) {
     const { epoch: myEpoch, seq: mySeq, lane, order, activity } = pending;
     sessionOrderWriteQueue = sessionOrderWriteQueue
@@ -2555,6 +2569,7 @@ export function DesktopSidebar(props: {
           });
           if (!lane.current()) return;
           const confirmed = parseSessionOrderSnapshot(raw);
+          if (pending.projectId) void remoteSidebar.promote(new Map([[pending.projectId, Date.now()]]));
           const prevConfirmed = untracked(sidebar.confirmedSessionOrder);
           if (confirmed.revision >= prevConfirmed.revision) {
             setSidebar('confirmedSessionOrder', confirmed);
@@ -2653,7 +2668,11 @@ export function DesktopSidebar(props: {
       pendingSessionOrderWrites++;
     }
 
+    const remoteItem = scopeKey === PINNED_SESSION_ORDER_SCOPE || scopeKey === TASK_SESSION_ORDER_SCOPE
+      ? untracked(scopeKey === PINNED_SESSION_ORDER_SCOPE ? unifiedPinned : unifiedActiveTasks).find(item => item.orderId === activeId)
+      : undefined;
     const record: PendingDebouncedOrderWrite = {
+      projectId: remoteItem?.origin.kind === 'remote' ? remoteItem.origin.entry.project.id : untracked(projectOwnership).bySessionId.get(activeId)?.projectId,
       timer: undefined,
       epoch: myEpoch,
       seq: mySeq,
@@ -2718,7 +2737,7 @@ export function DesktopSidebar(props: {
             app.projects.set(projectsFrom(res));
           }
           if (hubId && res.hubProjectLayout) {
-            remoteSidebar.acceptLayout(res.hubProjectLayout, hubId);
+            remoteSidebar.acceptLayout(res.hubProjectLayout, hubId, res.projectOrderActivity);
           }
           await refresh();
           if (lane.current() && mySeq === projectOrderWriteSeq) {

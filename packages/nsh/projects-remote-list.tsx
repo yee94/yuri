@@ -38,6 +38,7 @@ import { listWorkspaceDirectory, sameWorkspacePaths } from './settings-projects-
 import { app, epoch } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
+import { buildSessionReorderMutation, orderScopedSessions, remoteOrderScopeKey } from './session-order';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import { NativeShimmerText } from './text-motion';
@@ -84,7 +85,10 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   const entries = computed(() => { revision(); return lane.displayCurrent() ? catalog.entries() : []; });
   const layout = computed(() => { revision(); return lane.displayCurrent() ? catalog.layout() : null; });
   const sortOrder = computed(() => { revision(); return lane.displayCurrent() ? catalog.sortOrder() : undefined; });
-  const orderProjects = <T extends ProjectEntry>(ps: T[]) => sortProjectEntries(orderProjectsById(ps, layout()?.order), sortOrder());
+  const orderProjects = <T extends ProjectEntry>(ps: T[]) => {
+    const ordered = orderProjectsById(ps, layout()?.order);
+    return sortProjectEntries(sortOrder() === 'recent' ? ordered.map(p => ({ ...p, lastOpenedAt: Math.max(p.lastOpenedAt ?? 0, catalog.activityAt(p.id)) })) : ordered, sortOrder());
+  };
   const orderedEntries = computed(() => orderProjects(entries().map(e => ({ ...e.project, entry: e }))).map(i => i.entry));
   const scheduleRefresh = createDebouncedCallback(() => { if (lane.current()) void catalog.refresh(false); }, 150);
   const invalidate = () => { catalog.invalidate(); if (lane.current()) scheduleRefresh.run(); };
@@ -95,7 +99,9 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     untracked(() => {
       scheduleRefresh.cancel();
       optimisticCollapsed.clear();
-      catalog.bind(op && scope ? { cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]), archived: archive, current: op.current, readCatalog: () => op.request('/api/hosts'), readLayout: () => op.request('/api/config/settings'), readPage: (t, p) => bindRemoteRequest(scope, t)(p), readSummary: t => bindRemoteRequest(scope, t)('/summaries') } : undefined);
+      catalog.bind(op && scope ? { cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]), archived: archive, current: op.current, readCatalog: () => op.request('/api/hosts'), readLayout: () => op.request('/api/config/settings'),
+        promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
+        readPage: (t, p) => bindRemoteRequest(scope, t)(p), readSummary: t => bindRemoteRequest(scope, t)('/summaries') } : undefined);
       syncCollapsedSignals();
     });
   });
@@ -135,7 +141,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
       const settings = record(await op.request('/api/config/settings', 'PUT', { hubProjectLayout: { hubId, order, collapsed } }));
       if (op.current()) {
         releaseOptimistic();
-        catalog.acceptLayout(settings.hubProjectLayout, hubId);
+        catalog.acceptLayout(settings.hubProjectLayout, hubId, settings.projectOrderActivity);
       } else if (releaseOptimistic()) syncCollapsedSignals();
     }).catch(() => {
       if (releaseOptimistic()) syncCollapsedSignals();
@@ -150,7 +156,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     return snap.rows.map(row => ({ entry, row, pinned: pins.has(row.id), unread: (snap.summary?.unread?.sessions[row.id]?.unreadCount ?? 0) > 0, key: locationSessionKey({ ...target, directory: row.directory }, row.id) }));
   }));
   return {
-    entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current,
+    entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current, promote: catalog.promote,
     collapsed: (projectId: string) => collapsedSlot(projectId)(),
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
@@ -203,7 +209,12 @@ export function RemoteProjectCard(props: {
   const indexed = computed(() => new Map(state().summary?.directories.flatMap(d => d.sessions).map(s => [s.id, s])));
   const unread = (sid: string) => state().summary?.unread?.sessions[sid], folders = (dir: string) => state().summary?.folders?.foldersMap[dir] ?? [];
   const running = (sid: string) => state().online && ['busy', 'retry'].includes(text(record(record(record(indexed().get(sid)?.metadata).yuri).sessionStatus).type));
-  const rows = computed(() => props.taskRow ? [props.taskRow] : [...state().rows].sort((a, b) => Number(pinned().has(b.id)) - Number(pinned().has(a.id)) || b.activity - a.activity));
+  const scopeKey = () => remoteOrderScopeKey(project());
+  const rows = computed(() => {
+    if (props.taskRow) return [props.taskRow];
+    const ordered = orderScopedSessions(state().rows, scopeKey(), state().summary?.order, row => row.activity);
+    return pinned().size ? ordered.sort((a, b) => Number(pinned().has(b.id)) - Number(pinned().has(a.id))) : ordered;
+  });
   type SessionRow = ReturnType<typeof rows>[number];
   const sessionKey = (r: Parameters<RemoteList['open']>[1]) => JSON.stringify([r.directory, r.id]);
   const isCurrentSession = (r: SessionRow) => { const a = props.activeSession; return !!a && a.id === r.id && a.directory === r.directory && sameTarget(props.entry.target, a.remote); };
@@ -211,10 +222,9 @@ export function RemoteProjectCard(props: {
   const byDirectory = computed(() => {
     const groups = new Map<string, SessionRow[]>(), order = state().summary?.order;
     for (const r of rows()) (groups.get(r.directory) ?? groups.set(r.directory, []).get(r.directory)!).push(r);
-    for (const [dir, g] of groups) {
-      const saved = order?.sessionOrderByScope[dir], base = order?.sessionOrderActivityByScope[dir]; if (!saved?.length || !base) continue;
-      const rank = new Map(saved.map((sid, i) => [sid, i])), prom = (r: SessionRow) => base[r.id] === undefined ? !rank.has(r.id) : r.activity > base[r.id]!;
-      g.sort((a, b) => Number(prom(b)) - Number(prom(a)) || (prom(a) ? b.activity - a.activity : 0) || (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
+    // Retain older directory-scoped mobile ranks until a project-wide order exists.
+    if (!order?.sessionOrderByScope[scopeKey()]) for (const [dir, g] of groups) {
+      if (order?.sessionOrderByScope[dir]) groups.set(dir, orderScopedSessions(g, dir, order, row => row.activity));
     }
     return groups;
   });
@@ -304,13 +314,19 @@ export function RemoteProjectCard(props: {
     const src = dragRows()[dragPos().get(active) ?? -1], dst = dragRows()[dragPos().get(over) ?? -1];
     if (!src?.row || !dst?.row || src.row.directory !== dst.row.directory || src.folderID !== dst.folderID) return;
     const target = props.list.open(props.entry.key, src.row); if (!target || !dragTarget || !sameTarget(target, dragTarget)) return;
-    const dir = src.row.directory, sessions = byDirectory().get(dir) ?? [], order = unique([...sessions.map(r => r.id), ...(state().summary?.order?.sessionOrderByScope[dir] ?? [])]);
+    const dir = src.row.directory, sessions = rows(), scope = scopeKey();
+    const mutation = buildSessionReorderMutation({
+      snapshot: state().summary?.order, scopeKey: scope, activeId: src.row.id, overId: dst.row.id,
+      visibleIds: dragRows().filter(n => n.directory === dir && n.folderID === src.folderID).map(n => n.row!.id),
+      allScopeIds: sessions.map(r => r.id), activityById: Object.fromEntries(sessions.map(r => [r.id, r.activity])),
+    });
+    if (!mutation) return;
     await write(target, async ({ request: req }) => {
       const p = await req('/api/session-folders') as Folders; if (!p?.foldersMap || !Array.isArray(p.collapsedFolderIds)) throw new Error('Invalid remote session folders');
       const members = p.foldersMap[dir] ?? [], fOf = (sid: string) => members.find(f => f.sessionIds.includes(sid))?.id;
       if (fOf(src.row!.id) !== src.folderID || fOf(dst.row!.id) !== src.folderID) { await props.list.refresh(); throw new Error('Remote session folder changed'); }
-      const ins = order.indexOf(dst.row!.id); order.splice(order.indexOf(src.row!.id), 1); order.splice(ins, 0, src.row!.id);
-      await req('/api/session-folders/order', 'POST', { scopeKey: dir, order, activity: Object.fromEntries(sessions.map(r => [r.id, r.activity])) });
+      await req('/api/session-folders/order', 'POST', { scopeKey: scope, order: mutation.order, activity: mutation.activity });
+      void props.list.promote(new Map([[target.projectId, Date.now()]]));
     });
   }
   const editFolder = (draft: RemoteProjectDraftTarget, folder?: Folder, parentId: string | null = null) =>

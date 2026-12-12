@@ -48,6 +48,8 @@ import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } fro
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import {
   buildSessionReorderMutation,
+  effectiveRemoteOrder,
+  remoteOrderScopeKey,
   orderScopedSessions,
   parseSessionOrderSnapshot,
   type SessionOrderSnapshot,
@@ -534,10 +536,6 @@ export function remoteProjectIconColor(key: string | null | undefined): string {
   return key === 'error' ? p.error : key === 'success' ? p.success : key === 'primary' ? p.primary : p.mutedForeground;
 }
 
-function remoteOrderScopeKey(project: RemoteProject): string {
-  return project.path.replace(/\\/g, '/').replace(/\/+$/, '') || project.id;
-}
-
 export type RemoteSidebarStatusProjection = Readonly<{
   runningEntityKeys: ReadonlySet<string>;
   unreadEntityKeys: ReadonlySet<string>;
@@ -684,6 +682,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
           return payload;
         },
         readLayout: () => op.request('/api/config/settings'),
+        promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
         readPage: (target, path) => bindRemoteRequest(scope, target)(path),
         readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
         readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
@@ -773,7 +772,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     query: string,
     projectMatches: boolean,
   ): RemoteSidebarSessionRow[] {
-    const orderSnap = overrideOrder ?? summaryOrder;
+    const orderSnap = effectiveRemoteOrder(summaryOrder, overrideOrder);
     const filterKey = projectMatches ? '' : query;
     const hit = orderedRowsCache.get(entry.key);
     if (hit && hit.rowsRef === rawRows && hit.orderSnap === orderSnap && hit.query === filterKey) {
@@ -865,6 +864,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
           complete: state.complete,
           status: resolveRemoteHostStatus(host, entry.project, state.online),
           orderedRows,
+          latestActivity: Math.max(state.rows[0]?.activity ?? 0, state.taskRows[0]?.activity ?? 0),
           runningSessionIds: flags.runningSessionIds,
         };
         projects.push(source);
@@ -1120,7 +1120,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         );
         if (op.current() && settings.hubProjectLayout) {
           try {
-            catalog.acceptLayout(settings.hubProjectLayout, hubId);
+            catalog.acceptLayout(settings.hubProjectLayout, hubId, settings.projectOrderActivity);
           } catch {
             // Layout hub changed concurrently; next catalog refresh reconciles.
           }
@@ -1271,10 +1271,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     if (!activeId || !overId) return;
     const scope = remoteOrderScopeKey(curEntry.project);
     const baseConfirmed = catalog.projectState(curEntry.key).summary?.order ?? null;
-    if (!confirmedRemoteOrderByKey.has(curEntry.key)) {
+    if (!confirmedRemoteOrderByKey.has(curEntry.key) || (baseConfirmed?.revision ?? 0) > (confirmedRemoteOrderByKey.get(curEntry.key)?.revision ?? 0)) {
       confirmedRemoteOrderByKey.set(curEntry.key, baseConfirmed);
     }
-    const prevSnap = untracked(ui.orderOverrides)[curEntry.key] ?? baseConfirmed;
+    const prevSnap = effectiveRemoteOrder(baseConfirmed, untracked(ui.orderOverrides)[curEntry.key]);
     const mutation = buildSessionReorderMutation({
       snapshot: prevSnap,
       scopeKey: scope,
@@ -1305,6 +1305,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
             });
             if (!op.current()) return;
             const confirmed = parseSessionOrderSnapshot(raw);
+            void catalog.promote(new Map([[projectId, Date.now()]]));
             confirmedRemoteOrderByKey.set(curEntry.key, confirmed);
             if (mySeq === (remoteOrderWriteSeqByKey.get(curEntry.key) ?? 0)) {
               setUi('orderOverrides', prev => ({ ...prev, [curEntry.key]: confirmed }));
@@ -1430,9 +1431,11 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     showSessionContextMenu: showRemoteSessionContextMenu,
     renderProjectBadge,
     resolveHoverDetails,
-    acceptLayout: (value: unknown, hubId: string) => {
+    promote: catalog.promote,
+    activityAt: catalog.activityAt,
+    acceptLayout: (value: unknown, hubId: string, activity?: unknown) => {
       try {
-        catalog.acceptLayout(value, hubId);
+        catalog.acceptLayout(value, hubId, activity);
       } catch {
         // Ignore stale layout hub updates.
       }

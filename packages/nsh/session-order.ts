@@ -6,6 +6,14 @@ export const PINNED_SESSION_ORDER_SCOPE = '__pinned__';
 /** Shared persistent scope for active task-view session ordering across desktop, mobile, and web. */
 export const TASK_SESSION_ORDER_SCOPE = '__tasks__';
 
+export function remoteOrderScopeKey(project: { path: string; id: string }): string {
+  return project.path.replace(/\\/g, '/').replace(/\/+$/, '') || project.id;
+}
+
+export function effectiveRemoteOrder(summary: SessionOrderSnapshot | null, override?: SessionOrderSnapshot): SessionOrderSnapshot | null {
+  return override && override.revision >= (summary?.revision ?? 0) ? override : summary;
+}
+
 export type SessionOrderSnapshot = {
   revision: number;
   sessionOrderByScope: Record<string, string[]>;

@@ -599,6 +599,24 @@ describe('native projects authority', () => {
     app.sessions.set([{ id: 'a', title: 'a', directory: '/repo', updated: 30 }, { id: 'b', title: 'b', directory: '/repo', updated: 20 }]);
     expect(controller.byDirectory().get('/repo')?.map(row => row.id)).toEqual(['a', 'b']);
   });
+  it('promotes the owning project only after a successful session reorder, including task rows', async () => {
+    const controller = module.createProjectsController();
+    app.projects.set([{ id: 'owner', name: 'Project', path: '/repo' }]);
+    app.sessions.set([{ id: 'a', title: 'a', directory: '/repo', updated: 10 }, { id: 'b', title: 'b', directory: '/repo', updated: 20 }]);
+    const promotions: unknown[] = [];
+    let fail = true;
+    handle = (path, method, body) => {
+      if (path === '/api/config/settings') { promotions.push(body); return {}; }
+      if (method === 'POST' && fail) throw new Error('offline');
+      return { revision: 1, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
+    };
+    await controller.reorder('/repo', 'b', 'a', undefined, 'owner');
+    expect(promotions).toEqual([]);
+    fail = false;
+    await controller.reorder('/repo', 'b', 'a', undefined, 'owner');
+    await controller.reorder('__tasks__', 'b', 'a');
+    expect(promotions).toEqual(Array(2).fill({ promoteProjects: { activity: { owner: expect.any(Number) } } }));
+  });
   it('keeps confirmed order on failed writes and ignores prior generation responses during same-Host recovery', async () => {
     const controller = module.createProjectsController();
     app.sessions.set([{ id: 'a', title: 'a', directory: '/repo', updated: 10 }, { id: 'b', title: 'b', directory: '/repo', updated: 20 }]);

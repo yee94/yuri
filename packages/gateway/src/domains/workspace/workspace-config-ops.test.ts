@@ -585,6 +585,31 @@ describe('config', () => {
     expect(otherHub.data.hubProjectLayout).toEqual({ hubId: 'hub-n', order: [], collapsed: { z: true } });
   });
 
+  it('merges session promotions across clients without replaying activity after manual project moves', async () => {
+    const hubId = services.remoteHosts.hubId;
+    const put = (patch: unknown) => call('PUT', '/api/config/settings', patch);
+    const move = (order: string[]) => put({ projectSortOrder: 'manual', hubProjectLayout: { hubId, order, collapsed: { b: true } } });
+    const promote = (activity: Record<string, number>) => put({ promoteProjects: { activity } });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      await move(['a', 'b', 'c', 'd']);
+      clock.mockReturnValue(2000);
+      await Promise.all([promote({ d: 1500 }), promote({ c: 1200 })]);
+      const start = projectCatalogChanges;
+      await promote({ c: 1100, d: 1500 });
+      expect(projectCatalogChanges).toBe(start);
+      expect((await call('GET', '/api/config/settings')).data.hubProjectLayout).toEqual({ hubId, order: ['d', 'c', 'a', 'b'], collapsed: { b: true } });
+      await move(['b', 'a', 'd', 'c']);
+      clock.mockReturnValue(3000);
+      await put({ hubProjectLayout: { hubId, order: [], collapsed: { c: true } } });
+      expect((await promote({ c: 1500, d: 2500 })).data.hubProjectLayout).toEqual({ hubId, order: ['d', 'b', 'a', 'c'], collapsed: { b: true, c: true } });
+      await put({ projectSortOrder: 'a-z' });
+      expect((await promote({ c: 2900 })).data.hubProjectLayout).toMatchObject({ order: ['d', 'b', 'a', 'c'] });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('resolves custom provider protocol URLs', async () => {
     const { resolveCustomProviderURL, customProviderProtocols } = await import('../config/service.ts');
     const pkg = customProviderProtocols[0]!.package;
