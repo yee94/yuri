@@ -42,7 +42,25 @@ test('validateRecovery accepts NSH release jobs without legacy Capacitor mobile-
     nsh_android_required: 'true',
     nsh_android_pending: 'true',
     windows_desktop_pending: 'false',
+    linux_pending: 'false',
   });
+});
+
+test('a draft with failed Linux packaging must rebuild both archives before publication', () => {
+  const input = {
+    repository: 'yee94/yuri', version: '0.4.0-beta.90', tagSha: 'abc123',
+    release: { id: 42, tag_name: 'v0.4.0-beta.90', draft: true },
+    run: { repository: { full_name: 'yee94/yuri' }, path: '.github/workflows/release.yml',
+      status: 'completed', conclusion: 'failure', event: 'push', head_sha: 'abc123', run_number: 1200 },
+    jobs: makeJobs({
+      'build-portable-linux (x64)': { conclusion: 'failure' },
+      'build-portable-linux (arm64)': { conclusion: 'failure' },
+      'publish-portable-linux': { conclusion: 'skipped' },
+      'nsh-native-beta / android': { conclusion: 'success' },
+    }),
+  };
+  assert.equal(validateRecovery(input).linux_pending, 'true');
+  assert.throws(() => validateRecovery({ ...input, jobs: input.jobs.filter(job => !job.name.includes('arm64')) }), /Linux/);
 });
 
 test('validateRecovery rejects incomplete required build jobs', () => {

@@ -24,8 +24,6 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
   const requiredJobs = [
     ['create-release', 1],
     ['build-desktop-native-macos (', 1],
-    ['build-portable-linux (', 2],
-    ['publish-portable-linux', 1],
     ['Publish npm packages', 1],
   ];
   for (const [prefix, count] of requiredJobs) {
@@ -34,6 +32,13 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
       throw new Error(`Cannot reuse incomplete build or publication: ${prefix}`);
     }
   }
+  const linuxBuilds = jobs.filter(job => job.name.startsWith('build-portable-linux ('));
+  const linuxPublish = jobs.filter(job => job.name === 'publish-portable-linux');
+  if (linuxBuilds.length !== 2 || linuxPublish.length !== 1) {
+    throw new Error('Ambiguous or missing Linux release evidence.');
+  }
+  const linuxPending = [...linuxBuilds, ...linuxPublish].some(job => job.conclusion !== 'success');
+  if (linuxPending && !release.draft) throw new Error('Cannot rebuild Linux for an already-published release.');
   const windowsDesktop = jobs.filter(job => job.name.startsWith('build-desktop-native-windows ('));
   if (windowsDesktop.length !== 1) throw new Error('Ambiguous or missing Windows desktop build evidence.');
   const windowsDesktopPending = windowsDesktop[0].conclusion !== 'success';
@@ -57,6 +62,7 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
     nsh_android_required: String(nshAndroid.length === 1),
     nsh_android_pending: String(nshAndroid.length === 1 && nshAndroid[0].conclusion !== 'success'),
     windows_desktop_pending: String(windowsDesktopPending),
+    linux_pending: String(linuxPending),
   };
 }
 

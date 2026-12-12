@@ -14,6 +14,7 @@ COPY packages/web/package.json packages/web/
 RUN node scripts/install-release-dependencies.mjs
 COPY LICENSE NOTICE ./
 COPY packages/gateway/ packages/gateway/
+COPY packages/ui/src/lib/assistant-avatar/recipe.ts packages/ui/src/lib/assistant-avatar/catalog.ts packages/ui/src/lib/assistant-avatar/
 COPY packages/web/ packages/web/
 RUN bun run build:web
 # Refresh registry discovery per release without invalidating the dependency layer.

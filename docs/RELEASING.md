@@ -297,7 +297,7 @@ gh workflow run release.yml --repo yee94/yuri --ref main \
   -f version=0.1.0 -f resume_run_id=40268802312
 ```
 
-恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的成功记录。稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。复用原始 build number 和现有安装包，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。若原运行的 NSH Android 任务失败，恢复入口先确认 NSH TestFlight 已分发或原运行明确跳过 iOS，再用原 tag 源码和构建号重跑 NSH Android 的构建、签名和上传。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产，并校验该版本应有的发行资产。恢复运行沿用原 tag。
+恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的构建与发布记录。草稿中 Linux 构建或上传未完成时，用恢复分支的 `packages/web/scripts/portable/Dockerfile` 和原 tag 源码重建双架构安装包，冒烟测试及上传成功后才能发布。稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。复用原始 build number 和现有安装包，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。若原运行的 NSH Android 任务失败，恢复入口先确认 NSH TestFlight 已分发或原运行明确跳过 iOS，再用原 tag 源码和构建号重跑 NSH Android 的构建、签名和上传。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产，并校验该版本应有的发行资产。恢复运行沿用原 tag。
 
 同一入口也可恢复 GitHub Release 已公开、但 `finalize-release` 的 `Deploy update service to Vercel` 失败的运行：必须有原运行发布 Release 成功的步骤记录，且唯一失败步骤为该部署。无需撤回 Release、移动 tag 或重复上传 IPA。修复 workflow 后从 `main` 传入原 `resume_run_id`；直接 rerun 旧运行不会加载新的 workflow。稳定版 finalize job 显式安装 Bun 1.3.14，供 Vercel 按 `bun.lock` 打包 Node Functions 时使用，即使更新服务自身没有包依赖也不能省略。
 
