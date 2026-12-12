@@ -1,0 +1,130 @@
+name: Reuse unsigned release builds
+description: Restore exact binaries, or build from locked inputs with reusable dependencies
+inputs:
+  kind:
+    description: desktop, gateway or bun
+    required: true
+  target:
+    description: Rust target triple or Bun platform
+    required: true
+  stage-desktop:
+    description: Stage the gateway for desktop packaging instead of npm
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: build
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        TARGET: ${{ inputs.target }}
+      run: node "$GITHUB_ACTION_PATH/identity.mjs"
+
+    - name: Restore from a verified release or warm run
+      id: shared
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/../nsh-release-toolchain/artifact.sh" restore '${{ steps.build.outputs.key }}' '${{ steps.build.outputs.entry }}' '${{ steps.build.outputs.root }}'
+
+    - name: Restore Rust dependencies only when the desktop host changed
+      id: deps
+      if: inputs.kind == 'desktop' && steps.shared.outputs.hit != 'true'
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        YURI_WARM_BUILD: '0'
+      run: bash "$GITHUB_ACTION_PATH/../nsh-release-toolchain/artifact.sh" restore '${{ steps.build.outputs.deps }}' release packages/nsh/desktop/target
+
+    - name: Fall back to existing desktop Cargo caches on a cold build
+      if: inputs.kind == 'desktop' && steps.shared.outputs.hit != 'true' && steps.deps.outputs.hit != 'true'
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: |
+          packages/gateway-native -> target
+          packages/nsh/desktop -> target
+        prefix-key: v1-nsh-desktop-${{ runner.os == 'Windows' && 'windows' || 'macos' }}
+        cache-bin: ${{ runner.os == 'Windows' }}
+        save-if: 'false'
+
+    - name: Build or stage ${{ inputs.kind }} for ${{ inputs.target }}
+      if: env.YURI_WARM_BUILD != '1' || steps.shared.outputs.hit != 'true'
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        TARGET: ${{ inputs.target }}
+        STAGE_DESKTOP: ${{ inputs.stage-desktop }}
+        HIT: ${{ steps.shared.outputs.hit }}
+        ITEM: ${{ steps.build.outputs.root }}/${{ steps.build.outputs.entry }}
+      run: |
+        set -euo pipefail
+        case "$KIND" in
+          desktop)
+            if [[ $HIT != true ]]; then
+              node packages/nsh/scripts/build-desktop.mjs --release --host-only
+            fi
+            test -s "$ITEM"
+            echo "YURI_DESKTOP_PREBUILT_HOST=$ITEM" >> "$GITHUB_ENV"
+            ;;
+          gateway)
+            case "$TARGET" in
+              *-apple-darwin) lib=libyuri_gateway_native.dylib bin=yuri-gateway-native ;;
+              *-windows-msvc) lib=yuri_gateway_native.dll bin=yuri-gateway-native.exe ;;
+              *-linux-gnu) lib=libyuri_gateway_native.so bin=yuri-gateway-native ;;
+              *) exit 1 ;;
+            esac
+            if [[ $HIT != true ]]; then
+              cargo build --locked --release --manifest-path packages/gateway-native/Cargo.toml --target "$TARGET"
+              mkdir -p "$ITEM"
+              src="packages/gateway-native/target/$TARGET/release"
+              cp "$src/$lib" "$src/$bin" "$ITEM/"
+            fi
+            test -s "$ITEM/$lib" && test -s "$ITEM/$bin" || exit 1
+            if [[ $STAGE_DESKTOP == true ]]; then
+              mkdir -p packages/gateway-native/target/release
+              cp "$ITEM/$lib" "$ITEM/$bin" packages/gateway-native/target/release/
+            else
+              mkdir -p "$RUNNER_TEMP/gateway-native-npm"
+              cp "$ITEM/$lib" "$ITEM/$bin" "$RUNNER_TEMP/gateway-native-npm/"
+            fi
+            ;;
+          bun)
+            export BUN_INSTALL_CACHE_DIR="$(pwd -W)/$ITEM"
+            node scripts/install-release-dependencies.mjs
+            ;;
+        esac
+
+    - name: Pack reusable unsigned output
+      id: pack
+      # The npm matrix owns the Windows gateway archive shared with the desktop job.
+      if: (steps.shared.outputs.hit != 'true' || steps.shared.outputs.refresh == 'true') && !(inputs.stage-desktop == 'true' && runner.os == 'Windows')
+      continue-on-error: true
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../nsh-release-toolchain/artifact.sh" pack '${{ steps.build.outputs.key }}' '${{ steps.build.outputs.entry }}' '${{ steps.build.outputs.root }}'
+
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: steps.pack.outcome == 'success'
+      continue-on-error: true
+      with:
+        name: ${{ steps.build.outputs.key }}
+        path: ${{ runner.temp }}/${{ steps.build.outputs.key }}.tar.zst
+        compression-level: 0
+        retention-days: 30
+
+    - name: Pack dependency outputs once per Rust toolchain and lockfile
+      id: pack_deps
+      if: inputs.kind == 'desktop' && steps.shared.outputs.hit != 'true' && (steps.deps.outputs.hit != 'true' || steps.deps.outputs.refresh == 'true')
+      continue-on-error: true
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../nsh-release-toolchain/artifact.sh" pack '${{ steps.build.outputs.deps }}' release packages/nsh/desktop/target
+
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: steps.pack_deps.outcome == 'success'
+      continue-on-error: true
+      with:
+        name: ${{ steps.build.outputs.deps }}
+        path: ${{ runner.temp }}/${{ steps.build.outputs.deps }}.tar.zst
+        compression-level: 0
+        retention-days: 30

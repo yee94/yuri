@@ -156,6 +156,8 @@ SDK 构建在 `.nsh/ota-sdk-cache/{ios,android}` 下各维护一份源码和 Car
 
 验证过的链路包括 iOS Simulator 和 Android Emulator 的本地签名 Beta 清单、下载、冷启动转正及启动失败回退。测试使用隔离设备和临时密钥。生产域名、商店签名和实际分发需要在首次启用时验证。
 
+`Warm native release builds` 预热桌面 Rust 宿主、桌面所用的 Gateway Native 和 Windows Bun 下载缓存。发布时优先恢复未签名的桌面程序。依赖归档排除 Yuri 主程序和自身的编译记录。CI 通过 `YURI_DESKTOP_PREBUILT_HOST` 将本次验证或编译的程序交给正式包构建，客户端代码、Gateway JS、版本、OTA 配置和签名每次重新生成。本地 `desktop:build` 默认仍从源码构建。
+
 ## 验证
 
 ```sh

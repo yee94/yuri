@@ -24,3 +24,5 @@ workspaces
 packages/desktop/src-tauri
 packages/desktop/target
 packages/intellij
+packages/web/portable-dist
+packages/web/dist-gateway

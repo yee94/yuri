@@ -5,7 +5,6 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { readDesktopOtaConfig, writeDesktopOtaConfig } from './desktop-ota-config.mjs';
-import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopDir = path.join(packageRoot, 'desktop');
@@ -85,7 +84,11 @@ async function resolveDesktopNshBin() {
   throw new Error('Cannot find nsh.exe on PATH; set NSH_BIN');
 }
 
-if (process.platform === 'win32') {
+const prebuilt = process.env.YURI_DESKTOP_PREBUILT_HOST;
+if (prebuilt && (withDev || hostOnly || !release || args.has('--test-input') || args.has('--test-popover'))) {
+  throw new Error('Only release packaging accepts a prebuilt desktop host');
+}
+if (!prebuilt && process.platform === 'win32') {
   const { stageWindowsInput } = await import('../desktop/windows-input/stage.mjs');
   sdkArgs.push(...stageWindowsInput(env, sdkArgs));
   if (args.has('--test-input') || args.has('--test-popover')) {
@@ -94,11 +97,11 @@ if (process.platform === 'win32') {
     process.exit(0);
   }
 }
-execFileSync('cargo', [...cargoArgs, ...sdkArgs], { cwd: desktopDir, env, stdio: 'inherit' });
+if (!prebuilt) execFileSync('cargo', [...cargoArgs, ...sdkArgs], { cwd: desktopDir, env, stdio: 'inherit' });
 
 const profile = release ? 'release' : 'debug';
 const exeName = process.platform === 'win32' ? 'yuri-nsh-desktop.exe' : 'yuri-nsh-desktop';
-const builtBin = path.join(desktopDir, 'target', profile, exeName);
+const builtBin = prebuilt ? path.resolve(repoRoot, prebuilt) : path.join(desktopDir, 'target', profile, exeName);
 if (!existsSync(builtBin)) {
   throw new Error(`Expected built desktop host binary at ${builtBin}`);
 }
@@ -114,6 +117,7 @@ if (hostOnly) {
 const bundleDir = path.join(outRoot, 'bundle');
 const guiPreviewDir = path.join(outRoot, 'gui-plugin-preview');
 if (!skipBundle) {
+  const { stageNativeApplication, validateNativeApplicationBundle } = await import('./stage-native-application.mjs');
   const nshBin = await resolveDesktopNshBin();
   const stageParent = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-stage-'));
   const stageRoot = path.join(stageParent, 'stage');

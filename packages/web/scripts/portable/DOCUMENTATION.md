@@ -16,7 +16,11 @@ Build dependencies/native compilation belong to CI, not installation. The packag
 contains Node's license, dependency licenses, GCC runtime libraries/copyright and
 the prebuilt front end/LLM bridge. Speech model downloads remain on demand.
 
-Build natively for x64 or arm64 through `Dockerfile` (Node 24 on Debian 12):
+Build natively for x64 or arm64 through `Dockerfile` (Node 24 on Debian 12).
+The dependency layer copies the workspace manifests, lockfile, patches and install
+scripts before the source. When adding a workspace, include its manifest here.
+Release CI passes `RELEASE_RUN` to refresh OpenCode discovery and packaging per
+attempt while allowing earlier layers to be reused on the same builder.
 
 ```sh
 docker build -f packages/web/scripts/portable/Dockerfile \

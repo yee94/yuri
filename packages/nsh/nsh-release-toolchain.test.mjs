@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,83 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 const script = fileURLToPath(new URL('../../.github/actions/nsh-release-toolchain/artifact.sh', import.meta.url));
+const identity = fileURLToPath(new URL('../../.github/actions/release-build/identity.mjs', import.meta.url));
+
+it.skipIf(process.platform === 'win32')('isolates native changes from version bumps and dependency-only reuse', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'yuri-native-key-'));
+  try {
+    const env = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(cwd, 'output'), TARGET: 'test-target' };
+    const put = (file, text) => {
+      mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      writeFileSync(path.join(cwd, file), text, { mode: 0o755 });
+    };
+    for (const tool of ['rustc', 'cargo', 'xcodebuild', 'xcrun', 'bun']) put(tool, '#!/bin/sh\necho "host: test-target"\n');
+    const desktop = 'packages/nsh/desktop';
+    for (const crate of [desktop, 'packages/gateway-native']) {
+      for (const file of ['Cargo.toml', 'Cargo.lock', 'src/lib.rs']) put(`${crate}/${file}`, '1');
+    }
+    for (const file of [`${desktop}/native/app.m`, 'packages/nsh/nsh.json', 'packages/nsh/scripts/build-desktop.mjs',
+      'bun.lock', 'patches/example.patch', 'scripts/install-release-dependencies.mjs']) put(file, '1');
+    const keys = (kind, extra = {}) => {
+      writeFileSync(env.GITHUB_OUTPUT, '');
+      execFileSync(process.execPath, [identity], { cwd, env: { ...env, KIND: kind, ...extra } });
+      return Object.fromEntries(readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().split('\n').map(line => line.split('=')));
+    };
+    const first = keys('desktop'), gateway = keys('gateway'), bun = keys('bun');
+    put('package.json', '{"version":"0.4.0-beta.99"}');
+    put('packages/nsh/DesktopApp.tsx', 'new UI');
+    expect(keys('desktop', { GITHUB_REF: 'refs/tags/v0.4.0-beta.99' })).toEqual(first);
+    put(`${desktop}/src/lib.rs`, '2');
+    const changed = keys('desktop');
+    expect(changed.key).not.toBe(first.key);
+    expect(changed.deps).toBe(first.deps);
+    expect(keys('gateway')).toEqual(gateway);
+    put(`${desktop}/Cargo.lock`, '2');
+    expect(keys('desktop').deps).not.toBe(first.deps);
+    expect(keys('gateway', { RUSTFLAGS: '-C opt-level=1' }).key).not.toBe(gateway.key);
+    expect(keys('gateway', { TARGET: 'other-target' }).key).not.toBe(gateway.key);
+    expect(keys('bun')).toEqual(bun);
+    put('bun.lock', '2');
+    expect(keys('bun').key).not.toBe(bun.key);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === 'win32' || spawnSync('zstd', ['--version']).status !== 0)('restores dependency outputs across tags without restoring the old host or a corrupt archive', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'yuri-release-cache-'));
+  try {
+    const key = 'yuri-build-v1-desktop-deps-test';
+    const env = { ...process.env, RUNNER_TEMP: cwd, GITHUB_OUTPUT: path.join(cwd, 'output'), GITHUB_REPOSITORY: 'org/repo', PATH: `${cwd}:${process.env.PATH}` };
+    const run = mode => execFileSync('bash', [script, mode, key, 'release', 'target'], { cwd, env, encoding: 'utf8' });
+    mkdirSync(path.join(cwd, 'target/release/deps'), { recursive: true });
+    writeFileSync(path.join(cwd, 'target/release/deps/libinput.rlib'), 'dependency');
+    writeFileSync(path.join(cwd, 'target/release/yuri-nsh-desktop'), 'old');
+    run('pack');
+    rmSync(path.join(cwd, 'target'), { recursive: true });
+    execFileSync('zip', ['-q', '-0', 'build.zip', `${key}.tar.zst`], { cwd });
+    writeFileSync(path.join(cwd, 'gh'), `#!/bin/bash
+case "$2" in
+  *'artifacts?name='*) printf '1\\t1\\tsha256:%s\\t${key}\\t2099-01-01T00:00:00Z\\n' "$DIGEST" ;;
+  */runs/1) echo '.github/workflows/release.yml:push:v0.4.0-beta.85' ;;
+  */zip) cat build.zip ;;
+esac\n`, { mode: 0o755 });
+    env.DIGEST = '0'.repeat(64);
+    env.YURI_WARM_BUILD = '1';
+    expect(run('restore')).toContain('Already warm');
+    expect(() => statSync(path.join(cwd, 'target'))).toThrow();
+    env.YURI_WARM_BUILD = '0';
+    rmSync(env.GITHUB_OUTPUT);
+    expect(run('restore')).toContain('No reusable');
+    expect(() => statSync(path.join(cwd, 'target/release'))).toThrow();
+    env.DIGEST = createHash('sha256').update(readFileSync(path.join(cwd, 'build.zip'))).digest('hex');
+    expect(run('restore')).toContain('Restored release');
+    expect(readFileSync(path.join(cwd, 'target/release/deps/libinput.rlib'), 'utf8')).toBe('dependency');
+    expect(() => statSync(path.join(cwd, 'target/release/yuri-nsh-desktop'))).toThrow();
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
 
 it.skipIf(process.platform === 'win32')('restores an executable only from a trusted run with the exact archive digest', () => {
   const cwd = mkdtempSync(path.join(tmpdir(), 'nsh-artifact-'));

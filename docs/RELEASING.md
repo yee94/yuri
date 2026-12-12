@@ -164,6 +164,15 @@ Linux 双架构 job 还通过 `packages/web/scripts/portable/Dockerfile` 在 Deb
 Node/npm/Python/编译器的 slim 容器中通过原生模块、PTY、启动/停止和 HTTP 验收。
 要求 glibc 2.36+，暂不提供 musl 版；不能用 AppImage 替代无桌面 Linux CLI。
 
+### 跨标签构建复用
+
+`Warm native release builds` 在 `main` 和 `feat/nsh-desktop` 的桌面宿主、原生网关、锁文件或构建配方变化时预热，也可手动触发。已有且剩余有效期超过 5 天的记录只做来源检查。发布任务下载并验证 SHA-256，拒绝来自其他仓库、PR 或无关 workflow 的产物。新缓存保留 30 天，临期使用时重新上传。原有 NSH CLI 和移动 SDK 保持各自的版本键和 90 天保留策略。
+
+- `release-build/identity.mjs` 将目标平台、编译器、SDK、编译选项、Cargo 配置、锁文件和源码纳入缓存键。桌面宿主命中后跳过 Cargo，源码变化时先查依赖归档，再尝试旧版桌面缓存。缺失或校验失败则正常构建。每次发布仍从当前提交组装、签名和验证安装包。
+- Gateway Native 的五种 npm 目标分别复用原生二进制，每次重新生成当前版本的 npm 包。Windows 桌面与 npm 使用同一目标，由 npm 任务负责写入共享归档。Windows Bun 只复用隔离目录内的包下载缓存，始终执行依赖安装。
+- Linux 任务仅在容器内安装依赖和编译 Gateway。每次运行重新发现 OpenCode 版本，打包并验证完整包和 Slim 包。Docker 层只在有相应本地缓存的构建器中复用。
+- 变更编译或归档格式时同步检查 `.github/actions/release-build` 和 `.github/actions/nsh-release-toolchain/artifact.sh`。修改 `build-desktop.mjs` 后按上文检查桌面 OTA 壳指纹。
+
 ### Beta / prerelease
 
 这是 Agent / 发布命令的强制规矩，不只是建议。带 semver 预发布后缀的版本（任意含 `-` 的版本，推荐 `X.Y.Z-beta.N`，如 `1.16.94-beta.2`）必须与稳定自动更新通道隔离。

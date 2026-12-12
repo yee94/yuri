@@ -1,13 +1,24 @@
 FROM node:24-bookworm AS build
-ARG YURI_OPENCODE2_VERSION
-ENV YURI_OPENCODE2_VERSION=$YURI_OPENCODE2_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install -g bun@1.3.14
 WORKDIR /source
-COPY . .
+COPY package.json bun.lock ./
+COPY patches/ patches/
+COPY scripts/install-release-dependencies.mjs scripts/fix-deprecation.js scripts/
+COPY packages/gateway/package.json packages/gateway/
+COPY packages/nsh/package.json packages/nsh/
+COPY packages/relay-native/package.json packages/relay-native/
+COPY packages/ui/package.json packages/ui/
+COPY packages/web/package.json packages/web/
 RUN node scripts/install-release-dependencies.mjs
+COPY LICENSE NOTICE ./
+COPY packages/gateway/ packages/gateway/
+COPY packages/web/ packages/web/
 RUN bun run build:web
+# Refresh registry discovery per release without invalidating the dependency layer.
+ARG RELEASE_RUN
+ARG YURI_OPENCODE2_VERSION
 RUN bun run pack:portable -- /out
 
 FROM debian:bookworm-slim AS verify
