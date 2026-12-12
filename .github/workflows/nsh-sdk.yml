@@ -44,4 +44,8 @@ jobs:
           node packages/nsh/scripts/build-ota-sdk.mjs --verify-source android
       - run: node scripts/install-release-dependencies.mjs
       - name: Shell builds require the current patched SDK
-        run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.mjs
+        run: |
+          # These config tests run without the native CLI that normally generates the base tsconfig.
+          mkdir -p packages/nsh/.nsh
+          test -f packages/nsh/.nsh/tsconfig.json || echo '{}' > packages/nsh/.nsh/tsconfig.json
+          bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.mjs

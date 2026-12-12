@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { createTokenStore } from '../../relay-server/src/push/store.js';
+import { DatabaseSync } from 'node:sqlite';
 import {
   allocateFreePort,
   buildLiveActivityBody,
@@ -489,7 +489,7 @@ describe('native yuri-push-relay standalone contract', () => {
     }
   });
 
-  it('persists SQLite push_tokens across restart and maintains bidirectional schema compatibility with legacy Node createTokenStore', async () => {
+  it('persists SQLite push_tokens across restart and maintains bidirectional compatibility with the legacy Node schema', async () => {
     const dir = trackTempDir();
     const dbPath = path.join(dir, 'tokens.sqlite');
     const apnsKey = createApnsKeyPair();
@@ -510,18 +510,23 @@ describe('native yuri-push-relay standalone contract', () => {
     })).toMatchObject({ status: 200, json: { ok: true } });
     await firstRun.stop();
 
-    // Phase 2: Legacy Node createTokenStore reads Rust-written DB and inserts a legacy row
-    const legacyStore = createTokenStore(dbPath);
+    // Phase 2: Exercise the SQL used by the retired Node store against the Rust-written DB.
+    const legacyStore = new DatabaseSync(dbPath);
     try {
-      expect(legacyStore.count()).toBe(1);
-      expect(legacyStore.get(rustToken)).toMatchObject({
+      const count = legacyStore.prepare('SELECT COUNT(*) AS n FROM push_tokens');
+      expect(count.get().n).toBe(1);
+      expect(legacyStore.prepare(`SELECT server_id AS serverId, platform, updated_at AS updatedAt, bundle_id AS bundleId
+        FROM push_tokens WHERE token = ?`).get(rustToken)).toMatchObject({
         serverId: host.serverId,
         platform: 'ios',
         bundleId: 'com.example.extra',
         updatedAt: expect.any(Number),
       });
-      legacyStore.upsert(legacyToken, host.serverId, 'ios', Date.now(), 'com.yee94.yuri');
-      expect(legacyStore.count()).toBe(2);
+      legacyStore.prepare(`INSERT INTO push_tokens (token, server_id, platform, updated_at, bundle_id) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(token) DO UPDATE SET server_id = excluded.server_id, platform = excluded.platform,
+          updated_at = excluded.updated_at, bundle_id = excluded.bundle_id`)
+        .run(legacyToken, host.serverId, 'ios', Date.now(), 'com.yee94.yuri');
+      expect(count.get().n).toBe(2);
     } finally {
       legacyStore.close();
     }
