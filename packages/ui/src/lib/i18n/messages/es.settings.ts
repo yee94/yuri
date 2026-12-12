@@ -1392,6 +1392,7 @@ export const settingsDict = {
   "settings.projects.page.toast.iconUpdated": "Icono del proyecto actualizado",
   "settings.projects.page.toast.removeIconFailed": "No se pudo eliminar el icono del proyecto",
   "settings.projects.page.toast.iconRemoved": "Icono del proyecto eliminado",
+  "settings.projects.page.toast.iconNotFound": "No se encontró ningún icono del proyecto",
   "settings.projects.page.toast.discoverIconFailed": "No se pudo descubrir el icono del proyecto",
   "settings.projects.page.toast.customIconAlreadySet": "Icono personalizado ya establecido para este proyecto",
   "settings.projects.page.toast.iconDiscovered": "Icono del proyecto descubierto",

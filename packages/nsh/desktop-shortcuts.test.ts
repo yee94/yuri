@@ -864,11 +864,13 @@ describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
     desktopLeaderKey.clear();
   });
 
-  it('uses frosted pill fallback without native glassEffect on non-macOS desktops', () => {
+  it('keeps the Windows hint keyboard-targetable and its frosted pill click-through', () => {
     const { mod } = loadDesktopShortcuts('windows');
     const { desktopLeaderKey } = mod.desktopShortcutsForWindow({});
     desktopLeaderKey.arm();
-    const tree = mod.DesktopLeaderKeyHint({ leader: desktopLeaderKey, active: () => true, inputFocused: () => false, composing: () => false, restoreFocus: vi.fn() });
+    const restoreFocus = vi.fn();
+    let composing = true;
+    const tree = mod.DesktopLeaderKeyHint({ leader: desktopLeaderKey, active: () => true, inputFocused: () => true, composing: () => composing, restoreFocus });
 
     type VNode = { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
     const findNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
@@ -890,8 +892,21 @@ describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
     };
 
     const pill = findNode(tree, v => v.props?.testID === 'desktop-leader-key-hint');
+    const anchor = findNode(tree, v => v.props?.testID === 'desktop-leader-key-hint-anchor');
+    expect(anchor?.props?.focusable).toBe(true);
+    expect(anchor?.props?.style).toMatchObject({ pointerEvents: 'box-none' });
+    const mount = anchor?.props?.ref as (view: { focus(): void }) => void;
+    const view = { focus: vi.fn() };
+    mount(view);
+    expect(view.focus).not.toHaveBeenCalled();
+    composing = false;
+    mount(view);
+    expect(view.focus).toHaveBeenCalledTimes(1);
+    desktopLeaderKey.cancel();
+    expect(restoreFocus).toHaveBeenCalledTimes(1);
     const style = pill?.props?.style as Record<string, unknown> | undefined;
     expect(style).toMatchObject({
+      pointerEvents: 'none',
       borderRadius: 999,
       borderWidth: 1,
       backgroundColor: 'rgba(30, 30, 34, 0.88)',

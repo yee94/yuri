@@ -4,7 +4,11 @@
 
 ## Ownership
 
+Windows 桌面端将 `Ctrl+X`（包括映射为 `Mod+X` 的前缀键）优先交给有选区的原生输入框剪切。聊天和新会话输入框聚焦且没有选区时仍可触发前缀键。选区按窗口跟踪，选区状态变化只更新前缀键绑定。
+
 ### Desktop window restoration
+
+Desktop appearance belongs to each workspace window and its bound connection. `desktop-appearance.ts` stores theme choices, mode, language, typography, density and date preferences in local NSH Storage under `desktop-appearance-v1.<windowId>.<transportID>`. Restoring the same pair restores its choices. The existing device typography and language provide initial defaults. Sidebar branding reads the legacy transport record until the first window-specific save. No visual field is sent to the Host. The Host still supplies the custom theme catalog and chat behavior. Window shortcuts and settings use the same owner, and readers retire on connection or lease changes. NSH application-wide `setTheme` and `setColorScheme` cannot represent different windows. Desktop surfaces use the window palette and typography directly. The Host-driven `NativeAppearanceSync` and device-wide font writes described below apply to mobile.
 
 `desktop-window-manager.ts` saves the open workspace windows in `yuri.nsh.desktop.windowSession.v1`. Closing the implicit primary window (`WindowRef.on('close')`) and closing a secondary window (`onOpenChange`) both remove it from the live session. Closing the last workspace retains that window alone for the next launch. When the original primary is gone, the first restored entry becomes `main` with its saved connection, route and placement.
 

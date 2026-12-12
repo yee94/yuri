@@ -2899,6 +2899,7 @@ export function DesktopChat(props: DesktopChatProps) {
     enabled: () => !assistantSurface() && !readOnlyPrompt(),
     keymapScope: props.miniChat === true || effectiveWindowId !== 'main' ? 'window' : undefined,
     trackFocus: true,
+    focusedComposerHasSelection: desktopLeaderKey.focusedComposerHasSelection,
     keyboardActive: () =>
       current() &&
       chat.active() &&

@@ -671,7 +671,7 @@ function computeDesktopSettledShelfHeight(sidebarHeight: number, itemCount: numb
 
 function desktopProjectIconColor(key: string | undefined): string {
   if (!key) return desktopPalette().mutedForeground;
-  const colors = nativeWebThemeForVariant(nativeAppearance.current(), colorScheme())?.colors;
+  const colors = nativeWebThemeForVariant(nativeAppearance.current(), (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()))?.colors;
   return resolveProjectAccentColor(key, colors, desktopPalette());
 }
 

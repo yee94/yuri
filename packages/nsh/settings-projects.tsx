@@ -58,6 +58,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
     modelError: '', committed: false, auxiliary: emptyProjectSettings(), confirming: false, expanded: {} as Record<string, boolean>,
     iconPicker: null as string | null, identityReadback: false, git: null as boolean | null, gitError: '', workspace: null as WorkspaceDraft | null,
     iconOp: null as 'upload' | 'discover' | 'remove' | null,
+    iconNotFound: false,
   });
   const auxiliary = s.auxiliary, confirming = s.confirming, editing = !!props.entity;
   let editor: ReturnType<typeof createProjectSettingsEditor> | undefined, expectedIdentity: Row | null = null;
@@ -218,7 +219,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   async function runIconAction(action: 'upload' | 'discover' | 'remove') {
     const op = state.operation(), projectID = text(s.draft().id);
     if (!op?.current() || disabled() || !projectID) return;
-    setS('iconOp', action);
+    setS({ iconOp: action, iconNotFound: false });
     state.error.set('');
     state.notice.set('');
     const route = `/api/projects/${encodeURIComponent(projectID)}/icon`;
@@ -265,8 +266,12 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
             ? 'settings.projects.page.toast.iconDiscovered'
             : 'settings.projects.page.toast.iconRemoved',
       ));
-    } catch {
+    } catch (error) {
       if (op.current()) {
+        if (action === 'discover' && record(error).code === 'icon_not_found') {
+          setS('iconNotFound', true);
+          return;
+        }
         state.error.set(t(
           action === 'upload'
             ? 'settings.projects.page.toast.uploadIconFailed'
@@ -609,6 +614,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
                 />
               </If>
             </View>
+            <If when={s.iconNotFound()}><Text class="text-sm text-muted-foreground">{t('settings.projects.page.toast.iconNotFound')}</Text></If>
           </View>
         </SettingsRow>
       </SettingsGroup>

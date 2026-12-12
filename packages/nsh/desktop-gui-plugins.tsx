@@ -157,7 +157,7 @@ function desktopGuiThemeContext(localeOverride?: string): {
   mode: 'light' | 'dark';
   themeCSS: string;
 } {
-  const mode: 'light' | 'dark' = colorScheme() === 'dark' ? 'dark' : 'light';
+  const mode: 'light' | 'dark' = (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()) === 'dark' ? 'dark' : 'light';
   return {
     locale: localeOverride ?? currentLocaleTag(),
     mode,
@@ -919,7 +919,7 @@ export function DesktopGuiPluginSurface(props: {
 
   // Live theme / appearance sync to mounted WebView without reloading plugin state
   effect(() => {
-    const mode = colorScheme() === 'dark' ? 'dark' : 'light';
+    const mode = (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()) === 'dark' ? 'dark' : 'light';
     const appearance = nativeAppearance.current();
     const loc = currentLocaleTag();
     const currentPhase = st.phase();

@@ -23,7 +23,12 @@ const loadedDictionaries: Partial<Record<SupportedLocale, Dictionary>> = { en };
 const inflightLoads = new Map<SupportedLocale, Promise<void>>();
 const dictVersion = signal(0);
 
-export const language = signal("system");
+const defaultLanguage = signal("system");
+let windowLanguage: (() => string | undefined) | undefined;
+export function setWindowLanguageReader(read?: () => string | undefined) {
+  windowLanguage = read;
+}
+export const language = Object.assign(() => windowLanguage?.() ?? defaultLanguage(), { set: defaultLanguage.set });
 
 function isSupportedLocale(value: string): value is SupportedLocale {
   return value === "en" || Object.prototype.hasOwnProperty.call(dictionaryLoaders, value);

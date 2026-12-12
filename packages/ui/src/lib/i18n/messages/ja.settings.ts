@@ -1425,6 +1425,7 @@ export const settingsDict = {
   'settings.projects.page.toast.iconUpdated': 'プロジェクトアイコンを更新しました',
   'settings.projects.page.toast.removeIconFailed': 'プロジェクトアイコンの削除に失敗しました',
   'settings.projects.page.toast.iconRemoved': 'プロジェクトアイコンを削除しました',
+  'settings.projects.page.toast.iconNotFound': 'プロジェクトアイコンが見つかりませんでした',
   'settings.projects.page.toast.discoverIconFailed': 'プロジェクトアイコンの検出に失敗しました',
   'settings.projects.page.toast.customIconAlreadySet': 'このプロジェクトには既にカスタムアイコンが設定されています',
   'settings.projects.page.toast.iconDiscovered': 'プロジェクトアイコンを検出しました',

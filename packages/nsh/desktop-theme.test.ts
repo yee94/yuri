@@ -32,10 +32,7 @@ function loadDesktopTheme(options: {
   mode?: 'light' | 'dark' | 'system';
   themeIDs?: { light: string; dark: string };
   webTheme?: { light?: Theme; dark?: Theme } | null;
-  persistMode?: (
-    mode: 'light' | 'dark' | 'system',
-    onSettled?: (committed: boolean) => void,
-  ) => boolean;
+  desktop?: { mode(): string; scheme(): string; saveMode(next: string): Promise<void> };
 }) {
   let currentScheme: 'light' | 'dark' = options.scheme ?? 'dark';
   const systemScheme: 'light' | 'dark' = options.systemScheme ?? currentScheme;
@@ -74,12 +71,11 @@ function loadDesktopTheme(options: {
     '../ui/src/lib/theme/baseTextColors': { withBaseTextFloor },
     './appearance': {
       nativeAgentPaletteTokens: () => ({}),
-      nativeAppearance: { current: () => currentAppearance },
+      nativeAppearance: { current: () => currentAppearance, desktop: () => options.desktop },
       resolveBuiltInNativeTheme: (id: string | undefined, variant: 'light' | 'dark') => {
         const theme = id ? getThemeById(id) : undefined;
         return theme && theme.metadata.variant === variant ? theme : undefined;
       },
-      ...(options.persistMode ? { persistDesktopAppearanceMode: options.persistMode } : {}),
     },
   };
 
@@ -377,59 +373,18 @@ describe('desktop-theme Electron theme projection', () => {
     expect(lightFixed.api.desktopPalette().background).toBe('#1a1a1a');
   });
 
-  test('cycles light → dark → system from authoritative Host mode like Electron and persists cleanly', () => {
-    const persisted: Array<{ mode: 'light' | 'dark' | 'system'; settle: (ok: boolean) => void }> = [];
-    const { api, appliedSchemes, setAppearance } = loadDesktopTheme({
-      scheme: 'dark',
-      systemScheme: 'dark',
-      mode: 'system',
-      themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' },
-      webTheme: {
-        light: carbonfoxLightRaw as unknown as Theme,
-        dark: cursorDarkRaw as unknown as Theme,
-      },
-      persistMode: (mode, onSettled) => {
-        persisted.push({ mode, settle: ok => onSettled?.(ok) });
-        return true;
-      },
-    });
-
-    // When Host mode is 'system' on a dark OS, first Cmd+/ must cycle to 'light' (not a no-op 'system').
+  test('cycles the owning window without changing the application scheme', () => {
+    let mode = 'system';
+    const { api, appliedSchemes } = loadDesktopTheme({ scheme: 'dark', desktop: {
+      mode: () => mode, scheme: () => mode === 'system' ? 'dark' : mode,
+      saveMode: async next => { mode = next; },
+    } });
     expect(api.cycleDesktopTheme()).toBe('light');
-    expect(appliedSchemes).toEqual(['light']);
     expect(api.desktopPalette().dark).toBe(false);
-
-    // Rapid second Cmd+/ before first persistence settles advances from pending 'light' to 'dark'.
     expect(api.cycleDesktopTheme()).toBe('dark');
-    expect(appliedSchemes).toEqual(['light', 'dark']);
     expect(api.desktopPalette().dark).toBe(true);
-
-    // Superseded callback must not clobber the newer pending mode ('dark' → 'system' if cycled now).
-    persisted[0]!.settle(false);
-
-    // Confirm latest Host write and simulate external Settings update to 'light'.
-    setAppearance({ mode: 'dark', themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' } });
-    persisted[1]!.settle(true);
-    setAppearance({ mode: 'light', themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' } });
-
-    // Next Cmd+/ follows updated authoritative Settings mode ('light' → 'dark').
-    expect(api.cycleDesktopTheme()).toBe('dark');
     expect(api.cycleDesktopTheme()).toBe('system');
-    expect(api.cycleDesktopTheme()).toBe('light');
-  });
-
-  test('cycles locally light → dark → system when disconnected from a Host', () => {
-    const { api, appliedSchemes } = loadDesktopTheme({
-      scheme: 'dark',
-      systemScheme: 'dark',
-      persistMode: () => false,
-    });
-
-    expect(api.cycleDesktopTheme()).toBe('light');
-    expect(api.cycleDesktopTheme()).toBe('dark');
-    expect(api.cycleDesktopTheme()).toBe('system');
-    expect(api.cycleDesktopTheme()).toBe('light');
-    expect(appliedSchemes).toEqual(['light', 'dark', 'system', 'light']);
+    expect(appliedSchemes).toEqual([]);
   });
 
   test('floors dark selectionForeground and composites translucent sidebarMutedForeground (e.g. Vitesse Dark)', () => {

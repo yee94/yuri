@@ -956,6 +956,41 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('isolates the second window palette, brand and typography on the same connection', () => {
+    runDesktopSmoke(`
+      const first = 'id:desktop-app-root >> nth=0';
+      const second = 'id:desktop-app-root >> nth=1';
+      const target = second + ' >> id:';
+      await app.waitFor(first + ' >> id:desktop-new-session-welcome');
+      await app.keyboard.press('mod+shift+n');
+      await app.waitFor(target + 'desktop-new-session-welcome');
+      await app.press(target + 'desktop-sidebar-brand-button');
+      await app.waitFor(target + 'settings-general-theme-mode-dark');
+      const background = () => app.viewStyle(second)?.backgroundColor;
+      const original = app.viewStyle(first)?.backgroundColor;
+      await app.keyboard.press('mod+/');
+      await app.waitUntil(() => background() === '#ffffffff');
+      await app.keyboard.press('mod+/');
+      await app.waitUntil(() => background() === '#1a1a1aff');
+      expect(app.viewStyle(first)?.backgroundColor).toBe(original);
+      await app.press(target + 'settings-general-theme-mode-light');
+      await app.waitUntil(() => background() === '#ffffffff');
+      await app.press(target + 'settings-general-theme-mode-dark');
+      await app.waitUntil(() => background() === '#1a1a1aff');
+      expect(app.viewStyle(first)?.backgroundColor).toBe(original);
+      await app.clear(target + 'settings-general-fontSize');
+      await app.type(target + 'settings-general-fontSize', '125');
+      await app.clear(target + 'settings-basics-sidebarBrandName');
+      await app.type(target + 'settings-basics-sidebarBrandName', 'Studio');
+      await app.press(target + 'settings-general-save');
+      await app.waitFor(target + 'desktop-sidebar-brand-mark', { state: 'gone' });
+      await app.waitFor(first + ' >> id:desktop-sidebar-brand-mark');
+      await app.press(target + 'desktop-settings-close');
+      await app.waitFor(target + 'desktop-settings-window', { state: 'gone' });
+      await app.press(target + 'desktop-sidebar-brand-button');
+      await app.waitUntil(() => app.value(target + 'settings-general-fontSize') === '125');
+    `, { platform: 'windows', localConnection: true });
+  }, 65_000);
   test.each([
     ['shortcut', 'await app.keyboard.press("mod+shift+n");'],
     ['Dock menu', 'await app.host.send("desktop.dockMenu", { id: "new-window" });'],
@@ -979,6 +1014,30 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(source + transcript);
       expect(app.layout(opened)).toBeNull();
     `, { platform: 'macos', localConnection: true });
+  }, 65_000);
+
+  test('Windows Ctrl+X yields to native cut with a selection and otherwise arms the leader in both composers', () => {
+    runDesktopSmoke(`
+      const hint = 'id:desktop-leader-key-hint-anchor';
+      async function checkCut(input) {
+        await app.waitFor(input);
+        await app.type(input, 'abc');
+        await app.keyboard.press('ctrl+a');
+        await app.keyboard.press('ctrl+x');
+        expect(app.layout(hint)).toBeNull();
+        // Headless NSH supports Select All but leaves native clipboard editing to the OS.
+        await app.keyboard.press('a');
+        expect(app.value(input)).toBe('a');
+        await app.keyboard.press('ctrl+x');
+        await app.waitFor(hint);
+        expect(app.value(input)).toBe('a');
+        await app.keyboard.press('escape');
+        await app.waitFor(hint, { state: 'gone' });
+      }
+      await checkCut('id:desktop-new-session-input');
+      await app.press('id:desktop-session-row-ses_desk_1');
+      await checkCut('id:desktop-composer-input');
+    `, { platform: 'windows', localConnection: true });
   }, 65_000);
 
   test.each(['macos', 'windows'] as const)('keeps Settings and leader model search focus in the second window on %s', platform => {

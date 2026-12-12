@@ -1392,6 +1392,7 @@ export const settingsDict = {
   'settings.projects.page.toast.iconUpdated': '项目图标已更新',
   'settings.projects.page.toast.removeIconFailed': '移除项目图标失败',
   'settings.projects.page.toast.iconRemoved': '项目图标已移除',
+  'settings.projects.page.toast.iconNotFound': '未发现项目图标',
   'settings.projects.page.toast.discoverIconFailed': '发现项目图标失败',
   'settings.projects.page.toast.customIconAlreadySet': '该项目已设置自定义图标',
   'settings.projects.page.toast.iconDiscovered': '项目图标已发现',

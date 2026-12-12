@@ -1583,6 +1583,7 @@ export const settingsDict = {
   'settings.projects.page.section.worktree': 'Worktree',
   'settings.projects.page.title.default': 'Project Settings',
   'settings.projects.page.toast.customIconAlreadySet': 'Dla tego projektu ustawiono już własną ikonę',
+  'settings.projects.page.toast.iconNotFound': 'Nie znaleziono ikony projektu',
   'settings.projects.page.toast.discoverIconFailed': 'Nie udało się wykryć ikony projektu',
   'settings.projects.page.toast.iconDiscovered': 'Wykryto ikonę projektu',
   'settings.projects.page.toast.saveFailed': 'Nie udało się zapisać ustawień projektu',
