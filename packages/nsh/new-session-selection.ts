@@ -2,7 +2,7 @@ import { unique } from 'radashi';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
 import { persistCatalogAgents, persistCatalogOpencode, persistCatalogPreferences, persistCatalogProviders } from './catalog-persistence';
-import { modelCost, modelHasReasoning, modelHasToolCall, normalizeModelModalities, pickerPreferences, preferenceUpdate, rawModelVariants, type ModelRef } from './chat-models-helpers';
+import { modelCost, modelHasReasoning, modelHasToolCall, modelReleased, normalizeModelModalities, pickerPreferences, preferenceUpdate, rawModelVariants, type ModelRef } from './chat-models-helpers';
 import { t } from './i18n';
 import { createStore } from './kit/store';
 import { list, record, text, unwrap, type Row } from './model';
@@ -52,7 +52,7 @@ function sameProviderModel(a: Row, b: Row): boolean {
   if (a === b) return true;
   if (
     a.id !== b.id || a.name !== b.name || a.displayName !== b.displayName || a.label !== b.label ||
-    a.status !== b.status || a.release_date !== b.release_date || a.hidden !== b.hidden
+    a.status !== b.status || a.release_date !== b.release_date || a.hidden !== b.hidden || modelReleased(a) !== modelReleased(b)
   ) return false;
   const limA = a.limit as Row | undefined, limB = b.limit as Row | undefined;
   if (limA !== limB && (limA?.context !== limB?.context || limA?.output !== limB?.output)) return false;

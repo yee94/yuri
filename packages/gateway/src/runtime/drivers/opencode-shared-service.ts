@@ -268,6 +268,7 @@ export function normalizeUpstreamOpenCodeEvent(
   return {
     type,
     instanceId: SHARED_SERVICE_INSTANCE_ID,
+    ...(type === 'session.compaction.started' && nonEmpty(raw.id) ? { id: nonEmpty(raw.id) } : {}),
     ...(directory ? { directory } : {}),
     ...(sessionId ? { sessionId } : {}),
     properties,

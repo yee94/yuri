@@ -167,7 +167,7 @@ function load() {
       desktopGlassToolbarCapsuleHoverStyle: style,
       desktopGlassToolbarCapsuleStyle: style,
     },
-    './desktop-titlebar': { DesktopWindowsWindowControls: 'DesktopWindowsWindowControls' },
+    './desktop-titlebar': { titleBarRightInset: () => 0 },
     './desktop-motion': { DESKTOP_BTN_TRANSITION: {} },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key, language: () => 'en' },

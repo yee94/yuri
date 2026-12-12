@@ -1,12 +1,13 @@
 import { showNativeConfirm } from './confirm-dialog';
 import { BotEditor } from './features';
 import { AssistantChannels } from './assistants-channels';
+import { AssistantAutomation } from './assistants-triggers';
 import { assistantRequest, assistantScheduledFallback, assistantScheduledTasks, assistantURL, clearAssistantHistory } from './assistants-core';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
 import { createMutation, createQuery, createQueryClient, createScopeLane } from './kit';
-import { scheduledStatusLabel, scheduleSummary } from './schedules-state';
-import { SettingsFeedback, SettingsGroup, SettingsRow } from './settings-controls';
+import { scheduledStatusLabel } from './schedules-state';
+import { SettingsFeedback } from './settings-controls';
 
 export type AssistantDetailsProps = {
   bot: Row; onDone: () => void; onOpenTask?: (item: Row) => void; active?: boolean;
@@ -60,12 +61,16 @@ export function AssistantDetails(props: AssistantDetailsProps) {
   return <BotEditor bot={props.bot} active={props.active !== false && lane.displayCurrent()} onDone={props.onDone}
     footerActions={props.historyActions ? [{ id: 'clear-history', testID: 'assistant-clear-history', label: props.historyActions.clearLabel, tone: 'destructive', disabled: clearing() || !lane.current(), onPress: () => { void clearHistory(); } }] : undefined}
     overlay={<SettingsFeedback testID="assistant-history-feedback" state={{ error: historyError, notice: historyNotice }} />}>
-    <If when={loading() || tasks().length > 0 || !incomplete()}>
-      <SettingsGroup label={t('assistants.settings.scheduledTasks.title')}>
-        <Each of={tasks()}>{(entry, idx) => <SettingsRow label={text(record(entry().task).name)} separated={idx() > 0} description={`${scheduleSummary(record(entry().task), true, true)} · ${taskStatus(record(entry().task))}`} labelDisabled={!props.onOpenTask || !lane.current()} accessibilityLabel={t('assistants.settings.scheduledTasks.open', { name: text(record(entry().task).name) })} onLabelPress={() => { if (lane.current()) props.onOpenTask?.(entry()); }} />}</Each>
-        <If when={!loading() && !incomplete() && !tasks().length}><SettingsRow description={t('assistants.settings.scheduledTasks.empty')} /></If>
-      </SettingsGroup>
-    </If>
+    <AssistantAutomation
+      bot={props.bot}
+      active={props.active !== false && lane.displayCurrent()}
+      tasks={tasks()}
+      tasksLoading={loading()}
+      tasksIncomplete={incomplete()}
+      taskStatus={taskStatus}
+      canOpenTask={lane.current()}
+      onOpenTask={props.onOpenTask}
+    />
     <AssistantChannels bot={props.bot} active={props.active !== false && lane.displayCurrent()} />
   </BotEditor>;
 }

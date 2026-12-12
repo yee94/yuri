@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, nativeComponent, platform, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, nativeComponent, platform, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef, type NativeComponentRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { hasFixedNavigationBack, NavPage } from './navigation-page';
 import { rankCommandPaletteResults, type CommandPaletteFocusContext } from '../ui/src/lib/search/commandPaletteRank';
@@ -16,6 +16,7 @@ import { NativeProjectIcon } from './projects-icon';
 import { projectHomeControl } from './projects-presentation';
 import { createRemoteProjectsList } from './projects-remote-list';
 import { mergeUniqueSearchMessages, mergeUniqueSearchSessions, previewSearchGroup, projectSearchGroups, searchFilesFrom, searchMessagesFrom, searchSessionsPageFrom, type ProjectSearchCommand, type SearchFile, type SearchGroup, type SearchMessage, type SearchSession } from './projects-search-core';
+import { recentSearches } from './search-recents';
 
 export type { ProjectSearchCommand } from './projects-search-core';
 type Domain = 'sessions' | 'messages' | 'files';
@@ -114,14 +115,21 @@ export interface ProjectsSearchProps { commands: ProjectSearchCommand[]; focusDi
 export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const controller = createProjectsSearchController(() => props.focusDirectory), input = signal(''), remote = createRemoteProjectsList(() => props.remoteProjects === true && props.active !== false);
   const remoteResults = signal<Awaited<ReturnType<typeof remote.search>>>([]), remotePending = signal(false), expanded = signal<SearchGroup[]>([]), category = signal<SearchCategory>('all');
-  let list: ListRef | null = null, timer: ReturnType<typeof setTimeout> | undefined, remoteRev = 0;
-  async function search(value: string) {
-    const rev = ++remoteRev; void controller.search(value); if (!value.trim() || !remote.current()) return;
-    remotePending.set(true); const res = await remote.search(value); if (rev === remoteRev) { remoteResults.set(res); remotePending.set(false); }
+  let list: ListRef | null = null, nativeInput: NativeComponentRef | undefined, timer: ReturnType<typeof setTimeout> | undefined, remoteRev = 0, remoteTerm: string | null = null, localReady = false, localFocus: string | undefined, interrupted = false;
+  async function searchRemote(value: string) {
+    const rev = ++remoteRev; if (!value.trim() || !remote.current()) return;
+    remotePending.set(true);
+    try { const res = await remote.search(value); if (rev === remoteRev) { remoteResults.set(res); remoteTerm = value.trim(); } }
+    finally { if (rev === remoteRev) remotePending.set(false); }
   }
-  effect(() => { const ok = controller.current(); remote.current(); props.focusDirectory; untracked(() => { clearTimeout(timer); if (ok) void search(input()); }); });
+  function search(value: string) { void controller.search(value); void searchRemote(value); }
+  // A Chat opened from results stacks above this page; returning keeps the settled results instead of searching again.
+  effect(() => { const ok = controller.current(), focus = props.focusDirectory; untracked(() => { const stale = ok && (!localReady || focus !== localFocus); localReady = ok; localFocus = focus; if (stale) { clearTimeout(timer); void controller.search(input()); } }); });
+  effect(() => { const ok = remote.current(); untracked(() => { if (ok && remoteTerm !== input().trim()) void searchRemote(input()); }); });
+  effect(() => { if (controller.current()) untracked(() => void recentSearches.refresh()); });
+  effect(() => { if (props.active !== false) untracked(() => { if (interrupted) { interrupted = false; void controller.search(input()); } }); });
   cleanup(() => { remoteRev++; clearTimeout(timer); });
-  const select = (work: () => void) => { remoteRev++; clearTimeout(timer); controller.cancel(); work(); };
+  const select = (work: () => void) => { interrupted = controller.term() !== input().trim() || controller.pending().length > 0; remoteRev++; remotePending.set(false); clearTimeout(timer); controller.cancel(); work(); };
   const groups = computed(() => { const settled = controller.current() && input().trim() === controller.term(); return projectSearchGroups({ query: input(), commands: props.commands, projects: props.onOpenProject ? props.projects ?? app.projects() : [], sessions: settled ? controller.sessions() : [], messages: settled ? controller.messages() : [], files: settled ? controller.files().filter(r => r.directory === props.focusDirectory?.trim()) : [] }); });
   const visibleErrors = computed(() => controller.current() && controller.term() === input().trim() ? controller.errors() : {});
   const labels = computed(() => ({ all: t('commandPalette.filter.all'), commands: t('settings.page.commands.title'), settings: t('settings.view.home.title'), sessions: t('layout.mainTab.chat'), files: t('layout.mainTab.files'), projects: t('sessions.sidebar.projectsTitle') }));
@@ -204,15 +212,17 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const markColor = computed(() => { const hex = nativeAppearance.current()?.webTheme?.[colorScheme()]?.colors.primary.base?.match(/^#([\da-f]{6})$/i)?.[1]; return hex ? `#${hex}47` : String(token('accent')); });
   const marked = (v: string) => searchMarks(v, pattern(), markColor()), material = computed(() => platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark'));
   const active = () => props.active !== false && lifecycle() === 'active', busy = () => controller.term() !== input().trim() || controller.pending().length > 0 || remotePending();
-  const activate = (r: SearchRow) => r.key.startsWith('more:') ? r.select() : select(r.select);
-  const changeInput = (v: string) => { remoteRev++; remoteResults.set([]); remotePending.set(false); input.set(v); expanded.set([]); controller.cancel(); list?.scrollToOffset({ offset: 0, animated: false }); clearTimeout(timer); timer = setTimeout(() => { void search(input()); }, 250); };
+  const activate = (r: SearchRow) => { if (r.key.startsWith('more:')) { r.select(); return; } if (input().trim()) void recentSearches.record(input()); select(r.select); };
+  const changeInput = (v: string, immediate = false) => { remoteRev++; remoteTerm = null; remoteResults.set([]); remotePending.set(false); input.set(v); expanded.set([]); controller.cancel(); list?.scrollToOffset({ offset: 0, animated: false }); clearTimeout(timer); if (immediate) search(v); else timer = setTimeout(() => { search(input()); }, 250); };
+  const applyRecent = (q: string) => { if (!active()) return; if (hasNativeSearch) nativeInput?.command('setText', { value: q }); changeInput(q, true); };
+  const showRecents = () => !input().trim() && recentSearches.items().length > 0;
   const submitSearch = () => { if (active() && !busy() && rows()[0]) activate(rows()[0]!); };
   const hint = () => t('commandPalette.input.placeholder'), label = () => t('commandPalette.title'), hasNativeSearch = platform.os === 'ios' && host.params.nativeProjectsSearch === true, nativeBack = hasFixedNavigationBack();
   return <NavPage title={label()} headerVisible={false} class="flex-1 bg-background" fixedBack={{ id: 'projects-search-back', onPress: props.onBack }}>
     <View style={{ paddingTop: safeArea().top }}>
       <View class="flex-row items-center gap-[9px] mb-1.5" style={{ paddingLeft: nativeBack ? safeArea().left + 16 : Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }}>
         <If when={!nativeBack} else={<View class="size-11 shrink-0" />}><Button testID="projects-search-back" accessibilityLabel={t('header.actions.backAria')} class="size-11 rounded-full items-center justify-center" style={material()} onPress={props.onBack}><Icon name="arrow-left-s" size={20} /></Button></If>
-        {hasNativeSearch ? <NativeProjectsSearch class="h-11 flex-1 min-w-0" active={active()} dark={colorScheme() === 'dark'} hint={hint()} label={label()} onChange={e => { if (active()) changeInput(e.value); }} onSubmit={submitSearch} />
+        {hasNativeSearch ? <NativeProjectsSearch ref={n => { nativeInput = n; }} class="h-11 flex-1 min-w-0" active={active()} dark={colorScheme() === 'dark'} hint={hint()} label={label()} onChange={e => { if (active()) changeInput(e.value); }} onSubmit={submitSearch} />
           : <View class="h-11 flex-1 flex-row items-center gap-[9px] px-3.5 rounded-full" style={material()}><Icon name="search" size={18} color={String(token('muted-foreground'))} /><Input testID="projects-global-search" class="h-11 flex-1 text-foreground android:placeholder:text-foreground/70" style={{ fontSize: 15, padding: 0, borderWidth: 0, backgroundColor: 'transparent', caretColor: token('foreground') }} value={input()} placeholder={hint()} accessibilityLabel={label()} autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch} onChange={e => changeInput(e.value)} /></View>}
       </View>
       <Scroll horizontal style={{ height: 40, flexGrow: 0 }} contentClass="flex-row items-center gap-1" contentStyle={{ paddingLeft: Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }} keyboardShouldPersistTaps="always" scrollbar={false}>
@@ -220,7 +230,13 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
       </Scroll>
       <If when={Object.keys(visibleErrors()).length > 0}><View class="px-4 gap-1"><Each of={Object.keys(visibleErrors())}>{d => <Text role="alert" class="text-xs text-destructive">{t(d() === 'sessions' ? 'commandPalette.error.sessions' : d() === 'messages' ? 'commandPalette.error.messages' : 'commandPalette.error.files')}</Text>}</Each><Button testID="projects-search-retry" class={quiet} onPress={() => { clearTimeout(timer); void controller.search(input()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
     </View>
-    <List testID="projects-search-results" ref={n => { list = n; }} class="flex-1" style={{ marginTop: 7, marginHorizontal: 9 }} contentInset={{ bottom: safeArea().bottom + 12 }} keyboardShouldPersistTaps="always" each={rows()} keyExtractor={r => r.key} empty={() => <View class="py-8 items-center"><If when={!busy() && Object.keys(visibleErrors()).length === 0}><Text class="text-xs text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If></View>}>{(row, index) => {
+    <List testID="projects-search-results" ref={n => { list = n; }} class="flex-1" style={{ marginTop: 7, marginHorizontal: 9 }} contentInset={{ bottom: safeArea().bottom + 12 }} keyboardShouldPersistTaps="always" each={rows()} keyExtractor={r => r.key} header={showRecents() ? () => <View testID="projects-search-recents" class="pb-1.5">
+      <View class="flex-row items-center justify-between pl-3"><Text class="text-muted-foreground font-medium" style={{ fontSize: 11 }}>{t('commandPalette.recent.title')}</Text><Button testID="projects-search-recents-clear" class="h-8 px-3 rounded-lg items-center justify-center active:bg-accent" onPress={() => { if (active()) void recentSearches.clear(); }}><Text class="text-muted-foreground" style={{ fontSize: 11 }}>{t('commandPalette.recent.clear')}</Text></Button></View>
+      <Each of={recentSearches.items()} key={q => q}>{q => <View class="flex-row items-center">
+        <Button testID={`projects-search-recent-${q()}`} class="min-h-[40px] flex-1 min-w-0 rounded-[11px] pl-3 pr-1 gap-2 flex-row items-center active:bg-accent" onPress={() => applyRecent(q())}><Icon name="time" size={14} color={String(token('muted-foreground'))} /><Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, fontSize: 13, numberOfLines: 1 }}>{q()}</Text></Button>
+        <Button testID={`projects-search-recent-remove-${q()}`} accessibilityLabel={t('commandPalette.recent.removeAria', { query: q() })} class="size-10 rounded-full items-center justify-center active:bg-accent" onPress={() => { if (active()) void recentSearches.remove(q()); }}><Icon name="close" size={14} color={String(token('muted-foreground'))} /></Button>
+      </View>}</Each>
+    </View> : undefined} empty={() => <View class="py-8 items-center"><If when={!busy() && Object.keys(visibleErrors()).length === 0}><Text class="text-xs text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If></View>}>{(row, index) => {
       const more = () => row().key.startsWith('more:'), session = () => row().group === 'sessions' && !more(), detail = () => more() || row().group === 'files' || row().group === 'projects' ? row().detail : category() === 'all' ? labels()[row().group] : undefined;
       return <View class="pb-0.5"><Button testID={`projects-search-${row().key}`} class={`min-h-[44px] rounded-[11px] px-3 py-1.5 gap-2 flex-row items-center active:bg-accent ${index() === 0 ? 'bg-accent/40' : ''}`} onPress={() => activate(row())}>
         <If when={session()} else={<View class="min-w-0 flex-1 flex-row items-baseline gap-2"><Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, fontSize: 13, numberOfLines: 1 }}>{more() ? row().title : marked(row().title)}</Text><If when={!!detail()}><Text class="text-muted-foreground/65" style={{ flex: 1, fontSize: 11, numberOfLines: 1 }}>{more() ? detail() : marked(detail()!)}</Text></If></View>}>

@@ -380,6 +380,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
     await Effect.runPromise(
       options.bus.publish({
         type,
+        ...(type === 'session.compaction.started' && str(parsed.id) ? { id: str(parsed.id) } : {}),
         instanceId: options.instanceId,
         ...(directory ? { directory } : {}),
         ...(sessionId ? { sessionId } : {}),

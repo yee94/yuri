@@ -13,6 +13,7 @@ description: Customize Yuri UI and build Yuri GUI plugins across Native shell (N
    Inspect existing plugins/config first; treat explanation requests as read-only.
 2. Read only the reference matching the requested capability:
    - Support matrix, commands, shortcuts (`yuri.page.bind`, `Command.page`), panels, files, RPC, lifecycle: [GUI API](references/gui-api.md).
+   - Host-side `YuriPlugin.tools` shared by assistants and scripts: [Host plugin tools](references/host-plugin-tools.md).
    - Host theme JSON (all clients, including Native shell) and DOM-shell `yuri.theme` / `yuri.branding` / CSS: [appearance](references/appearance.md).
    - DOM-shell UI blocks, selectors, transparency (**DOM shell only**): [UI structure and styles](references/ui-surfaces.md).
    - Styling plugin-owned views (Native WebView & DOM shell): [plugin styles](references/plugin-styles.md).

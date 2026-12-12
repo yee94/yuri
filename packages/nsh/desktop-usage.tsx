@@ -55,7 +55,7 @@ import {
   desktopGlassToolbarCapsuleStyle,
   desktopPalette,
 } from './desktop-theme';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { createActive, createKeySet, createScopeLane, createStore, createTimeout } from './kit';
@@ -2397,7 +2397,7 @@ export function DesktopUsageView() {
           paddingTop: 18,
           paddingBottom: 14,
           paddingLeft: desktopState.sidebarOpen() ? 26 : desktopLeftControlsClearance() + 14,
-          paddingRight: 26,
+          paddingRight: 26 + titleBarRightInset(),
           ...ROW_BETWEEN,
           flexWrap: 'wrap',
           gap: 16,
@@ -2458,7 +2458,6 @@ export function DesktopUsageView() {
             </Button>
           </View>
 
-          <DesktopWindowsWindowControls />
         </View>
       </View>
 

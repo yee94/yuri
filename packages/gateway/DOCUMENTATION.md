@@ -8,7 +8,7 @@
 | --- | --- |
 | `src/index.ts` / `src/server.ts` | Gateway composition root (`startGatewayServer`), HTTP/SSE/WS lifecycle, middleware, and internal auth forwarding |
 | `src/web-entry.ts` | `@yuriai/web` compatibility entrypoint (`startWebUiServer`) compiled to `packages/web/dist-gateway/index.mjs` |
-| `src/cli-support.ts` | Shared pairing, config, and brand-migration helpers compiled to `packages/web/dist-gateway/cli-support.mjs` for `packages/web/bin/` |
+| `src/cli-support.ts` | Shared pairing, config, brand migration and OpenCode CLI installation helpers compiled to `packages/web/dist-gateway/cli-support.mjs`. The NSH desktop installer uses `officialRegistryOnly` to require the npm registry over HTTPS, block redirects and verify SHA-512 before extraction. |
 | `src/cli.ts` | Standalone gateway CLI for direct local development (`bun run --cwd packages/gateway dev`) |
 | `src/core/router.ts` | `GatewayRouter`, strict `RouteTier` ordering, and single-source-of-truth `SSE_PATH_PREFIXES` / `ALLOWED_WS_PATHS` |
 | `src/core/sqlite.ts` | Dual-runtime SQLite adapter (`bun:sqlite` primary, `node:sqlite` fallback; WAL, foreign keys, FTS5; zero `better-sqlite3`) |
@@ -17,6 +17,8 @@
 | `src/core/config.ts` / `errors.ts` / `legacy-migration.ts` | Runtime config, typed HTTP error mapping, and legacy brand/storage migration (v6: WAL-without-shm source SQLite reader for `bun:sqlite`, 19 assistant tables + `prompt-attachments/` + `assistant-workspaces/` + `channels/`/`weixin/` backfill across `yuriConfigDir` & `electronAppDataDir` with per-source `assistantMergedSources` anti-resurrection tracking; `devMode` stays at v3 so prod startup still migrates cleanly) |
 
 ## Multi-Runtime & Plugins
+
+Desktop `remote-hosts` probes up to four saved connections concurrently and preserves catalog order. A paired Relay uses the same capability check, instance pinning and registered project scope as SSH and direct task leases. Its HTTP transport stays in the desktop host. Unavailable Relay entries appear in `failed` with `hostId`, `name`, `source` and a sanitized `code`. Only entries in `hosts` provide an actionable `target`.
 
 | Path | Ownership |
 | --- | --- |
@@ -37,9 +39,10 @@
 | `relay/` | Host-side E2EE Private Relay client (`host-client.ts`, `tunnel-host.ts`, `e2ee.ts`, `batch.ts`, `identity.ts`), backed by Rust `gateway-native`, with immediate flush bypass for interactive `/api/gui-network/ws` and `/api/remote-desktop/ws` traffic |
 | `remote-hosts/` | Hub gateway `/api/hosts/*` (HTTP + `/api/hosts/:hostId/api/gui-network/ws` WebSocket proxy), `instanceId` pinning, scope generation fencing, fail-closed no-local-fallback routing |
 | `llm/` | Clean LLM Gateway (`service.ts`, `completions.ts`, `catalog.ts`, `bridge-client.ts`, `bridge-plugin.ts`): stateless OpenAI-compatible inference via OpenCode plugin RPC bridge (`bridge-plugin.bundle.js`) without creating OpenCode sessions, Effect v4 `LlmGateway` service & `LlmError` typed error channel |
-| `assistants/` | Effect v4 Contact Harness (`service.ts`, `contact-runner.ts`, `harness.ts`, `agent-loop.ts`, `contact-protocol.ts`, `coding-tools.ts`), three-tier memory & debounced rolling summary (`contact-store.ts`, `memory.ts`, `summary.ts`), content-addressed attachment store (`contact-attachments.ts`), 26+ contact/Yuri/OpenCode tools (`contact-tools.ts`, `yuri-tools.ts`, `opencode-tools.ts`, `assign.ts`, `cards.ts`), project & remote watch tracking (`project-session-watch.ts`, `remote-watch-reconciler.ts`, `execution-target.ts`), WeCom / Lark / DingTalk adapters (`channels.ts`, `channel-adapters.ts`), and personal WeChat (`weixin.ts`) |
+| `assistants/` | Effect v4 Contact Harness (`service.ts`, `contact-runner.ts`, `harness.ts`, `agent-loop.ts`, `contact-protocol.ts`, `coding-tools.ts`), three-tier memory & debounced rolling summary (`contact-store.ts`, `memory.ts`, `summary.ts`), content-addressed attachment store (`contact-attachments.ts`), 26+ contact/Yuri/OpenCode tools (`contact-tools.ts`, `yuri-tools.ts`, `opencode-tools.ts`, `assign.ts`, `cards.ts`), assistant Code Mode triggers (`triggers.ts`, `/api/yuri/assistants/:assistantID/triggers*`, `session.settled` source with extensible `registerSource` adapter seam, loop guard & durable queue), project & remote watch tracking (`project-session-watch.ts`, `remote-watch-reconciler.ts`, `execution-target.ts`), WeCom / Lark / DingTalk adapters (`channels.ts`, `channel-adapters.ts`), and personal WeChat (`weixin.ts`) |
 | `gui-customization/` | Built-in `yuri` operations skill (`skill/SKILL.md` + `references/*`) and standalone `change-yuri` UI/plugin skill (`gui-skill/SKILL.md` + `references/*`), bundled into `packages/web/dist-gateway/{skill,gui-skill}/`, plus authenticated session and assistant helpers |
 | `automation/` | Effect `Schedule` cron tasks (`scheduled-tasks.ts`, disabled in dev mode unless `YURI_SCHEDULER_ENABLED=1`) and single-owner auto-accept/auto-delegate policies (`auto-policies.ts`, one active owner lock per shared OpenCode service with non-dev preemption and cross-gateway pause markers) |
+| `scripts/` | Sandboxed `yuri.*` script runtime (`engine.ts` QuickJS/WASM, `bootstrap.ts` guest prelude, `runner.ts`, `contract.ts`) and per-domain handler factories (`handlers/*`: projects, sessions, assistants, tasks, models, hosts, git, web, opencode). Spec: `docs/specs/yuri-script-runtime.md` |
 | `notifications/` | Web Push, iOS APNs alerts and Host-driven Live Activity updates, Android native stream, unread store, session status/delivery projection (`/api/sessions/:id/delivery`), and family completion gate |
 | `workspace/` | Rust-accelerated FS list/find/fingerprint (`fs-service.ts`), dual-track code definition navigation (`code-navigation.ts`: lazy-started bounded LRU LSP + embedded TS service + static import/Rust declaration fallback via `/api/code/definition`), read-only & mutating Git (`git-service.ts`), projects (every settings write that changes `projects` / `hubProjectLayout` / `projectSortOrder` publishes `yuri:project-order-changed` from the single settings store in `index.ts`), preview proxy, and remote terminal delegation (`terminal-service.ts`) |
 | `config/` | Settings store, providers/agents/commands/MCP/skills/themes entities |
@@ -50,6 +53,29 @@
 Yuri ships two standard built-in skills: `yuri` (project and session operations, scheduled tasks, session import, deep links and remote connections) and `change-yuri` (Host theme JSON, GUI plugins, global pages, file previews, work-status widgets, exports and DOM-shell styling). Actionable assistant turns advertise both skills by ID and return their Markdown as a `skill` tool result. The local production Gateway installs both public skill directories into OpenCode's user skill directory (`~/.config/opencode/skills/`) so OpenCode's native `skill` tool discovers and loads them directly without injecting GUI documentation into session instructions. Each installed directory carries its `.yuri-managed` ownership marker, prunes stale managed reference files and retired legacy managed directories on upgrade, and preserves user-owned definitions.
 
 Authenticated helper bindings apply to the current caller. OpenCode session instructions carry the session's helper commands. Assistant skill results carry helpers available to that assistant, alongside its existing operation tools. The installed skill directory contains only documentation and an ownership marker. Reading the skill grants no operation permissions.
+
+### Script runtime (`src/domains/scripts/`)
+
+`scripts/` owns execution. `automation/` owns persistence of runs and task state (`script-run-store.ts`, `scheduled-tasks.ts`). Local handlers call domain services through ports. Handlers with a remote target use the admitted machine lease. HTTP `/api/yuri/scripts/*`, the assistant `run_script` tool, the session helper `run-script` and every scheduled task converge on `ScriptRunner.start`.
+
+`automation/legacy-task-script.ts` converts prompt-based tasks on write and at startup. Each successful migration preserves task identity, schedule and history, and seeds session reuse from the last session ID. A row that fails conversion stays eligible for migration at the next start. Converted tasks expose their original prompt and model as compatibility fields while the saved source is unchanged. NSH schedules use the script kind and tolerate missing prompt or model fields on authored scripts.
+
+A task run records its first local `sessions.create` result, including reuse, as the session link. The run store updates `last_session_id` as soon as that session is confirmed, so a failed turn can still be reopened and reused. Converted tasks give the assistant the original prompt and the returned output summary when available. Authored scripts can return `outputSummary` for the assistant and have no derived prompt. Task deletion clears assistant links and preserves history. Global task cards and the session helper use an explicit empty project ID.
+
+Remote `sessions.list` uses the target Host's visible session index. Remote pin and settle writes use the same index routes as local UI. Remote imports use `POST /api/yuri/sessions/import` and run validation, OpenCode import and project registration on the target Host, sharing the import logic with the session-bound helper. Remote `models.list` and `models.pick` use the same Host preferences.
+
+`YuriPluginHost` owns the live catalog of native plugin tools. Assistants and scripts invoke the same tool declaration with a caller and cancellation signal. Scripts use the `yuri.plugins` namespace, reject remote targets and non-JSON results, and redact result summaries for sensitive tools. `yuri.api.describe(prefix?)` and `GET /api/yuri/scripts/api` expose the same method catalog. Task writes index static plugin and MCP references in `script_dependencies`, and task reads project known missing plugins from current Host availability. MCP availability remains unknown in this projection.
+
+Invariants:
+
+1. **Fresh runtime per run:** every run creates its own QuickJS runtime and context and disposes them on every exit path; no JS state is shared between runs. Only `run.state` persists, and only for task runs that end in `success` or `skipped`.
+2. **JSON-only bridge:** the guest receives a single native function; arguments and results cross as JSON strings. No object handles, files, network, timers or modules reach the guest.
+3. **Provenance is set by the host:** handlers derive session/message provenance (`metadata.yuri`, titles, `scheduled_` turn prefixes) from the call context. Script arguments cannot set or override it; unknown option keys are rejected.
+4. **Host waits:** guest CPU is limited (10 s cumulative, 200 ms per continuous slice, 500 calls). Converted prompt tasks retain the legacy two-hour run deadline. Authored scripts can wait until the session or assistant settles or the run is cancelled.
+5. **No secrets in results, logs or traces;** `hosts.list` whitelists fields, and SSH setup, Relay pairing and config sync are not exposed.
+6. **Overlap and restart:** a task never runs concurrently with itself (scheduled overlap is recorded as `skipped`); runs left `running` at startup are marked `error` (`interrupted`) and never replayed.
+
+Script and assistant documentation lives in the built-in `yuri` skill: `references/scripts.md` (API, limits, error codes) and `references/script-workflows.md` (writing patterns). Update both when handler names, arguments or limits change.
 
 ## Hard Invariants
 

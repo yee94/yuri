@@ -835,7 +835,7 @@ describe('Stream B: Gateway Assistants Parity Fixes', () => {
       createChatCompletion,
       listProjects: async () => [{ id: 'p1', path: projectDir, label: 'Build Repo' }],
       scheduledTasks: {
-        list: async () => [
+        list: async (projectId?: string) => projectId !== 'p1' ? [] : [
           {
             id: 't_daily',
             name: 'Daily Build',

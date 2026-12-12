@@ -56,12 +56,14 @@ import {
 } from './contact-store.ts';
 import { executionTargetKey, rejectTarget, resolveExecutionTarget } from './execution-target.ts';
 import type { ContactAssistantSnapshot } from './harness-types.ts';
+import { createContactMemoryReader } from './memory.ts';
 import { AssistantsPorts, type AssistantsPortsData } from './ports.ts';
 import { createProgressiveTools } from './progressive-tools.ts';
 import { createProjectSessionWatchStore } from './project-session-watch.ts';
 import { createRemoteWatchReconciler } from './remote-watch-reconciler.ts';
 import { ensureAssistantSchema } from './schema.ts';
 import { httpError, invalid, isPlainObject, newId, notFound, optionalText, requireText, sha256 } from './support.ts';
+import { createAssistantTriggerManager } from './triggers.ts';
 
 export const SETTLE_ERROR_TEXT = 'oc.settle.error';
 export const CHANNEL_TURN_PREFIXES = ['channel:', 'weixin:'] as const;
@@ -525,6 +527,8 @@ export function makeAssistantsService(
         'assistant_project_watch',
         'assistant_scheduled_task',
         'assistant_scheduled_result',
+        'assistant_trigger_event',
+        'assistant_trigger',
       ]) {
         db.prepare(`DELETE FROM ${table} WHERE assistant_id=?`).run(assistantID);
       }
@@ -735,9 +739,12 @@ export function makeAssistantsService(
     clearContactMemory,
     resetContact,
     deliverPeerMessage: (fromID, input) => deliverPeerMessage(fromID, input),
-    linkScheduledTask: (assistantID, projectID, taskID) => linkScheduledTask(assistantID, projectID, taskID),
     listScheduledTaskLinks: (assistantID) => listScheduledTaskLinks(assistantID),
     projectWatches,
+    listTriggers: (assistantID) => triggers.list(assistantID) as unknown as ReadonlyArray<Record<string, unknown>>,
+    createTrigger: (assistantID, input) => triggers.create(assistantID, input) as unknown as Record<string, unknown>,
+    updateTrigger: (assistantID, triggerId, patch) => triggers.update(assistantID, triggerId, patch) as unknown as Record<string, unknown>,
+    removeTrigger: (assistantID, triggerId) => triggers.remove(assistantID, triggerId) as unknown as Record<string, unknown>,
     isClosed: () => closed,
   };
 
@@ -1096,43 +1103,95 @@ export function makeAssistantsService(
     }
   };
 
-  const watchFiber = ports.createChatCompletion
-    ? forkWatchSettlementFiber({
-        db,
-        bus,
-        scope,
-        openCodeClient: ports.openCodeClient,
-        acquireExecution: ports.acquireExecution,
-        projectWatches,
-        onProjectWatchReady: drainProjectReviews,
-        clock,
-        bump,
-        publishChanged,
-        onWorkerSettled: (event) => {
-          if (closed) return;
-          const row = find(event.assistantID);
-          if (!row || row.tombstone_at) return;
-          const workerKey = event.target ? executionSessionKey(event.sessionID, event.target) : event.sessionID;
-          const resumeID = `resume_${event.assistantID}_${workerKey}_${event.status}_${event.updatedAt}`;
-          if (getContactMessage(contactDb, contactBubbleMessageID(resumeID, 0))) return;
-          const userText = buildAssignedSessionResumeUserText({
-            sessionID: event.sessionID,
-            status: event.status,
-            workerText: event.workerText,
-            target: event.target,
-          });
-          enqueueTurn(event.assistantID, resumeID, [{ type: 'text', text: userText }], {
-            userText,
-            readOnly: true,
-            allowSilent: true,
-            allowWatchSession: event.status !== 'cancelled',
-            watchSessionID: event.sessionID,
-            watchTarget: event.target,
-            watchStatus: event.status,
-          });
-        },
-      })
-    : null;
+  const triggers = createAssistantTriggerManager({
+    db,
+    clock,
+    newId,
+    assertAssistantActive: (assistantID) => {
+      active(assistantID);
+    },
+    hasAssistant: (assistantID) => {
+      const row = find(assistantID);
+      return Boolean(row) && !row!.tombstone_at;
+    },
+    getScriptRunner: () => ports.scriptRunner?.() ?? null,
+    triggerRuns: ports.triggerRuns,
+    listProjects: ports.listProjects,
+    pluginTools: ports.pluginTools,
+    onChanged: (assistantID, triggerId) => {
+      forkScoped(
+        bus
+          .publish({
+            type: 'yuri:assistant-trigger-changed',
+            properties: { assistantID, triggerId },
+            persist: false,
+          })
+          .pipe(Effect.asVoid),
+      );
+    },
+  });
+
+  const watchFiber =
+    ports.createChatCompletion || ports.scriptRunner
+      ? forkWatchSettlementFiber({
+          db,
+          bus,
+          scope,
+          openCodeClient: ports.openCodeClient,
+          acquireExecution: ports.acquireExecution,
+          projectWatches,
+          onProjectWatchReady: drainProjectReviews,
+          clock,
+          bump,
+          publishChanged,
+          hasEnabledSessionTriggers: () => triggers.hasEnabled('session.settled'),
+          onSessionSettled: (settled) => {
+            if (closed) return;
+            void triggers
+              .dispatch({
+                kind: 'session.settled',
+                source: 'session',
+                name: 'session.settled',
+                id: settled.eventId,
+                at: settled.at,
+                isSystemSession: settled.isSystemSession,
+                causalDepth: settled.causalDepth,
+                ...(settled.originTriggerId ? { originTriggerId: settled.originTriggerId } : {}),
+                data: {
+                  sessionID: settled.sessionID,
+                  status: settled.status,
+                  ...(settled.directory ? { directory: settled.directory } : {}),
+                  ...(settled.title ? { title: settled.title } : {}),
+                  ...(settled.lastText ? { lastText: settled.lastText } : {}),
+                },
+              })
+              .catch(() => undefined);
+          },
+          onWorkerSettled: (event) => {
+            if (closed) return;
+            const row = find(event.assistantID);
+            if (!row || row.tombstone_at) return;
+            const workerKey = event.target ? executionSessionKey(event.sessionID, event.target) : event.sessionID;
+            const resumeID = `resume_${event.assistantID}_${workerKey}_${event.status}_${event.updatedAt}`;
+            if (getContactMessage(contactDb, contactBubbleMessageID(resumeID, 0))) return;
+            const userText = buildAssignedSessionResumeUserText({
+              sessionID: event.sessionID,
+              status: event.status,
+              workerText: event.workerText,
+              target: event.target,
+            });
+            enqueueTurn(event.assistantID, resumeID, [{ type: 'text', text: userText }], {
+              userText,
+              readOnly: true,
+              allowSilent: true,
+              allowWatchSession: event.status !== 'cancelled',
+              watchSessionID: event.sessionID,
+              watchTarget: event.target,
+              watchStatus: event.status,
+            });
+          },
+        })
+      : null;
   if (watchFiber && projectWatches.any()) {
     drainProjectReviews();
   }
@@ -1617,6 +1676,11 @@ export function makeAssistantsService(
     );
   };
 
+  /** Drops every assistant link of a deleted task; the task row is the only owner of its identity. */
+  const unlinkScheduledTask = (projectID: string, taskID: string) => {
+    db.prepare('DELETE FROM assistant_scheduled_task WHERE project_id=? AND task_id=?').run(projectID, taskID);
+  };
+
   /** `true` once linked assistants have the result; `false` keeps ordinary notification delivery. */
   const reportScheduledTaskResult = async (run: {
     id: string;
@@ -1626,6 +1690,7 @@ export function makeAssistantsService(
     status: string;
     error: string | null;
     prompt: string | null;
+    outputSummary?: string;
     sessionId?: string | null;
   }) => {
     const owners = db
@@ -1643,6 +1708,7 @@ export function makeAssistantsService(
         status: run.status,
         sessionID: run.sessionId ?? null,
         prompt: run.prompt,
+        workerText: run.outputSummary,
         error: run.error,
       });
       enqueueTurn(
@@ -1657,6 +1723,198 @@ export function makeAssistantsService(
 
   const whenSettled = async (assistantID?: string) => {
     await Effect.runPromise(lanes.awaitAssistant(assistantID));
+  };
+
+  /** Registers synchronously, so callers can watch a turn before admitting it. Never times out; only `signal` ends the wait early. */
+  const watchTurn = (assistantID: string, turnID: string, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      const listener = (event: { assistantID: string; turnID: string; phase: 'start' | 'end' }) => {
+        if (event.assistantID !== assistantID || event.turnID !== turnID || event.phase !== 'end') return;
+        cleanup();
+        resolve();
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(signal?.reason ?? new Error('aborted'));
+      };
+      const cleanup = () => {
+        turnListeners.delete(listener);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      turnListeners.add(listener);
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+  /** Spoken text of one turn; `replied` is false when the assistant stayed silent or the turn failed. */
+  const turnReply = (assistantID: string, turnID: string) => {
+    const rows = db
+      .prepare(
+        `SELECT * FROM assistant_contact_message WHERE assistant_id=? AND turn_id=? AND role='assistant'
+         AND status IN ('complete','error') ORDER BY ordinal`,
+      )
+      .all<MessageRow>(assistantID, turnID);
+    const failed = rows.some((row) => row.status === 'error');
+    const text = rows
+      .filter((row) => row.status === 'complete')
+      .flatMap((row) => toMessage(row).parts)
+      .map((part) => (part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+      .filter((value) => value && !value.startsWith('oc.settle.'))
+      .join('\n\n')
+      .trim();
+    return { replied: text.length > 0, ...(text ? { text } : {}), ...(failed ? { failed: true } : {}) };
+  };
+
+  /**
+   * Admits an actionable message that is not typed by the user (script runtime). The caller owns the
+   * provenance note inside `text`; `turnID` lets task runs use the `scheduled_<assistantID>_` prefix.
+   */
+  const deliverScriptMessage = async (assistantID: string, input: { text: string; turnID?: string }) => {
+    active(assistantID);
+    if (!ports.executor && !ports.createChatCompletion) throw httpError(503, 'executor_unavailable');
+    const parts = requireAttachments(assistantID, validateParts([{ type: 'text', text: input.text }]));
+    const turnID = optionalText(input.turnID, 'turnID', 512) ?? newId('script');
+    if (findMessage(turnID)) throw httpError(409, 'idempotency_conflict');
+    const rev = db.transaction(() => {
+      insertMessage({ messageID: turnID, assistantID, role: 'user', turnID, parts });
+      return bump();
+    });
+    publishChanged(rev);
+    await publish({ assistantID, turnID, messageID: turnID, role: 'user', phase: 'admitted' });
+    enqueueTurn(assistantID, turnID, parts, { userText: input.text });
+    return { messageID: turnID, turnID, admitted: true };
+  };
+
+  const searchContactMemory = (assistantID: string, params: Record<string, unknown>) => {
+    active(assistantID);
+    return createContactMemoryReader(contactDb, assistantID).search(params);
+  };
+
+  const readContactMemory = (assistantID: string, params: Record<string, unknown>) => {
+    active(assistantID);
+    return createContactMemoryReader(contactDb, assistantID).read(params);
+  };
+
+  /** Registers a session follow-up for one assistant without publishing a card (script runtime). */
+  const watchSession = (
+    assistantID: string,
+    input: { sessionID: string; directory?: string; status: string; target?: unknown },
+  ) => {
+    active(assistantID);
+    if (!input.target && projectWatches.hasWorker(assistantID, input.sessionID)) {
+      throw invalid('This contact already watches that project workflow session.', 'sessionID');
+    }
+    const rev = db.transaction(() => {
+      upsertContactWatch(contactDb, {
+        assistantID,
+        sessionID: input.sessionID,
+        directory: input.directory,
+        status: input.status,
+        updatedAt: clock(),
+        messageID: null,
+        resumeAllowed: true,
+        active: input.status === 'busy' || input.status === 'question',
+        ...(input.target ? { target: input.target } : {}),
+      });
+      return bump();
+    });
+    publishChanged(rev);
+  };
+
+  /** Enables or disables the project-wide session review of one assistant (script runtime). */
+  const configureProjectWatch = (
+    assistantID: string,
+    input: {
+      projectID: string;
+      directory: string;
+      enabled: boolean;
+      instructions: string;
+      qaModel: unknown;
+      fixerModel: unknown;
+      reuseSource?: boolean;
+    },
+  ) => {
+    active(assistantID);
+    projectWatches.configure({
+      id: newId('pwatch'),
+      assistantID,
+      projectID: input.projectID,
+      directory: input.directory,
+      instructions: input.instructions,
+      qaModel: input.qaModel,
+      fixerModel: input.fixerModel,
+      reuseSource: input.reuseSource === true,
+      enabled: input.enabled,
+    });
+    publishChanged(bump());
+  };
+
+  const listAllTriggers = (assistantID: string) => {
+    const codeTriggers = triggers.list(assistantID).map((item) => ({
+      ...item,
+      origin: 'trigger' as const,
+      readonly: false,
+    }));
+    const activeWatches = (
+      listInFlightWatches(contactDb, assistantID) as Array<{
+        sessionID: string;
+        directory?: string | null;
+        updatedAt?: number;
+      }>
+    ).map((w) => ({
+      id: `watch:session:${w.sessionID}`,
+      assistantId: assistantID,
+      name: w.sessionID,
+      enabled: true,
+      kind: 'session.settled' as const,
+      origin: 'session_watch' as const,
+      readonly: true,
+      config: {
+        sessionId: w.sessionID,
+        ...(w.directory ? { directory: w.directory } : {}),
+        status: 'any' as const,
+      },
+      source: [
+        '// Active one-shot session follow-up registered by this assistant',
+        'const { sessionID, status, lastText } = run.event?.data ?? {};',
+        'await yuri.assistants.send(run.assistantId, `Session ${sessionID} finished (${status}).\\n${lastText ?? ""}`);',
+      ].join('\n'),
+      once: true,
+      overlap: 'skip' as const,
+      state: { lastRunAt: null, lastStatus: 'running', lastError: null, lastRunId: null },
+      createdAt: typeof w.updatedAt === 'number' ? w.updatedAt : 0,
+      updatedAt: typeof w.updatedAt === 'number' ? w.updatedAt : 0,
+    }));
+    const pWatches = db
+      .prepare('SELECT id, project_id, directory, instructions, created_at FROM assistant_project_watch WHERE assistant_id=? ORDER BY created_at DESC')
+      .all<{ id: string; project_id: string; directory: string; instructions: string; created_at: number }>(assistantID)
+      .map((pw) => ({
+        id: `watch:project:${pw.id}`,
+        assistantId: assistantID,
+        name: pw.project_id,
+        enabled: true,
+        kind: 'session.settled' as const,
+        origin: 'project_watch' as const,
+        readonly: true,
+        config: {
+          projectId: pw.project_id,
+          directory: pw.directory,
+          status: 'complete' as const,
+        },
+        source: [
+          '// Continuous project session review',
+          `// ${pw.instructions.replace(/\r?\n/g, ' ').slice(0, 240)}`,
+          'const { sessionID } = run.event?.data ?? {};',
+          'const messages = await yuri.sessions.read(sessionID, { limit: 20 });',
+          'await yuri.assistants.send(run.assistantId, JSON.stringify({ sessionID, messages }));',
+        ].join('\n'),
+        once: false,
+        overlap: 'queue' as const,
+        state: { lastRunAt: null, lastStatus: null, lastError: null, lastRunId: null },
+        createdAt: pw.created_at,
+        updatedAt: pw.created_at,
+      }));
+    return [...codeTriggers, ...activeWatches, ...pWatches];
   };
 
   return {
@@ -1700,6 +1958,7 @@ export function makeAssistantsService(
     setSummary,
     listScheduledTaskLinks,
     linkScheduledTask,
+    unlinkScheduledTask,
     reportScheduledTaskResult,
     onTurn: (listener: (event: { assistantID: string; turnID: string; phase: 'start' | 'end' }) => void) => {
       turnListeners.add(listener);
@@ -1708,8 +1967,28 @@ export function makeAssistantsService(
       };
     },
     whenSettled,
+    watchTurn,
+    turnReply,
+    deliverScriptMessage,
+    searchContactMemory,
+    readContactMemory,
+    watchSession,
+    configureProjectWatch,
+    listTriggers: listAllTriggers,
+    getTrigger: triggers.get,
+    createTrigger: triggers.create,
+    updateTrigger: triggers.update,
+    removeTrigger: triggers.remove,
+    testTrigger: triggers.testRun,
+    listTriggerRuns: triggers.listRuns,
+    listTriggerKinds: triggers.listKinds,
+    dispatchTriggerEvent: triggers.dispatch,
+    registerTriggerSource: triggers.registerSource,
+    recoverTriggers: triggers.recoverAndDrain,
+    waitUntilTriggersIdle: triggers.waitUntilIdle,
     close: async () => {
       closed = true;
+      triggers.close();
       remoteReconciler.close();
       for (const id of turns.keys()) abortTurns(id);
       await Effect.runPromise(

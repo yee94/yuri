@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -23,6 +23,7 @@ import {
   type SearchMessage,
   type SearchSession,
 } from './projects-search-core';
+import { recentSearches } from './search-recents';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import {
   rankCommandPaletteResults,
@@ -421,6 +422,22 @@ const desktopCommandPaletteConnectionKey = () => {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
 };
 
+/** The last query, filter and settled results of the palette, restored on reopen for the same connection. */
+type RetainedPaletteSearch = {
+  connectionKey: string;
+  queryText: string;
+  category: PaletteCategory;
+  settledTerm: string;
+  serverSessions: SearchSession[];
+  contentMessages: SearchMessage[];
+  fileHits: SearchFile[];
+  remoteHits: Awaited<ReturnType<ReturnType<typeof createRemoteProjectsList>['search']>>;
+  globalSessionsCursor: string | null;
+  focusSessionsCursor: string | null;
+  focusSessionsDir: string | null;
+};
+let retainedPaletteSearch: RetainedPaletteSearch | null = null;
+
 export function DesktopCommandPalette(props?: { onOpenDraftMiniChat?: () => void }) {
   return (
     <DesktopModalOverlay
@@ -477,6 +494,9 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let searchRev = 0;
   let remoteRev = 0;
+  let revalidateRetained = false;
+  let paletteInput: InputRef | undefined;
+  let selectRetainedQuery = 0;
 
   const focusDirectory = computed(() =>
     resolveDesktopCommandPaletteFocusDirectory({
@@ -742,7 +762,8 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
           });
       }
       const q = palette.queryText().trim();
-      if (q && settledTerm() !== q && searchTimer === undefined) {
+      if (q && (settledTerm() !== q || revalidateRetained) && searchTimer === undefined) {
+        revalidateRetained = false;
         void runBackendSearch(q);
       }
     });
@@ -1386,20 +1407,65 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
   effect(() => {
     if (desktopState.commandPaletteOpen()) {
       untracked(() => {
+        const retained =
+          retainedPaletteSearch?.connectionKey === desktopCommandPaletteConnectionKey() ? retainedPaletteSearch : null;
         resetRemoteSearchState();
+        if (retained) {
+          // Show the previous results at once, then revalidate them once the scope lane is ready.
+          settledTerm.set(retained.settledTerm);
+          serverSessions.set(retained.serverSessions);
+          contentMessages.set(retained.contentMessages);
+          fileHits.set(retained.fileHits);
+          remoteHits.set(retained.remoteHits);
+          globalSessionsCursor.set(retained.globalSessionsCursor);
+          focusSessionsCursor.set(retained.focusSessionsCursor);
+          focusSessionsDir.set(retained.focusSessionsDir);
+        }
         setPalette({
-          queryText: '',
-          category: 'all',
+          queryText: retained?.queryText ?? '',
+          category: retained?.category ?? 'all',
           selectedIndex: 0,
         });
         listScrollY = 0;
         listScrollRef?.scrollTo({ y: 0, animated: false });
+        const q = retained?.queryText.trim() ?? '';
+        revalidateRetained = Boolean(q);
+        // Typing after reopening replaces the restored query, as in Spotlight.
+        selectRetainedQuery = retained?.queryText.length ?? 0;
+        if (selectRetainedQuery && paletteInput) {
+          paletteInput.setSelection(0, selectRetainedQuery);
+          selectRetainedQuery = 0;
+        }
+        if (q && lane.current()) {
+          revalidateRetained = false;
+          void runBackendSearch(q);
+        }
+        void recentSearches.refresh();
       });
     } else {
       untracked(() => {
         resetRemoteSearchState();
       });
     }
+  });
+
+  // Only an open palette updates the snapshot; closing retires the lane and clears live state afterwards.
+  effect(() => {
+    if (!desktopState.commandPaletteOpen()) return;
+    const snapshot: RetainedPaletteSearch = {
+      connectionKey: desktopCommandPaletteConnectionKey(),
+      queryText: palette.queryText(),
+      category: palette.category(),
+      settledTerm: settledTerm(),
+      serverSessions: serverSessions(),
+      contentMessages: contentMessages(),
+      fileHits: fileHits(),
+      remoteHits: remoteHits(),
+      globalSessionsCursor: globalSessionsCursor(),
+      focusSessionsCursor: focusSessionsCursor(),
+      focusSessionsDir: focusSessionsDir(),
+    };
+    retainedPaletteSearch = snapshot;
   });
 
   effect(() => {
@@ -1436,8 +1502,16 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     }
   });
 
+  function applyRecentSearch(query: string) {
+    if (!desktopState.commandPaletteOpen()) return;
+    setPalette('queryText', query);
+    void runBackendSearch(query);
+    paletteInput?.focus();
+  }
+
   function execute(item: PaletteItem | undefined) {
     if (!item || !desktopState.commandPaletteOpen()) return;
+    if (!item.isMore && palette.queryText().trim()) void recentSearches.record(palette.queryText());
     if (!item.keepOpen) {
       desktopState.commandPaletteOpen.set(false);
     }
@@ -1538,6 +1612,13 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
             <Icon name="search" size={16} color={p().mutedForeground} />
             <Input
               testID="desktop-command-palette-input"
+              ref={node => {
+                paletteInput = node ?? undefined;
+                if (node && selectRetainedQuery) {
+                  node.setSelection(0, selectRetainedQuery);
+                  selectRetainedQuery = 0;
+                }
+              }}
               autoFocus
               value={palette.queryText()}
               onChange={e => {
@@ -1628,6 +1709,69 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
             </Text>
           </View>
         </View>
+
+        <If when={!palette.queryText().trim() && recentSearches.items().length > 0}>
+          <View
+            testID="desktop-palette-recents"
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderBottomWidth: 0.5,
+              borderBottomColor: desktopGlassDividerColor(),
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              gap: 8,
+            }}
+          >
+            <Text style={{ fontSize: 11, lineHeight: 24, color: p().mutedForeground }}>
+              {t('commandPalette.recent.title')}
+            </Text>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <Each of={recentSearches.items()} key={q => q}>
+                {q => (
+                  <View
+                    style={{
+                      height: 24,
+                      maxWidth: 220,
+                      borderRadius: 8,
+                      backgroundColor: desktopGlassInsetFill(),
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Button
+                      testID={`desktop-palette-recent-${q()}`}
+                      style={{ height: 24, minWidth: 0, flexShrink: 1, paddingLeft: 9, paddingRight: 4, borderRadius: 8, justifyContent: 'center' }}
+                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                      onPress={() => applyRecentSearch(q())}
+                    >
+                      <Text style={{ fontSize: 12, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                        {q()}
+                      </Text>
+                    </Button>
+                    <Button
+                      testID={`desktop-palette-recent-remove-${q()}`}
+                      accessibilityLabel={t('commandPalette.recent.removeAria', { query: q() })}
+                      style={{ width: 20, height: 24, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }}
+                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                      onPress={() => void recentSearches.remove(q())}
+                    >
+                      <Icon name="close" size={10} color={p().mutedForeground} />
+                    </Button>
+                  </View>
+                )}
+              </Each>
+            </View>
+            <Button
+              testID="desktop-palette-recents-clear"
+              style={{ height: 24, paddingHorizontal: 8, borderRadius: 6, alignItems: 'center', justifyContent: 'center' }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => void recentSearches.clear()}
+            >
+              <Text style={{ fontSize: 11, color: p().mutedForeground }}>{t('commandPalette.recent.clear')}</Text>
+            </Button>
+          </View>
+        </If>
 
         <If when={visibleErrors().length > 0}>
           <View

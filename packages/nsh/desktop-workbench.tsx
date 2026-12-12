@@ -152,7 +152,7 @@ import {
   desktopPalette,
 } from './desktop-theme';
 import { DesktopFilePreviewError, DesktopGitCleanEmpty } from './desktop-illustrations';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { desktopLeftControlsClearance } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
   type DesktopGuiPluginPhase,
@@ -3712,6 +3712,7 @@ const TAB_KIND_ICON = {
 } as const;
 
 export function DesktopWorkbench() {
+  const windows = platform.os === 'windows';
   const p = () => desktopPalette();
   const ownerWindowId = useDesktopWindowState().windowId;
   const connKey = computed(desktopConnKey);
@@ -3806,7 +3807,7 @@ export function DesktopWorkbench() {
       style={{
         flex: 1,
         height: '100%',
-        paddingTop: 6,
+        paddingTop: windows ? DESKTOP_GEOMETRY.headerHeight + 6 : 6,
         paddingBottom: 8,
         paddingLeft: 4,
         paddingRight: 8,
@@ -3822,12 +3823,12 @@ export function DesktopWorkbench() {
         }}
       >
         <View
-          desktop={{ windowDrag: true }}
+          desktop={{ windowDrag: !windows }}
           style={{
             height: 36,
             flexShrink: 0,
             paddingLeft:
-              desktopState.contextPanelExpanded() && !desktopState.sidebarOpen()
+              !windows && desktopState.contextPanelExpanded() && !desktopState.sidebarOpen()
                 ? desktopLeftControlsClearance()
                 : 8,
             paddingRight: 8,
@@ -3980,8 +3981,8 @@ export function DesktopWorkbench() {
                 justifyContent: 'center',
                 ...desktopSpringTransition(),
               }}
-              hoverStyle={desktopCloseButtonHoverStyle(false)}
-              activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
+              hoverStyle={windows ? { backgroundColor: p().hover } : desktopCloseButtonHoverStyle(false)}
+              activeStyle={windows ? DESKTOP_SOLID_ACTIVE_STYLE : DESKTOP_CLOSE_ACTIVE_STYLE}
               onPress={() => {
                 dismissDesktopSelection();
                 batch(() => {
@@ -3991,10 +3992,8 @@ export function DesktopWorkbench() {
                 schedulePersistDesktopLayout();
               }}
             >
-              <Icon name="close" size={14} color={p().mutedForeground} />
+              <Icon name={windows ? 'layout-right' : 'close'} size={14} color={p().mutedForeground} />
             </Button>
-
-            <DesktopWindowsWindowControls visible />
           </View>
         </View>
 

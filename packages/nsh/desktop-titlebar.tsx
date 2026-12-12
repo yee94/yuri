@@ -18,6 +18,7 @@ import {
 } from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, titleBar, windowState } from 'nsh/desktop';
+import { windowsCaption } from './windows-caption';
 import { desktopHostConnectionIcon } from '../ui/src/components/desktop/desktopHostConnectionIcon';
 import {
   DEFAULT_OPEN_IN_APP_ID,
@@ -391,50 +392,13 @@ function titleBarLeftInset(): number {
   });
 }
 
-function titleBarRightInset(): number {
-  const z = desktopState.zoomFactor();
-  if (isDesktopAvailable) {
-    const tb = titleBar();
-    if (tb.right > 0) return Math.ceil(tb.right / z);
-  }
-  return 0;
+export function titleBarRightInset(zoom?: number): number {
+  const width = windowsCaption().right;
+  return width ? Math.ceil(width / (zoom ?? desktopState.zoomFactor())) : 0;
 }
 
 export function desktopLeftControlsClearance(): number {
   return titleBarLeftInset() + (isWindows() ? 104 : 80);
-}
-
-export function DesktopWindowsWindowControls(props: { visible?: boolean; height?: number; testID?: string }) {
-  const p = () => desktopPalette();
-  const [st, setSt] = createStore({ closeHovered: false });
-  const btnStyle = () => ({
-    width: 44,
-    height: props.height ?? DESKTOP_GEOMETRY.headerHeight,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    ...DESKTOP_BTN_TRANSITION,
-  });
-  return (
-    <If when={isWindows() && props.visible !== false}>
-      <View testID={props.testID ?? 'desktop-windows-window-controls'} style={{ flexDirection: 'row', alignItems: 'center' }}>
-        <View desktop={{ windowDrag: false, windowControl: 'minimize' }} style={btnStyle()} hoverStyle={{ backgroundColor: p().hover }}>
-          <Icon name="subtract" size={14} color={p().foreground} />
-        </View>
-        <View desktop={{ windowDrag: false, windowControl: 'maximize' }} style={btnStyle()} hoverStyle={{ backgroundColor: p().hover }}>
-          <Icon name="checkbox-blank" size={12} color={p().foreground} />
-        </View>
-        <View
-          desktop={{ windowDrag: false, windowControl: 'close' }}
-          onMouseEnter={() => setSt('closeHovered', true)}
-          onMouseLeave={() => setSt('closeHovered', false)}
-          style={btnStyle()}
-          hoverStyle={{ backgroundColor: p().error }}
-        >
-          <Icon name="close" size={14} color={st.closeHovered() ? '#FFFFFF' : p().foreground} />
-        </View>
-      </View>
-    </If>
-  );
 }
 
 export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void }) {
@@ -1368,7 +1332,7 @@ export function DesktopHeader(props: {
         alignItems: 'center',
         backgroundColor: 'transparent',
         paddingLeft: 10,
-        paddingRight: isWindows() && !desktopState.contextPanelOpen() ? titleBarRightInset() : 12,
+        paddingRight: 12 + titleBarRightInset(),
       }}
     >
       {/* Soft top edge fade so scrolled messages glide beneath the floating Liquid Glass pills */}
@@ -1587,8 +1551,7 @@ export function DesktopHeader(props: {
           4. OpenInAppButton (48x28 split pill with real app icon + chevron)
           5. DesktopCurrentHostButton (48x28 pill with connection-* icon + chevron) + Services Popover
           6. Right workbench panel toggle (folder-3)
-          7. DesktopGitHubControl (24x24 circular avatar / account switcher)
-          8. WindowsWindowControls (Windows only when right panel closed) */}
+          7. DesktopGitHubControl (24x24 circular avatar / account switcher) */}
       <View
         desktop={{ windowDrag: false }}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, paddingLeft: 8 }}
@@ -1845,8 +1808,6 @@ export function DesktopHeader(props: {
         <DesktopGitHubControl />
         </View>
 
-        {/* 8. Windows frameless window controls */}
-        <DesktopWindowsWindowControls visible={!desktopState.contextPanelOpen()} />
       </View>
     </View>
   );

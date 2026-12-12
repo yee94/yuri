@@ -69,7 +69,7 @@ import {
   desktopGlassDividerColor,
   desktopGlassInsetFill,
 } from './desktop-theme';
-import { DesktopWindowsWindowControls } from './desktop-titlebar';
+import { titleBarRightInset } from './desktop-titlebar';
 import {
   createDesktopTourStageFx,
   DesktopTourCapabilitiesTheater,
@@ -336,6 +336,7 @@ export function DesktopOpenCodeReadyCelebration(props: { active?: () => boolean 
 // ============================================================================
 
 function DesktopTourStageHeader(props: {
+  firstRun?: boolean;
   activeStep: () => DesktopSetupTourStep;
   disabled: () => boolean;
   onSelectStep: (step: DesktopSetupTourStep) => void;
@@ -362,7 +363,7 @@ function DesktopTourStageHeader(props: {
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingLeft: mac ? 78 : 16,
-        paddingRight: mac ? 78 : 12,
+        paddingRight: mac ? 78 : 16,
         gap: 10,
       }}
     >
@@ -428,9 +429,7 @@ function DesktopTourStageHeader(props: {
           })}
         </Tabs>
       </View>
-      <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'flex-end' }} desktop={{ windowDrag: false }}>
-        <DesktopWindowsWindowControls visible={!mac} height={34} testID="desktop-tour-window-controls" />
-      </View>
+      <View style={{ flex: 1, minWidth: titleBarRightInset(props.firstRun ? undefined : 1) }} />
     </View>
   );
 }
@@ -1177,6 +1176,7 @@ export function DesktopSetupTour(props?: {
 
         {/* Floating Liquid Glass Stage Pill in Native Hidden Titlebar */}
         <DesktopTourStageHeader
+          firstRun={props?.firstRun}
           activeStep={() => tour.step()}
           disabled={() => tour.busy()}
           onSelectStep={moveStep}
@@ -1610,15 +1610,15 @@ export function DesktopSetupTour(props?: {
                     </DesktopTourRise>
 
                     {/* Inline Integration Form when OpenAI or DeepSeek is selected */}
-                    <If when={Boolean(tour.inlineProvider())}>
+                    <Each of={FEATURED_PROVIDERS.filter(prov => prov.id === tour.inlineProvider())} key={prov => prov.id}>{prov =>
                       <View style={{ ...desktopTourGlassCardStyle({ variant: 'regular', radius: 16, accent: 'indigo' }), padding: 14, gap: 10 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                           <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg }}>
-                            {tour.inlineProvider() === 'openai' ? 'OpenAI Codex' : 'DeepSeek'}
+                            {prov().name}
                           </Text>
                           <Button
                             onPress={() => {
-                              const url = PROVIDER_CONSOLE_URLS[tour.inlineProvider()!] ?? OPENCODE_PROVIDERS_DOCS_URL;
+                              const url = PROVIDER_CONSOLE_URLS[prov().id] ?? OPENCODE_PROVIDERS_DOCS_URL;
                               void openUrl(url).catch(() => {});
                             }}
                           >
@@ -1626,7 +1626,8 @@ export function DesktopSetupTour(props?: {
                           </Button>
                         </View>
                         <SettingsIntegration
-                          integrationID={tour.inlineProvider()!}
+                          integrationID={prov().id}
+                          hideEnvironment
                           directory={directory()}
                           onSaved={() => {
                             setTour({ directConnected: true, awake: true, inlineProvider: null });
@@ -1634,7 +1635,7 @@ export function DesktopSetupTour(props?: {
                           }}
                         />
                       </View>
-                    </If>
+                    }</Each>
 
                     {/* More Providers Liquid Glass Pill Strip */}
                     <DesktopTourRise delay={150} style={{ gap: 7, marginTop: 2 }}>
@@ -2004,7 +2005,9 @@ export function DesktopSetupTour(props?: {
                       <DesktopTourRise
                         delay={110}
                         style={{
-                          ...desktopTourGlassCardStyle({ variant: 'clear', radius: 16 }),
+                          ...desktopTourGlassCardStyle({ variant: 'regular', radius: 16 }),
+                          backgroundColor: tp().connectPanel,
+                          backgroundImage: tp().cardSheen,
                           flexDirection: 'row',
                           alignItems: 'stretch',
                           paddingVertical: 11,

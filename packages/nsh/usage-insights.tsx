@@ -19,7 +19,7 @@ import { buildModelProviderIndex, resolveUsageSeriesSwatch, type UsageSeriesColo
 import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
 import type { UsageWindow } from '../ui/src/types/quota';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsErrorToast, SettingsPageActions, SettingsSheetLoading, settingsPageContent } from './settings-controls';
+import { SettingsPageActions, SettingsSheetLoading, settingsPageContent } from './settings-controls';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { usageValueLabel } from './settings-usage-core';
 import {
@@ -410,7 +410,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   effect(() => { const next = usageDisplayCurrency(); untracked(() => owner.setCurrency(next)); });
 
   const initialWindowWidth = typeof windowSize === 'function' ? windowSize().width : 0, initialSeg = owner.state().segment;
-  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false, quotaRefreshFailed: false });
+  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false });
   const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(initialSeg, initialWindowWidth)), revealTimer = createTimeout();
   let pagerScroll: ScrollRef | undefined, overviewScrollY = 0, limitsScrollY = 0, lastPagerX = usageSegmentOffsetX(initialSeg, initialWindowWidth), programmaticTarget: UsageInsightsSegment | null = null;
 
@@ -482,11 +482,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   async function refreshQuota() {
     const op = lane.lane();
     if (!op?.current() || !pageActive() || refreshDisabled()) return;
-    setUi('quotaRefreshFailed', false); await owner.refreshQuota();
-    if (op !== lane.lane() || !lane.current() || !pageActive()) return;
-    const { usage: curUsage, quotaCards: curCards } = owner.state();
-    // 只统计刷新请求本身的失败；缓存读数（stale）与单账号读取错误已在卡片内逐行展示，不应让整次刷新报错。
-    setUi('quotaRefreshFailed', curUsage.settingsFailed || !!curUsage.errors.magpie || curCards.some(({ id, result }) => curUsage.errors[id] || (result.sourceId && curUsage.errors[result.sourceId])));
+    await owner.refreshQuota();
   }
   const isMagpieBusy = (target: MagpieRefreshTarget | null): boolean => {
     if (!target) return false;
@@ -496,9 +492,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   async function refreshMagpieItem(target: MagpieRefreshTarget) {
     const op = lane.lane();
     if (!op?.current() || !lane.current() || !pageActive() || isMagpieBusy(target)) return;
-    setUi('quotaRefreshFailed', false);
-    const ok = await owner.refreshMagpieItem(target);
-    if (op === lane.lane() && lane.current() && pageActive() && !ok) setUi('quotaRefreshFailed', true);
+    await owner.refreshMagpieItem(target);
   }
 
   const openUsageSettings = () => props.onOpen({ page: 'usage', directory: props.directory }), navActionClass = () => isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent' : navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet');
@@ -658,6 +652,5 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         </>)}
       </View>
     </Scroll>
-    <SettingsErrorToast testID="usage-insights-refresh-failed" title={ui.quotaRefreshFailed() && t('settings.usage.page.state.refreshFailedTitle')} />
   </View>;
 }

@@ -1,39 +1,21 @@
 import { expect, test } from 'vitest';
-import { highlightAutocompleteQuery } from '../ui/src/components/chat/autocompleteQueryHighlight';
-import { computeMobileAutocompleteMaxHeight } from '../ui/src/components/chat/useMobileAutocompleteMaxHeight';
 import { getDefaultTheme, getThemeById } from '../ui/src/lib/theme/themes';
-import { record, text } from './model';
 import { referenceDescriptionStyle, referenceHighlightColor, referencePanelMetrics, referenceQuerySpans, referenceQuerySpanStyle, referenceRowDensity, referenceTitleStyle } from './composer-references-presentation';
 
-function webSpans(value: string, query: string) {
-  const result = highlightAutocompleteQuery(value, query);
-  return (Array.isArray(result) ? result : [result]).map(node => {
-    if (typeof node === 'string') return { text: node, matched: false };
-    expect(record(node).type).toBe('mark');
-    return { text: text(record(record(node).props).children), matched: true };
-  });
-}
-
-test('case-insensitive title and description fragments match the real Web highlight helper exactly', () => {
-  for (const [value, query] of [
-    ['packages/ui/src/lib/native-video.ts', 'NaTiVe'],
-    ['Use NATIVE APIs with native views; Native only', ' native '],
-    ['@desktop-shell', 'native'],
-    ['[Native] native', '[native]'],
-    ['aaaa', 'aa'],
-    ['原生 Native 输入', 'NATIVE'],
-    ['native😀native', '😀'],
-    ['Native native', ''],
-    ['Native native', '   '],
-  ]) {
-    const spans = referenceQuerySpans(value, query);
-    expect(spans).toEqual(webSpans(value, query));
-    expect(spans.map(span => span.text).join('')).toBe(value);
-  }
-  expect(referenceQuerySpans('Use NATIVE APIs with native views', 'NaTiVe')).toEqual([
-    { text: 'Use ', matched: false }, { text: 'NATIVE', matched: true },
-    { text: ' APIs with ', matched: false }, { text: 'native', matched: true }, { text: ' views', matched: false },
-  ]);
+test.each([
+  ['packages/ui/src/lib/native-video.ts', 'NaTiVe', ['native']],
+  ['Use NATIVE APIs with native views; Native only', ' native ', ['NATIVE', 'native', 'Native']],
+  ['@desktop-shell', 'native', []],
+  ['[Native] native', '[native]', ['[Native]']],
+  ['aaaa', 'aa', ['aa', 'aa']],
+  ['原生 Native 输入', 'NATIVE', ['Native']],
+  ['native😀native', '😀', ['😀']],
+  ['Native native', '', []],
+  ['Native native', '   ', []],
+] as const)('highlights literal, case-insensitive matches in %s for %j', (value, query, matches) => {
+  const spans = referenceQuerySpans(value, query);
+  expect(spans.filter(span => span.matched).map(span => span.text)).toEqual(matches);
+  expect(spans.map(span => span.text).join('')).toBe(value);
 });
 
 test('only matched spans receive semantic color; neither weight nor a row/background fill is introduced', () => {
@@ -68,10 +50,9 @@ test('402x778 viewport has the Web 311pt cap, partial seventh row, and only the 
   expect(referencePanelMetrics(rows, 1200).panelHeight).toBe(320);
 });
 
-test('height honors the same Web soft floor and a smaller owner/keyboard budget, never a fixed six-row count', () => {
+test('height honors the soft floor and a smaller owner/keyboard budget', () => {
   const rows = Array.from({ length: 20 }, () => ({ presentation: {} }));
-  for (const [viewportHeight, availableHeight] of [[778, 320], [200, 320], [500, 90], [500, 40]]) {
-    const expected = computeMobileAutocompleteMaxHeight({ popupBottom: availableHeight + 8, boundaryTop: 0, viewportHeight });
+  for (const [viewportHeight, availableHeight, expected] of [[778, 320, 311], [200, 320, 120], [500, 90, 90], [500, 40, 40], [200, 100, 80]]) {
     expect(referencePanelMetrics(rows, viewportHeight, availableHeight).panelHeight).toBe(expected);
   }
   expect(referencePanelMetrics(rows.slice(0, 1), 778)).toEqual({ panelHeight: 54, listHeight: 44 });

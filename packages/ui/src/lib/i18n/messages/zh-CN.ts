@@ -1,11 +1,15 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './zh-CN.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages['zh-CN'],
+  ...assistantAutomationMessages['zh-CN'],
+  ...scheduledScriptMessages['zh-CN'],
   ...usageInsightsMessages['zh-CN'],
   'chat.find.label': '搜索已加载的对话',
   'chat.find.count': '{current} / {total}',
@@ -2724,6 +2728,9 @@ export const dict: Record<I18nKey, string> = {
   'commandPalette.error.sessions': '聊天搜索未能加载。仍会显示可用结果。',
   'commandPalette.description': '搜索文件、会话和命令。',
   'commandPalette.input.placeholder': '搜索文件、会话、命令...',
+  'commandPalette.recent.title': '最近搜索',
+  'commandPalette.recent.clear': '清除',
+  'commandPalette.recent.removeAria': '从最近搜索中移除 {query}',
   'commandPalette.error.messages': '消息搜索未能加载，其他结果仍然显示。',
   'commandPalette.error.files': '文件搜索暂不可用。',
   'commandPalette.error.filesPartial': '部分项目暂时无法搜索文件。',
@@ -3172,6 +3179,8 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.localSetup.actions.checking': '检测中...',
   'onboarding.localSetup.actions.checkAndContinue': '我已完成安装，检测并继续',
   'onboarding.localSetup.actions.checkNow': '立即检测',
+  'onboarding.localSetup.actions.install': '一键安装 OpenCode',
+  'onboarding.localSetup.errors.installFailed': 'OpenCode 安装失败，请检查网络后重试。',
   'onboarding.localSetup.helper.checkAndContinue': '点击检测 OpenCode CLI 是否可用。成功后将自动进入主界面。',
   'onboarding.localSetup.status.watching': '正在等待 OpenCode',
   'onboarding.localSetup.status.autoContinue': '检测到后将自动继续。',

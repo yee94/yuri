@@ -37,6 +37,7 @@ import {
   registerAssistantsAndAutomationRoutes,
   type AssistantExecutorPort,
   type AssistantsAndAutomationServices,
+  type AssistantsPortsData,
 } from './domains/assistants/index.ts';
 import {
   ASSIGN_CODES,
@@ -45,20 +46,19 @@ import {
   parseExecutionTarget,
   remoteDirectoryContained,
 } from './domains/assistants/assign.ts';
-import {
-  isAssistantMessageInfo,
-  listSessionMessages,
-  readActiveSessionSet,
-} from './domains/assistants/contact-runner.ts';
-import {
-  formatScheduledSessionTitle,
-  parseScheduledCommandPrompt,
-} from './domains/automation/scheduled-tasks.ts';
+import { listSessionMessages } from './domains/assistants/contact-runner.ts';
 import {
   createScheduledTaskSessionSkill,
   SCHEDULED_TASK_SKILL_PATH,
   SCHEDULED_TASKS_SKILL_PATH,
 } from './domains/automation/scheduled-tasks-session-skill.ts';
+import type { ScriptHandlerMap, ScriptRunner } from './domains/scripts/contract.ts';
+import { makeProjectRegistry } from './domains/scripts/project-registry.ts';
+import { makeScriptRunner } from './domains/scripts/runner.ts';
+import { registerScriptRoutes } from './domains/scripts/routes.ts';
+import { createScriptGenerator } from './domains/scripts/generate.ts';
+import { runImportSession } from './domains/gui-customization/projects-import.ts';
+import { makeAssistantRunScript, makeScriptApi, makeScriptHandlerMap } from './domains/scripts/wiring.ts';
 import { localProjects } from './domains/config/settings-store.ts';
 import {
   createProjectSessionLifecycle,
@@ -1096,6 +1096,8 @@ export async function startGatewayServer(
   let workspaceRegRef: WorkspaceConfigOpsRegistration | null = null;
   let nativeEngineRef: NativeEngineService | null = null;
   let customizationInstallerRef: CustomizationSkillInstaller | null = null;
+  let assistantsPortsRef: AssistantsPortsData | null = null;
+  let scriptRunnerRef: ScriptRunner | null = null;
   let defaultOpenCodeReady = false;
   // Ephemeral in-memory proxy & session-skill secrets: never persisted to remote-clients.json and never survive restart
   const internalProxySecret = crypto.randomBytes(32).toString('base64url');
@@ -1416,8 +1418,28 @@ export async function startGatewayServer(
       const sessionMeta = yield* SessionMetadataService;
       const sessionIndex = yield* SessionIndexService;
 
-      return {
+      const ports: AssistantsPortsData = {
         ...(options.assistantExecutor ? { executor: options.assistantExecutor } : {}),
+        scriptRunner: () => scriptRunnerRef,
+        triggerRuns: {
+          list: (query) => {
+            if (!assistantsServicesRef) return { runs: [], nextCursor: null, complete: true };
+            return assistantsServicesRef.scheduledTasks.listRuns(query) as unknown as {
+              readonly runs: ReadonlyArray<Record<string, unknown>>;
+              readonly nextCursor: string | null;
+              readonly complete: boolean;
+            };
+          },
+          get: (runId) => {
+            if (!assistantsServicesRef) return null;
+            return assistantsServicesRef.scheduledTasks.getRun(runId) as unknown as Record<string, unknown> | null;
+          },
+          recordSkip: async (input) => {
+            if (!assistantsServicesRef) return;
+            await assistantsServicesRef.scheduledTasks.scriptRunStore.recordTriggerSkip(input);
+          },
+        },
+        runScript: makeAssistantRunScript(() => scriptRunnerRef),
         resolveCustomizationSkill: async (assistantID) => {
           if (!customizationInstallerRef) return {};
           const hostOrigin = getLocalHostOrigin();
@@ -1653,13 +1675,10 @@ export async function startGatewayServer(
             return null;
           }
         },
-    tools: () =>
-      (pluginHostRef?.tools() ?? []).map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.inputSchema ?? {},
-        execute: (args: Record<string, unknown>) => Effect.runPromise(tool.execute(args)),
-      })),
+    pluginTools: {
+      tools: () => pluginHostRef?.tools() ?? [],
+      getTool: (pluginId, name) => pluginHostRef?.getTool(pluginId, name),
+    },
     sessions: {
       create: async (input) => {
         const res = await builtinFetch('http://opencode.internal/api/session', {
@@ -1784,10 +1803,14 @@ export async function startGatewayServer(
       },
     },
       };
+      assistantsPortsRef = ports;
+      return ports;
     }),
   ).pipe(Layer.provide(Layer.mergeAll(llmLayer, sessionsLayer)));
 
   const automationPortsLayer = Layer.succeed(AutomationPorts, {
+    scriptRunner: () => scriptRunnerRef,
+    hasPluginTool: (pluginId, name) => pluginHostRef ? Boolean(pluginHostRef.getTool(pluginId, name)) : undefined,
     upstream: async (upstreamPath, reqOpts = {}) => {
       const normalized = normalizeUpstreamApiPath(upstreamPath);
       const qs = reqOpts.directory ? `?directory=${encodeURIComponent(reqOpts.directory)}` : '';
@@ -1798,192 +1821,6 @@ export async function startGatewayServer(
       });
       const body = await res.json().catch(() => null);
       return { ok: res.ok, status: res.status, body };
-    },
-    checkSessionState: async ({ sessionId, projectPath }) => {
-      try {
-        const client = openCodeClient();
-        const active = await readActiveSessionSet(client);
-        if (active.has(sessionId)) {
-          return { settled: false };
-        }
-        // Check if any known child session under this project is still active.
-        if (active.size > 0 && typeof (client as any).session?.list === 'function') {
-          try {
-            const listed = await (client as any).session.list(
-              projectPath ? { directory: projectPath, limit: 100 } : { limit: 100 },
-            );
-            const rows: Array<Record<string, unknown>> = Array.isArray(listed)
-              ? listed
-              : Array.isArray(listed?.data)
-                ? listed.data
-                : [];
-            const descendants = new Set<string>([sessionId]);
-            let grew = true;
-            while (grew) {
-              grew = false;
-              for (const row of rows) {
-                const id = typeof row?.id === 'string' ? row.id : '';
-                const parent = typeof row?.parentID === 'string' ? row.parentID : '';
-                if (id && parent && descendants.has(parent) && !descendants.has(id)) {
-                  descendants.add(id);
-                  grew = true;
-                }
-              }
-            }
-            for (const id of descendants) {
-              if (id !== sessionId && active.has(id)) {
-                return { settled: false, hasActiveChildren: true };
-              }
-            }
-          } catch {
-            // Fall through to message inspection when session listing is unavailable.
-          }
-        }
-        const { messages } = await listSessionMessages(client, { sessionID: sessionId, limit: 10, order: 'desc' });
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-          const msg = messages[i] as Record<string, unknown> | undefined;
-          const info = (msg?.info && typeof msg.info === 'object' ? msg.info : msg) as Record<string, unknown> | undefined;
-          if (!isAssistantMessageInfo(info)) continue;
-          const err = info?.error as Record<string, unknown> | string | undefined;
-          if (err) {
-            const errMsg =
-              typeof err === 'string'
-                ? err
-                : typeof err.message === 'string'
-                  ? err.message
-                  : typeof (err.data as Record<string, unknown> | undefined)?.message === 'string'
-                    ? String((err.data as Record<string, unknown>).message)
-                    : 'Scheduled task session failed';
-            return { settled: true, status: 'failed', error: errMsg };
-          }
-          const parts = Array.isArray(msg?.parts)
-            ? (msg.parts as Array<Record<string, unknown>>)
-            : Array.isArray(msg?.content)
-              ? (msg.content as Array<Record<string, unknown>>)
-              : [];
-          const summary = parts
-            .filter((p) => p && typeof p === 'object' && p.type === 'text' && typeof p.text === 'string')
-            .map((p) => String(p.text).trim())
-            .filter(Boolean)
-            .join('\n')
-            .slice(0, 1200);
-          return { settled: true, status: 'succeeded', ...(summary ? { outputSummary: summary } : {}) };
-        }
-        return { settled: true, status: 'succeeded' };
-      } catch {
-        return null;
-      }
-    },
-    sessionExecutor: {
-      start: async (input) => {
-        const exec = input.task.execution;
-        let sessionId = '';
-        if (input.reuseSession && typeof input.lastSessionId === 'string' && input.lastSessionId.trim()) {
-          const candidateId = input.lastSessionId.trim();
-          try {
-            const checkRes = await builtinFetch(
-              `http://opencode.internal/api/session/${encodeURIComponent(candidateId)}`,
-            );
-            if (checkRes.ok) {
-              sessionId = candidateId;
-            }
-          } catch {
-            // Fall through and create a fresh session if the previous session cannot be verified.
-          }
-        }
-        if (!sessionId) {
-          const createRes = await builtinFetch('http://opencode.internal/api/session', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              location: { directory: input.directory },
-              directory: input.directory,
-              title: formatScheduledSessionTitle(input.task.name),
-              metadata: {
-                yuri: {
-                  scheduledTask: {
-                    taskID: input.task.id,
-                    projectId: input.projectId,
-                    runId: input.runId,
-                  },
-                },
-              },
-              ...(exec?.agent ? { agent: exec.agent } : {}),
-              ...(exec?.providerID && exec?.modelID
-                ? {
-                    model: {
-                      providerID: exec.providerID,
-                      id: exec.modelID,
-                      ...(exec.variant ? { variant: exec.variant } : {}),
-                    },
-                  }
-                : {}),
-            }),
-          });
-          const created = (await createRes.json().catch(() => ({}))) as { id?: string; data?: { id?: string } };
-          const createdId = created.data?.id ?? created.id;
-          if (!createRes.ok || !createdId) {
-            return {
-              sessionId: '',
-              status: 'error',
-              error: `Failed to create scheduled run session (${createRes.status})`,
-            };
-          }
-          sessionId = createdId;
-        }
-
-        const promptText = exec?.prompt ?? '';
-        const parsedCommand = parseScheduledCommandPrompt(promptText);
-        const dirQuery = `?directory=${encodeURIComponent(input.directory)}`;
-        if (parsedCommand || exec?.goalEnabled) {
-          const cmdRes = await builtinFetch(
-            `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/command${dirQuery}`,
-            {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                name: parsedCommand ? parsedCommand.command : 'goal',
-                text: parsedCommand ? parsedCommand.arguments : promptText,
-              }),
-            },
-          );
-          if (!cmdRes.ok) {
-            const errBody = (await cmdRes.json().catch(() => ({}))) as { error?: string };
-            return {
-              sessionId,
-              status: 'error',
-              error: errBody.error || `Scheduled task command rejected (${cmdRes.status})`,
-            };
-          }
-          return { sessionId };
-        }
-
-        const promptRes = await builtinFetch(
-          `http://opencode.internal/api/session/${encodeURIComponent(sessionId)}/prompt${dirQuery}`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              directory: input.directory,
-              text: promptText,
-              parts: [{ type: 'text', text: promptText }],
-              providerID: exec?.providerID,
-              modelID: exec?.modelID,
-              agent: exec?.agent,
-              variant: exec?.variant,
-            }),
-          },
-        );
-        if (!promptRes.ok) {
-          const errBody = (await promptRes.json().catch(() => ({}))) as { error?: string };
-          return {
-            sessionId,
-            status: 'error',
-            error: errBody.error || `Scheduled task prompt rejected (${promptRes.status})`,
-          };
-        }
-        return { sessionId };
-      },
     },
   });
 
@@ -2050,6 +1887,36 @@ export async function startGatewayServer(
   assistantsServicesRef = services.assistants;
   pluginHostRef = services.pluginHost;
   nativeEngineRef = services.nativeEngine;
+  const projectRegistry = makeProjectRegistry(() => {
+    if (!workspaceRegRef) throw Object.assign(new Error('Workspace settings unavailable'), { code: 'project_unavailable' });
+    return workspaceRegRef.settings;
+  });
+  // Handlers are built on first use: the tasks handler depends on the scheduler, which depends on the runner.
+  let scriptHandlers: ScriptHandlerMap | null = null;
+  const scriptApi = makeScriptApi(services.pluginHost, () =>
+      (scriptHandlers ??= makeScriptHandlerMap({
+        automation: services.assistants,
+        sessions: services.sessions,
+        ports: () => assistantsPortsRef ?? {},
+        dataDir: config.dataDir,
+        readSettings: async () => {
+          if (!workspaceRegRef) throw Object.assign(new Error('Workspace settings unavailable'), { code: 'unavailable' });
+          return (await workspaceRegRef.settings.read()) as Record<string, unknown>;
+        },
+        projectRegistry,
+        remoteHosts: () => remoteHostGatewayProxy,
+        git: () => workspaceRegRef?.git ?? null,
+        github: async (endpoint, query, signal) => {
+          const projects = workspaceRegRef?.projects;
+          if (!projects) throw Object.assign(new Error('GitHub service unavailable'), { code: 'unavailable' });
+          return projects.readGithub(endpoint, query, signal);
+        },
+      })));
+  scriptRunnerRef = makeScriptRunner({
+    handlers: scriptApi.handlers,
+    store: services.assistants.scheduledTasks.scriptRunStore,
+  });
+  services.assistants.assistants.recoverTriggers();
   {
     const probe = await Effect.runPromise(
       services.supervisor.probeInstance(services.supervisor.defaultInstanceId()),
@@ -2135,6 +2002,98 @@ export async function startGatewayServer(
   registerRelayRoutes(router, services.relay, services.auth);
   registerSessionRoutes(router, services.sessions);
   registerAssistantsAndAutomationRoutes(router, services.assistants);
+  const parseModelSetting = (raw: unknown): { providerID: string; modelID: string } | null => {
+    if (typeof raw === 'string' && raw.includes('/')) {
+      const idx = raw.indexOf('/');
+      const providerID = raw.slice(0, idx).trim();
+      const modelID = raw.slice(idx + 1).trim();
+      return providerID && modelID ? { providerID, modelID } : null;
+    }
+    if (raw && typeof raw === 'object') {
+      const rec = raw as { providerID?: unknown; modelID?: unknown; id?: unknown };
+      const providerID = typeof rec.providerID === 'string' ? rec.providerID.trim() : '';
+      const modelID = typeof rec.modelID === 'string' ? rec.modelID.trim() : typeof rec.id === 'string' ? rec.id.trim() : '';
+      return providerID && modelID ? { providerID, modelID } : null;
+    }
+    return null;
+  };
+  const scriptGenerator = createScriptGenerator({
+    complete: (input, signal) => services.llm.delegate.complete(input, signal),
+    resolveModel: async (input, signal) => {
+      if (input.preferredProviderID && input.preferredModelID) {
+        return { providerID: input.preferredProviderID, modelID: input.preferredModelID };
+      }
+      const saved = await workspaceRegRef?.settings.read().catch(() => null);
+      const fromSettings = parseModelSetting((saved as { defaultModel?: unknown } | null)?.defaultModel);
+      const catalog = await services.llm.delegate.catalog(signal).catch(() => ({ connected: [] as string[], models: [] as Array<{ providerID?: string; modelID?: string }> }));
+      const connected = new Set(Array.isArray(catalog.connected) ? catalog.connected : []);
+      const models = (catalog.models ?? []) as Array<{ providerID?: string; modelID?: string }>;
+      if (fromSettings) {
+        const matched = models.find((m) => m?.providerID === fromSettings.providerID && m?.modelID === fromSettings.modelID && (connected.size === 0 || connected.has(m.providerID)));
+        if (matched?.providerID && matched?.modelID) return { providerID: matched.providerID, modelID: matched.modelID };
+        if (models.length === 0) return fromSettings;
+      }
+      try {
+        const client = openCodeClient() as any;
+        if (typeof client.model?.default === 'function') {
+          const res = await client.model.default(undefined, { signal });
+          const data = res?.data ?? res;
+          const providerID = typeof data?.providerID === 'string' ? data.providerID.trim() : '';
+          const modelID = typeof data?.id === 'string' ? data.id.trim() : '';
+          if (providerID && modelID) return { providerID, modelID };
+        }
+      } catch {
+        // Fall through to connected catalog.
+      }
+      const first = models.find((m) => typeof m?.providerID === 'string' && m.providerID && typeof m?.modelID === 'string' && m.modelID && (connected.size === 0 || connected.has(m.providerID)));
+      return first?.providerID && first?.modelID ? { providerID: first.providerID, modelID: first.modelID } : null;
+    },
+    listProjects: async () => {
+      const saved = await workspaceRegRef?.settings.read().catch(() => null);
+      const list = Array.isArray((saved as { projects?: unknown } | null)?.projects) ? ((saved as { projects: Array<Record<string, unknown>> }).projects) : [];
+      return list
+        .filter((p) => typeof p?.id === 'string' && typeof p?.path === 'string')
+        .map((p) => ({
+          id: String(p.id),
+          name: typeof p.label === 'string' && p.label.trim() ? p.label.trim() : path.basename(String(p.path)) || String(p.path),
+          path: String(p.path),
+        }));
+    },
+    listAssistants: () =>
+      (services.assistants.assistants.snapshot().assistants as ReadonlyArray<Record<string, unknown>>)
+        .filter((a) => typeof a?.id === 'string' && typeof a?.name === 'string')
+        .map((a) => ({ id: String(a.id), name: String(a.name) })),
+    readModelContext: async (signal) => {
+      const [saved, catalog] = await Promise.all([
+        workspaceRegRef?.settings.read().catch(() => null),
+        services.llm.delegate.catalog(signal).catch(() => ({ connected: [] as string[], models: [] as Array<{ providerID?: string; modelID?: string }> })),
+      ]);
+      const def = parseModelSetting((saved as { defaultModel?: unknown } | null)?.defaultModel);
+      const rawFavs = Array.isArray((saved as { favoriteModels?: unknown } | null)?.favoriteModels)
+        ? ((saved as { favoriteModels: unknown[] }).favoriteModels)
+        : [];
+      const favoriteModels = rawFavs.map(parseModelSetting).filter((m): m is { providerID: string; modelID: string } => !!m).map((m) => `${m.providerID}/${m.modelID}`);
+      const connected = new Set(Array.isArray(catalog.connected) ? catalog.connected : []);
+      const sampleModels = ((catalog.models ?? []) as Array<{ providerID?: string; modelID?: string }>)
+        .filter((m) => m?.providerID && m?.modelID && (connected.size === 0 || connected.has(m.providerID)))
+        .slice(0, 20)
+        .map((m) => `${m.providerID}/${m.modelID}`);
+      return { defaultModel: def ? `${def.providerID}/${def.modelID}` : null, favoriteModels, sampleModels };
+    },
+    describeApi: () => scriptApi.describe(),
+  });
+  registerScriptRoutes(router, {
+    runner: () => scriptRunnerRef,
+    describeApi: scriptApi.describe,
+    generator: () => scriptGenerator,
+    scheduledTasks: services.assistants.scheduledTasks,
+    importSession: (session, signal) => runImportSession(session, {
+      createClient: () => openCodeClient() as unknown as SkillSessionClient,
+      registerProject: async (input) => ({ project: { ...(await projectRegistry.registerProject(input)).project } }),
+      onImported: (record) => { services.sessions.index.upsert(record); services.sessions.index.publishChange(); },
+      signal,
+    }),
+  });
 
   const workspaceReg = services.workspace.register(router, {
     ...options.workspaceOptions,
@@ -2256,141 +2215,13 @@ export async function startGatewayServer(
     sessionLifecycle,
     adapter: options.remoteConnectionsAdapter,
     onImported: () => services.sessions.index.publishChange(),
-    registerProject: async (input) => {
-      const saved = (await workspaceReg.settings.read()) as { projects?: Array<Record<string, unknown>> };
-      const current = Array.isArray(saved.projects) ? [...saved.projects] : [];
-      const rawPaths = Array.isArray(input.paths)
-        ? (input.paths as string[]).map((p) => String(p).trim()).filter(Boolean)
-        : [];
-      const primary =
-        typeof input.primaryPath === 'string' && input.primaryPath.trim()
-          ? input.primaryPath.trim()
-          : typeof input.path === 'string' && input.path.trim()
-            ? input.path.trim()
-            : rawPaths[0] ?? '';
-      const allPaths = Array.isArray(input.paths)
-        ? Array.from(new Set([primary, ...rawPaths].filter(Boolean)))
-        : undefined;
-      const existing = primary
-        ? current.find((p) => p && typeof p === 'object' && p.path === primary)
-        : undefined;
-      if (existing) {
-        return {
-          project: {
-            id: String(existing.id ?? ''),
-            path: String(existing.path ?? primary),
-            ...(Array.isArray(existing.paths) ? { paths: existing.paths as string[] } : {}),
-            ...(typeof existing.label === 'string' ? { label: existing.label } : {}),
-          },
-          created: false,
-        };
-      }
-      const project = {
-        id: `prj_${crypto.randomBytes(6).toString('hex')}`,
-        path: primary,
-        ...(allPaths !== undefined ? { paths: allPaths } : {}),
-        ...(typeof input.label === 'string' && input.label.trim() ? { label: input.label.trim() } : {}),
-      };
-      await workspaceReg.settings.persist({ projects: [...current, project] });
-      return { project, created: true };
-    },
-    updateProject: async (input) => {
-      const saved = (await workspaceReg.settings.read()) as { projects?: Array<Record<string, unknown>> };
-      const current = Array.isArray(saved.projects) ? [...saved.projects] : [];
-      const id =
-        typeof input.projectId === 'string'
-          ? input.projectId
-          : typeof input.id === 'string'
-            ? input.id
-            : '';
-      const idx = current.findIndex((p) => p && typeof p === 'object' && p.id === id);
-      if (idx === -1) {
-        throw Object.assign(new Error('Project not found'), { code: 'not_found', status: 404 });
-      }
-      const prev = current[idx]!;
-      const prevPrimary = typeof prev.path === 'string' ? prev.path.trim() : '';
-      let workingPaths = Array.isArray(prev.paths)
-        ? (prev.paths as string[]).map((p) => String(p).trim()).filter(Boolean)
-        : prevPrimary
-          ? [prevPrimary]
-          : [];
-      const hadExplicitPaths = Array.isArray(prev.paths) || Array.isArray(input.paths) || input.addPath !== undefined || input.removePath !== undefined;
-
-      if (Array.isArray(input.paths)) {
-        workingPaths = (input.paths as string[]).map((p) => String(p).trim()).filter(Boolean);
-      }
-      if (typeof input.addPath === 'string' && input.addPath.trim()) {
-        const added = input.addPath.trim();
-        if (!workingPaths.includes(added)) workingPaths = [...workingPaths, added];
-      }
-      if (typeof input.removePath === 'string' && input.removePath.trim()) {
-        const removed = input.removePath.trim();
-        workingPaths = workingPaths.filter((p) => p !== removed);
-      }
-
-      let nextPrimary =
-        typeof input.primaryPath === 'string' && input.primaryPath.trim()
-          ? input.primaryPath.trim()
-          : typeof input.path === 'string' && input.path.trim()
-            ? input.path.trim()
-            : prevPrimary;
-      if (typeof input.removePath === 'string' && input.removePath.trim() === nextPrimary) {
-        nextPrimary = workingPaths[0] ?? '';
-      } else if (Array.isArray(input.paths) && !input.primaryPath && !input.path && !workingPaths.includes(nextPrimary)) {
-        nextPrimary = workingPaths[0] ?? '';
-      } else if (!nextPrimary && workingPaths.length > 0) {
-        nextPrimary = workingPaths[0]!;
-      }
-      const dedupedPaths = nextPrimary
-        ? Array.from(new Set([nextPrimary, ...workingPaths]))
-        : Array.from(new Set(workingPaths));
-      const nextLabel =
-        input.label === null
-          ? undefined
-          : typeof input.label === 'string' && input.label.trim()
-            ? input.label.trim()
-            : typeof prev.label === 'string'
-              ? prev.label
-              : undefined;
-      const updated: Record<string, unknown> = {
-        ...prev,
-        id,
-        path: nextPrimary,
-        ...(hadExplicitPaths ? { paths: dedupedPaths } : {}),
-        ...(nextLabel !== undefined ? { label: nextLabel } : {}),
-      };
-      if (input.label === null) delete updated.label;
-      const nextList = [...current];
-      nextList[idx] = updated;
-      await workspaceReg.settings.persist({ projects: nextList });
-      return {
-        project: {
-          id,
-          path: nextPrimary,
-          ...(Array.isArray(updated.paths) ? { paths: updated.paths as string[] } : {}),
-          ...(typeof updated.label === 'string' ? { label: updated.label } : {}),
-        },
-      };
-    },
-    removeProject: async (input) => {
-      const saved = (await workspaceReg.settings.read()) as { projects?: Array<Record<string, unknown>> };
-      const current = Array.isArray(saved.projects) ? [...saved.projects] : [];
-      const id =
-        typeof input.projectId === 'string'
-          ? input.projectId
-          : typeof input.id === 'string'
-            ? input.id
-            : '';
-      const next = current.filter((p) => !(p && typeof p === 'object' && p.id === id));
-      if (next.length === current.length) {
-        throw Object.assign(new Error('Project not found'), { code: 'not_found', status: 404 });
-      }
-      await workspaceReg.settings.persist({ projects: next });
-      return { removed: true, id };
-    },
+    ...projectRegistry,
   });
 
-  const scheduledTaskSessionSkill = createScheduledTaskSessionSkill({ yuriDataDir: config.dataDir });
+  const scheduledTaskSessionSkill = createScheduledTaskSessionSkill({
+    yuriDataDir: config.dataDir,
+    scriptRunner: () => scriptRunnerRef,
+  });
   scheduledTaskSessionSkill.registerRoutes(router, {
     ...skillAuthOptions,
     scheduledTasks: services.assistants.scheduledTasks,

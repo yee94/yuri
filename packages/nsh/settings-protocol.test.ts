@@ -44,13 +44,20 @@ describe('native settings wire contracts', () => {
     await expect(readSettingsCollection(vi.fn().mockResolvedValue({ skills: [] }), 'skills.installed')).resolves.toEqual([]);
   });
   it('merges authoritative agent metadata without dropping the actual request model', async () => {
-    const send = vi.fn().mockResolvedValueOnce([{ id: 'agent1', name: 'review', model: { providerID: 'p', modelID: 'm' }, permissions: [] }]).mockResolvedValueOnce({ agents: { review: { scope: 'project', sources: { document: { revision: 5 } } } } });
+    const send = vi.fn().mockResolvedValueOnce([{ id: 'review', name: 'review', model: { providerID: 'p', modelID: 'm' }, permissions: [] }]).mockResolvedValueOnce({ agents: { review: { scope: 'project', sources: { document: { revision: 5 } } } } });
     const result = await readSettingsCollection(send, 'agents', '/project');
     expect(send.mock.calls).toEqual([
       ['/api/agent?location%5Bdirectory%5D=%2Fproject'],
       ['/api/config/agents/metadata?directory=%2Fproject', 'POST', { names: ['review'] }],
     ]);
     expect(result[0]).toMatchObject({ scope: 'project', model: { providerID: 'p', modelID: 'm' }, document: { revision: 5 } });
+  });
+  it('keys agent config by the OpenCode id and keeps the catalog name for display', async () => {
+    const send = vi.fn().mockResolvedValueOnce({ data: [{ id: 'explore', name: 'Explore', mode: 'subagent' }, { name: 'legacy' }] }).mockResolvedValueOnce({ agents: { explore: { scope: 'user' } } });
+    const result = await readSettingsCollection(send, 'agents');
+    expect(send.mock.calls[1]).toEqual(['/api/config/agents/metadata', 'POST', { names: ['explore', 'legacy'] }]);
+    expect(result).toMatchObject([{ id: 'explore', name: 'explore', displayName: 'Explore', scope: 'user' }, { name: 'legacy' }]);
+    expect(result[1]).not.toHaveProperty('displayName');
   });
 });
 

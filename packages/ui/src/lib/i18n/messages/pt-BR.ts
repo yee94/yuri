@@ -1,11 +1,15 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './pt-BR.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages['pt-BR'],
+  ...assistantAutomationMessages['pt-BR'],
+  ...scheduledScriptMessages['pt-BR'],
   ...usageInsightsMessages['pt-BR'],
   'mobile.files.media.playAria': 'Reproduzir mídia',
   'commandPalette.filter.all': 'Tudo',
@@ -2718,6 +2722,9 @@ export const dict: Record<I18nKey, string> = {
   "commandPalette.error.sessions": "Não foi possível carregar a busca de chats. Os resultados disponíveis continuam visíveis.",
   "commandPalette.description": "Buscar arquivos, sessões e comandos.",
   "commandPalette.input.placeholder": "Buscar arquivos, sessões, comandos...",
+  "commandPalette.recent.title": "Pesquisas recentes",
+  "commandPalette.recent.clear": "Limpar",
+  "commandPalette.recent.removeAria": "Remover {query} das pesquisas recentes",
   "commandPalette.error.messages": "A busca nas mensagens não pôde ser carregada. Os outros resultados continuam visíveis.",
   "commandPalette.group.messages": "Mensagens",
   "commandPalette.group.showMore": "Mostrar mais {count}",
@@ -3152,6 +3159,8 @@ export const dict: Record<I18nKey, string> = {
   "onboarding.localSetup.actions.checking": "Verificando...",
   "onboarding.localSetup.actions.checkAndContinue": "Concluí a instalação, verificar e continuar",
   "onboarding.localSetup.actions.checkNow": "Verificar agora",
+  "onboarding.localSetup.actions.install": "Instalar o OpenCode",
+  "onboarding.localSetup.errors.installFailed": "Não foi possível instalar o OpenCode. Verifique a conexão e tente novamente.",
   "onboarding.localSetup.helper.checkAndContinue": "Clique para verificar se a CLI do OpenCode está disponível. Se a verificação funcionar, você entrará automaticamente na tela principal.",
   "onboarding.localSetup.status.watching": "Aguardando OpenCode",
   "onboarding.localSetup.status.autoContinue": "Continuaremos automaticamente assim que detectado.",

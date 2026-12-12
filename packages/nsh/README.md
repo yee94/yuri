@@ -85,6 +85,10 @@ bun run --cwd packages/nsh android:build
 
 macOS 桌面构建将 `scripts/macos-app.icns` 打包为 `Contents/Resources/icon.icns`，并在 `Info.plist` 中声明它。源图标缺失时构建失败。宿主启动后还会通过 `desktop/src/app_icon.rs` 把该 `icon.icns` 显式设为 `NSApplication.applicationIconImage`，保证台前调度、应用切换器和 Dock 都能显示图标（非 `.app` 包内运行时跳过）。
 
+Windows 构建使用 Windows SDK 的 `rc.exe`（可通过 `RC` 指定路径）将 `scripts/windows-installer.ico` 嵌入主程序，图标组编号为 `1`，供资源管理器、窗口和托盘读取。打包时同一文件复制到 `nsh/icon.ico`，供系统通知使用。
+
+Windows 桌面宿主通过 `scripts/build-desktop.mjs` 构建。脚本从 Cargo 解析的 NSH 源码生成 `desktop/target/windows-input`，仅为本次构建覆盖 `nsh-platform-windows`，接入 RichEdit 行内引用装饰。直接运行原始 `cargo build` 缺少该接口。Windows 上可在 `packages/nsh` 运行 `node scripts/build-desktop.mjs --test-input` 验证真实 RichEdit 绘制、逻辑文本、选区和装饰移除。升级 NSH 时如注入位置变化，构建会报出需要检查的源文件和位置。
+
 ```sh
 export NSH_BIN="/path/to/nsh/bin/nsh"
 # 如需使用本地 NSH 0.9.0 源码替代 Git 拉取，可选设置 NSH_SOURCE_DIR：
@@ -98,6 +102,10 @@ bun run --cwd packages/nsh desktop:build
 
 # 桌面端 headless 引擎集成测试
 bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts packages/nsh/desktop-app.test.ts
+
+# 验证带 Bun 的完整桌面包。使用隔离目录联网安装 OpenCode 并验证重启复用。Windows 将路径换成 YuriNative-win 目录。
+YURI_TEST_DESKTOP_RESOURCES="$PWD/packages/nsh/.nsh/out/desktop/YuriNative.app/Contents/Resources" \
+  bunx vitest run --project @yuriai/nsh packages/nsh/desktop-host-update.test.mjs -t 'packaged desktop'
 ```
 
 `desktop:dev` 可与已安装的正式版 `YuriNative.app` 双开并存：宿主使用独立的 `com.yee94.yuri.nsh.dev` 应用标识与「Yuri Dev」窗口标题，数据写入单独的 `com.yee94.yuri.nsh.dev` 目录（`YURI_NSH_DATA_DIR` 可改），其下 `yuri/` 作为本地服务的 `YURI_DATA_DIR`。dev 模式下 `assistants.sqlite`、`assistant-workspaces/` 与 `scheduled-tasks.sqlite` 与正式版严格隔离（不从旧版迁移助手与定时任务，且默认关闭定时任务调度与 IM 通道，可通过 `YURI_SCHEDULER_ENABLED=1` / `YURI_CHANNELS_ENABLED=1` / `YURI_WEIXIN_ENABLED=1` 按需开启）；OpenCode 仍通过共享服务（`opencode serve --service`）挂接同一套对话数据，退出或重启任一端都不会停止 OpenCode 服务。

@@ -1,5 +1,7 @@
 # Yuri shared UI
 
+GUI plugins can register `ctx.add(Registry.define('yuri.provider-icon'), { providerID, icon, lightIcon })` in `setup`. Use an exact provider ID and static SVG text or a base64 PNG, JPEG or WebP data URI. The optional light variant defaults to `icon`. DOM hosts target the provider's `role="img"` span with the exact `<providerID> logo` label. Native catalogs export bounded PNG artwork for the paired host.
+
 `@yuriai/ui` owns the shared React surfaces, runtime contracts, state and persistence.
 OpenCode package identities and protocols remain third-party contracts.
 

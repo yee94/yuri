@@ -9,6 +9,7 @@ import { evaluateGuiBundle } from './bundle';
 import { GuiPluginFiles, normalizeGuiPath } from './files';
 import { GuiPluginStorage } from './storage';
 import { GUI_FILE_ICON_REGISTRY, GuiPluginFileIcons } from './file-icons';
+import { GUI_PROVIDER_ICON_REGISTRY, providerIcon, rasterProviderIcons } from './provider-icons';
 import { normalizeGuiTitlebarIcon } from './titlebar-icon';
 import { isLikelyFileReferencePath, parseFileReference } from '@/components/chat/fileReferenceParser';
 import { toAbsoluteFilePath } from '@/lib/path-utils';
@@ -28,6 +29,7 @@ import { GUI_WORK_STATUS_REGISTRY, GuiWorkStatusCatalog, createWorkStatusState, 
 export type PluginGuiBundle = PluginGuiOutput['data'];
 type Appearance = { locale: string; mode: 'light' | 'dark'; narrow: boolean };
 type Options = Appearance & { client: OpenCodeClient; files: FilesAPI; queryClient: QueryClient; transport: string; storage: globalThis.Storage; mobileNetworkRequired?: boolean; viewExport?: ViewExportAPI; toast?: typeof toast; focusFile?: (path: string, directory: string) => Promise<void>; openPage?: (key: string) => boolean;
+    nativeProviderIcons?: boolean;
     system?: Gui.SetupContext<Gui.Plugin.Definition>['system']; toasts?: (signal: AbortSignal) => ReturnType<typeof createGuiToasts> };
 type CommandView = { key: string; pluginId?: string; commandId?: string; title: string; description?: string; bind?: string; hidden?: boolean; priority?: number; scope?: string; editable?: true; page?: string; run: () => void | false | Promise<void> };
 type PanelView = { key: string; pluginId: string; title: string; active: boolean; file?: string; inline?: boolean };
@@ -388,7 +390,7 @@ export class GuiPluginHost {
                     contributionOwner = getOwner()!;
                     const evaluate = () => typeof item === 'function' ? (item as () => T | undefined)() : item;
                     let read: Accessor<unknown>;
-                    if (registry.id === GUI_FILE_ICON_REGISTRY) {
+                    if (registry.id === GUI_FILE_ICON_REGISTRY || registry.id === GUI_PROVIDER_ICON_REGISTRY) {
                         const result = createMemo(() => {
                             try { return { ok: true as const, value: evaluate() }; }
                             catch (error) { return { ok: false as const, error }; }
@@ -399,6 +401,19 @@ export class GuiPluginHost {
                             return current.value;
                         };
                     } else read = createMemo(evaluate);
+                    if (registry.id === GUI_PROVIDER_ICON_REGISTRY && !this.options.nativeProviderIcons) {
+                        createRenderEffect(() => {
+                            let icon;
+                            try { icon = providerIcon(read()); } catch { return; }
+                            if (!icon) return;
+                            const style = document.createElement('style');
+                            const selector = `span[role="img"][aria-label="${CSS.escape(icon.providerID)} logo"]`;
+                            const uri = icon[this.appearance[0]().mode];
+                            style.textContent = `${selector}{mask-image:none!important;background:transparent url("${uri}") center/contain no-repeat!important}`;
+                            document.head.append(style);
+                            onCleanup(() => style.remove());
+                        });
+                    }
                     if (registry.id === 'style') {
                         const style = document.createElement('style');
                         style.dataset.yuriPluginStyle = instance.id;
@@ -476,7 +491,7 @@ export class GuiPluginHost {
         const pages: GuiPage[] = [];
         const session = this.session[0]();
         for (const contribution of instance.contributions) {
-            if ([GUI_FILE_ICON_REGISTRY, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY, GUI_WORK_STATUS_REGISTRY].includes(contribution.registry)) continue;
+            if ([GUI_FILE_ICON_REGISTRY, GUI_PROVIDER_ICON_REGISTRY, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY, GUI_WORK_STATUS_REGISTRY].includes(contribution.registry)) continue;
             const value = contribution.read(); if (value === undefined) continue;
             if (contribution.registry === GUI_PAGE_REGISTRY) {
                 const page = validateGuiPage(value);
@@ -638,6 +653,22 @@ export class GuiPluginHost {
         const handler = this.linkHandler(input);
         if (!handler) return false;
         void this.invoke(handler.instance, () => handler.value.open(input)); return true;
+    }
+
+    async providerIcons() {
+        const icons = new Map<string, NonNullable<ReturnType<typeof providerIcon>>>();
+        for (const instance of [...this.instances.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+            if (instance.status !== 'active') continue;
+            for (const entry of instance.contributions) {
+                if (entry.registry !== GUI_PROVIDER_ICON_REGISTRY) continue;
+                try {
+                    const icon = providerIcon(entry.read());
+                    if (icon && !icons.has(icon.providerID)) icons.set(icon.providerID, icon);
+                    if (icons.size >= 64) return rasterProviderIcons([...icons.values()]);
+                } catch { /* Invalid contributions fall back independently. */ }
+            }
+        }
+        return rasterProviderIcons([...icons.values()]);
     }
 
     fileExtensions(): readonly string[] {

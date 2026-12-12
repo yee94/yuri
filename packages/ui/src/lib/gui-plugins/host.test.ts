@@ -18,6 +18,14 @@ const bundle = (setup: string, revision = '1', declarations = ''): PluginGuiBund
 afterEach(() => { for (const item of hosts.splice(0)) item.dispose(); localStorage.clear(); document.body.replaceChildren(); });
 
 describe('GUI plugin host with the actual official Solid SDK', () => {
+    it('applies provider icons by exact logo label and releases the style on uninstall', () => {
+        const value = host();
+        const before = document.head.querySelectorAll('style').length;
+        value.install('brand', bundle(`ctx.add(G.Registry.define('yuri.provider-icon'),{providerID:'custom-a',icon:'<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>'});`));
+        expect(document.head.textContent).toContain('[aria-label="custom-a logo"]');
+        value.uninstall('brand');
+        expect(document.head.querySelectorAll('style')).toHaveLength(before);
+    });
     it('publishes hidden and unbound shortcut commands, with responsive scope, priority and enabled state', () => {
         const value = host();
         const calls = { count: 0 };

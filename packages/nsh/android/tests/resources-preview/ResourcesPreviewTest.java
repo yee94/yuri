@@ -140,6 +140,9 @@ public final class ResourcesPreviewTest {
         Map<String, Object> withExts = new LinkedHashMap<>(result);
         withExts.put("fileExtensions", List.of("eficy", "report.json"));
         check("Apps catalog retains valid fileExtensions", GuiPluginPreviewBridge.readCatalog(withExts, fullIntent).get("fileExtensions").equals(List.of("eficy", "report.json")));
+        Map<String, Object> withIcons = new java.util.HashMap<>(withExts);
+        withIcons.put("providerIcons", List.of(Map.of("providerID", "custom", "dark", "night", "light", "day")));
+        check("Provider icons coexist with file extensions", GuiPluginPreviewBridge.readCatalog(withIcons, fullIntent).get("providerIcons").equals(withIcons.get("providerIcons")));
         Map<String, Object> invExts = new LinkedHashMap<>(Map.of("name", "catalog", "expectedHost", scope.publicValue(),
                 "enabledPluginCount", 1, "apps", List.of(), "fileExtensions", List.of("eficy")));
         expectInvalid("inventory-only does not accept fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(invExts, GuiPluginPreviewBridge.Intent.parse(catalog)));

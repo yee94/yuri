@@ -1,11 +1,86 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, vi } from 'vitest';
+
+const resources = process.env.YURI_TEST_DESKTOP_RESOURCES;
+test.runIf(resources)('packaged desktop installs external OpenCode on demand and reuses it after Gateway restart', async () => {
+  const root = path.resolve(resources);
+  const windows = process.platform === 'win32';
+  const bun = path.join(root, windows ? 'bun/bun.exe' : 'bun/bin/bun');
+  const server = path.join(root, 'server');
+  await expect(access(path.join(server, 'opencode-cli'))).rejects.toMatchObject({ code: 'ENOENT' });
+  const home = await mkdtemp(path.join(tmpdir(), 'yuri-desktop-opencode-'));
+  const env = {
+    HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
+    ...(windows ? { SystemRoot: process.env.SystemRoot, APPDATA: home, LOCALAPPDATA: home } : {}),
+    PATH: windows ? path.join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin:/usr/sbin',
+    XDG_CONFIG_HOME: path.join(home, 'config'), XDG_STATE_HOME: path.join(home, 'state'),
+    XDG_DATA_HOME: path.join(home, 'data'), XDG_CACHE_HOME: path.join(home, 'cache'),
+    YURI_NSH_DESKTOP_APP_DATA: path.join(home, 'yuri'), YURI_DEV: '1',
+    YURI_CHANNELS_ENABLED: '0', YURI_SCHEDULER_ENABLED: '0', YURI_WEIXIN_ENABLED: '0',
+  };
+  const registration = path.join(env.XDG_STATE_HOME, 'opencode/service.json');
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const port = String(listener.address().port);
+  listener.close();
+  const { version } = JSON.parse(await readFile(path.join(server, 'node_modules/@opencode/client/package.json'), 'utf8'));
+  const cli = path.join(env.YURI_NSH_DESKTOP_APP_DATA, 'opencode-cli', version, windows ? 'opencode.exe' : 'opencode');
+  const run = args => execFileSync(cli, args, { env, cwd: home, encoding: 'utf8', timeout: 15000 });
+  const install = () => JSON.parse(execFileSync(bun, [path.join(server, 'local-server.mjs'), '--install-opencode'], {
+    env, cwd: server, encoding: 'utf8', timeout: 200000,
+  }));
+  const launch = async (firstRun = false) => {
+    const child = spawn(bun, ['--smol', path.join(server, 'local-server.mjs')], {
+      cwd: server, env, stdio: ['pipe', 'pipe', 'ignore'], timeout: 275000,
+    });
+    const exited = once(child, 'exit');
+    try {
+      for await (const line of createInterface({ input: child.stdout })) {
+        const prefix = '__YURI_LOCAL_SERVER__ ';
+        if (!line.startsWith(prefix)) continue;
+        const frame = JSON.parse(line.slice(prefix.length));
+        if (frame.type !== 'ready') continue;
+        expect(frame.openCodeReady).toBe(!firstRun);
+        expect(frame.openCodeMode).toBe('shared-service');
+        if (firstRun) {
+          await expect(access(cli)).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(install()).toBe(cli);
+          run(['service', 'set', 'port', port]);
+          const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${frame.clientToken}` };
+          const settings = await fetch(`${frame.url}/api/config/settings`, {
+            method: 'PUT', headers, body: JSON.stringify({ opencodeBinary: cli }),
+          });
+          expect(settings.ok).toBe(true);
+          expect((await fetch(`${frame.url}/api/opencode/retry`, { method: 'POST', headers })).ok).toBe(true);
+          expect((await (await fetch(`${frame.url}/health`, { headers })).json()).isOpenCodeReady).toBe(true);
+        }
+        const { pid, url, version } = JSON.parse(await readFile(registration, 'utf8'));
+        expect(new URL(url).port).toBe(port);
+        return { pid, version };
+      }
+      throw new Error('Packaged Gateway exited before ready');
+    } finally {
+      child.stdin.end();
+      await exited;
+    }
+  };
+  try {
+    const first = await launch(true);
+    expect(run(['--version']).trim()).toContain(first.version);
+    expect(await launch()).toEqual(first);
+  } finally {
+    const record = await readFile(registration, 'utf8').then(JSON.parse).catch(() => null);
+    if (record && new URL(record.url).port === port) run(['service', 'stop']);
+    await rm(home, { recursive: true, force: true, maxRetries: 3 });
+  }
+}, 340000);
 
 test.each(['installer', 'ota'])('the desktop Gateway applies and verifies an exact %s plan across a restart', async kind => {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'yuri-desktop-update-'));

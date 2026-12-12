@@ -12,7 +12,10 @@ const optStr = (value: unknown) => typeof value === 'string' ? value : undefined
 export async function nativeAgentEditor(send: SettingsRequest, item: Row, directory?: string): Promise<Row> {
   const detail = settingsObject(await send(scopedSettingsPath(`/api/config/agents/${encodeURIComponent(String(item.name))}/config`, directory)));
   const config = detail.config == null ? undefined : settingsObject(detail.config);
-  const rawModel = item.model ?? config?.model, sel = asRecord(rawModel);
+  // The stored model is what this editor writes; the catalog lags until the runtime reloads config.
+  const stored = optStr(config?.model)?.trim(), storedVariant = optStr(config?.variant);
+  const storedModel = stored && (stored.includes('#') || !storedVariant ? stored : `${stored}#${storedVariant}`);
+  const rawModel = storedModel || (item.model ?? config?.model), sel = asRecord(rawModel);
   const model = typeof rawModel === 'string' ? rawModel : catalogModelSelection({
     model: { providerID: optStr(sel.providerID), modelID: optStr(sel.modelID), id: optStr(sel.id), variant: optStr(sel.variant) },
     variant: optStr(item.variant ?? config?.variant),

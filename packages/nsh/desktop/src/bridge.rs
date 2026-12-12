@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use url::Url;
 
-use crate::local_server::{LocalServerManager, PreparedHostTarget};
+use crate::local_server::LocalServerManager;
 use crate::os::{
     app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
     pick_local_directory, pick_local_files, platform_name, random_uuid, reveal_in_file_manager,
@@ -480,6 +480,31 @@ pub(crate) async fn perform_http_raw(
     })
     .await
     .map_err(|e| format!("join_error: {e}"))?
+}
+
+pub(crate) async fn relay_host_request(
+    connection: &SavedConnection,
+    tunnel: RelayTunnel,
+    input: &Value,
+) -> Result<Value, (String, u16)> {
+    let invalid = || ("invalid_relay_request".to_owned(), 400);
+    let path = input["path"].as_str().ok_or_else(invalid)?;
+    let verb = input["verb"].as_str().ok_or_else(invalid)?;
+    if !path.starts_with("/api/") || path.starts_with("/api/event")
+        || !matches!(verb, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
+    {
+        return Err(invalid());
+    }
+    let body = input["body"].as_str().map(|s| STANDARD.decode(s)).transpose().map_err(|_| invalid())?;
+    let mut headers = HashMap::new();
+    if let Some(content_type) = input["contentType"].as_str() {
+        headers.insert("content-type".into(), content_type.to_owned());
+    }
+    let timeout = if verb == "GET" { 15 } else { 300 };
+    let (status, content_type, bytes) = perform_http_bytes(
+        connection, Some(tunnel), path, verb, body, headers, timeout,
+    ).await.map_err(|_| ("relay_unavailable".to_owned(), 503))?;
+    Ok(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) }))
 }
 
 async fn perform_http_bytes(
@@ -1064,13 +1089,32 @@ pub fn register(
         let ssh = Arc::clone(&ssh_manager);
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
-        local_server.set_prepare_ssh_host_handler(
+        local_server.set_host_rpc_handler(
             rt.clone(),
-            Arc::new(move |id: String| {
+            Arc::new(move |id: String, input: Value| {
                 let ssh = Arc::clone(&ssh);
                 let st = Arc::clone(&st);
                 let rt_clone = rt_clone.clone();
                 Box::pin(async move {
+                    if input["method"] == "relayRequest" {
+                        let (conn, tunnel) = {
+                            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                            let conn = guard.store.get(&id).cloned()
+                                .ok_or_else(|| ("host_unavailable".to_owned(), 404))?;
+                            let relay = conn.relay.as_ref().filter(|r| {
+                                conn.ssh_host_id.is_none() && !r.server_id.is_empty()
+                                    && input["serverId"] == r.server_id
+                                    && input["authorizationId"] == json!(conn.authorization_id)
+                                    && input["transportId"] == json!(conn.transport_id)
+                            }).ok_or_else(|| ("stale_host".to_owned(), 409))?;
+                            if conn.token.is_empty() {
+                                return Err(("remote_authorization_required".to_owned(), 401));
+                            }
+                            let tunnel = guard.tunnel_for(relay);
+                            (conn, tunnel)
+                        };
+                        return relay_host_request(&conn, tunnel, &input).await;
+                    }
                     let conn_id = format!("ssh:{id}");
                     let mut candidate_tokens: Vec<String> = Vec::new();
                     if let Some(stored) = {
@@ -1090,10 +1134,7 @@ pub fn register(
                     }
 
                     if let Some(active_url) = ssh.active_connected_url(&id) {
-                        return Ok(PreparedHostTarget {
-                            base_url: active_url,
-                            token: candidate_tokens.into_iter().next().unwrap_or_default(),
-                        });
+                        return Ok(json!({ "baseUrl": active_url, "token": candidate_tokens.into_iter().next().unwrap_or_default() }));
                     }
 
                     let (cfg, local_url, token, remote_version) = ssh
@@ -1134,10 +1175,7 @@ pub fn register(
                                 close_tunnels(&rt_clone, old_tunnels);
                             }
                             let _ = ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
-                            Ok(PreparedHostTarget {
-                                base_url: local_url,
-                                token,
-                            })
+                            Ok(json!({ "baseUrl": local_url, "token": token }))
                         }
                         Err(_) => {
                             let _ = ssh.disconnect(&id);
@@ -4404,21 +4442,33 @@ pub fn register(
             }
         });
     }
-    {
+    for (method, install) in [
+        ("desktop.localServer.setOpenCodeBinary", false),
+        ("desktop.localServer.installOpenCode", true),
+    ] {
         let mgr = Arc::clone(&local_server);
-        handle_async(host, "desktop.localServer.setOpenCodeBinary", rt.clone(), move |call| {
+        handle_async(host, method, rt.clone(), move |call| {
             let mgr = Arc::clone(&mgr);
             async move {
-                let binary = call
-                    .data()
-                    .get("opencodeBinary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
                 let Some(ready) = mgr.ready_info() else {
                     call.reject("local_server_not_ready");
                     return;
+                };
+                let binary = if install {
+                    if !crate::github_star::foreground().await {
+                        call.reject("desktop_not_active");
+                        return;
+                    }
+                    match crate::local_server::install_opencode().await {
+                        Ok(binary) => binary,
+                        Err(code) => {
+                            call.reject(code);
+                            return;
+                        }
+                    }
+                } else {
+                    call.data().get("opencodeBinary").and_then(Value::as_str)
+                        .unwrap_or("").trim().to_owned()
                 };
                 let tmp = SavedConnection {
                     id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
@@ -4433,7 +4483,7 @@ pub fn register(
                     transport_id: None,
                 };
                 let settings_body = json!({ "opencodeBinary": binary });
-                if let Err(err) = perform_http(
+                if !matches!(perform_http(
                     &tmp,
                     None,
                     "/api/config/settings",
@@ -4442,12 +4492,12 @@ pub fn register(
                     HashMap::new(),
                     10,
                 )
-                .await
+                .await, Ok((200..=299, _, _)))
                 {
-                    call.reject(err);
+                    call.reject("opencode_settings_failed");
                     return;
                 }
-                let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 15).await;
+                let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 125).await;
                 match perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 6).await {
                     Ok((200, ct, bytes)) => {
                         let body = decode_response_body(&ct, &bytes);

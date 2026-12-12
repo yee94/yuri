@@ -157,7 +157,7 @@ const isSessionNotFound = (error: unknown): boolean => {
 const hasControlChars = (value: string) => /[\x00-\x1f]/.test(value);
 const failWith = (code: string, message?: string) => Object.assign(new Error(message || code), { code });
 
-export function validImportSessionInput(input: unknown): boolean {
+export function validImportSessionInput(input: unknown, remote = false): boolean {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
   const record = input as Record<string, unknown>;
   if (Object.keys(record).some((key) => !ALLOWED_KEYS.has(key))) return false;
@@ -166,7 +166,7 @@ export function validImportSessionInput(input: unknown): boolean {
     || !record.directory.trim()
     || record.directory.length > 4096
     || hasControlChars(record.directory)
-    || !path.isAbsolute(record.directory.trim())
+    || !(remote ? path.posix.isAbsolute(record.directory.trim()) || path.win32.isAbsolute(record.directory.trim()) : path.isAbsolute(record.directory.trim()))
   ) {
     return false;
   }

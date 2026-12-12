@@ -1,3 +1,4 @@
+import { makeScheduledTaskTestRunner } from '../automation/scheduled-task-test-runner.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,6 +92,7 @@ const fakeWeixin = () => {
 };
 
 async function boot(options: { devMode?: boolean; automation?: AutomationPortsData } = {}) {
+  let runner: ReturnType<typeof makeScheduledTaskTestRunner> | null = null;
   const replies: string[] = [];
   const channel = fakeAdapters();
   const weixin = fakeWeixin();
@@ -108,7 +110,7 @@ async function boot(options: { devMode?: boolean; automation?: AutomationPortsDa
         },
       },
     }),
-    Layer.succeed(AutomationPorts, options.automation ?? {}),
+    Layer.succeed(AutomationPorts, { ...options.automation, scriptRunner: () => runner }),
     Layer.succeed(AssistantChannelAdapters, channel.adapters),
     Layer.succeed(PersonalWeixinApi, weixin.api),
   );
@@ -117,6 +119,7 @@ async function boot(options: { devMode?: boolean; automation?: AutomationPortsDa
   );
   cleanups.push(() => runtime.dispose());
   const services: AssistantsAndAutomationServices = await runtime.runPromise(assistantsAndAutomationServices);
+  runner = makeScheduledTaskTestRunner(services.scheduledTasks.scriptRunStore);
   const bus = await runtime.runPromise(
     Effect.gen(function* () {
       return yield* CanonicalEventBus;
@@ -179,6 +182,23 @@ describe('assistant routes', () => {
     const page = await call('GET', `/api/yuri/assistants/${id}/contact/messages`);
     expect(page.body.messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant']);
     await Effect.runPromise(Fiber.interrupt(fiber));
+  });
+
+  it('delivers a script message under a scheduled_ turn ID and exposes the settled reply', async () => {
+    const { createAssistant, services } = await boot();
+    const id = await createAssistant();
+    const turnID = `scheduled_${id}_run_1_1`;
+    const watched = services.assistants.watchTurn(id, turnID);
+    await services.assistants.deliverScriptMessage(id, { text: 'from script', turnID });
+    await watched;
+    expect(services.assistants.turnReply(id, turnID)).toEqual({ replied: true, text: 'done' });
+    await expect(services.assistants.deliverScriptMessage(id, { text: 'again', turnID })).rejects.toMatchObject({
+      code: 'idempotency_conflict',
+    });
+    const abort = new AbortController();
+    const pending = services.assistants.watchTurn(id, 'never', abort.signal);
+    abort.abort(new Error('stop'));
+    await expect(pending).rejects.toThrow('stop');
   });
 
   it('publishes yuri:assistants-changed when contact read advances and stays quiet on idempotent re-read', async () => {
@@ -478,7 +498,6 @@ const task = {
 describe('scheduled tasks', () => {
   const automation: AutomationPortsData = {
     listProjects: async () => [{ id: 'p1', paths: ['/work/p1'] }],
-    executor: { start: async ({ runId }) => ({ sessionId: `ses_${runId}`, status: 'success' }) },
   };
 
   it('supports CRUD, pause and resume over HTTP', async () => {
@@ -635,9 +654,25 @@ describe('scheduled tasks', () => {
       tasks: [{ assistantID, projectID: 'p1', taskID: id, task: { id, name: task.name, enabled: true } }],
     });
     await call('POST', `/api/yuri/scheduled-tasks/${id}/run`);
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
     await services.assistants.whenSettled(assistantID);
-    expect(replies).toHaveLength(1);
     expect((await call('GET', '/api/yuri/scheduled-task-runs/pending')).body.runs).toEqual([]);
+  });
+
+  it('unlinks a deleted project task from every assistant and leaves tasks when deleting their owner', async () => {
+    const { call, createAssistant, services } = await boot({ automation });
+    const first = await createAssistant();
+    const second = await createAssistant();
+    const created = await call('POST', '/api/projects/p1/scheduled-tasks', { task: { ...task, assistantID: first } });
+    const id = created.body.task.id;
+    services.assistants.linkScheduledTask(second, 'p1', id);
+    expect((await call('DELETE', `/api/projects/p1/scheduled-tasks/${id}`)).status).toBe(200);
+    expect(services.assistants.listScheduledTaskLinks(first)).toEqual([]);
+    expect(services.assistants.listScheduledTaskLinks(second)).toEqual([]);
+    const remaining = await call('POST', '/api/projects/p1/scheduled-tasks', { task: { ...task, assistantID: first } });
+    const row = services.assistants.snapshot().assistants.find((entry) => entry.id === first);
+    expect((await call('DELETE', `/api/yuri/assistants/${first}`, { expectedRevision: row?.revision })).status).toBe(200);
+    expect((await call('GET', `/api/projects/p1/scheduled-tasks/${remaining.body.task.id}`)).status).toBe(200);
   });
 
   it('fires a due slot once in production and never in devMode', async () => {
@@ -646,6 +681,9 @@ describe('scheduled tasks', () => {
       const starts: string[] = [];
       const config: GatewayConfigData = buildGatewayConfig({ dataDir: dir, devMode });
       const db = await openSqliteDb(':memory:');
+      let release!: () => void;
+      const settled = new Promise<void>((resolve) => { release = resolve; });
+      let runner: ReturnType<typeof makeScheduledTaskTestRunner>;
       const service = makeScheduledTasksService({
         config,
         db,
@@ -653,19 +691,19 @@ describe('scheduled tasks', () => {
         clock: () => now,
         ports: {
           listProjects: async () => [{ id: 'p1', paths: ['/work/p1'] }],
-          executor: {
-            start: async ({ runId }) => {
-              starts.push(runId);
-              return { sessionId: 'ses' };
-            },
-          },
+          scriptRunner: () => runner,
         },
       });
+      runner = makeScheduledTaskTestRunner(service.scriptRunStore, async () => {
+        starts.push('ses');
+        return 'ses';
+      }, () => settled);
       await service.upsert('p1', task);
       now = Date.UTC(2026, 0, 1, 9, 0, 1);
       await Promise.all([service.tick(), service.tick()]);
       const before = service.listRuns().runs.map((item) => item.status);
-      await service.handleEvent({ type: 'turn.completed', sessionId: 'ses', properties: {} } as never);
+      release();
+      await vi.waitFor(() => expect(service.listRuns().runs.every((run) => run.status === 'success')).toBe(true));
       const after = service.listRuns().runs.map((item) => item.status);
       const tasks = service.list();
       db.close();
@@ -700,19 +738,17 @@ describe('scheduled tasks', () => {
         };
       },
     } as typeof db;
-    const service = makeScheduledTasksService({
+    const service: ReturnType<typeof makeScheduledTasksService> = makeScheduledTasksService({
       config: buildGatewayConfig({ dataDir: dir }),
       db: contended,
       bus: { publish: () => Effect.succeed({}) } as never,
       clock: () => now,
       ports: {
         ...automation,
-        executor: {
-          start: async ({ runId }) => {
-            starts.push(runId);
-            return { sessionId: 'ses' };
-          },
-        },
+        scriptRunner: () => makeScheduledTaskTestRunner(service.scriptRunStore, async () => {
+          starts.push('ses');
+          return 'ses';
+        }),
       },
     });
     await service.upsert('p1', task);
@@ -739,6 +775,22 @@ describe('scheduled tasks', () => {
     const url = '/api/internal/managed-opencode/scheduled-task';
     expect((await call('POST', url, { operation: 'list' })).status).toBe(403);
     expect((await call('POST', url, { operation: 'list' }, { 'x-yuri-scheduled-task-token': 'wrong' })).status).toBe(403);
+  });
+
+  it('normalizes managed OpenCode prompt writes through the same script generator', async () => {
+    const { call } = await boot({ automation: {
+      ...automation,
+      managedToolToken: 'expected-token',
+      upstream: async (url) => ({ ok: true, status: 200, body: url.endsWith('/message')
+        ? [{ id: 'msg_a', model: { providerID: 'p', id: 'm' } }] : { id: 'ses_a', directory: '/work/p1' } }),
+    } });
+    const headers = { 'x-yuri-scheduled-task-token': 'expected-token' };
+    const url = '/api/internal/managed-opencode/scheduled-task';
+    const context = { sessionID: 'ses_a', messageID: 'msg_a', directory: '/work/p1' };
+    const created = await call('POST', url, { operation: 'create', context, input: { ...task, execution: { prompt: 'Managed prompt' } } }, headers);
+    expect(created.body.task.execution).toMatchObject({ kind: 'script', prompt: 'Managed prompt', source: expect.stringContaining('Managed prompt') });
+    const updated = await call('POST', url, { operation: 'update', context, input: { taskId: created.body.task.id, execution: { prompt: '/status' } } }, headers);
+    expect(updated.body.task.execution).toMatchObject({ kind: 'script', source: expect.stringContaining('"name":"status"') });
   });
 });
 

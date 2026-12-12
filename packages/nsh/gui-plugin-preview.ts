@@ -48,7 +48,8 @@ export type GuiPreviewActionWire =
       busy?: boolean;
       progress?: number;
     };
-type GuiAppCatalog = { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] };
+export type GuiProviderIcon = Readonly<{ providerID: string; dark: string; light: string }>;
+type GuiAppCatalog = { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[]; providerIcons?: readonly GuiProviderIcon[] };
 export type GuiAppsOwner = { list(signal: AbortSignal): Promise<GuiAppCatalog>; open(key: string): Promise<void>; close(): Promise<void> };
 export type GuiPluginPresentationResult = { closed: true; matched?: boolean };
 export type GuiPluginPreviewState = Readonly<{ phase: 'loading' | 'mounted' | 'source' | 'unmatched' | 'error' | 'closed'; refreshing: boolean; failure?: 'inventory' | 'invalid-inventory' | 'bundle' | 'plugin' | 'mount' }>;
@@ -77,6 +78,7 @@ export type GuiPluginPreviewHost = {
     declarative?: boolean;
   }[];
   runShortcutCommand?(pluginId: string, commandId: string): boolean;
+  providerIcons?(): Promise<readonly GuiProviderIcon[]>;
   fileExtensions?(): readonly string[]; dispose(): void;
 };
 type BridgeCall = (name: string, input: Record<string, unknown>) => Promise<unknown>;
@@ -108,7 +110,7 @@ export function readGuiPluginInventory(value: unknown): { id: string; features: 
 }
 
 export function readGuiAppCatalog(value: unknown): GuiAppCatalog {
-  ensure(record(value) && hasKeys(value, ['apps', 'enabledPluginCount'], ['fileExtensions']) && Array.isArray(value.apps) && typeof value.enabledPluginCount === 'number' && Number.isSafeInteger(value.enabledPluginCount) && value.enabledPluginCount >= 0, 'GUI_PLUGIN_INVALID_OUTPUT');
+  ensure(record(value) && hasKeys(value, ['apps', 'enabledPluginCount'], ['fileExtensions', 'providerIcons']) && Array.isArray(value.apps) && typeof value.enabledPluginCount === 'number' && Number.isSafeInteger(value.enabledPluginCount) && value.enabledPluginCount >= 0, 'GUI_PLUGIN_INVALID_OUTPUT');
   const v = value as Record<string, unknown>, count = v.enabledPluginCount as number, seen = new Set<string>(), plugins = new Set<string>();
   const apps = (v.apps as unknown[]).map(app => {
     ensure(record(app) && hasKeys(app, ['key', 'pluginId', 'title'], ['icon']) && typeof app.key === 'string' && typeof app.pluginId === 'string' && pagePluginId(app.key) === app.pluginId && !seen.has(app.key) && typeof app.title === 'string' && (!Object.hasOwn(app, 'icon') || typeof app.icon === 'string'), 'GUI_PLUGIN_INVALID_OUTPUT');
@@ -122,7 +124,19 @@ export function readGuiAppCatalog(value: unknown): GuiAppCatalog {
     const seenExt = new Set<string>(), list = (v.fileExtensions as unknown[]).map(item => { ensure(typeof item === 'string' && item.length <= 128 && FILE_EXT_RE.test(item) && !seenExt.has(item), 'GUI_PLUGIN_INVALID_OUTPUT'); seenExt.add(item as string); return item as string; });
     ensure(!list.length || count > 0, 'GUI_PLUGIN_INVALID_OUTPUT'); fileExtensions = Object.freeze(list);
   }
-  return Object.freeze({ apps: Object.freeze(apps), enabledPluginCount: count, ...(fileExtensions ? { fileExtensions } : {}) });
+  const providerIcons: GuiProviderIcon[] = [];
+  if (Object.hasOwn(v, 'providerIcons')) {
+    const png = (s: unknown): s is string => typeof s === 'string' && s.length <= 32768 && /^data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABA[A-Za-z0-9+/]+={0,2}$/.test(s);
+    let bytes = 0;
+    if (!Array.isArray(v.providerIcons) || v.providerIcons.length > 64 || !count) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
+    for (const icon of v.providerIcons) {
+      if (!record(icon) || !safeStr(icon.providerID, 256) || !png(icon.dark) || !png(icon.light)) continue;
+      bytes += icon.dark.length + icon.light.length;
+      if (bytes > 256 * 1024) break;
+      providerIcons.push(Object.freeze({ providerID: icon.providerID, dark: icon.dark, light: icon.light }));
+    }
+  }
+  return Object.freeze({ apps: Object.freeze(apps), enabledPluginCount: count, ...(fileExtensions ? { fileExtensions } : {}), ...(providerIcons.length ? { providerIcons: Object.freeze(providerIcons) } : {}) });
 }
 
 /** Validates desktop-only global plugin command shortcuts reported during catalog discovery. */
@@ -432,7 +446,9 @@ export function createGuiPluginPreview(input: {
     const failedPlugin = currentFailure === 'bundle' || currentFailure === 'plugin' || snap.plugins.some(p => p.status === 'failed');
     ensure(currentFailure !== 'inventory' && currentFailure !== 'invalid-inventory' && snap.pages && (input.desktopCatalog || (!currentFailure && !failedPlugin)), 'GUI_PLUGIN_UNAVAILABLE');
     const apps = snap.pages!.map(({ key, pluginId, title, icon }) => ({ key, pluginId, title, ...(icon === undefined ? {} : { icon }) })), fileExtensions = input.host.fileExtensions?.();
-    return readGuiAppCatalog({ apps, enabledPluginCount, ...(fileExtensions?.length ? { fileExtensions } : {}) });
+    const providerIcons = await input.host.providerIcons?.();
+    if (!fresh()) return;
+    return readGuiAppCatalog({ apps, enabledPluginCount, ...(fileExtensions?.length ? { fileExtensions } : {}), ...(providerIcons?.length ? { providerIcons } : {}) });
   }
   publish();
   return {
@@ -527,6 +543,6 @@ export function bindGuiAppsOwner(input: { expectedHost: RuntimeScope; context: G
     } catch (error) { if (intent.kind === 'page' && ticket.retired) return; throw error; }
     finally { signal?.removeEventListener('abort', abort); retire(ticket); if (ticket.started) await closeTicket(ticket); }
   }
-  const catalog = async (inventoryOnly: boolean, signal: AbortSignal) => { const r = await run({ kind: 'catalog', inventoryOnly, ...workspace }, readGuiAppCatalog, signal); ensure(r && (!inventoryOnly || (!r.apps.length && !(r.fileExtensions?.length ?? 0))), 'GUI_PLUGIN_INVALID_OUTPUT'); return r!; };
+  const catalog = async (inventoryOnly: boolean, signal: AbortSignal) => { const r = await run({ kind: 'catalog', inventoryOnly, ...workspace }, readGuiAppCatalog, signal); ensure(r && (!inventoryOnly || (!r.apps.length && !r.providerIcons && !(r.fileExtensions?.length ?? 0))), 'GUI_PLUGIN_INVALID_OUTPUT'); return r!; };
   return { list: s => catalog(false, s), listEnabledPlugins: async s => (await catalog(true, s)).enabledPluginCount, open: async key => { await run({ kind: 'page', key, ...workspace }, r => { ensure(record(r) && Object.keys(r).length === 1 && r.closed === true, 'GUI_PLUGIN_INVALID_OUTPUT'); }); }, close: async () => { retire(active); await drain(); } };
 }

@@ -1256,7 +1256,7 @@ describe('native chat authority and lifecycle', () => {
     handle = (path, method, body) => path === '/api/session/active' ? { s: { type: 'running' } } : normal(path, method, body);
     emit('session.execution.started', { sessionID: 's' });
     await chat.stop();
-    expect(requests().filter(input => input.method === 'POST')).toEqual([{ path: '/api/session/s/interrupt?directory=%2Frepo', method: 'POST', body: {}, expectedHost: { hostID: 'one', lease: 'one-lease' } }]);
+    expect(requests().filter(input => input.method === 'POST')).toEqual([{ path: '/api/session/s/interrupt?directory=%2Frepo&resume=true', method: 'POST', body: {}, expectedHost: { hostID: 'one', lease: 'one-lease' } }]);
     expect(chat.busy()).toBe(true);
     emit('session.execution.interrupted', { sessionID: 's', reason: 'user' }); expect(chat.busy()).toBe(false);
   });

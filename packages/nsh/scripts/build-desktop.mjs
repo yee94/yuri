@@ -30,6 +30,7 @@ const cargoArgs = ['build', '--manifest-path', path.join(desktopDir, 'Cargo.toml
 if (release) cargoArgs.push('--release');
 if (withDev) cargoArgs.push('--features', 'dev');
 
+const sdkArgs = [];
 const nshSourceDir = process.env.NSH_SOURCE_DIR;
 if (nshSourceDir) {
   const resolved = path.resolve(nshSourceDir);
@@ -52,7 +53,7 @@ if (nshSourceDir) {
   for (const name of crates) {
     const cratePath = path.join(resolved, 'crates', name);
     if (existsSync(cratePath)) {
-      cargoArgs.push(
+      sdkArgs.push(
         '--config',
         `patch."https://github.com/longbridge/nsh".${name}.path="${cratePath.replace(/\\/g, '/')}"`,
       );
@@ -84,7 +85,15 @@ async function resolveDesktopNshBin() {
   throw new Error('Cannot find nsh.exe on PATH; set NSH_BIN');
 }
 
-execFileSync('cargo', cargoArgs, { cwd: desktopDir, env, stdio: 'inherit' });
+if (process.platform === 'win32') {
+  const { stageWindowsInput } = await import('../desktop/windows-input/stage.mjs');
+  sdkArgs.push(...stageWindowsInput(env, sdkArgs));
+  if (args.has('--test-input')) {
+    execFileSync('cargo', ['test', ...sdkArgs, '-p', 'nsh-platform-windows', '--lib', 'yuri_inline_'], { cwd: desktopDir, env, stdio: 'inherit' });
+    process.exit(0);
+  }
+}
+execFileSync('cargo', [...cargoArgs, ...sdkArgs], { cwd: desktopDir, env, stdio: 'inherit' });
 
 const profile = release ? 'release' : 'debug';
 const exeName = process.platform === 'win32' ? 'yuri-nsh-desktop.exe' : 'yuri-nsh-desktop';
@@ -339,6 +348,7 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, path.join(winOut, 'nsh'));
   }
+  cpSync(fileURLToPath(new URL('./windows-installer.ico', import.meta.url)), path.join(winOut, 'nsh', 'icon.ico'));
   if (!withDev) {
     const otaConfig = await readDesktopOtaConfig(process.env);
     await writeDesktopOtaConfig(otaConfig, path.join(winOut, 'nsh'), { displayName });

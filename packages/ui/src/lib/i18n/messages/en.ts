@@ -1,10 +1,14 @@
 import { settingsDict } from './en.settings';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { tourMessages } from './tour';
 
 export const dict = {
   ...remoteProjectMessages.en,
+  ...assistantAutomationMessages['en'],
+  ...scheduledScriptMessages['en'],
   ...usageInsightsMessages.en,
   'chat.find.label': 'Search loaded conversation',
   'chat.find.count': '{current} / {total}',
@@ -2772,6 +2776,9 @@ export const dict = {
   'commandPalette.message.assistant': 'Assistant',
   'commandPalette.description': 'Search files, sessions, and commands.',
   'commandPalette.input.placeholder': 'Search files, sessions, commands...',
+  'commandPalette.recent.title': 'Recent searches',
+  'commandPalette.recent.clear': 'Clear',
+  'commandPalette.recent.removeAria': 'Remove {query} from recent searches',
   'commandPalette.empty.noResults': 'No results found.',
   'commandPalette.empty.searchingFiles': 'Searching files...',
   'commandPalette.item.newSession': 'New Session',
@@ -3207,6 +3214,8 @@ export const dict = {
   'onboarding.localSetup.actions.checking': 'Checking…',
   'onboarding.localSetup.actions.checkAndContinue': "I've completed installation, check and continue",
   'onboarding.localSetup.actions.checkNow': 'Check now',
+  'onboarding.localSetup.actions.install': 'Install OpenCode',
+  'onboarding.localSetup.errors.installFailed': 'Could not install OpenCode. Check your connection and try again.',
   'onboarding.localSetup.helper.checkAndContinue': 'Click to check if OpenCode CLI is available. If successful, you\'ll automatically enter the main screen.',
   'onboarding.localSetup.status.watching': 'Waiting for OpenCode',
   'onboarding.localSetup.status.autoContinue': "We'll continue automatically once it's detected.",

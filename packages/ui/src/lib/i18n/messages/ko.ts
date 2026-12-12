@@ -1,11 +1,15 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './ko.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages.ko,
+  ...assistantAutomationMessages['ko'],
+  ...scheduledScriptMessages['ko'],
   ...usageInsightsMessages.ko,
   'chat.find.label': '불러온 대화 검색',
   'chat.find.count': '{current} / {total}',
@@ -2758,6 +2762,9 @@ export const dict: Record<I18nKey, string> = {
   'commandPalette.error.sessions': '채팅 검색을 불러오지 못했습니다. 사용 가능한 결과는 계속 표시됩니다.',
   'commandPalette.description': '파일, 세션, 명령을 검색합니다.',
   'commandPalette.input.placeholder': '파일, 세션, 명령 검색…',
+  'commandPalette.recent.title': '최근 검색',
+  'commandPalette.recent.clear': '지우기',
+  'commandPalette.recent.removeAria': '최근 검색에서 {query} 삭제',
   'commandPalette.error.messages': '메시지 검색을 불러오지 못했습니다. 다른 결과는 그대로 표시됩니다.',
   'commandPalette.error.files': '파일 검색을 일시적으로 사용할 수 없습니다.',
   'commandPalette.error.filesPartial': '일부 프로젝트에서 파일을 검색하지 못했습니다.',
@@ -3206,6 +3213,8 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.localSetup.actions.checking': '확인 중…',
   'onboarding.localSetup.actions.checkAndContinue': '설치를 마쳤습니다. 확인 후 계속',
   'onboarding.localSetup.actions.checkNow': '지금 확인',
+  'onboarding.localSetup.actions.install': 'OpenCode 설치',
+  'onboarding.localSetup.errors.installFailed': 'OpenCode를 설치하지 못했습니다. 네트워크를 확인한 후 다시 시도하세요.',
   'onboarding.localSetup.helper.checkAndContinue': 'OpenCode CLI를 사용할 수 있으면 확인을 누르세요. 성공하면 자동으로 메인 화면으로 이동합니다.',
   'onboarding.localSetup.status.watching': 'OpenCode 대기 중',
   'onboarding.localSetup.status.autoContinue': '감지되면 자동으로 계속됩니다.',

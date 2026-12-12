@@ -129,6 +129,7 @@ beforeAll(() => {
       searchMessagesFrom: () => [],
       searchSessionsFrom: () => [],
     },
+    './search-recents': { recentSearches: { items: () => [], refresh: async () => {}, record: async () => {}, remove: async () => {}, clear: async () => {} } },
     '../ui/src/lib/pathNormalization': { normalizePath },
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults: (items: unknown[]) => items },
     '../ui/src/lib/search/fuzzySearch': { scoreByFuzzyQuery },

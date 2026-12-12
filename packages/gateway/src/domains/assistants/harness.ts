@@ -575,7 +575,7 @@ export async function runContactTurn(
   const granted = Array.isArray(tools) ? tools : (toolGroups ?? []).flatMap((group) => group.tools);
   const contactTools: ContactToolDefinition[] = granted.filter((tool) => tool && typeof tool.name === 'string' && !isPiCodingToolName(tool.name) && (!readOnly
     || (projectReview ? tool.name === 'read_session' || (allowProjectAssignment && tool.name === 'assign_session')
-      : ['list_projects', 'list_sessions', 'read_session', 'list_scheduled_tasks', 'get_assistant_settings', 'search_memory', 'read_memory'].includes(tool.name)
+      : ['list_projects', 'list_sessions', 'read_session', 'list_scheduled_tasks', 'list_assistant_triggers', 'get_assistant_settings', 'search_memory', 'read_memory'].includes(tool.name)
         || (allowWatchSession && tool.name === 'watch_session'))));
   // Background reviews only reply or stay silent; interactive turns may notify mid-turn.
   const conversationTools = allowSilent ? [createStaySilentTool()] : readOnly ? [] : [createNotifyUserTool()];

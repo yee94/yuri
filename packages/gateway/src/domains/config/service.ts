@@ -45,7 +45,7 @@ const WRITABLE_SETTINGS: ReadonlySet<string> = new Set(`
   nativeNotificationsEnabled notificationMode notificationTemplates notifyOnAssistants notifyOnCompletion notifyOnError
   notifyOnGoals notifyOnPermission notifyOnQuestion notifyOnScheduledTasks notifyOnSubtasks openCodeUpdateToastDismissedVersion
   openInAppId opencodeBinary padding permissionAutoAccept pinnedDirectories projectSortOrder promptNavigatorEnabled
-  providerOrder pwaAppName pwaOrientation questionAutoDelegateEnabled recentAgents recentEfforts recentModels reportUsage
+  providerOrder pwaAppName pwaOrientation questionAutoDelegateEnabled recentAgents recentEfforts recentModels recentSearches reportUsage
   responseStyleCustomInstructions responseStyleEnabled responseStylePreset securityScopedBookmarks sessionGoalEnabled
   sessionRetentionAction sessionTitleRefreshEnabled shortcutOverrides showAssistantTps showDeletionDialog
   showExpandedBashTools showOpenCodeUpdateNotifications showReasoningTraces showSplitAssistantMessageActions
@@ -115,6 +115,20 @@ export function sanitizeSettingsUpdate(changes: Body): Settings {
     if (projects !== null) result.projects = projects;
   }
   return result;
+}
+
+/**
+ * `hubProjectLayout` writes are patches for the same Hub: an empty `order` keeps the stored order and
+ * `collapsed` entries merge per project. A different `hubId` replaces the layout (cross-Hub isolation).
+ */
+export function mergeHubProjectLayout(current: Settings, changes: Settings): Settings {
+  const incoming = changes.hubProjectLayout;
+  const stored = current.hubProjectLayout;
+  if (!isRecord(incoming) || !isRecord(stored) || incoming.hubId !== stored.hubId) return changes;
+  const order = Array.isArray(incoming.order) && incoming.order.length > 0 ? incoming.order : stored.order;
+  const storedCollapsed = isRecord(stored.collapsed) ? stored.collapsed : {};
+  const incomingCollapsed = isRecord(incoming.collapsed) ? incoming.collapsed : {};
+  return { ...changes, hubProjectLayout: { ...incoming, order: Array.isArray(order) ? order : [], collapsed: { ...storedCollapsed, ...incomingCollapsed } } };
 }
 
 const BOOTSTRAP_KEYS = [
@@ -291,8 +305,8 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.get('/api/config/settings', route(async (ctx) => json(ctx.query.get('bootstrap') === 'true' ? await bootstrap() : await readSettings())));
     router.get('/api/config/settings/bootstrap', route(async () => json(await bootstrap())));
     router.put('/api/config/settings', route(async (ctx) => {
-      const changes = sanitizeSettingsUpdate(await body(ctx, 10 * 1024 * 1024));
-      const updated = await settings.persist(changes);
+      let changes = sanitizeSettingsUpdate(await body(ctx, 10 * 1024 * 1024));
+      const updated = await settings.persist((current) => (changes = mergeHubProjectLayout(current, changes)));
       await deps.onSettingsUpdated?.(changes);
       return json(formatSettingsResponse(updated));
     }));
@@ -504,6 +518,8 @@ export function createConfigService(deps: ConfigServiceDeps) {
 
     const saved = { success: true, requiresReload: false, application: 'watch' };
     const scopeOf = (value: unknown): entities.Scope => (value === 'project' ? 'project' : 'user');
+    /** `scope` routes the write; `native` carries OpenCode fields. Neither is a stored field. */
+    const entityFields = ({ scope: _scope, native, ...rest }: Body): Body => (isRecord(native) ? { ...rest, ...native } : rest);
     const emptySources = () => ({
       md: { exists: false, path: null, scope: null, fields: [] as string[] },
       json: { exists: false, path: null, scope: null, fields: [] as string[] },
@@ -556,12 +572,12 @@ export function createConfigService(deps: ConfigServiceDeps) {
       router.get(`${base}/:name`, route(async (ctx) => json(await entities.describeEntity(kind, entities.entityName(ctx.params.name), await roots(ctx)))));
       router.get(`${base}/:name/config`, route(async (ctx) => json(await entities.entityConfig(kind, entities.entityName(ctx.params.name), await roots(ctx)))));
       router.post(`${base}/:name`, route(async (ctx) => {
-        const { scope, ...input } = await body(ctx);
-        await entities.createEntity(kind, entities.entityName(ctx.params.name), input, await roots(ctx), scopeOf(scope));
+        const input = await body(ctx);
+        await entities.createEntity(kind, entities.entityName(ctx.params.name), entityFields(input), await roots(ctx), scopeOf(input.scope));
         return json(saved);
       }));
       router.patch(`${base}/:name`, route(async (ctx) => {
-        await entities.updateEntity(kind, entities.entityName(ctx.params.name), await body(ctx), await roots(ctx));
+        await entities.updateEntity(kind, entities.entityName(ctx.params.name), entityFields(await body(ctx)), await roots(ctx));
         return json(saved);
       }));
       router.delete(`${base}/:name`, route(async (ctx) => {

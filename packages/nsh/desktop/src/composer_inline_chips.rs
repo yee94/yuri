@@ -1573,26 +1573,125 @@ mod macos {
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
-    use std::rc::Rc;
+    use super::*;
+    use crate::composer_inline_chip_icons::icon_base64;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use nsh_platform_windows::{
+        ComponentContext, Components, Decoration, DecorationPlan, InputIcon, NativeComponent,
+    };
+    use std::{cell::RefCell, rc::Rc};
 
-    use nsh_platform_windows::{ComponentContext, Components, NativeComponent};
-    use serde_json::Value as JsonValue;
+    thread_local! {
+        static ICONS: RefCell<AvatarCache<InputIcon>> = RefCell::new(AvatarCache::new(64, 64 * 96 * 96 * 4));
+        static AVATARS: RefCell<AvatarCache<InputIcon>> = RefCell::new(AvatarCache::new(AVATAR_CACHE_MAX_ENTRIES, AVATAR_CACHE_MAX_BYTES));
+    }
 
-    use super::COMPONENT_NAME;
+    fn icon(chip: &Chip, rgb: u32) -> Option<InputIcon> {
+        if let Some(key) = &chip.avatar_key
+            && let Some(image) = AVATARS.with(|c| c.borrow_mut().get(key).cloned())
+        {
+            return Some(image);
+        }
+        ICONS.with(|cache| {
+            let key = format!("{}{}", chip.icon, chip.color);
+            let mut cache = cache.borrow_mut();
+            if let Some(image) = cache.get(&key) {
+                return Some(image.clone());
+            }
+            let png = STANDARD.decode(icon_base64(&chip.icon)?).ok()?;
+            let image = InputIcon::png(&png, Some(rgb))?;
+            cache.insert(key, image.clone(), 96 * 96 * 4);
+            Some(image)
+        })
+    }
 
-    /// Windowless RichEdit inputs are internal to `nsh-platform-windows`, so the
-    /// decoration registration is a safe no-op on Windows while keeping the
-    /// shared `<NativeComposerInlineChips>` component registered without warnings.
-    struct NoopInlineChipsComponent;
+    struct Registration {
+        cx: ComponentContext,
+        config: Option<PlanConfig>,
+        plan: Option<Rc<DecorationPlan>>,
+    }
 
-    impl NativeComponent for NoopInlineChipsComponent {
-        fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {}
+    impl NativeComponent for Registration {
+        fn input_decorations(&self) -> Option<Rc<DecorationPlan>> {
+            self.plan.clone()
+        }
+
+        fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+            match name {
+                "config" => {
+                    let config = parse_plan(value).filter(|p| !p.chips.is_empty());
+                    if self.config == config {
+                        return;
+                    }
+                    self.config = config;
+                }
+                "avatars" => {
+                    let Some(map) = value.and_then(JsonValue::as_object) else {
+                        return;
+                    };
+                    for (key, svg) in map.iter().take(MAX_CHIPS) {
+                        if !is_valid_avatar_key(key) || AVATARS.with(|c| c.borrow().contains(key)) {
+                            continue;
+                        }
+                        if let Some(image) = svg
+                            .as_str()
+                            .and_then(|s| rasterize_avatar_png(s, AVATAR_RASTER_PX, true))
+                            .and_then(|png| InputIcon::png(&png, None))
+                        {
+                            AVATARS.with(|c| {
+                                c.borrow_mut().insert(
+                                    key.clone(),
+                                    image,
+                                    4 * AVATAR_RASTER_PX.pow(2) as usize,
+                                )
+                            });
+                        }
+                    }
+                    if self.config.is_none() {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+            self.plan = self.config.as_ref().map(|p| {
+                let spans = p
+                    .chips
+                    .iter()
+                    .filter_map(|chip| {
+                        let rgb =
+                            u32::from_str_radix(chip.color.trim_start_matches('#'), 16).ok()?;
+                        Some(Decoration {
+                            start: chip.start,
+                            end: chip.end,
+                            rgb,
+                            bracketed: matches!(chip.kind.as_str(), "attachment" | "paste"),
+                            icon: if chip.kind == "paste" {
+                                None
+                            } else {
+                                Some(icon(chip, rgb)?)
+                            },
+                        })
+                    })
+                    .collect();
+                Rc::new(DecorationPlan {
+                    length: p.text_length,
+                    spans,
+                })
+            });
+            self.cx.invalidate_decorated_input();
+        }
     }
 
     pub fn register(components: &Components) {
         components.register(
             COMPONENT_NAME,
-            Rc::new(|_cx: ComponentContext| Box::new(NoopInlineChipsComponent)),
+            Rc::new(|cx| {
+                Box::new(Registration {
+                    cx,
+                    config: None,
+                    plan: None,
+                })
+            }),
         );
     }
 }

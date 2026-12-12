@@ -675,6 +675,11 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   });
   const highlightedModelRow = computed(() => tab === 'model' ? selectableModelRows()[highlightedIndex()] : undefined);
   const highlightedModelKey = computed(() => highlightedModelRow()?.key);
+  const hoveredModelKey = signal<string | null>(null);
+  const hoveredModelRow = computed(() => {
+    const row = highlightedModelRow();
+    return row && row.key === hoveredModelKey() ? row : undefined;
+  });
   const highlightedAgent = computed(() => tab === 'agent' ? filteredAgents()[highlightedIndex()] : undefined);
   const highlightedHasVariants = computed(() => {
     if (!showVariants()) return false;
@@ -727,6 +732,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       if (count === 0) return;
       const prev = highlightedIndex();
       const next = (prev + delta + count) % count;
+      hoveredModelKey.set(null);
       highlightedIndex.set(next);
       if (tab === 'model') {
         const targetRow = selectableModelRows()[next];
@@ -916,6 +922,10 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         onMouseEnter={() => {
           const idx = selectableModelIndex().get(row().key);
           if (idx !== undefined && untracked(highlightedIndex) !== idx) highlightedIndex.set(idx);
+          hoveredModelKey.set(row().key);
+        }}
+        onMouseLeave={() => {
+          if (untracked(hoveredModelKey) === row().key) hoveredModelKey.set(null);
         }}
       >
         <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...fb} class="flex-1 min-w-0 justify-center disabled:opacity-40" style={{ ...desktopModelButtonStyle, gap: 1 }} disabled={busyOrLocked()} onPress={() => selectModel(entry(), effectiveResolveVariant(entry(), showProvider()))}>
@@ -1135,7 +1145,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
     <If when={desktop && tab === 'model'}>
       <DesktopModelDetailOverlay
         active={() => desktop && tab === 'model' && isActive() && !variantTarget() && !desktopVariantMenu()}
-        row={highlightedModelRow}
+        row={hoveredModelRow}
         anchorFor={key => modelRowRefs.get(key) ?? null}
         scrollVersion={detailScrollVersion}
       />

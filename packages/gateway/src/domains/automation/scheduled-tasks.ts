@@ -5,21 +5,25 @@ import path from 'node:path';
 import cronParser from 'cron-parser';
 
 const { parseExpression } = cronParser;
-import { Context, Effect, Layer, Schedule, Stream } from 'effect';
+import { Context, Effect, Layer, Schedule } from 'effect';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
 import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
-import type { CanonicalEvent } from '../../core/types.ts';
 import { createSettingsStore, localProjects, projectRoots } from '../config/settings-store.ts';
 import { AssistantsService, type AssistantsServiceShape } from '../assistants/service.ts';
 import { addColumn, httpError, invalid, isPlainObject, notFound, optionalText, requireText } from '../assistants/support.ts';
+import { ScriptRunnerError, type ScriptRunner } from '../scripts/contract.ts';
+import { missingScriptDependencies, scanScriptDependencies, type ScriptDependency } from '../scripts/task-dependencies.ts';
 import { AutomationPorts, type AutomationPortsData } from './ports.ts';
+import { makeScriptRunStore } from './script-run-store.ts';
+import { generateLegacyTaskScript, type SessionTaskExecution } from './legacy-task-script.ts';
+export { parseScheduledCommandPrompt } from './legacy-task-script.ts';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 200;
 const PROMPT_MAX = 100_000;
+const SCRIPT_SOURCE_MAX = 200_000;
 export const DEFAULT_MAX_RUN_MS = 2 * 60 * 60 * 1000;
-export const DEFAULT_SETTLEMENT_POLL_MS = 2_000;
 const TASK_TITLE_MAX_LENGTH = 120;
 const SCHEDULED_TITLE_PREFIX = '[Scheduled] ';
 export const MANAGED_SCHEDULED_TASK_PATH = '/api/internal/managed-opencode/scheduled-task';
@@ -33,50 +37,19 @@ export interface ScheduledTaskSessionState {
   readonly hasActiveChildren?: boolean;
 }
 
-export interface ScheduledTaskExecutorStartInput {
-  readonly projectId: string;
-  readonly directory: string;
-  readonly runId: string;
-  readonly task: ScheduledTask;
-  readonly reuseSession: boolean;
-  readonly lastSessionId: string | null;
-}
-
-export interface ScheduledTaskExecutorResult {
-  readonly sessionId: string;
-  readonly status?: 'success' | 'error';
-  readonly error?: string;
-}
-
-export interface ScheduledTaskSessionExecutor {
-  readonly start: (input: ScheduledTaskExecutorStartInput) => Promise<ScheduledTaskExecutorResult>;
-}
-
-declare module './ports.ts' {
-  interface AutomationPortsData {
-    readonly sessionExecutor?: ScheduledTaskSessionExecutor;
-    readonly checkSessionState?: (input: {
-      sessionId: string;
-      projectPath?: string;
-    }) => Promise<ScheduledTaskSessionState | null>;
-  }
-}
-
 export type TaskSchedule =
   | { kind: 'daily'; times: string[]; timezone: string }
   | { kind: 'weekly'; times: string[]; weekdays: number[]; timezone: string }
   | { kind: 'once'; date: string; time: string; timezone: string }
   | { kind: 'cron'; cron: string; timezone: string };
 
-export interface TaskExecution {
-  prompt: string;
-  providerID: string;
-  modelID: string;
-  agent?: string;
-  variant?: string;
-  goalEnabled?: boolean;
-  reuseSession?: boolean;
+/** Legacy configuration is projected for older clients and partial writes. */
+export interface ScriptTaskExecution extends Partial<Omit<SessionTaskExecution, 'kind'>> {
+  kind: 'script';
+  source: string;
 }
+
+export type TaskExecution = SessionTaskExecution | ScriptTaskExecution;
 
 export interface ScheduledTask {
   id: string;
@@ -84,6 +57,7 @@ export interface ScheduledTask {
   enabled: boolean;
   schedule: TaskSchedule;
   execution: TaskExecution;
+  missingDependencies?: ScriptDependency[];
   state: {
     createdAt: number;
     updatedAt: number;
@@ -95,6 +69,9 @@ export interface ScheduledTask {
   };
 }
 
+export const isScriptExecution = (execution: TaskExecution): execution is ScriptTaskExecution =>
+  execution.kind === 'script';
+
 interface TaskRow {
   project_id: string;
   task_id: string;
@@ -102,6 +79,9 @@ interface TaskRow {
   enabled: number;
   schedule: string;
   execution: string;
+  legacy_execution: string | null;
+  script_state: string | null;
+  script_dependencies: string | null;
   created_at: number;
   updated_at: number;
   next_run_at: number | null;
@@ -125,6 +105,17 @@ interface RunRow {
   finished_at: number | null;
   duration_ms: number | null;
   execution_prompt: string | null;
+  caller: string | null;
+  source_snapshot: string | null;
+  trace: string | null;
+  logs: string | null;
+  result: string | null;
+  skip_reason: string | null;
+  error_code: string | null;
+  error_line: number | null;
+  trigger_id: string | null;
+  assistant_id: string | null;
+  event_json: string | null;
 }
 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -214,9 +205,20 @@ export function normalizeSchedule(value: unknown, existing?: TaskSchedule): Task
   throw invalid('schedule.kind must be daily, weekly, once, or cron', 'schedule');
 }
 
-function normalizeExecution(value: unknown, existing?: TaskExecution): TaskExecution {
+function normalizeExecution(value: unknown, existing?: ScriptTaskExecution, legacy?: SessionTaskExecution): TaskExecution {
   if (!isPlainObject(value)) throw invalid('execution is required', 'execution');
-  const merged: Record<string, unknown> = { ...existing, ...value };
+  const kind = value.kind ?? ('source' in value ? 'script' : 'session');
+  if (kind !== 'script' && kind !== 'session') throw invalid('execution.kind must be session or script', 'execution');
+  if (kind === 'script') {
+    const source = value.source ?? (existing && isScriptExecution(existing) ? existing.source : undefined);
+    if (typeof source !== 'string' || !source.trim() || source.length > SCRIPT_SOURCE_MAX) {
+      throw invalid('execution.source is required', 'execution');
+    }
+    return { kind: 'script', source };
+  }
+  // Switching form never carries fields over from the other form.
+  const { kind: _kind, ...fields } = value;
+  const merged: Record<string, unknown> = { ...legacy, ...fields };
   const prompt = merged.prompt;
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > PROMPT_MAX) {
     throw invalid('execution.prompt is required', 'execution');
@@ -239,20 +241,6 @@ function normalizeExecution(value: unknown, existing?: TaskExecution): TaskExecu
     ...(variant ? { variant } : {}),
     ...(goalEnabled ? { goalEnabled: true } : {}),
     ...(reuseSession ? { reuseSession: true } : {}),
-  };
-}
-
-export function parseScheduledCommandPrompt(prompt: string): { command: string; arguments: string } | null {
-  if (typeof prompt !== 'string') return null;
-  const trimmed = prompt.trim();
-  if (!trimmed.startsWith('/')) return null;
-  const firstLine = trimmed.split(/\r?\n/, 1)[0] ?? '';
-  const [head, ...tail] = firstLine.split(/\s+/);
-  const commandName = (head ?? '').slice(1).trim();
-  if (!commandName) return null;
-  return {
-    command: commandName,
-    arguments: tail.join(' ').trim(),
   };
 }
 
@@ -323,19 +311,7 @@ function extractErrorText(value: unknown): string | null {
   return null;
 }
 
-function readSessionStatusType(properties: Record<string, unknown>): string | null {
-  const nested = isPlainObject(properties.data) ? properties.data : undefined;
-  const candidates = [properties.status, properties.info, nested?.status, nested?.info];
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim().toLowerCase();
-    if (isPlainObject(candidate) && typeof candidate.type === 'string' && candidate.type.trim()) {
-      return candidate.type.trim().toLowerCase();
-    }
-  }
-  return null;
-}
-
-function classifyUpstreamMessageTail(messages: unknown[]): ScheduledTaskSessionState {
+export function classifyUpstreamMessageTail(messages: unknown[]): ScheduledTaskSessionState {
   if (!Array.isArray(messages) || messages.length === 0) return { settled: false };
   const readInfo = (entry: unknown) =>
     isPlainObject(entry) ? (isPlainObject(entry.info) ? entry.info : entry) : null;
@@ -385,7 +361,7 @@ const toTask = (row: TaskRow): ScheduledTask => ({
   name: row.name,
   enabled: row.enabled === 1,
   schedule: JSON.parse(row.schedule),
-  execution: JSON.parse(row.execution),
+  execution: { ...JSON.parse(row.legacy_execution ?? '{}'), ...JSON.parse(row.execution) },
   state: {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -397,8 +373,22 @@ const toTask = (row: TaskRow): ScheduledTask => ({
   },
 });
 
-/** Public run shape never carries the private prompt. */
-const toRun = (row: RunRow) => ({
+const parseJson = (text: string | null): unknown => {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+const isScriptRun = (row: RunRow) => row.source_snapshot !== null;
+
+/**
+ * Public run shape never carries the private prompt. Script runs add `caller`, `skipReason` and `result`;
+ * `detail` also adds the heavy `trace`, `logs` and `sourceSnapshot`. Session runs keep their original shape.
+ */
+const toRun = (row: RunRow, detail = false) => ({
   id: row.run_id,
   projectId: row.project_id,
   taskId: row.task_id,
@@ -411,6 +401,21 @@ const toRun = (row: RunRow) => ({
   startedAt: row.started_at,
   finishedAt: row.finished_at,
   durationMs: row.duration_ms,
+  ...(isScriptRun(row)
+    ? {
+        caller: parseJson(row.caller),
+        skipReason: row.skip_reason,
+        errorCode: row.error_code,
+        errorLine: row.error_line,
+        result: parseJson(row.result),
+        ...(row.trigger_id ? { triggerId: row.trigger_id } : {}),
+        ...(row.assistant_id ? { assistantId: row.assistant_id } : {}),
+        ...(row.event_json ? { event: parseJson(row.event_json) } : {}),
+        ...(detail
+          ? { trace: parseJson(row.trace) ?? [], logs: row.logs ?? '', sourceSnapshot: row.source_snapshot }
+          : {}),
+      }
+    : {}),
 });
 
 const encodeCursor = (row: RunRow) =>
@@ -431,6 +436,10 @@ export interface RunQuery {
   readonly limit?: string | number | null;
   readonly projectId?: string | null;
   readonly taskId?: string | null;
+  readonly triggerId?: string | null;
+  readonly assistantId?: string | null;
+  /** Include `trace`, `logs` and `sourceSnapshot` for script runs. */
+  readonly detail?: boolean;
 }
 
 export function ensureScheduledTaskSchema(db: SqliteDb): void {
@@ -451,6 +460,13 @@ export function ensureScheduledTaskSchema(db: SqliteDb): void {
   addColumn(db, 'scheduled_task_run', 'slot_at', 'INTEGER');
   addColumn(db, 'scheduled_task_run', 'result_pending', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'scheduled_task_run', 'execution_prompt', 'TEXT');
+  addColumn(db, 'scheduled_task', 'script_state', 'TEXT');
+  addColumn(db, 'scheduled_task', 'legacy_execution', 'TEXT');
+  addColumn(db, 'scheduled_task', 'script_dependencies', 'TEXT');
+  for (const column of ['caller', 'source_snapshot', 'trace', 'logs', 'result', 'skip_reason', 'error_code', 'trigger_id', 'assistant_id', 'event_json']) {
+    addColumn(db, 'scheduled_task_run', column, 'TEXT');
+  }
+  addColumn(db, 'scheduled_task_run', 'error_line', 'INTEGER');
   db.exec(`
     CREATE INDEX IF NOT EXISTS scheduled_task_run_started_desc ON scheduled_task_run (started_at DESC, run_id DESC);
     CREATE INDEX IF NOT EXISTS scheduled_task_run_project_started_desc
@@ -459,11 +475,36 @@ export function ensureScheduledTaskSchema(db: SqliteDb): void {
       ON scheduled_task_run (task_id, started_at DESC, run_id DESC);
     CREATE INDEX IF NOT EXISTS scheduled_task_run_project_task_started_desc
       ON scheduled_task_run (project_id, task_id, started_at DESC, run_id DESC);
+    CREATE INDEX IF NOT EXISTS scheduled_task_run_trigger_started_desc
+      ON scheduled_task_run (trigger_id, started_at DESC, run_id DESC) WHERE trigger_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS scheduled_task_run_pending_result ON scheduled_task_run (started_at DESC, run_id DESC)
       WHERE result_pending=1 AND status IN ('success','error');
     CREATE UNIQUE INDEX IF NOT EXISTS scheduled_task_run_scheduled_slot
       ON scheduled_task_run (project_id, task_id, slot_at) WHERE trigger = 'scheduled' AND slot_at IS NOT NULL;
   `);
+  const migrate = db.prepare('UPDATE scheduled_task SET execution=?, legacy_execution=?, script_state=?, script_dependencies=? WHERE project_id=? AND task_id=? AND execution=?');
+  const indexDependencies = db.prepare('UPDATE scheduled_task SET script_dependencies=? WHERE project_id=? AND task_id=? AND execution=? AND script_dependencies IS NULL');
+  for (const row of db.prepare('SELECT * FROM scheduled_task').all<TaskRow>()) {
+    try {
+      const execution = JSON.parse(row.execution);
+      if (execution?.kind === 'script') {
+        if (row.script_dependencies === null && typeof execution.source === 'string') {
+          indexDependencies.run(JSON.stringify(scanScriptDependencies(execution.source)), row.project_id, row.task_id, row.execution);
+        }
+        continue;
+      }
+      const legacy = normalizeExecution(execution);
+      if (isScriptExecution(legacy) || !row.project_id) throw invalid('Legacy task requires a project');
+      const source = generateLegacyTaskScript(legacy, row.project_id);
+      const state = parseJson(row.script_state);
+      migrate.run(JSON.stringify({ kind: 'script', source }), JSON.stringify(legacy), JSON.stringify({
+        ...(isPlainObject(state) ? state : {}),
+        ...(legacy.reuseSession && row.last_session_id ? { lastSessionId: row.last_session_id } : {}),
+      }), '[]', row.project_id, row.task_id, row.execution);
+    } catch {
+      console.warn('[scheduled-tasks] Legacy task could not be migrated');
+    }
+  }
 }
 
 export function isSchedulerEnabled(devMode: boolean, configured = process.env.YURI_SCHEDULER_ENABLED): boolean {
@@ -476,17 +517,15 @@ export function makeScheduledTasksService(options: {
   db: SqliteDb;
   bus: CanonicalEventBusService;
   ports?: AutomationPortsData;
-  assistants?: Pick<AssistantsServiceShape, 'reportScheduledTaskResult' | 'linkScheduledTask' | 'hasAssistant'>;
+  assistants?: Pick<AssistantsServiceShape, 'reportScheduledTaskResult' | 'linkScheduledTask' | 'unlinkScheduledTask' | 'hasAssistant'>;
   clock?: () => number;
   maxRunMs?: number;
+  /** Getter, because the runner's tasks handler depends on this service. Defaults to `ports.scriptRunner`. */
+  scriptRunner?: () => ScriptRunner | null;
 }) {
   const { config, db, bus, ports = {}, assistants, clock = Date.now, maxRunMs = DEFAULT_MAX_RUN_MS } = options;
+  const getScriptRunner = () => (options.scriptRunner ?? ports.scriptRunner)?.() ?? null;
   const settings = createSettingsStore(config);
-  const inFlight = new Set<string>();
-  const settlingRuns = new Set<string>();
-  const parentBySession = new Map<string, string>();
-  const activeSessions = new Set<string>();
-  const pendingSettlement = new Map<string, { status: 'success' | 'error'; error: string | null }>();
   /** Dev hosts keep scheduled execution off by default unless explicitly opted in via YURI_SCHEDULER_ENABLED=1. */
   const schedulerEnabled = isSchedulerEnabled(config.devMode);
   ensureScheduledTaskSchema(db);
@@ -513,7 +552,7 @@ export function makeScheduledTasksService(options: {
 
   /** Task routes without a project id resolve it here; an ambiguous id is refused. */
   const locate = (taskId: string, projectId?: string | null): TaskRow => {
-    const rows = projectId
+    const rows = projectId != null
       ? [findRow(projectId, taskId)].filter((row): row is TaskRow => Boolean(row))
       : db.prepare('SELECT * FROM scheduled_task WHERE task_id=?').all<TaskRow>(taskId);
     if (!rows.length) throw notFound('scheduled task');
@@ -521,19 +560,30 @@ export function makeScheduledTasksService(options: {
     return rows[0]!;
   };
 
+  const readTask = (row: TaskRow): ScheduledTask => {
+    const task = toTask(row);
+    if (!ports.hasPluginTool || !isScriptExecution(task.execution) || row.script_dependencies === '[]') return task;
+    const saved = parseJson(row.script_dependencies);
+    const dependencies = Array.isArray(saved) ? saved as ScriptDependency[] : scanScriptDependencies(task.execution.source);
+    const missing = missingScriptDependencies(dependencies, (dependency) =>
+      dependency.kind === 'plugin' ? ports.hasPluginTool!(dependency.pluginId, dependency.tool) : undefined);
+    return missing.length ? { ...task, missingDependencies: missing } : task;
+  };
+
+  /** `undefined` lists every task; `''` lists the global (projectless) script tasks. */
   const list = (projectId?: string) =>
-    (projectId
+    (projectId !== undefined
       ? db.prepare('SELECT * FROM scheduled_task WHERE project_id=? ORDER BY created_at, task_id').all<TaskRow>(projectId)
       : db.prepare('SELECT * FROM scheduled_task ORDER BY project_id, created_at, task_id').all<TaskRow>()
-    ).map((row) => ({ projectId: row.project_id, task: toTask(row) }));
+    ).map((row) => ({ projectId: row.project_id, task: readTask(row) }));
 
   const listForProject = async (projectId: string) => {
-    await requireProject(projectId);
+    if (projectId) await requireProject(projectId);
     return list(projectId).map((entry) => entry.task);
   };
 
   const upsert = async (projectId: string, input: Record<string, unknown>) => {
-    await requireProject(projectId);
+    if (projectId) await requireProject(projectId);
     const taskId = optionalText(input.id, 'id') ?? `task_${randomUUID()}`;
     const existing = findRow(projectId, taskId);
     const previous = existing ? toTask(existing) : undefined;
@@ -541,8 +591,16 @@ export function makeScheduledTasksService(options: {
     const enabled = typeof input.enabled === 'boolean' ? input.enabled : (previous?.enabled ?? true);
     const schedule =
       input.schedule === undefined && previous ? previous.schedule : normalizeSchedule(input.schedule, previous?.schedule);
-    const execution =
-      input.execution === undefined && previous ? previous.execution : normalizeExecution(input.execution, previous?.execution);
+    const prior = existing ? parseJson(existing.execution) as TaskExecution | null : null;
+    const previousLegacy = existing ? parseJson(existing.legacy_execution) as SessionTaskExecution | null : null;
+    const normalized = input.execution === undefined && prior ? prior : normalizeExecution(input.execution,
+      prior && isScriptExecution(prior) ? prior : undefined, previousLegacy ?? (prior && !isScriptExecution(prior) ? prior : undefined));
+    // Only the session form needs a project; script tasks may be global.
+    if (!projectId && !isScriptExecution(normalized)) throw notFound('project');
+    const legacy = !isScriptExecution(normalized) ? normalized : prior && isScriptExecution(prior) && normalized.source === prior.source ? previousLegacy : null;
+    const execution = isScriptExecution(normalized) ? normalized : { kind: 'script', source: generateLegacyTaskScript(normalized, projectId) };
+    const dependencies = prior && isScriptExecution(prior) && prior.source === execution.source && existing?.script_dependencies != null
+      ? existing.script_dependencies : JSON.stringify(scanScriptDependencies(execution.source));
     const assistantID = optionalText(input.assistantID, 'assistantID');
     if (assistantID && !assistants?.hasAssistant(assistantID)) throw notFound('assistant');
     const now = clock();
@@ -551,16 +609,17 @@ export function makeScheduledTasksService(options: {
       !previous || previous.enabled !== enabled || JSON.stringify(previous.schedule) !== JSON.stringify(schedule);
     const nextRunAt = !enabled ? null : reschedule ? computeNextRunAt(schedule, now) : previous.state.nextRunAt;
     db.prepare(
-      `INSERT INTO scheduled_task(project_id,task_id,name,enabled,schedule,execution,created_at,updated_at,next_run_at)
-       VALUES (?,?,?,?,?,?,?,?,?)
+      `INSERT INTO scheduled_task(project_id,task_id,name,enabled,schedule,execution,created_at,updated_at,next_run_at,legacy_execution,script_dependencies)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(project_id,task_id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,
-         schedule=excluded.schedule,execution=excluded.execution,updated_at=excluded.updated_at,next_run_at=excluded.next_run_at`,
-    ).run(projectId, taskId, name, enabled ? 1 : 0, JSON.stringify(schedule), JSON.stringify(execution), now, now, nextRunAt);
+         schedule=excluded.schedule,execution=excluded.execution,updated_at=excluded.updated_at,next_run_at=excluded.next_run_at,
+         legacy_execution=excluded.legacy_execution,script_dependencies=excluded.script_dependencies`,
+    ).run(projectId, taskId, name, enabled ? 1 : 0, JSON.stringify(schedule), JSON.stringify(execution), now, now, nextRunAt, legacy ? JSON.stringify(legacy) : null, dependencies);
     if (assistantID) assistants!.linkScheduledTask(assistantID, projectId, taskId);
     await emitChanged({ projectId, taskId, change: previous ? 'updated' : 'created' });
     return {
       created: !previous,
-      task: toTask(findRow(projectId, taskId)!),
+      task: readTask(findRow(projectId, taskId)!),
       tasks: list(projectId).map((e) => e.task),
       schedulerSynced: true,
     };
@@ -574,7 +633,10 @@ export function makeScheduledTasksService(options: {
 
   const remove = async (taskId: string, projectId?: string | null) => {
     const row = locate(taskId, projectId);
-    db.prepare('DELETE FROM scheduled_task WHERE project_id=? AND task_id=?').run(row.project_id, row.task_id);
+    db.transaction(() => {
+      db.prepare('DELETE FROM scheduled_task WHERE project_id=? AND task_id=?').run(row.project_id, row.task_id);
+      assistants?.unlinkScheduledTask(row.project_id, row.task_id);
+    });
     await emitChanged({ projectId: row.project_id, taskId: row.task_id, change: 'deleted' });
     return {
       deleted: true,
@@ -593,101 +655,120 @@ export function makeScheduledTasksService(options: {
     db.prepare("UPDATE scheduled_task_run SET result_pending=0 WHERE run_id=? AND status IN ('success','error')").run(runId);
   };
 
-  const finishRun = async (runId: string, status: 'success' | 'error', error?: string | null) => {
-    const finishedAt = clock();
-    const message = status === 'error' ? (error?.trim().slice(0, 2000) || 'Unknown error') : null;
-    const changed = db
+  const reportResult = async (runId: string) => {
+    const row = findRun(runId);
+    if (!row) return;
+    const result = parseJson(row.result);
+    const outputSummary = isPlainObject(result) && typeof result.outputSummary === 'string' ? result.outputSummary.slice(0, 1200) : undefined;
+    const handled = await assistants?.reportScheduledTaskResult({ ...toRun(row), prompt: row.execution_prompt, outputSummary }).catch(() => false);
+    if (handled) acknowledgeResult(runId);
+  };
+
+  const scriptRunStore = makeScriptRunStore(db, { bus, clock, onFinished: reportResult });
+
+  /** Records a run that never reached the runner (`skipped` for overlap, `error` when it could not start). */
+  const recordTerminalScriptRun = async (
+    row: TaskRow,
+    task: ScheduledTask,
+    trigger: 'manual' | 'scheduled',
+    slotAt: number | null,
+    outcome: { status: 'skipped'; skipReason: string } | { status: 'error'; code: string; error: string },
+  ) => {
+    const runId = `run_${randomUUID()}`;
+    const now = clock();
+    const error = outcome.status === 'error' ? outcome.error.slice(0, 2000) : null;
+    const claimed = db
       .prepare(
-        `UPDATE scheduled_task_run SET status=?, error=?, finished_at=?, duration_ms=MAX(0, ? - started_at), result_pending=1
-         WHERE run_id=? AND status='running'`,
+        `INSERT OR IGNORE INTO scheduled_task_run
+           (run_id,project_id,task_id,task_name,trigger,status,error,started_at,finished_at,duration_ms,slot_at,
+            result_pending,caller,source_snapshot,skip_reason,execution_prompt,error_code)
+         VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)`,
       )
-      .run(status, message, finishedAt, finishedAt, runId).changes;
-    if (!changed) return null;
-    const row = findRun(runId)!;
-    db.prepare(
-      `UPDATE scheduled_task
-       SET last_status=?, last_error=?, last_run_at=COALESCE(last_run_at, ?), last_session_id=COALESCE(?, last_session_id), updated_at=?
-       WHERE project_id=? AND task_id=?`,
-    ).run(status, message, row.started_at, row.session_id, finishedAt, row.project_id, row.task_id);
-    if (row.session_id) {
-      pendingSettlement.delete(row.session_id);
-      activeSessions.delete(row.session_id);
+      .run(
+        runId,
+        row.project_id,
+        row.task_id,
+        task.name,
+        trigger,
+        outcome.status,
+        error,
+        now,
+        now,
+        slotAt,
+        outcome.status === 'error' ? 1 : 0,
+        JSON.stringify({ kind: 'user' }),
+        (task.execution as ScriptTaskExecution).source,
+        outcome.status === 'skipped' ? outcome.skipReason : null,
+        task.execution.prompt ?? null,
+        outcome.status === 'error' ? outcome.code : null,
+      ).changes;
+    if (!claimed) return null;
+    // A skipped overlap must not overwrite the status of the run that is still going.
+    if (outcome.status === 'error') {
+      db.prepare('UPDATE scheduled_task SET last_run_at=?, last_status=?, last_error=? WHERE project_id=? AND task_id=?').run(
+        now,
+        'error',
+        error,
+        row.project_id,
+        row.task_id,
+      );
     }
     await emitRan({
       projectId: row.project_id,
       taskId: row.task_id,
       runId,
-      ranAt: finishedAt,
-      status,
-      ...(row.session_id ? { sessionId: row.session_id } : {}),
-      ...(message ? { error: message } : {}),
+      ranAt: now,
+      status: outcome.status,
+      ...(error ? { error } : {}),
     });
-    // The result stays pending until a linked assistant has durably accepted it.
-    const handled = await assistants
-      ?.reportScheduledTaskResult({ ...toRun(row), prompt: row.execution_prompt })
-      .catch(() => false);
-    if (handled) acknowledgeResult(runId);
+    if (outcome.status === 'error') await reportResult(runId);
     return toRun(findRun(runId)!);
   };
 
-  const run = async (row: TaskRow, trigger: 'manual' | 'scheduled', slotAt: number | null = null) => {
-    const executor = ports.sessionExecutor ?? ports.executor;
-    if (!executor) throw httpError(503, 'executor_unavailable', 'Scheduled task execution is unavailable');
-    const key = JSON.stringify([row.project_id, row.task_id]);
-    if (inFlight.has(key)) throw httpError(409, 'already_running', 'Schedule already running');
-    inFlight.add(key);
-    try {
-      const project = await requireProject(row.project_id);
-      const task = toTask(row);
-      const directory = project.paths[0] ?? null;
-      if (!directory) throw httpError(409, 'project_directory_missing', 'Project has no directory');
-      const runId = `run_${randomUUID()}`;
-      const startedAt = clock();
-      // The unique scheduled slot is the cross-process claim.
-      const claimed = db
-        .prepare(
-          `INSERT OR IGNORE INTO scheduled_task_run
-             (run_id,project_id,task_id,task_name,trigger,status,directory,started_at,slot_at,result_pending,execution_prompt)
-           VALUES (?,?,?,?,?,'running',?,?,?,1,?)`,
-        )
-        .run(runId, row.project_id, row.task_id, task.name, trigger, directory, startedAt, slotAt, task.execution.prompt).changes;
-      if (!claimed) return null;
-      db.prepare(
-        "UPDATE scheduled_task SET last_run_at=?, last_status='running', last_error=NULL WHERE project_id=? AND task_id=?",
-      ).run(startedAt, row.project_id, row.task_id);
-      await emitRan({
-        projectId: row.project_id,
-        taskId: row.task_id,
-        runId,
-        ranAt: startedAt,
-        status: 'running',
+  /**
+   * Dispatches a script task through the runner and returns once the run is recorded as `running`
+   * (completion is persisted by the run store). Manual overlap throws `httpError(409, 'already_running')`,
+   * preserving the schedule API's conflict response.
+   */
+  const runScriptTask = async (row: TaskRow, trigger: 'manual' | 'scheduled', slotAt: number | null) => {
+    const task = toTask(row);
+    const execution = task.execution as ScriptTaskExecution;
+    const runner = getScriptRunner();
+    if (!runner) {
+      return recordTerminalScriptRun(row, task, trigger, slotAt, {
+        status: 'error',
+        code: 'runtime_unavailable',
+        error: 'Script runtime is unavailable',
       });
-      try {
-        const startInput: ScheduledTaskExecutorStartInput = {
-          projectId: row.project_id,
-          directory,
-          runId,
-          task,
-          reuseSession: task.execution.reuseSession === true,
-          lastSessionId: task.state.lastSessionId,
-        };
-        const started = await executor.start(startInput);
-        if (started.sessionId) {
-          db.prepare('UPDATE scheduled_task_run SET session_id=? WHERE run_id=?').run(started.sessionId, runId);
-          db.prepare('UPDATE scheduled_task SET last_session_id=? WHERE project_id=? AND task_id=?').run(
-            started.sessionId,
-            row.project_id,
-            row.task_id,
-          );
-        }
-        if (started.status) await finishRun(runId, started.status, started.error);
-      } catch (error) {
-        await finishRun(runId, 'error', errorMessage(error));
-      }
-      return toRun(findRun(runId)!);
-    } finally {
-      inFlight.delete(key);
     }
+    try {
+      const handle = await runner.start({
+        source: execution.source,
+        name: task.name,
+        trigger,
+        caller: { kind: 'user' },
+        task: { taskId: row.task_id, projectId: row.project_id, name: task.name },
+        ...(row.legacy_execution ? { timeoutMs: maxRunMs } : {}),
+        ...(slotAt !== null ? { scheduledAt: slotAt } : {}),
+      });
+      handle.done.catch(() => undefined);
+      const started = findRun(handle.runId);
+      return started ? toRun(started) : null;
+    } catch (error) {
+      if (error instanceof ScriptRunnerError && error.code === 'overlap') {
+        if (trigger === 'manual') throw httpError(409, 'already_running', 'Schedule already running');
+        return recordTerminalScriptRun(row, task, trigger, slotAt, { status: 'skipped', skipReason: 'overlap' });
+      }
+      return recordTerminalScriptRun(row, task, trigger, slotAt, { status: 'error', code: 'start_failed', error: errorMessage(error) });
+    }
+  };
+
+  const run = async (row: TaskRow, trigger: 'manual' | 'scheduled', slotAt: number | null = null) => {
+    const execution = parseJson(row.execution) as TaskExecution | null;
+    if (!execution || !isScriptExecution(execution)) {
+      throw httpError(503, 'task_migration_required', 'Scheduled task could not be migrated');
+    }
+    return runScriptTask(row, trigger, slotAt);
   };
 
   const runNow = async (taskId: string, projectId?: string | null) => {
@@ -744,316 +825,6 @@ export function makeScheduledTasksService(options: {
     }
   };
 
-  const isDescendantOf = (sessionId: string, ancestorId: string): boolean => {
-    let current = parentBySession.get(sessionId);
-    const seen = new Set<string>([sessionId]);
-    while (current) {
-      if (current === ancestorId) return true;
-      if (seen.has(current)) return false;
-      seen.add(current);
-      current = parentBySession.get(current);
-    }
-    return false;
-  };
-
-  const hasTrackedActiveDescendant = (rootSessionId: string): boolean => {
-    for (const activeId of activeSessions) {
-      if (activeId !== rootSessionId && isDescendantOf(activeId, rootSessionId)) return true;
-    }
-    return false;
-  };
-
-  const ancestorsOf = (sessionId: string): string[] => {
-    const ancestors: string[] = [];
-    let current = parentBySession.get(sessionId);
-    const seen = new Set<string>([sessionId]);
-    while (current && !seen.has(current)) {
-      seen.add(current);
-      ancestors.push(current);
-      current = parentBySession.get(current);
-    }
-    return ancestors;
-  };
-
-  const checkUpstreamFamilyBusy = async (
-    rootSessionId: string,
-    directory?: string,
-    includeSelf = true,
-  ): Promise<'busy' | 'clear' | 'unavailable'> => {
-    if (!ports.upstream) return 'unavailable';
-    try {
-      const activeRes = await ports.upstream('/api/session/active', { directory });
-      if (!activeRes.ok) return 'unavailable';
-      const raw =
-        isPlainObject(activeRes.body) && isPlainObject(activeRes.body.data)
-          ? activeRes.body.data
-          : isPlainObject(activeRes.body)
-            ? activeRes.body
-            : null;
-      if (!raw) return 'unavailable';
-      if (includeSelf && Object.prototype.hasOwnProperty.call(raw, rootSessionId)) return 'busy';
-      const activeIds = Object.keys(raw).filter((id) => id !== rootSessionId);
-      for (const activeId of activeIds) {
-        let current: string | null = activeId;
-        const seen = new Set<string>();
-        while (current) {
-          if (current === rootSessionId) return 'busy';
-          if (seen.has(current)) return 'busy';
-          seen.add(current);
-          const cached = parentBySession.get(current);
-          if (cached) {
-            current = cached;
-            continue;
-          }
-          const sessionRes = await ports.upstream(`/api/session/${encodeURIComponent(current)}`, { directory });
-          const info =
-            isPlainObject(sessionRes.body) && isPlainObject(sessionRes.body.data)
-              ? sessionRes.body.data
-              : isPlainObject(sessionRes.body)
-                ? sessionRes.body
-                : null;
-          if (!sessionRes.ok || !info || info.id !== current) return 'busy';
-          const parentId = typeof info.parentID === 'string' && info.parentID ? info.parentID : null;
-          if (parentId) parentBySession.set(current, parentId);
-          current = parentId;
-        }
-      }
-      return 'clear';
-    } catch {
-      return 'unavailable';
-    }
-  };
-
-  const probeUpstreamSessionState = async (
-    sessionId: string,
-    directory?: string,
-  ): Promise<ScheduledTaskSessionState | null> => {
-    if (!ports.upstream) return null;
-    const family = await checkUpstreamFamilyBusy(sessionId, directory, true);
-    if (family === 'busy') return { settled: false, hasActiveChildren: true };
-    if (family === 'unavailable') return null;
-    try {
-      const messagesRes = await ports.upstream(
-        `/api/session/${encodeURIComponent(sessionId)}/message?limit=50&order=desc`,
-        { directory },
-      );
-      if (messagesRes.status === 404) {
-        return { settled: true, status: 'failed', error: 'session not found' };
-      }
-      if (!messagesRes.ok) return null;
-      const body = messagesRes.body as Record<string, unknown> | unknown[];
-      const messages = Array.isArray(body) ? body : isPlainObject(body) && Array.isArray(body.data) ? body.data : null;
-      if (!messages) return null;
-      return classifyUpstreamMessageTail(messages);
-    } catch {
-      return null;
-    }
-  };
-
-  const settleRunningRows = async (
-    rows: ReadonlyArray<RunRow>,
-    status: 'success' | 'error',
-    error: string | null,
-  ) => {
-    for (const row of rows) {
-      if (settlingRuns.has(row.run_id)) continue;
-      settlingRuns.add(row.run_id);
-      try {
-        await finishRun(row.run_id, status, error);
-      } finally {
-        settlingRuns.delete(row.run_id);
-      }
-    }
-  };
-
-  const trySettleSession = async (
-    sessionId: string,
-    rows: ReadonlyArray<RunRow>,
-    candidate: { status: 'success' | 'error'; error: string | null },
-  ) => {
-    if (!rows.length) return;
-    if (hasTrackedActiveDescendant(sessionId)) {
-      pendingSettlement.set(sessionId, candidate);
-      return;
-    }
-    const directory = rows[0]?.directory ?? undefined;
-    if (ports.checkSessionState) {
-      let state: ScheduledTaskSessionState | null;
-      try {
-        state = await ports.checkSessionState({ sessionId, projectPath: directory });
-      } catch {
-        pendingSettlement.set(sessionId, candidate);
-        return;
-      }
-      if (state !== null) {
-        if (state.hasActiveChildren === true || state.settled !== true) {
-          pendingSettlement.set(sessionId, candidate);
-          return;
-        }
-        const finalStatus: 'success' | 'error' =
-          state.status === 'failed' ? 'error' : state.status === 'succeeded' ? 'success' : candidate.status;
-        const finalError =
-          finalStatus === 'error' ? (state.error ?? candidate.error ?? 'scheduled run failed') : null;
-        pendingSettlement.delete(sessionId);
-        await settleRunningRows(rows, finalStatus, finalError);
-        return;
-      }
-    } else if (ports.upstream && candidate.status === 'success') {
-      const family = await checkUpstreamFamilyBusy(sessionId, directory, false);
-      if (family === 'busy') {
-        pendingSettlement.set(sessionId, candidate);
-        return;
-      }
-    }
-    pendingSettlement.delete(sessionId);
-    await settleRunningRows(rows, candidate.status, candidate.error);
-  };
-
-  const handleEvent = async (event: CanonicalEvent) => {
-    const properties = isPlainObject(event.properties) ? event.properties : {};
-    const nestedData = isPlainObject(properties.data) ? properties.data : undefined;
-    const info = isPlainObject(properties.info) ? properties.info : nestedData ?? properties;
-    const sessionId =
-      event.sessionId ??
-      (typeof properties.sessionID === 'string' && properties.sessionID ? properties.sessionID : undefined) ??
-      (typeof properties.sessionId === 'string' && properties.sessionId ? properties.sessionId : undefined) ??
-      (typeof nestedData?.sessionID === 'string' && nestedData.sessionID ? nestedData.sessionID : undefined) ??
-      (typeof info.id === 'string' && info.id ? info.id : undefined);
-    const parentId =
-      typeof info.parentID === 'string' && info.parentID
-        ? info.parentID
-        : typeof properties.parentID === 'string' && properties.parentID
-          ? properties.parentID
-          : undefined;
-    if (sessionId && parentId && sessionId !== parentId) {
-      parentBySession.set(sessionId, parentId);
-    }
-    if (!sessionId) return;
-
-    const type = event.type;
-    if (type === 'session.deleted') {
-      activeSessions.delete(sessionId);
-      parentBySession.delete(sessionId);
-      pendingSettlement.delete(sessionId);
-      return;
-    }
-
-    const statusType = type === 'session.status' ? readSessionStatusType(properties) : null;
-    const interruptReason =
-      typeof properties.reason === 'string'
-        ? properties.reason
-        : typeof nestedData?.reason === 'string'
-          ? nestedData.reason
-          : null;
-
-    if (
-      type === 'turn.started' ||
-      type === 'session.execution.started' ||
-      (type === 'session.status' && (statusType === 'busy' || statusType === 'running' || statusType === 'retry')) ||
-      (type === 'session.execution.interrupted' && interruptReason === 'shutdown')
-    ) {
-      activeSessions.add(sessionId);
-      pendingSettlement.delete(sessionId);
-      return;
-    }
-
-    const candidateStatus: 'success' | 'error' | null =
-      type === 'turn.completed' ||
-      type === 'session.execution.succeeded' ||
-      type === 'session.idle' ||
-      (type === 'session.status' && statusType === 'idle')
-        ? 'success'
-        : type === 'turn.failed' ||
-            type === 'turn.interrupted' ||
-            type === 'session.execution.failed' ||
-            type === 'session.execution.interrupted' ||
-            type === 'session.error' ||
-            (type === 'session.status' && statusType === 'error')
-          ? 'error'
-          : null;
-    if (!candidateStatus) return;
-
-    activeSessions.delete(sessionId);
-    const candidateError =
-      candidateStatus === 'error'
-        ? (extractErrorText(
-            properties.error ??
-              (isPlainObject(properties.status) ? properties.status.error : undefined) ??
-              nestedData?.error ??
-              properties.message,
-          ) ??
-            (type === 'session.execution.interrupted' && interruptReason
-              ? `session execution interrupted: ${interruptReason}`
-              : type === 'session.status'
-                ? 'session.status:error'
-                : type))
-        : null;
-
-    const rows = db
-      .prepare("SELECT * FROM scheduled_task_run WHERE session_id=? AND status='running'")
-      .all<RunRow>(sessionId);
-    if (rows.length > 0) {
-      await trySettleSession(sessionId, rows, { status: candidateStatus, error: candidateError });
-    }
-
-    for (const ancestorId of ancestorsOf(sessionId)) {
-      const deferred = pendingSettlement.get(ancestorId);
-      if (!deferred || activeSessions.has(ancestorId)) continue;
-      const ancestorRows = db
-        .prepare("SELECT * FROM scheduled_task_run WHERE session_id=? AND status='running'")
-        .all<RunRow>(ancestorId);
-      if (ancestorRows.length > 0) {
-        await trySettleSession(ancestorId, ancestorRows, deferred);
-      } else {
-        pendingSettlement.delete(ancestorId);
-      }
-    }
-  };
-
-  /** Polls running runs for missed settlement events, family completion, and max-run timeouts. */
-  const pollRunningRuns = async () => {
-    const runningRows = db
-      .prepare("SELECT * FROM scheduled_task_run WHERE status='running' ORDER BY started_at ASC, run_id ASC")
-      .all<RunRow>();
-    if (!runningRows.length) return;
-    const now = clock();
-    for (const row of runningRows) {
-      if (settlingRuns.has(row.run_id)) continue;
-      if (now - row.started_at >= maxRunMs) {
-        await settleRunningRows([row], 'error', 'schedule run timed out');
-        continue;
-      }
-      if (!row.session_id) continue;
-      if (hasTrackedActiveDescendant(row.session_id)) continue;
-
-      let state: ScheduledTaskSessionState | null = null;
-      if (ports.checkSessionState) {
-        try {
-          state = await ports.checkSessionState({
-            sessionId: row.session_id,
-            projectPath: row.directory ?? undefined,
-          });
-        } catch {
-          continue;
-        }
-      } else if (ports.upstream) {
-        state = await probeUpstreamSessionState(row.session_id, row.directory ?? undefined);
-      }
-
-      if (!state || !state.settled || state.hasActiveChildren === true) continue;
-      const deferred = pendingSettlement.get(row.session_id);
-      const finalStatus: 'success' | 'error' =
-        state.status === 'failed'
-          ? 'error'
-          : state.status === 'succeeded'
-            ? 'success'
-            : (deferred?.status ?? 'success');
-      const finalError =
-        finalStatus === 'error' ? (state.error ?? deferred?.error ?? 'scheduled run failed') : null;
-      await settleRunningRows([row], finalStatus, finalError);
-    }
-  };
-
   const queryRuns = (query: RunQuery, pendingOnly: boolean) => {
     const limit = query.limit == null || query.limit === '' ? DEFAULT_LIMIT : Number(query.limit);
     if (!Number.isInteger(limit) || limit < 1) throw invalid('Invalid limit', 'limit');
@@ -1061,9 +832,23 @@ export function makeScheduledTasksService(options: {
     const filters: string[] = [];
     const params: unknown[] = [];
     if (pendingOnly) filters.push("result_pending=1 AND status IN ('success','error')");
-    const projectId = typeof query.projectId === 'string' ? query.projectId.trim() : '';
+    const projectId = typeof query.projectId === 'string' ? query.projectId.trim() : null;
     const taskId = typeof query.taskId === 'string' ? query.taskId.trim() : '';
-    if (projectId) {
+    const triggerId = typeof query.triggerId === 'string' ? query.triggerId.trim() : '';
+    const assistantId = typeof query.assistantId === 'string' ? query.assistantId.trim() : '';
+    if (triggerId) {
+      filters.push('trigger_id=?');
+      params.push(triggerId);
+      if (assistantId) {
+        filters.push('assistant_id=?');
+        params.push(assistantId);
+      }
+    } else {
+      // Assistant trigger runs live in the same run table so `/api/yuri/scripts/runs/:id` works uniformly,
+      // but stay out of scheduled-task history unless queried explicitly by `triggerId`.
+      filters.push('trigger_id IS NULL');
+    }
+    if (projectId !== null) {
       filters.push('project_id=?');
       params.push(projectId);
     }
@@ -1085,10 +870,25 @@ export function makeScheduledTasksService(options: {
     const page = rows.slice(0, size);
     const hasMore = rows.length > size;
     return {
-      runs: page.map((row) => (pendingOnly ? { ...toRun(row), prompt: row.execution_prompt } : toRun(row))),
+      runs: page.map((row) =>
+        pendingOnly ? { ...toRun(row), prompt: row.execution_prompt } : toRun(row, query.detail === true),
+      ),
       nextCursor: hasMore ? encodeCursor(page[page.length - 1]!) : null,
       complete: !hasMore,
     };
+  };
+
+  /** One run with script detail (`trace`, `logs`, `sourceSnapshot`), or `null` when unknown. */
+  const getRun = (runId: string) => {
+    const row = findRun(runId);
+    return row ? toRun(row, true) : null;
+  };
+
+  /** `false` when the run is unknown, not a script run, already finished, or the runner no longer owns it. */
+  const cancelRun = (runId: string): boolean => {
+    const row = findRun(runId);
+    if (!row || row.status !== 'running' || !isScriptRun(row)) return false;
+    return getScriptRunner()?.cancel(runId) ?? false;
   };
 
   const status = () => {
@@ -1099,7 +899,7 @@ export function makeScheduledTasksService(options: {
       schedulerEnabled,
       ...(schedulerEnabled ? {} : { disabledReason: 'dev_mode' }),
       nativeAutomationsDisabled: config.disableOpenCodeNativeAutomations,
-      executionAvailable: Boolean(ports.sessionExecutor ?? ports.executor),
+      executionAvailable: Boolean(getScriptRunner()),
       hasEnabledScheduledTasks: enabled > 0,
       hasRunningScheduledTasks: running > 0,
       enabledScheduledTasksCount: enabled,
@@ -1194,7 +994,7 @@ export function makeScheduledTasksService(options: {
     listForProject,
     get: (taskId: string, projectId?: string | null) => {
       const row = locate(taskId, projectId);
-      return { projectId: row.project_id, task: toTask(row) };
+      return { projectId: row.project_id, task: readTask(row) };
     },
     upsert,
     patch,
@@ -1203,11 +1003,12 @@ export function makeScheduledTasksService(options: {
     runNow,
     tick,
     resume,
-    finishRun,
-    handleEvent,
-    pollRunningRuns,
     listRuns: (query: RunQuery = {}) => queryRuns(query, false),
     listPendingResults: (query: RunQuery = {}) => queryRuns(query, true),
+    getRun,
+    cancelRun,
+    scriptRunStore,
+    recoverInterruptedScriptRuns: () => scriptRunStore.recoverInterrupted(),
     acknowledgeResult,
     status,
     managedTool,
@@ -1230,34 +1031,12 @@ export const ScheduledTasksServiceLive = Layer.effect(
     const assistants = yield* AssistantsService;
     const db = yield* sqlite.open(config.scheduledTasksDbPath);
     const service = makeScheduledTasksService({ config, db, bus, ports, assistants });
-    const SCHED_SKIP_TYPES = new Set([
-      'message.part.delta',
-      'message.part.updated',
-      'message.part.removed',
-      'session.text.delta',
-      'session.reasoning.delta',
-      'session.next.reasoning.delta',
-      'session.tool.input.delta',
-      'session.compaction.delta',
-    ]);
-    const onBusEvent = (event: Parameters<typeof service.handleEvent>[0]) => {
-      if (SCHED_SKIP_TYPES.has(event.type)) return;
-      void service.handleEvent(event).catch(() => console.warn('[scheduled-tasks] event handling failed'));
-    };
-    if (bus.onEvent) {
-      const unsubscribe = bus.onEvent(onBusEvent);
-      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
-    } else {
-      yield* bus.subscribe().pipe(
-        Stream.runForEach((event) =>
-          Effect.promise(() => service.handleEvent(event).catch(() => console.warn('[scheduled-tasks] event handling failed'))),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-    }
     yield* Effect.promise(() =>
-      service.pollRunningRuns().catch(() => console.warn('[scheduled-tasks] settlement poll failed')),
-    ).pipe(Effect.repeat(Schedule.spaced(DEFAULT_SETTLEMENT_POLL_MS)), Effect.forkScoped);
+      service.recoverInterruptedScriptRuns().catch(() => {
+        console.warn('[scheduled-tasks] script run recovery failed');
+        return 0;
+      }),
+    );
     if (service.schedulerEnabled) {
       service.resume();
       yield* Effect.promise(() => service.tick().catch(() => console.warn('[scheduled-tasks] tick failed'))).pipe(

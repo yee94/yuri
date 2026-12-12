@@ -28,6 +28,7 @@ import {
 import { hasMacGlass } from './glass-surface';
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
+import { windowsCaption } from './windows-caption';
 import { createStore } from './kit/store';
 import {
   forgetDesktopImageLoaded,
@@ -1077,7 +1078,11 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   cleanup(() => { epoch += 1; settleToken += 1; });
   if (props.open !== true) { dismissalPending = true; settleWhenGone(); }
 
-  const topInset = () => safeArea().top + (desktop() ? 16 : 8);
+  const topInset = () => {
+    const inset = safeArea().top + (desktop() ? 16 : 8);
+    // The full-screen dialog uses window points, outside the workspace zoom viewport.
+    return platform.os === 'windows' ? Math.max(inset, windowsCaption().height + 8) : inset;
+  };
   const sideInset = () => (desktop() ? 22 : 12);
   const bottomInset = () => safeArea().bottom + (desktop() ? 22 : 12);
   const closeOrbSize = () => (desktop() ? 44 : 40);

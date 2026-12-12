@@ -1,3 +1,4 @@
+import { makeScheduledTaskTestRunner } from './scheduled-task-test-runner.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -12,7 +13,8 @@ import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import { createCustomizationSkillInstaller } from '../gui-customization/session-skill.ts';
 import type { SkillSessionClient } from '../gui-customization/skill-caller.ts';
-import { makeScheduledTasksService, type ScheduledTask } from './scheduled-tasks.ts';
+import type { ScriptRunRequest, ScriptRunner } from '../scripts/contract.ts';
+import { makeScheduledTasksService } from './scheduled-tasks.ts';
 import {
   createScheduledTaskSessionSkill,
   SCHEDULED_TASK_SKILL_KEY,
@@ -20,7 +22,7 @@ import {
   SCHEDULED_TASKS_SKILL_PATH,
 } from './scheduled-tasks-session-skill.ts';
 
-function runCommand(command: string, input?: unknown): Promise<{ code: number | null; stdout: string; stderr: string; value: any }> {
+function runCommand(command: string, input?: unknown, rawInput?: string): Promise<{ code: number | null; stdout: string; stderr: string; value: any }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, { shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
@@ -36,7 +38,7 @@ function runCommand(command: string, input?: unknown): Promise<{ code: number | 
         reject(new Error(`Failed to parse CLI output (code=${code}): stdout=${stdout} stderr=${stderr} (${String(error)})`));
       }
     });
-    child.stdin.end(input === undefined ? '' : JSON.stringify(input));
+    child.stdin.end(rawInput ?? (input === undefined ? '' : JSON.stringify(input)));
   });
 }
 
@@ -124,16 +126,10 @@ describe('scheduled-tasks session-skill', () => {
   let sessions: Map<string, Record<string, unknown>>;
   let instructions: Map<string, string>;
   let mockClient: SkillSessionClient;
-  let executorStart: ReturnType<
-    typeof vi.fn<
-      (input: { projectId: string; directory: string; runId: string; task: ScheduledTask }) => Promise<{
-        sessionId: string;
-        status?: 'success' | 'error';
-        error?: string;
-      }>
-    >
-  >;
+  let admitScheduledSession: ReturnType<typeof vi.fn<() => Promise<string>>>;
   let sessionSkill: ReturnType<typeof createScheduledTaskSessionSkill>;
+  let scriptRunner: ScriptRunner | null;
+  let startedScripts: ScriptRunRequest[];
 
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'gateway-sched-skill-'));
@@ -153,14 +149,14 @@ describe('scheduled-tasks session-skill', () => {
       { id: 'proj_b', name: 'Project B', path: projectBDir, paths: [projectBDir] },
     ];
 
-    executorStart = vi.fn(async () => ({ sessionId: 'ses_run_1', status: 'success' as const }));
-    const scheduledTasks = makeScheduledTasksService({
+    admitScheduledSession = vi.fn(async () => 'ses_run_1');
+    const scheduledTasks: ReturnType<typeof makeScheduledTasksService> = makeScheduledTasksService({
       config,
       db: sqliteDb,
       bus,
       ports: {
         listProjects: async () => projectList.map(({ id, paths }) => ({ id, paths })),
-        executor: { start: executorStart },
+        scriptRunner: () => makeScheduledTaskTestRunner(scheduledTasks.scriptRunStore, admitScheduledSession),
       },
     });
 
@@ -188,7 +184,19 @@ describe('scheduled-tasks session-skill', () => {
 
     peerIps = new WeakMap();
     router = new GatewayRouter();
-    sessionSkill = createScheduledTaskSessionSkill({ yuriDataDir: root });
+    startedScripts = [];
+    scriptRunner = {
+      start: vi.fn(async (request) => {
+        startedScripts.push(request);
+        const outcome = {
+          runId: 'run_x', status: 'success' as const, result: { n: 1 }, trace: [], logs: '[log] hi', startedAt: 1, finishedAt: 2,
+        };
+        return { runId: 'run_x', done: Promise.resolve(outcome) };
+      }),
+      cancel: vi.fn(() => false),
+      isTaskRunning: vi.fn(() => false),
+    };
+    sessionSkill = createScheduledTaskSessionSkill({ yuriDataDir: root, scriptRunner: () => scriptRunner });
     sessionSkill.registerRoutes(router, {
       scheduledTasks,
       createClient: () => mockClient,
@@ -305,7 +313,7 @@ describe('scheduled-tasks session-skill', () => {
     expect(runRes.value.ok).toBe(true);
     expect(runRes.value.sessionId).toBe('ses_run_1');
     expect(runRes.value.run.status).toBe('success');
-    expect(executorStart).toHaveBeenCalledTimes(1);
+    expect(admitScheduledSession).toHaveBeenCalledTimes(1);
 
     // 8. list-runs
     const runs = await runCommand(cmds['list-runs']!, { projectId: 'proj_a', taskId });
@@ -323,6 +331,100 @@ describe('scheduled-tasks session-skill', () => {
     const afterDelete = await runCommand(cmds.list!, {});
     expect(afterDelete.code).toBe(0);
     expect(afterDelete.value.tasks).toEqual([]);
+  });
+
+  describe('script operations', () => {
+    const attach = async () => {
+      const attached = await sessionSkill.attachToSession(mockClient, 'ses_one', {
+        hostOrigin: httpServer!.origin,
+        upstreamOrigin,
+        registrationFile,
+      });
+      const described = await runCommand(attached.describeCommand);
+      return described.value.commands as Record<string, string>;
+    };
+
+    it('run-script reads source from stdin, runs adhoc for the bound session, and prints the run summary', async () => {
+      const cmds = await attach();
+      expect(cmds['run-script']).toBeTruthy();
+      const out = await runCommand(cmds['run-script']!, undefined, 'return { n: 1 };');
+      expect(out.code).toBe(0);
+      expect(out.value).toMatchObject({ runId: 'run_x', status: 'success', result: { n: 1 }, logs: '[log] hi', calls: 0 });
+      expect(startedScripts).toEqual([
+        { source: 'return { n: 1 };', trigger: 'adhoc', caller: { kind: 'session', sessionID: 'ses_one' }, task: null },
+      ]);
+    });
+
+    it('run-script accepts a file path with --no-wait and --name, returning without an outcome', async () => {
+      const cmds = await attach();
+      const file = path.join(root, 'probe.js');
+      await fs.writeFile(file, 'console.log("x")');
+      const out = await runCommand(`${cmds['run-script']!} '${file}' --no-wait --name probe`);
+      expect(out.code).toBe(0);
+      expect(out.value).toEqual({ runId: 'run_x', status: 'running' });
+      expect(startedScripts[0]).toMatchObject({ source: 'console.log("x")', name: 'probe', caller: { kind: 'session', sessionID: 'ses_one' } });
+    });
+
+    it('run-script fails without a runner, with empty source, or with an unreadable file', async () => {
+      const cmds = await attach();
+      scriptRunner = null;
+      const unavailable = await runCommand(cmds['run-script']!, undefined, 'return 1');
+      expect(unavailable.code).toBe(1);
+      expect(unavailable.value.error).toBe('Scheduled task API HTTP 503');
+      const empty = await runCommand(cmds['run-script']!, undefined, '   ');
+      expect(empty.value.error).toBe('Script source required');
+      const missing = await runCommand(`${cmds['run-script']!} '${path.join(root, 'nope.js')}'`);
+      expect(missing.value.error).toBe('Script file unreadable');
+    });
+
+    it('create and update accept scriptFile / script and store a script-form task', async () => {
+      const cmds = await attach();
+      const file = path.join(root, 'task.js');
+      await fs.writeFile(file, '// nightly\nreturn 1;');
+      const created = await runCommand(cmds.create!, {
+        name: 'Scripted',
+        schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
+        scriptFile: file,
+      });
+      expect(created.code).toBe(0);
+      expect(created.value.task).toMatchObject({ name: 'Scripted', kind: 'script' });
+      const taskId = created.value.task.id as string;
+      const fetched = await runCommand(cmds.get!, { projectId: 'proj_a', taskId });
+      expect(fetched.value.task.execution).toEqual({ kind: 'script', source: '// nightly\nreturn 1;' });
+
+      const updated = await runCommand(cmds.update!, { projectId: 'proj_a', taskId, script: 'return 2;' });
+      expect(updated.code).toBe(0);
+      const refetched = await runCommand(cmds.get!, { projectId: 'proj_a', taskId });
+      expect(refetched.value.task.execution).toEqual({ kind: 'script', source: 'return 2;' });
+      const listed = await runCommand(cmds.list!, {});
+      expect(listed.value.tasks[0]).toMatchObject({ id: taskId, kind: 'script' });
+    });
+
+    it('rejects mixing script with execution and non-string scripts', async () => {
+      const post = (input: unknown) => fetch(`${httpServer!.origin}${SCHEDULED_TASKS_SKILL_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...basicAuth },
+        body: JSON.stringify({ sessionID: 'ses_one', operation: 'create', taskID: randomUUID(), input }),
+      });
+      const schedule = { kind: 'daily', times: ['08:00'], timezone: 'UTC' };
+      expect((await post({ name: 'a', schedule, script: 'return 1', execution: { prompt: 'x' } })).status).toBe(400);
+      expect((await post({ name: 'a', schedule, script: 42 })).status).toBe(400);
+      expect((await post({ name: 'a', schedule, script: '  ' })).status).toBe(400);
+    });
+
+    it('creates, gets, edits, lists and deletes an explicitly global script task', async () => {
+      const cmds = await attach();
+      const created = await runCommand(cmds.create!, { projectId: '', name: 'Global', script: 'return 1;', schedule: { kind: 'daily', times: ['08:00'], timezone: 'UTC' } });
+      expect(created.code).toBe(0);
+      expect(created.value).toMatchObject({ projectId: '', task: { kind: 'script' } });
+      const identity = { projectId: '', taskId: created.value.task.id };
+      expect((await runCommand(cmds.get!, identity)).value.task.execution).toEqual({ kind: 'script', source: 'return 1;' });
+      expect((await runCommand(cmds.update!, { ...identity, script: 'return 2;' })).code).toBe(0);
+      expect((await runCommand(cmds.get!, identity)).value.task.execution.source).toBe('return 2;');
+      expect((await runCommand(cmds.list!, { projectId: '' })).value.tasks).toEqual([expect.objectContaining({ id: identity.taskId, projectId: '' })]);
+      expect((await runCommand(cmds.delete!, identity)).value).toMatchObject({ ...identity, deleted: true });
+      expect((await runCommand(cmds.list!, { projectId: '' })).value.tasks).toEqual([]);
+    });
   });
 
   it('supports local-gateway tokenFile auth and legacy singular /scheduled-task endpoint alias', async () => {

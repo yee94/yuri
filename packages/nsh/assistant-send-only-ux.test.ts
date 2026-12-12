@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assistantReplyExcerpts } from './assistants-presentation';
 import { messageFrom } from './model';
-import { createNshDesktopRemoteConnectionsAdapter } from './desktop/local-server.mjs';
+import { createNshDesktopRemoteConnectionsAdapter, createNshDesktopRemoteHostsAdapter } from './desktop/local-server.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const tempDirs: string[] = [];
@@ -15,6 +15,26 @@ afterEach(() => {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('discovers Relay without exposing credentials and forwards task HTTP through the bound native pairing', async () => {
+  const appDataDir = mkdtempSync(path.join(os.tmpdir(), 'relay-hosts-'));
+  tempDirs.push(appDataDir);
+  const file = path.join(appDataDir, 'connections.json');
+  const relay = { id: 'paired', label: 'Box', token: 'fixture-only', relay: { serverId: 'server' }, transportId: 'generation' };
+  writeFileSync(file, JSON.stringify({ connections: [relay, { id: 'http', url: 'https://direct.invalid' }] }));
+  const call = vi.fn(async () => ({ status: 200, body: Buffer.from('{"ok":true}').toString('base64') }));
+  const adapter = createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort: () => 0, rpc: { call } });
+  const hosts = await adapter.listHosts();
+  expect(hosts).toMatchObject([{ id: 'paired', source: 'relay' }, { id: 'http', source: 'direct' }]);
+  expect(JSON.stringify(hosts)).not.toContain(relay.token);
+  const transport = await adapter.prepareHost('paired');
+  const response = await transport.fetch(`${transport.baseUrl}/api/session/s/prompt?directory=%2Fwork`, { method: 'POST', body: '{"text":"hi"}' });
+  expect(await response.json()).toEqual({ ok: true });
+  expect(call).toHaveBeenCalledWith('relayRequest', expect.objectContaining({ hostId: 'paired', serverId: 'server', transportId: 'generation', verb: 'POST', path: '/api/session/s/prompt?directory=%2Fwork', body: Buffer.from('{"text":"hi"}').toString('base64') }), expect.any(Number));
+  await expect(transport.fetch('https://other.invalid/api/session', {})).rejects.toThrow('invalid_relay_target');
+  writeFileSync(file, JSON.stringify({ connections: [] }));
+  await expect(adapter.prepareHost('paired')).rejects.toThrow('host_unavailable');
 });
 
 describe('Assistant send-only UX contract (Desktop + Mobile + Workspace)', () => {

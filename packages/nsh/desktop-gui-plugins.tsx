@@ -30,6 +30,7 @@ import {
 } from './gui-plugin-preview';
 import { observeGuiPluginLiveRefresh } from './gui-live-refresh';
 import { primeGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
+import { setProviderIcons } from './provider-icon-catalog';
 import { type GuiPluginWireRequest } from './gui-plugin-transport';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
@@ -74,7 +75,7 @@ import {
   desktopGlassToolbarCapsuleStyle,
   desktopPalette,
 } from './desktop-theme';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
 
 export {
   createDesktopGuiPluginBridgeHandler,
@@ -1257,6 +1258,7 @@ function DesktopGuiPluginCatalogProbeHost() {
           if (activeGui.length === 0) {
             // ZERO-COST FAST PATH: no GUI plugins installed/active -> skip server & WebView.
             setGuiFileWhitelist(scope.hostID, []);
+            setProviderIcons(scope, app.runtimeScope);
             setState({
               guiPluginPages: [],
               guiPluginShortcuts: [],
@@ -1291,6 +1293,7 @@ function DesktopGuiPluginCatalogProbeHost() {
               if (!isCurrent()) return;
               catalogSettled = true;
               setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
+              setProviderIcons(scope, app.runtimeScope, catalog.providerIcons);
               setState({
                 guiPluginPages: catalog.apps,
                 guiPluginShortcuts: catalog.commandShortcuts ?? [],
@@ -1423,14 +1426,14 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
         paddingLeft: sidebarCollapsed() ? 6 : 4,
       }}
     >
-      {/* Only show a slim drag bar when the sidebar is collapsed so macOS traffic lights stay clear */}
-      <If when={sidebarCollapsed()}>
+      {/* Keep the plugin webview below native caption buttons. */}
+      <If when={sidebarCollapsed() || titleBarRightInset() > 0}>
         <View
           desktop={{ windowDrag: true }}
           style={{
-            height: 36,
-            paddingLeft: desktopLeftControlsClearance(),
-            paddingRight: 8,
+            height: titleBarRightInset() > 0 ? DESKTOP_GEOMETRY.headerHeight : 36,
+            paddingLeft: sidebarCollapsed() ? desktopLeftControlsClearance() : 8,
+            paddingRight: 8 + titleBarRightInset(),
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -1475,7 +1478,6 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
             >
               <Icon name="refresh" size={13} color={p().mutedForeground} />
             </Button>
-            <DesktopWindowsWindowControls />
           </View>
         </View>
       </If>
@@ -1494,11 +1496,6 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
           position: 'relative',
         }}
       >
-        <If when={!sidebarCollapsed()}>
-          <View style={{ position: 'absolute', top: 0, right: 0, zIndex: 25 }}>
-            <DesktopWindowsWindowControls visible />
-          </View>
-        </If>
         <DesktopGuiPluginSurface
           testID={`desktop-plugin-surface-${props.pageKey}`}
           intent={{

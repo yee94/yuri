@@ -6,6 +6,7 @@ import { tasksAllDoneArtwork as artwork } from '../ui/src/lib/tasksAllDoneArtwor
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
+import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { projectHomeGeometry } from './projects-presentation';
 
 export function ProjectsPagination(props: {
@@ -13,9 +14,11 @@ export function ProjectsPagination(props: {
   style?: Record<string, unknown>; activeStyle?: Record<string, unknown>; loading?: boolean; showBusyDots?: boolean;
 }) {
   const muted = () => String(token('muted-foreground'));
+  const btnStyle = () => ({ ...mobilePressTransition('row'), ...props.style });
+  const btnActive = () => props.activeStyle ?? mobilePressActiveStyle('row');
   return <>
-    <If when={props.showFewer}><Button testID={props.fewerTestID} class="flex-row items-center" style={props.style} activeStyle={props.activeStyle} onPress={props.onFewer}><Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showFewer')}</Text><Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} /></Button></If>
-    <If when={props.showMore}><Button testID={props.moreTestID} class="flex-row items-center" style={props.style} activeStyle={props.activeStyle} disabled={props.loading} accessibilityHint={props.showBusyDots && props.loading ? t('common.loading') : undefined} onPress={props.onMore}><Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showMore')}</Text><If when={props.showBusyDots && props.loading}><Text class="text-muted-foreground" accessible={false}>…</Text></If><Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} /></Button></If>
+    <If when={props.showFewer}><Button testID={props.fewerTestID} class="flex-row items-center" style={btnStyle()} activeStyle={btnActive()} onPress={props.onFewer}><Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showFewer')}</Text><Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} /></Button></If>
+    <If when={props.showMore}><Button testID={props.moreTestID} class="flex-row items-center" style={btnStyle()} activeStyle={btnActive()} disabled={props.loading} accessibilityHint={props.showBusyDots && props.loading ? t('common.loading') : undefined} onPress={props.onMore}><Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showMore')}</Text><If when={props.showBusyDots && props.loading}><Text class="text-muted-foreground" accessible={false}>…</Text></If><Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} /></Button></If>
   </>;
 }
 
@@ -30,7 +33,7 @@ export function ProjectsTasksEmpty(props: { filtered?: boolean; onNewSession?: (
   return <View testID={id()} class="items-center" style={{ paddingHorizontal: 24, paddingVertical: 64 }}>
     <Image testID={`${id()}-artwork`} accessible={false} src={allDoneArtworkSource()} style={{ width: 112, height: 112 }} />
     <Text class="text-center text-muted-foreground" style={{ marginTop: 12, fontSize: 14, lineHeight: 20 }}>{t(props.filtered ? 'mobile.tasks.empty.filtered' : 'mobile.tasks.empty.allDone')}</Text>
-    <If when={!!props.onNewSession}><Button testID="projects-task-new-session" class="relative flex-row items-center justify-center gap-2 rounded-full overflow-hidden active:bg-accent" style={{ marginTop: 20, minHeight: 40, paddingHorizontal: 20 }} accessibilityLabel={t('mobile.projects.menu.newChat')} disabled={props.disabled} onPress={() => { if (!props.disabled) props.onNewSession?.(); }}>
+    <If when={!!props.onNewSession}><Button testID="projects-task-new-session" class="relative flex-row items-center justify-center gap-2 rounded-full overflow-hidden" style={{ marginTop: 20, minHeight: 40, paddingHorizontal: 20, ...mobilePressTransition('control') }} activeStyle={mobilePressActiveStyle('control')} accessibilityLabel={t('mobile.projects.menu.newChat')} disabled={props.disabled} onPress={() => { if (!props.disabled) props.onNewSession?.(); }}>
       <View class="absolute inset-0 rounded-full bg-foreground" style={{ opacity: .14, pointerEvents: 'none' }} /><Icon name="chat-new" size={16} /><Text class="text-foreground font-medium" style={{ fontSize: 14, lineHeight: 20 }}>{t('mobile.projects.menu.newChat')}</Text>
     </Button></If>
   </View>;
@@ -57,11 +60,11 @@ export function ProjectsRowMenu(props: { open: boolean; title: string; items: re
     onOpenChange={e => { if (!e.open && props.open) props.onDismiss(); }} onCancel={props.onDismiss} onClose={props.onClose} popupClass="bg-background rounded-t-2xl overflow-hidden" popupStyle={platform.os === 'android' ? undefined : { paddingTop: grabberSpace }}>
     <View class="flex-row items-center justify-between shrink-0" style={{ height: headerHeight, marginBottom: headerGap, paddingHorizontal: 16 }}>
       <Text class="flex-1 font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{props.title}</Text>
-      <Button testID={ids().close} class="size-9 items-center justify-center rounded-full active:bg-accent" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onDismiss}><Icon name="close" size={20} color={token('muted-foreground')} /></Button>
+      <Button testID={ids().close} class="size-9 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onDismiss}><Icon name="close" size={20} color={token('muted-foreground')} /></Button>
     </View>
     <Scroll class="flex-1" contentClass="flex-col" contentStyle={{ gap: sectionGap, paddingHorizontal: inset, paddingBottom: inset + safeArea().bottom }}>
       <Each of={groups()} key={g => g[0]?.id}>{group => <View class="flex-col rounded-2xl overflow-hidden bg-muted" testID={`${ids().group}-${group()[0]?.separated ? 'separated' : 'standard'}`}>
-        <Each of={group()} key={i => i.id}>{(item, idx) => <Button testID={`${ids().option}-${item().id}`} class={`relative flex-row items-center gap-3 px-4 active:bg-accent disabled:opacity-50 ${item().destructive && !dark() ? 'bg-background' : ''}`} style={{ height: rowHeight }} disabled={item().disabled} onPress={() => { Haptics.impact('light'); props.onPick(item()); }}>
+        <Each of={group()} key={i => i.id}>{(item, idx) => <Button testID={`${ids().option}-${item().id}`} class={`relative flex-row items-center gap-3 px-4 disabled:opacity-50 ${item().destructive && !dark() ? 'bg-background' : ''}`} style={{ height: rowHeight, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} disabled={item().disabled} onPress={() => { Haptics.impact('light'); props.onPick(item()); }}>
           <If when={item().destructive}><View class="absolute inset-0 bg-destructive" style={{ opacity: dark() ? .09 : .07, pointerEvents: 'none' }} /></If>
           <View testID={project() ? `projects-option-icon-${item().icon}` : undefined}><Icon name={item().icon} size={20} color={token(item().destructive ? 'destructive' : 'foreground')} /></View>
           <Text class={item().destructive ? 'flex-1 text-destructive' : 'flex-1 text-foreground'} style={{ fontSize: 14, lineHeight: 24, numberOfLines: 1 }}>{item().label ?? t(item().labelKey)}</Text>

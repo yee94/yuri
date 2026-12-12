@@ -149,6 +149,7 @@
       "desktop.localServer.checkOpenCode",
       "desktop.localServer.retryOpenCode",
       "desktop.localServer.setOpenCodeBinary",
+      "desktop.localServer.installOpenCode",
       "desktop.hostUpdate.reply",
       "desktop.remoteDesktop.status",
       "desktop.remoteDesktop.setEnabled",

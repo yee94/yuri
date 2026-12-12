@@ -79,6 +79,7 @@ beforeEach(() => {
       './projects-order-touch': orderTouch,
        './projects-presentation': presentation,
         './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
+        './mobile-press-motion': { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) },
         './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], recordHeight: () => {}, bindRow: () => () => {}, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: () => null },
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,

@@ -85,10 +85,11 @@ const pairKey = (projectId: unknown, taskId: unknown) => JSON.stringify([project
 /** Unresolved mapped tasks are not authoritative empty success. Keep prior valid rows visible. */
 export function assistantScheduledTasks(page: Row, previous: Row[] = []) {
   if (!Array.isArray(page.tasks)) throw new Error('invalid_response');
-  const rows: Row[] = list(page.tasks).map(e => ({ ...e, projectId: text(e.projectID) || text(e.projectId) }));
+  const rows: Row[] = list(page.tasks).map(e => ({ ...e, projectId: typeof e.projectID === 'string' ? e.projectID : e.projectId }));
   const valid = rows.filter(e => {
     const task = record(e.task), exec = record(task.execution);
-    return !!e.projectId && !!text(task.id) && typeof task.name === 'string' && typeof task.enabled === 'boolean' && ['daily', 'weekly', 'once', 'cron'].includes(text(record(task.schedule).kind)) && ['prompt', 'providerID', 'modelID'].every(k => typeof exec[k] === 'string');
+    // projectId '' identifies a global script task.
+    return typeof e.projectId === 'string' && !!text(task.id) && typeof task.name === 'string' && typeof task.enabled === 'boolean' && ['daily', 'weekly', 'once', 'cron'].includes(text(record(task.schedule).kind)) && (exec.kind === 'script' ? typeof exec.source === 'string' : ['prompt', 'providerID', 'modelID'].every(k => typeof exec[k] === 'string'));
   });
   const incomplete = valid.length !== rows.length, idOf = (e: Row) => pairKey(e.projectId, record(e.task).id), known = new Set(valid.map(idOf));
   const tasks = [...valid, ...(incomplete ? previous.filter(e => !known.has(idOf(e))) : [])].sort((l, r) => {
@@ -100,8 +101,8 @@ export function assistantScheduledTasks(page: Row, previous: Row[] = []) {
 
 /** Same old-Host recovery as Web: contact schedule cards identify actual global tasks. */
 export function assistantScheduledFallback(contact: Row, global: Row, previous: Row[] = []) {
-  if (!Array.isArray(global.tasks) || global.tasks.some(e => !text(record(e).projectId) || !text(record(record(e).task).id)) || global.failedProjectIds !== undefined && (!Array.isArray(global.failedProjectIds) || global.failedProjectIds.some(id => typeof id !== 'string'))) throw new Error('invalid_response');
-  const refs = messagesFrom(contact, true).messages.flatMap(m => m.cards).filter(c => c.cardType === 'schedule' && text(c.projectID) && text(c.taskID));
+  if (!Array.isArray(global.tasks) || global.tasks.some(e => typeof record(e).projectId !== 'string' || !text(record(record(e).task).id)) || global.failedProjectIds !== undefined && (!Array.isArray(global.failedProjectIds) || global.failedProjectIds.some(id => typeof id !== 'string'))) throw new Error('invalid_response');
+  const refs = messagesFrom(contact, true).messages.flatMap(m => m.cards).filter(c => c.cardType === 'schedule' && typeof c.projectID === 'string' && text(c.taskID));
   const ids = new Set(refs.map(c => pairKey(c.projectID, c.taskID))), failedIDs = Array.isArray(global.failedProjectIds) ? global.failedProjectIds.filter((id): id is string => typeof id === 'string') : [];
   const tasks = list(global.tasks).filter(e => ids.has(pairKey(e.projectId, record(e.task).id)) && !failedIDs.includes(text(e.projectId)));
   return assistantScheduledTasks({ tasks: [...tasks, ...refs.filter(c => failedIDs.includes(text(c.projectID))).map(c => ({ projectID: c.projectID, taskID: c.taskID, task: null }))] }, previous);

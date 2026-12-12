@@ -268,6 +268,50 @@ function registerAssistantRoutes(
       return json({ tasks: enriched, complete: enriched.every((entry) => entry.task !== null) });
     }),
   );
+
+  // Assistant Code Mode Triggers (`/api/yuri/assistants/:assistantID/triggers*`)
+  const triggersBase = `${one}/triggers`;
+  const triggerId = (ctx: RouteContext) => ctx.params.triggerId!;
+  router.get(
+    triggersBase,
+    route((ctx) => json({ triggers: assistants.listTriggers(id(ctx)), kinds: assistants.listTriggerKinds() })),
+  );
+  router.post(
+    triggersBase,
+    route(async (ctx) => json({ trigger: assistants.createTrigger(id(ctx), await body(ctx)) }, 201)),
+  );
+  router.get(
+    `${triggersBase}/:triggerId`,
+    route((ctx) => json({ trigger: assistants.getTrigger(id(ctx), triggerId(ctx)) })),
+  );
+  router.patch(
+    `${triggersBase}/:triggerId`,
+    route(async (ctx) => json({ trigger: assistants.updateTrigger(id(ctx), triggerId(ctx), await body(ctx)) })),
+  );
+  router.delete(
+    `${triggersBase}/:triggerId`,
+    route((ctx) => json(assistants.removeTrigger(id(ctx), triggerId(ctx)))),
+  );
+  router.post(
+    `${triggersBase}/:triggerId/test`,
+    route(async (ctx) => {
+      const input: Record<string, unknown> = await readObject(ctx.request).catch(() => ({}));
+      const waitParam = ctx.query.get('wait');
+      const wait = waitParam === '1' || waitParam === 'true' || input.wait === true;
+      const event = isPlainObject(input.event) ? (input.event as Record<string, unknown>) : undefined;
+      return json(await assistants.testTrigger(id(ctx), triggerId(ctx), { ...(event ? { event } : {}), wait }));
+    }),
+  );
+  router.get(
+    `${triggersBase}/:triggerId/runs`,
+    route((ctx) => {
+      const limitRaw = ctx.query.get('limit');
+      const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+      const before = ctx.query.get('before');
+      const detail = ctx.query.get('detail') === '1' || ctx.query.get('detail') === 'true';
+      return json(assistants.listTriggerRuns(id(ctx), triggerId(ctx), { limit, before, detail }));
+    }),
+  );
 }
 
 function registerChannelRoutes(router: GatewayRouter, { channels, weixin }: AssistantsAndAutomationServices) {
@@ -348,7 +392,11 @@ function registerScheduledTaskRoutes(router: GatewayRouter, tasks: ScheduledTask
     base,
     route(async (ctx) => {
       const input = await body(ctx);
-      const result = await tasks.upsert(requireText(input.projectId, 'projectId'), taskInput(input));
+      const project =
+        input.projectId === undefined || input.projectId === null || input.projectId === ''
+          ? ''
+          : requireText(input.projectId, 'projectId');
+      const result = await tasks.upsert(project, taskInput(input));
       return json(result, result.created ? 201 : 200);
     }),
   );

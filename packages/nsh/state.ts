@@ -1690,6 +1690,8 @@ export function createChat(target: ChatTarget, dependencies: {
   const checkpointPart = (m: Message) => m.role === 'compaction' || m.projectionInfo?.clientRole === 'compaction' ? getSessionCompactionCard(m.content) ?? getSessionCompactionCard(m.cards) : undefined;
   function projectCompactionEvent(event: RuntimeEvent) {
     const { type, body } = event, inputID = text(body.inputID), starting = type === 'session.compaction.started', failed = type === 'session.compaction.failed', ended = type === 'session.compaction.ended';
+    // Older gateways replaced the upstream event ID. The scheduled history read supplies the real checkpoint.
+    if (starting && !inputID && event.id && /^evt_\d+_[0-9a-f]{8}$/.test(event.id)) return;
     const last = pub.messages().at(-1), resolved = (m: Message | undefined) => m && (streaming.get(m.id)?.message ?? m);
     let previous = resolved(last);
     if (!starting && previous && !checkpointPart(previous)) previous = resolved(pub.messages().findLast(m => inputID ? m.id === inputID : !!checkpointPart(m)));
@@ -2554,7 +2556,7 @@ export function createChat(target: ChatTarget, dependencies: {
     if (isAssistant) return;
     const lane = operationLane, curr = () => laneCurrent(lane);
     if (!pub.active() || !curr()) return;
-    await lane.request(scoped('interrupt'), 'POST', {});
+    await lane.request(`${scoped('interrupt')}&resume=true`, 'POST', {});
     if (curr()) await load(false, allChatDomains, lane);
   }
 

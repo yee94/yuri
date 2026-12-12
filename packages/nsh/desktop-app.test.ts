@@ -49,6 +49,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const configSyncDemo = ${JSON.stringify(options?.configSyncDemo === true)};
       const longHistoryCount = ${JSON.stringify(options?.longHistoryCount ?? 0)};
       const configSyncApplies = [];
+      let recentSearches = [];
       let qadRevision = 1;
       let qadPaused = false;
       let qadAutoReplied = false;
@@ -263,7 +264,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             configSyncApplies.unshift(run);
             body = { ok: true, syncRunId: run.id, run, runs: configSyncApplies };
           } else if (p === '/api/config/settings') {
-            body = { projects: [
+            if (input.method === 'PUT' && Array.isArray(input.body?.recentSearches)) recentSearches = [...input.body.recentSearches];
+            body = { recentSearches: [...recentSearches], projects: [
               { id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' },
               ...(pinnedSessions ? [{ id: 'proj_2', name: 'Tools Workspace', path: '/workspace/tools' }] : []),
             ] };
@@ -1169,6 +1171,41 @@ describe('Yuri NSH Desktop PC client', () => {
     `);
   }, 60_000);
 
+  test('reopens the command palette on the previous search and replays synced recent searches', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("id:desktop-sidebar");
+      await app.press("id:desktop-global-search-button");
+      await app.waitFor("id:desktop-command-palette");
+      expect(app.shows("id:desktop-palette-recents")).toBe(false);
+      await app.type("id:desktop-command-palette-input", "vps");
+      await app.waitFor("id:desktop-palette-item-msg:ses_desk_1:msg_1");
+      await app.press("id:desktop-palette-tab-sessions");
+      await app.press("id:desktop-palette-item-msg:ses_desk_1:msg_1");
+      await app.waitFor("id:desktop-command-palette", { state: "gone" });
+      await app.waitFor("id:desktop-chat-transcript");
+
+      // Reopening restores the query, the filter and the results.
+      await app.press("id:desktop-global-search-button");
+      await app.waitFor("id:desktop-command-palette");
+      expect(app.value("id:desktop-command-palette-input")).toBe("vps");
+      await app.waitFor("id:desktop-palette-item-msg:ses_desk_1:msg_1");
+      expect(app.shows("id:desktop-palette-item-cmd:toggle-terminal")).toBe(false);
+
+      // An empty query shows the recorded search; choosing it runs the query again.
+      await app.clear("id:desktop-command-palette-input");
+      await app.waitFor("id:desktop-palette-recent-vps");
+      await app.press("id:desktop-palette-recent-vps");
+      expect(app.value("id:desktop-command-palette-input")).toBe("vps");
+      await app.waitFor("id:desktop-palette-item-msg:ses_desk_1:msg_1");
+
+      // Removing the last recent search hides the section.
+      await app.clear("id:desktop-command-palette-input");
+      await app.press("id:desktop-palette-recent-remove-vps");
+      await app.waitFor("id:desktop-palette-recents", { state: "gone" });
+    `);
+  }, 60_000);
+
   test('opens the archived sessions page from the command palette', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
@@ -1498,38 +1535,85 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos', windowModeControls: true });
   }, 60_000);
 
-  test('renders Windows titlebar controls, app menu button, Ctrl shortcuts, and mask-free views on Windows', () => {
+  test('leaves Windows caption buttons to the host across views and keeps Ctrl shortcuts', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
       await app.waitFor("Yuri Workspace");
       await app.waitFor("id:desktop-app-menu-button");
-      await app.waitFor("id:desktop-windows-window-controls");
+      const checkCaption = (id) => {
+        expect(app.layout("id:desktop-windows-window-controls")).toBeFalsy();
+        const button = app.layout("id:" + id);
+        expect(button.x + button.width).toBeLessThanOrEqual(1280 - 3 * 46);
+      };
+      checkCaption("desktop-header-right-panel-button");
+      await app.press("id:test-enter-fullscreen");
+      await app.waitUntil(() => app.window("main").state()?.mode === "fullScreen");
+      await app.waitUntil(() => app.layout("id:desktop-header-right-panel-button").x > 1280 - 3 * 46);
+      await app.press("id:test-exit-fullscreen");
+      await app.waitUntil(() => app.window("main").state()?.mode === "normal");
 
       // Open session and verify Ctrl+P command palette (Windows Mod = Ctrl)
       await app.press("Desktop smoke session");
       await app.waitFor("Welcome to Yuri Desktop NSH");
-      await app.waitFor("id:desktop-windows-window-controls");
+      checkCaption("desktop-header-right-panel-button");
       await app.keyboard.press("ctrl+p");
       await app.waitFor("id:desktop-command-palette");
       await app.keyboard.press("escape");
       await app.waitFor("id:desktop-command-palette", { state: "gone" });
 
-      // Right workbench renders Windows controls when expanded
+      // The session header spans both panes. Panel actions stay below native caption buttons.
+      const checkPanel = () => {
+        checkCaption("desktop-header-right-panel-button");
+        const header = app.layout("id:desktop-header");
+        expect(header.x + header.width).toBe(1280);
+        for (const id of ["desktop-workbench-close", "desktop-workbench-expand", "desktop-right-rail-files"]) {
+          expect(app.layout("id:" + id).y).toBeGreaterThanOrEqual(header.y + header.height);
+        }
+      };
       await app.press("id:desktop-header-right-panel-button");
       await app.waitFor("index.ts");
-      await app.waitFor("id:desktop-windows-window-controls");
-      await app.press("id:desktop-header-right-panel-button");
+      checkPanel();
+      const originalWidth = app.layout("id:desktop-workbench").width;
+      await app.press("id:desktop-workbench-expand");
+      await app.waitUntil(() => app.layout("id:desktop-workbench").width > originalWidth);
+      checkPanel();
+      await app.press("id:desktop-workbench-close");
+      await app.waitFor("id:desktop-workbench-close", { state: "gone" });
+      checkCaption("desktop-header-right-panel-button");
 
-      // Exclusive views (Assistants, Schedules, Usage) render cleanly with Windows controls & gradient fallbacks
+      // Exclusive views also leave the caption to the host.
       await app.press("id:desktop-nav-assistants");
       await app.waitFor("Desktop Bot");
-      await app.waitFor("id:desktop-windows-window-controls");
+      expect(app.layout("id:desktop-windows-window-controls")).toBeFalsy();
       await app.press("id:desktop-nav-schedules");
       await app.waitFor("Daily digest");
-      await app.waitFor("id:desktop-windows-window-controls");
+      expect(app.layout("id:desktop-windows-window-controls")).toBeFalsy();
       await app.press("id:desktop-footer-usage");
       await app.waitFor("id:desktop-usage-view");
-      await app.waitFor("id:desktop-windows-window-controls");
+      checkCaption("desktop-usage-settings");
+    `, { platform: 'windows', windowModeControls: true });
+  }, 60_000);
+
+  test('keeps Windows setup and mini chat actions clear of the caption and closes each child independently', () => {
+    runDesktopSmoke(`
+      await app.waitFor("Yuri Workspace");
+      const checkChild = async (id, headerId, lastActionId) => {
+        await app.waitFor("id:" + lastActionId);
+        const header = app.layout("id:" + headerId);
+        const action = app.layout("id:" + lastActionId);
+        expect(action.x + action.width).toBeLessThanOrEqual(header.x + header.width - 3 * 46);
+        await app.window(id).pressClose();
+        await app.waitUntil(() => !app.windowIds().includes(id));
+        expect(app.windowIds()).toEqual(["main"]);
+      };
+      await app.keyboard.press("ctrl+p");
+      await app.waitFor("id:desktop-command-palette-input");
+      await app.type("id:desktop-command-palette-input", "onboarding");
+      await app.press("id:desktop-palette-item-cmd:open-setup-tour");
+      await checkChild("yuri-setup-tour", "desktop-tour-stage-header", "desktop-tour-step-tab-4");
+      await app.press("id:desktop-session-row-ses_desk_1");
+      await app.press("id:desktop-session-row-ses_desk_1");
+      await checkChild("mini-chat:desktop-fixture:ses_desk_1", "desktop-mini-chat-header", "desktop-mini-chat-open-main-button");
     `, { platform: 'windows' });
   }, 60_000);
 

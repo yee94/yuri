@@ -3,6 +3,17 @@ import { featureFixture, item, settle } from './tests/features-fixture';
 import { record } from './model';
 
 describe('TaskEditor uncertain receipt recovery', () => {
+  it('creates a global script through the global task collection without fetching models', async () => {
+    const f = featureFixture({ request: async call => call.method === 'POST' ? { task: record(call.body).task } : {} });
+    const page = f.element('task'); await settle();
+    (f.find(page, node => node.props.testID === 'features-task-name').props.onChange as (v: string) => void)('Global workflow');
+    (f.find(page, node => node.type === 'ScheduleCode').props.onChange as (v: string) => void)('return 42;');
+    (f.header(page, 'features-task-save').props.onPress as () => void)(); await settle();
+    expect(f.calls.find(call => call.method === 'POST')).toMatchObject({ path: '/api/yuri/scheduled-tasks', body: { projectId: '', task: { name: 'Global workflow', execution: { kind: 'script', source: 'return 42;' } } } });
+    expect(f.calls.some(call => call.path.includes('/catalog/providers'))).toBe(false);
+    expect(f.done()).toBe(1);
+  });
+
   it('allows explicit confirmed discard of a stuck uncertain receipt and suppresses duplicate uncertain toast description', async () => {
     const receipts = new Map<string, string>();
     let rejectNext = true;

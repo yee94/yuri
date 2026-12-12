@@ -490,6 +490,7 @@ describe('NSH usage-insights core & Settings entry', () => {
 
     let releaseRefresh!: () => void;
     let failNext = false;
+    let agyListResult = agyInitial;
     const send = vi.fn(async (reqPath: string, method = 'GET', body?: unknown) => {
       if (reqPath.startsWith('/api/usage/analytics')) return makeAnalytics();
       if (reqPath === '/api/config/settings') return {};
@@ -515,7 +516,7 @@ describe('NSH usage-insights core & Settings entry', () => {
         };
       }
       if (reqPath.startsWith('/api/quota/magpie')) {
-        return { sources: [{ id: 'gw', identified: true, results: [agyInitial, codexInitial] }] };
+        return { sources: [{ id: 'gw', identified: true, results: [agyListResult, codexInitial] }] };
       }
       return usageResult({ providerId: reqPath.split('/').at(-1) as ProviderResult['providerId'], configured: false });
     });
@@ -543,6 +544,19 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(agyCard?.rows[0].windows[0][1].remainingPercent).toBe(82);
     expect(agyCard?.rows[1].windows[0][1].remainingPercent).toBe(70);
     expect(controller.state().quotaCards.some((card) => card.id === 'magpie:gw:codex')).toBe(true);
+
+    const refreshed = agyCard!.result;
+    const [alice, bob] = refreshed.usage!.accounts!;
+    agyListResult = {
+      ...refreshed,
+      usage: { ...refreshed.usage!, accounts: [{ ...alice, manualRefresh: undefined, readAt: 300 }, bob] },
+    };
+    await controller.refreshQuota();
+    const reloaded = controller.state().quotaCards.find((card) => card.id === refreshed.providerId)!.result;
+    const [reloadedAlice, reloadedBob] = reloaded.usage!.accounts!;
+    expect(reloadedAlice.readAt).toBe(300);
+    expect(resolveMagpieRefreshTarget(reloaded, reloadedAlice)).toEqual(aliceTarget);
+    expect(resolveMagpieRefreshTarget(reloaded, reloadedBob)).toBeNull();
 
     // Failed single-item refresh preserves existing card and account data.
     failNext = true;

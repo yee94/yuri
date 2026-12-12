@@ -18,6 +18,14 @@ const providers = [
 ];
 
 describe('native model picker mirrors Web catalog/preferences contracts', () => {
+  test('restores release order after dictionary reordering and pairs Fast only at equal weight', () => {
+    const model = (id: string, released: number) => ({ id, time: { released } });
+    const models = { z: { id: 'z' }, f: model('a-fast', 3), b: model('b', 3), a: model('a', 3), c: model('c', 5), d: model('d', NaN) };
+    const ids = () => pickerModels([{ id: 'p', models }], {}).map(m => m.modelID);
+    expect(ids()).toEqual(['c', 'b', 'a', 'a-fast', 'z', 'd']);
+    models.f.time.released = 6;
+    expect(ids()).toEqual(['a-fast', 'c', 'b', 'a', 'z', 'd']);
+  });
   test('sheet is 72% of app content plus the home safe area, in portrait and after rotation', () => {
     expect(pickerSheetHeight(874, { top: 62, bottom: 34 })).toBeCloseTo(594.16);
     expect(pickerSheetHeight(402, { top: 0, bottom: 21 })).toBeCloseTo(295.32);

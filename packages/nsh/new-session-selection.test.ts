@@ -88,7 +88,7 @@ describe('new-session local picker catalog', () => {
   });
   it('unchanged warm refresh preserves providers and preferences references even when variant payloads differ in metadata', async () => {
     const { createNewSessionCatalog } = await import('./new-session-selection');
-    let fullVariants = false;
+    let fullVariants = false, released = 1;
     const send = vi.fn(async (path: string) =>
       path.includes('/providers?')
         ? {
@@ -101,6 +101,7 @@ describe('new-session local picker catalog', () => {
                   'gpt-5': {
                     id: 'gpt-5',
                     name: 'GPT-5',
+                    time: { released },
                     limit: { context: 200000, output: 16000 },
                     capabilities: { toolcall: true, reasoning: true, input: { text: true } },
                     variants: fullVariants ? { low: { thinkingBudget: 1024 }, high: { thinkingBudget: 8192 } } : { low: {}, high: {} },
@@ -121,5 +122,9 @@ describe('new-session local picker catalog', () => {
     expect(catalog.providers()).toBe(initialProviders);
     expect(catalog.preferences()).toBe(initialPreferences);
     expect(send).toHaveBeenCalledTimes(4);
+    released = 2;
+    await catalog.load('model');
+    expect(catalog.providers()).not.toBe(initialProviders);
+    expect(catalog.providers()[0]?.models).toMatchObject({ 'gpt-5': { time: { released: 2 } } });
   });
 });

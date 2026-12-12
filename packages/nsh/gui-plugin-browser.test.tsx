@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '../ui/src/lib/queryRuntime';
 import { GuiPluginHost } from '../ui/src/lib/gui-plugins/host';
-import { createGuiClient } from '../ui/src/lib/opencode/gui';
 import { OpenCode } from '../ui/node_modules/@yuriai/opencode-gui-client/dist/promise/index.js';
 import { createGuiPluginFetch } from './gui-plugin-transport';
 import { createGuiPluginComposition } from './gui-plugin-composition';
@@ -53,7 +52,7 @@ function fixture(composed = false) {
   const readFile = vi.fn(async (path: string) => ({ path, content: '{"synthetic":true}' }));
   const storage: Storage = { length: 0, clear() {}, getItem: () => null, key: () => null, removeItem() {}, setItem: vi.fn() };
   const options = {
-    client: createGuiClient(lifetime.signal),
+    client: OpenCode.make({ baseUrl: 'https://synthetic.invalid', fetch: async () => { throw Error('Network forbidden'); } }),
     files: { listDirectory: async () => ({ directory: '/work', entries: [] }), search: async () => [], createDirectory: async () => { throw Error('unsupported'); }, readFile },
     queryClient, storage, transport: 'synthetic-host', locale: 'en', mode: 'dark' as const,
   };
@@ -82,7 +81,7 @@ describe('NSH prepared plugin content uses the actual official SDK and Solid hos
   it.each([undefined, 'explicit-session'])('real file registry supports session=%s without a synthetic ID or suffix decision', async sessionId => {
     const observations: unknown[] = [];
     Reflect.set(globalThis, '__resourceRegistry', observations);
-    const host = new GuiPluginHost({ client: createGuiClient(new AbortController().signal), files: { listDirectory: async () => ({ directory: '/work', entries: [] }), search: async () => [], createDirectory: async () => { throw Error('unsupported'); } },
+    const host = new GuiPluginHost({ client: OpenCode.make({ baseUrl: 'https://synthetic.invalid', fetch: async () => { throw Error('Network forbidden'); } }), files: { listDirectory: async () => ({ directory: '/work', entries: [] }), search: async () => [], createDirectory: async () => { throw Error('unsupported'); } },
       queryClient, storage: localStorage, transport: 'resources-registry', locale: 'en', mode: 'dark', narrow: true });
     const content = document.createElement('section'), actions = document.createElement('div');
     const states: GuiPluginPreviewState[] = [];

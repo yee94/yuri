@@ -2,10 +2,43 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+fn embed_windows_icon() {
+    println!("cargo:rerun-if-changed=../scripts/windows-app.rc");
+    println!("cargo:rerun-if-changed=../scripts/windows-installer.ico");
+    println!("cargo:rerun-if-env-changed=RC");
+    // Cargo can locate MSVC even outside a Developer Command Prompt, where
+    // the Windows SDK tools aren't necessarily on PATH.
+    let rc = env::var_os("RC")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let kits = PathBuf::from(env::var_os("ProgramFiles(x86)")?).join("Windows Kits/10/bin");
+            std::fs::read_dir(kits)
+                .ok()?
+                .flatten()
+                .map(|dir| dir.path().join("x64/rc.exe"))
+                .filter(|path| path.is_file())
+                .max()
+        })
+        .unwrap_or_else(|| "rc.exe".into());
+    let resource = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("windows-app.res");
+    let status = Command::new(rc)
+        .current_dir("../scripts")
+        .arg("/fo")
+        .arg(&resource)
+        .arg("windows-app.rc")
+        .status()
+        .expect("Windows SDK rc.exe required to embed the Yuri icon (or set RC)");
+    assert!(status.success(), "failed to compile the Yuri Windows icon");
+    println!("cargo:rustc-link-arg={}", resource.display());
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=native/macos_remote_desktop.m");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "windows" {
+        return embed_windows_icon();
+    }
     if target_os != "macos" {
         return;
     }

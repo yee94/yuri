@@ -53,7 +53,7 @@ import {
   desktopGlassPillStyle,
   desktopPalette,
 } from './desktop-theme';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
 
 const desktopConnectionScopeKey = () => {
   const conn = app.connection();
@@ -282,11 +282,6 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
       <If when={viewActive()}>
         <AssistantWallpaper />
       </If>
-
-      {/* Top-right Windows window controls overlay */}
-      <View style={{ position: 'absolute', top: 0, right: 0, zIndex: 25 }}>
-        <DesktopWindowsWindowControls visible />
-      </View>
 
       {/* Floating Left Catalog Panel (Electron .yuri-assistant-catalog-panel: clamp(240, 20vw, 280), 28px radius) */}
       <View
@@ -838,8 +833,8 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                 </Button>
               </View>
 
-              {/* Right 48px+ window drag flank */}
-              <View desktop={{ windowDrag: true }} style={{ flex: 1, minWidth: 48, height: 48 }} />
+              {/* Keep the identity clear of native caption buttons in narrow windows. */}
+              <View desktop={{ windowDrag: true }} style={{ flex: 1, minWidth: Math.max(48, titleBarRightInset()), height: 48 }} />
             </View>
           </If>
         </If>

@@ -161,12 +161,21 @@ export function featureFixture(options: {
     } },
     './assistants-core': { admitAssistantMutation: async () => {} },
     './assistants-avatar': { AssistantAvatarPicker: 'AssistantAvatarPicker' },
-    './schedules-state': { noteScheduledCatalogWrite: () => order.push('invalidate') },
+    './schedules-state': {
+      isScriptTask: (item: Row) => model.record(model.record(item.task).execution).kind === 'script',
+      noteScheduledCatalogWrite: () => order.push('invalidate'),
+      taskPaths: ({ projectId, taskId }: { projectId: string; taskId: string }) => {
+        const base = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : '/api/yuri';
+        const collection = `${base}/scheduled-tasks`, entry = `${collection}/${encodeURIComponent(taskId)}`, scope = projectId ? '' : '?projectId=';
+        return { collection, one: `${entry}${scope}`, run: `${entry}/run${scope}` };
+      },
+    },
+    './schedules-script': { newScriptTemplate: () => 'return 1;' },
+    './schedules-script-ui': { ScheduleAiGenerator: 'ScheduleAiGenerator', ScheduleCode: 'ScheduleCode', ScheduleDependencyWarning: 'ScheduleDependencyWarning', ScheduleDryRun: 'ScheduleDryRun' },
     './features-cron': cron,
     './features-schedule-date': scheduleDate,
     './features-bot-defaults': botDefaults,
     './task-editor-defaults': taskDefaults,
-    './task-editor-prompt': { TaskEditorPrompt: 'TaskEditorPrompt' },
   };
   const exports: Record<string, (props: Row) => Element> = {};
   vm.runInNewContext(transpileComponent('../features.tsx'), {
@@ -214,5 +223,5 @@ export function featureFixture(options: {
 }
 
 export const bot = { id: 'bot', revision: 1, name: 'Bot', defaultPrompt: 'Prompt', workspacePath: null, managedWorkspacePath: '/managed', effectiveWorkspacePath: '/wrong-effective', providerID: 'provider', modelID: 'model', agent: 'do-not-clear', mode: 'continuous', variant: 'high' };
-export const item = { projectId: 'project', task: { id: 'task', name: 'Task', enabled: true, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { prompt: 'Do work', providerID: 'provider', modelID: 'model', agent: 'build', goalEnabled: true } } };
+export const item = { projectId: 'project', task: { id: 'task', name: 'Task', enabled: true, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { kind: 'script', source: 'return 1;' } } };
 export const settle = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };

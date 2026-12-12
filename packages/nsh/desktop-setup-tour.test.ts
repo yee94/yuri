@@ -90,7 +90,7 @@ function loadPureSetupTourHelpers() {
       desktopPalette: () => ({ dark: true, foreground: '#fff', mutedForeground: '#aaa' }),
     },
     './desktop-titlebar': {
-      DesktopWindowsWindowControls: noop,
+      titleBarRightInset: () => 0,
     },
     './desktop-tour-stage': {
       createDesktopTourStageFx: () => ({ fx: { gather: () => {}, burst: () => {}, confetti: () => {}, stepPulse: () => {} }, bind: () => {} }),

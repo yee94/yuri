@@ -5,19 +5,54 @@ import { errMsg, record, text, type ChatTarget, type Row } from './model';
 import { app } from './state';
 import { createInfiniteQuery, createKeySet, createMutation, createQuery, createQueryClient, createScopeLane, type ScopeLane, type ScopeLaneController } from './kit';
 
+/** `projectId === ''` identifies a global (project-less) script task. */
 export type TaskIdentity = { projectId: string; taskId: string };
-/** Wire DTO from scheduled-tasks/run-history-store.js rowToDto, without browser runtime imports. */
-export type ScheduledTaskRun = {
-  id: string; projectId: string; taskId: string; taskName: string; trigger: 'scheduled' | 'manual'; status: 'running' | 'success' | 'error';
-  sessionId: string | null; directory: string | null; error: string | null; startedAt: number; finishedAt: number | null; durationMs: number | null;
+export type ScriptCaller = { kind: 'user' } | { kind: 'assistant'; assistantID: string } | { kind: 'session'; sessionID: string };
+export type ScriptTraceEntry = {
+  seq: number; line: number; name: string; args: string; ok: boolean; result?: string;
+  error?: { code: string; message: string }; startedAt: number; durationMs: number;
 };
+export type ScheduledRunStatus = 'running' | 'success' | 'error' | 'skipped' | 'cancelled';
+/** Wire DTO from the Host scheduled-task run store; the script fields exist only for script runs (`trace`/`logs`/`sourceSnapshot` only in detail reads). */
+export type ScheduledTaskRun = {
+  id: string; projectId: string; taskId: string; taskName: string; trigger: 'scheduled' | 'manual' | 'event' | 'adhoc'; status: ScheduledRunStatus;
+  sessionId: string | null; directory: string | null; error: string | null; startedAt: number; finishedAt: number | null; durationMs: number | null;
+  caller?: ScriptCaller | null; skipReason?: string | null; result?: unknown; errorCode?: string | null; errorLine?: number | null;
+  trace?: ScriptTraceEntry[]; logs?: string; sourceSnapshot?: string | null;
+  triggerId?: string | null; assistantId?: string | null; event?: Record<string, unknown> | null;
+};
+export const isScriptRun = (run: Pick<ScheduledTaskRun, 'caller' | 'skipReason' | 'sourceSnapshot'>) => run.caller !== undefined || run.skipReason !== undefined || typeof run.sourceSnapshot === 'string';
 
 let catalogRevision = 0;
 const catalogSuspends = new Set<() => void>();
+const catalogFlights = new Map<string, Promise<unknown>>();
+function readCatalog(lane: ScopeLane, key: string) {
+  const existing = catalogFlights.get(key);
+  if (existing) return existing;
+  const flight = lane.request('/api/yuri/scheduled-tasks');
+  catalogFlights.set(key, flight);
+  const clear = () => { if (catalogFlights.get(key) === flight) catalogFlights.delete(key); };
+  void flight.then(clear, clear);
+  return flight;
+}
 /** Call after any confirmed editor write, before refreshing the shared task catalog. */
 export function noteScheduledCatalogWrite() { catalogRevision++; catalogSuspends.forEach(fn => fn()); }
 
 export const taskIdentity = (item: Row): TaskIdentity => ({ projectId: text(item.projectId), taskId: text(record(item.task).id) });
+/** Project tasks live under their project; global script tasks (`projectId === ''`) only under the Yuri task routes. */
+export const taskPaths = ({ projectId, taskId }: TaskIdentity) => {
+  const collection = projectId ? `/api/projects/${encodeURIComponent(projectId)}/scheduled-tasks` : '/api/yuri/scheduled-tasks';
+  const entry = `${collection}/${encodeURIComponent(taskId)}`, scope = projectId ? '' : '?projectId=';
+  return { collection, one: `${entry}${scope}`, run: `${entry}/run${scope}` };
+};
+export const isScriptTask = (item: Row) => record(record(item.task).execution).kind === 'script';
+/** Finds a task by `{ projectId, taskId }` where `projectId` may be `''` (global); undefined while the catalog has not delivered it. */
+export const findScheduledTask = (identity: TaskIdentity) => app.tasks().find(i => text(i.projectId) === identity.projectId && text(record(i.task).id) === identity.taskId);
+/** Cold-cache lookup of one task by identity (`projectId === ''` reads the global task); undefined unless the Host returns exactly that task. */
+export async function fetchScheduledTask(request: (path: string) => Promise<unknown>, identity: TaskIdentity): Promise<Row | undefined> {
+  const response = record(await request(taskPaths(identity).one)), task = record(response.task);
+  return response.projectId === identity.projectId && task.id === identity.taskId ? { projectId: identity.projectId, task } : undefined;
+}
 export const taskKey = (item: Row) => JSON.stringify([item.projectId, record(item.task).id]);
 export const sortScheduledTasks = (items: Row[]) => [...items].sort((l, r) => { const a = record(l.task), b = record(r.task); return a.enabled !== b.enabled ? (a.enabled ? -1 : 1) : text(a.name).localeCompare(text(b.name)); });
 
@@ -39,14 +74,15 @@ export function scheduleSummary(task: Row, timezone = false, strict = false) {
 }
 
 export const scheduledStatusLabel = (status: unknown) =>
-  t(status === 'success' ? 'sessions.scheduledTasks.dialog.status.success' : status === 'error' ? 'sessions.scheduledTasks.dialog.status.error' : status === 'running' ? 'sessions.scheduledTasks.dialog.status.running' : 'sessions.scheduledTasks.dialog.status.idle');
+  t(status === 'success' ? 'sessions.scheduledTasks.dialog.status.success' : status === 'error' ? 'sessions.scheduledTasks.dialog.status.error' : status === 'running' ? 'sessions.scheduledTasks.dialog.status.running' : status === 'skipped' ? 'sessions.scheduledTasks.script.status.skipped' : status === 'cancelled' ? 'sessions.scheduledTasks.script.status.cancelled' : 'sessions.scheduledTasks.dialog.status.idle');
 
 const validTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 8.64e15;
 const failedResponse = (v: Row) => v.ok === false || v.failed === true || v.partial === true;
-const isRun = (value: unknown): value is ScheduledTaskRun => {
+/** Global task runs carry `projectId: ''` and ad-hoc script runs `taskId: ''`; only the run id is mandatory. */
+export const isRun = (value: unknown): value is ScheduledTaskRun => {
   const r = record(value);
-  return !!text(r.id) && !!text(r.projectId) && !!text(r.taskId) && typeof r.taskName === 'string'
-    && ['scheduled', 'manual'].includes(text(r.trigger)) && ['running', 'success', 'error'].includes(text(r.status))
+  return !!text(r.id) && typeof r.projectId === 'string' && typeof r.taskId === 'string' && typeof r.taskName === 'string'
+    && ['scheduled', 'manual', 'event', 'adhoc'].includes(text(r.trigger)) && ['running', 'success', 'error', 'skipped', 'cancelled'].includes(text(r.status))
     && ['sessionId', 'directory', 'error'].every(k => r[k] === null || typeof r[k] === 'string')
     && validTime(r.startedAt) && (r.finishedAt === null || validTime(r.finishedAt))
     && (r.durationMs === null || typeof r.durationMs === 'number' && Number.isFinite(r.durationMs) && r.durationMs >= 0);
@@ -103,7 +139,7 @@ export function createScheduledHistory(identity?: TaskIdentity, active = () => t
 /** Only confirmed task writes update the shared catalog; stale reads cannot undo them. */
 export function createScheduledCatalog(active = () => true) {
   const { lane, base, suspend: suspendLane, dispose: disposeLane } = createSuspendableLane(active);
-  const client = createQueryClient(), partial = signal<string[]>([]), error = signal(''), pendingKeys = createKeySet<string>();
+  const client = createQueryClient(), partial = signal<string[]>([]), error = signal(''), actionError = signal(''), pendingKeys = createKeySet<string>();
   let started = false, prefetched: Promise<unknown> | undefined;
 
   const query = createQuery<boolean>({
@@ -112,7 +148,7 @@ export function createScheduledCatalog(active = () => true) {
       const revision = catalogRevision, raw = prefetched; prefetched = undefined;
       const body = record(await (raw ?? request('/api/yuri/scheduled-tasks')));
       if (!current() || revision !== catalogRevision) return false;
-      if (failedResponse(body) || !Array.isArray(body.tasks) || body.tasks.some(v => !text(record(v).projectId) || !text(record(record(v).task).id))
+      if (failedResponse(body) || !Array.isArray(body.tasks) || body.tasks.some(v => typeof record(v).projectId !== 'string' || !text(record(record(v).task).id))
         || body.failedProjectIds !== undefined && (!Array.isArray(body.failedProjectIds) || body.failedProjectIds.some(v => typeof v !== 'string'))) throw new Error(t('sessions.scheduledTasks.dialog.toast.loadFailed'));
       const failed = Array.isArray(body.failedProjectIds) ? body.failedProjectIds.filter((v): v is string => typeof v === 'string') : [];
       const completeRows = body.tasks.map(record).filter(i => !failed.includes(text(i.projectId)));
@@ -130,18 +166,21 @@ export function createScheduledCatalog(active = () => true) {
   const latest = (item: Row) => app.tasks().find(r => taskKey(r) === taskKey(item));
   const mutation = createMutation<{ item: Row; kind: 'toggle' | 'delete' | 'run' }, { notice: string; target?: ChatTarget }>({
     lane: base, client, globalLock: true, lockKey: ({ item }) => text(item.projectId),
-    onMutate: ({ item }) => { error.set(''); pendingKeys.add(taskKey(item)); },
-    onError: cause => { error.set(errMsg(cause)); },
+    onMutate: ({ item }) => { actionError.set(''); pendingKeys.add(taskKey(item)); },
+    onError: (cause, { kind }) => {
+      error.set(errMsg(cause));
+      actionError.set(t(kind === 'run' ? 'sessions.scheduledTasks.dialog.toast.runFailed' : 'sessions.scheduledTasks.dialog.toast.updateFailed'));
+    },
     successNotice: res => res.notice,
     mutationFn: async ({ item, kind }, { request }) => {
       const entry = latest(item);
       if (!entry) throw new Error(t('sessions.scheduledTasks.dialog.empty.noTasks'));
       const task = record(entry.task), id = taskIdentity(entry), key = taskKey(entry);
-      if (!id.projectId || !id.taskId) return { notice: '' };
+      if (!id.taskId) return { notice: '' };
       if (kind === 'run' && (task.enabled !== true || record(task.state).lastStatus === 'running')) throw new Error(t('sessions.scheduledTasks.dialog.toast.runFailed'));
-      const dir = app.projects().find(p => p.id === id.projectId)?.path, basePath = `/api/projects/${encodeURIComponent(id.projectId)}/scheduled-tasks`;
+      const dir = app.projects().find(p => p.id === id.projectId)?.path, { collection, one, run } = taskPaths(id);
       try {
-        const res = record(await request(kind === 'toggle' ? basePath : `${basePath}/${encodeURIComponent(id.taskId)}${kind === 'run' ? '/run' : ''}`, kind === 'toggle' ? 'PATCH' : kind === 'delete' ? 'DELETE' : 'POST', kind === 'toggle' ? { task: { id: id.taskId, enabled: !task.enabled } } : undefined));
+        const res = record(await request(kind === 'toggle' ? (id.projectId ? collection : one) : kind === 'run' ? run : one, kind === 'toggle' ? 'PATCH' : kind === 'delete' ? 'DELETE' : 'POST', kind === 'toggle' ? { task: { id: id.taskId, enabled: !task.enabled } } : undefined));
         if (failedResponse(res)) throw new Error(text(res.error) || text(res.message) || t('sessions.scheduledTasks.dialog.toast.updateFailed'));
         const tasks = kind === 'run' ? null : (Array.isArray(res.tasks) && !res.tasks.some(i => !text(record(i).id)) ? res.tasks.map(record) : null);
         if (kind !== 'run' && !tasks) throw new Error(t('sessions.scheduledTasks.dialog.toast.loadFailed'));
@@ -164,12 +203,16 @@ export function createScheduledCatalog(active = () => true) {
     started = true; error.set('');
     const current = lane.lane();
     if (!current?.current()) return;
-    if (force || !client.isFresh([lane.identityKey, 'scheduled-catalog', catalogRevision], 10_000)) { prefetched = current.request('/api/yuri/scheduled-tasks'); void prefetched.catch(() => {}); }
+    if (force || !client.isFresh([lane.identityKey, 'scheduled-catalog', catalogRevision], 10_000)) {
+      const lease = base.lane();
+      if (!lease?.current()) return;
+      prefetched = readCatalog(lease, JSON.stringify([lane.identityKey, lease.generation, catalogRevision]));
+    }
     await query.refetch(force);
     if (query.error()) error.set(query.error());
   };
   return {
-    loading: query.isFetching, error, notice: mutation.notice, partial, pending: pendingKeys.values, loaded: query.isReady,
+    loading: query.isFetching, error, actionError, notice: mutation.notice, partial, pending: pendingKeys.values, loaded: query.isReady,
     load: () => runRead(true), revalidate: () => runRead(partial().length > 0), invalidate: query.invalidate, suspend, latest,
     busy: (item: Row) => mutation.isKeyPending(text(item.projectId)),
     mutate: async (item: Row, kind: 'toggle' | 'delete' | 'run'): Promise<ChatTarget | undefined> => (await mutation.mutateAsync({ item, kind }))?.target,

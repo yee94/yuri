@@ -215,7 +215,8 @@ public final class GuiPluginPreviewBridge {
     static Map<String, Object> readCatalog(Map<String, Object> args, Intent intent) throws ResourceFailure {
         List<Object> apps = ResourceJson.array(args.get("apps"));
         Long count = ResourceJson.integer(args.get("enabledPluginCount"), 0, 9_007_199_254_740_991L);
-        Set<String> keySet = args.keySet();
+        Set<String> keySet = new HashSet<>(args.keySet());
+        keySet.remove("providerIcons");
         boolean validKeys = keySet.equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount"))
                 || keySet.equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount", "fileExtensions"));
         if (intent.kind != Intent.Kind.CATALOG || !validKeys
@@ -238,6 +239,19 @@ public final class GuiPluginPreviewBridge {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("apps", apps);
         result.put("enabledPluginCount", count);
+        if (args.containsKey("providerIcons")) {
+            List<Object> icons = ResourceJson.array(args.get("providerIcons"));
+            if (intent.inventoryOnly || count == 0 || icons == null || icons.size() > 64) throw ResourceFailure.invalid();
+            int bytes = 0;
+            for (Object item : icons) {
+                Map<String, Object> icon = ResourceJson.object(item);
+                if (icon == null || !icon.keySet().equals(Set.of("providerID", "dark", "light"))) throw ResourceFailure.invalid();
+                for (Object field : icon.values()) {
+                    if (!(field instanceof String) || (bytes += ((String) field).length()) > 384 * 1024) throw ResourceFailure.invalid();
+                }
+            }
+            result.put("providerIcons", icons);
+        }
         if (args.containsKey("fileExtensions")) {
             List<Object> rawExtensions = ResourceJson.array(args.get("fileExtensions"));
             if (rawExtensions == null || rawExtensions.size() > 512

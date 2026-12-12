@@ -55,6 +55,7 @@ describe('catalog persistence and stable scope', () => {
         'gpt-5': {
           id: 'gpt-5',
           name: 'GPT-5',
+          time: { released: 0, other: 123 },
           limit: { context: 128000, output: 16384 },
           capabilities: { toolcall: true, reasoning: true, input: { text: true, image: true } },
           variants: { high: { hugeBlob: 'dropped' }, low: {} },
@@ -98,6 +99,7 @@ describe('catalog persistence and stable scope', () => {
         'gpt-5': {
           id: 'gpt-5',
           name: 'GPT-5',
+          time: { released: 0 },
           limit: { context: 128000, output: 16384 },
           capabilities: { toolcall: true, reasoning: true, input: { text: true, image: true } },
           variants: { high: {}, low: {} },

@@ -1325,7 +1325,9 @@ describe('Yuri Gateway full-stack composition integration', () => {
     const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
 
     const sessions: Array<Record<string, unknown>> = [];
-    const commands: Array<{ path: string; directory: string | null; body: Record<string, unknown> }> = [];
+    const commands: Array<{ path: string; directory: unknown; body: Record<string, unknown> }> = [];
+    const replies = new Map<string, unknown[]>();
+    const scheduledRequests: string[] = [];
     const sseClients = new Set<http.ServerResponse>();
 
     const opencodeServer = http.createServer((req, res) => {
@@ -1335,6 +1337,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
         return;
       }
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      scheduledRequests.push(`${req.method} ${reqUrl.pathname}`);
       if (reqUrl.pathname === '/api/info') {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ version: '2.4.5', pid: process.pid }));
@@ -1374,19 +1377,37 @@ describe('Yuri Gateway full-stack composition integration', () => {
         let body = '';
         req.on('data', (c) => { body += c.toString(); });
         req.on('end', () => {
+          const sessionID = reqUrl.pathname.split('/')[3]!;
           commands.push({
             path: reqUrl.pathname,
-            directory: reqUrl.searchParams.get('directory'),
+            directory: sessions.find((entry) => entry.id === sessionID)?.directory,
             body: JSON.parse(body || '{}') as Record<string, unknown>,
           });
+          replies.set(sessionID, [{ id: 'assistant_command', type: 'assistant', time: { completed: 1 }, finish: 'stop' }]);
           res.statusCode = 204;
           res.end();
         });
         return;
       }
       if (reqUrl.pathname.endsWith('/prompt') && req.method === 'POST') {
+        let body = '';
+        req.on('data', (part) => { body += part.toString(); });
+        req.on('end', () => {
+          const prompt = JSON.parse(body || '{}');
+          replies.set(reqUrl.pathname.split('/')[3]!, [
+            { id: 'assistant_prompt', type: 'assistant', time: { created: 2, completed: 3 }, finish: 'stop' },
+            { id: prompt.id, type: 'user', time: { created: 1 } },
+          ]);
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ data: null }));
+        });
+        return;
+      }
+      const sessionRoute = /^\/api\/session\/([^/]+)(\/message)?$/.exec(reqUrl.pathname);
+      if (sessionRoute && req.method === 'GET') {
+        const session = sessions.find((entry) => entry.id === sessionRoute[1]);
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ ok: true }));
+        res.end(JSON.stringify({ data: sessionRoute[2] ? replies.get(sessionRoute[1]!) ?? [] : session }));
         return;
       }
       res.setHeader('content-type', 'application/json');
@@ -1499,6 +1520,15 @@ describe('Yuri Gateway full-stack composition integration', () => {
         headers: devHeaders,
       });
       expect(runRes.status).toBe(200);
+      const waitForScheduledResult = async (response: Response) => {
+        const { run } = await response.json() as { run: { id: string } };
+        await vi.waitFor(async () => {
+          const { run: recorded } = await (await fetch(`${devBase}/api/yuri/scripts/runs/${run.id}`, { headers: devHeaders })).json() as { run: { error?: string; status: string } };
+          expect(recorded.error, scheduledRequests.join(', ')).toBeNull();
+          expect(recorded, scheduledRequests.join(', ')).toMatchObject({ status: 'success', sessionId: expect.any(String) });
+        }, { timeout: 4500 });
+      };
+      await waitForScheduledResult(runRes);
       const scheduledSession = sessions.find((s) => typeof s.title === 'string' && s.title.startsWith('[Scheduled] Dev Only Cron ')) as
         | { title?: string; metadata?: { yuri?: { scheduledTask?: { taskID?: string } } } }
         | undefined;
@@ -1546,8 +1576,9 @@ describe('Yuri Gateway full-stack composition integration', () => {
         headers: devHeaders,
       });
       expect(nshRunRes.status).toBe(200);
+      await waitForScheduledResult(nshRunRes);
       expect(commands.at(-1)).toMatchObject({
-        directory: workspaceDir,
+        directory: fs.realpathSync(workspaceDir),
         body: { name: 'goal', text: 'Ship updated goal check' },
       });
 

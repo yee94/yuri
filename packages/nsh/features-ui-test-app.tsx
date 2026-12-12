@@ -9,7 +9,7 @@ language.set('en');
 app.connection.set({ id: 'features-fixture', label: 'Fixture', url: 'https://host.example', lastUsedAt: 1 });
 app.projects.set([{ id: 'project', path: '/first-project', name: 'First project' }]);
 const bot: Row = { id: 'bot', revision: 1, name: 'Fixture Bot', defaultPrompt: 'Prompt', workspacePath: null, managedWorkspacePath: '/managed', providerID: 'fixture', modelID: 'model', agent: 'preserve-agent', mode: 'continuous' };
-const item: Row = { projectId: 'project', task: { id: 'task', name: 'Fixture Task', enabled: true, schedule: { kind: 'cron', cron: '0 9 * * MON-FRI', timezone: 'America/New_York' }, execution: { prompt: 'Inspect schedule', providerID: 'fixture', modelID: 'model', agent: 'build', goalEnabled: true } } };
+const item: Row = { projectId: 'project', task: { id: 'task', name: 'Fixture Task', enabled: true, schedule: { kind: 'cron', cron: '0 9 * * MON-FRI', timezone: 'America/New_York' }, execution: { kind: 'script', source: 'return 1;' } } };
 mount(() => {
   const nav = createNavStack<{ kind: 'root' | 'bot' | 'task' | 'daily' | 'once' }>([{ kind: 'root' }]);
   return <NavStack state={nav} class="flex-1">{route => {

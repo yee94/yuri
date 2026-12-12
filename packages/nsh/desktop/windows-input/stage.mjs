@@ -1,0 +1,58 @@
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const desktop = path.dirname(here);
+const name = 'nsh-platform-windows';
+
+// Override only the locked Windows crate. Never edit Cargo's checkout or a developer's SDK.
+export function stageWindowsInput(env, args = []) {
+  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version=1',
+    '--filter-platform=x86_64-pc-windows-msvc', ...(args.length ? [] : ['--locked']), ...args], { cwd: desktop, env, maxBuffer: 64 << 20 }));
+  const source = metadata.packages.find(pkg => pkg.name === name);
+  const original = path.dirname(source.manifest_path);
+  const root = path.resolve(original, '../..');
+  const out = path.join(desktop, 'target/windows-input');
+  const crate = path.join(out, 'crates', name);
+  mkdirSync(out, { recursive: true });
+  const dependency = source.source?.match(/^git\+(.+?)\?.*#([a-f0-9]+)$/);
+  const workspace = readFileSync(path.join(root, 'Cargo.toml'), 'utf8');
+  const shared = workspace.slice(workspace.indexOf('[workspace.package]')).split(/^\[(?:profile\.|patch\.)/m)[0]
+    .replace(/path = "(crates\/[^"\n]+)"/g, (_, dir) => dependency
+      ? `git = "${dependency[1]}", rev = "${dependency[2]}"`
+      : `path = "${path.join(root, dir).replaceAll('\\', '/')}"`);
+  writeFileSync(path.join(out, 'Cargo.toml'), `[workspace]\nresolver = "3"\nmembers = ["crates/${name}"]\n${shared}`);
+  // The upstream text_input test module includes this font by relative path.
+  const font = 'examples/gallery/fonts/Pacifico-Regular.ttf';
+  cpSync(path.join(root, font), path.join(out, font));
+  cpSync(original, crate, { recursive: true });
+  const src = path.join(crate, 'src');
+  function inject(file, anchor, code) {
+    const target = path.join(src, file);
+    const text = readFileSync(target, 'utf8').replaceAll('\r\n', '\n');
+    if (text.split(anchor).length !== 2) throw new Error(`NSH Windows input integration needs review in ${file} at ${anchor}`);
+    writeFileSync(target, text.replace(anchor, () => code + '\n' + anchor));
+  }
+  inject('lib.rs', 'mod text_input;', 'pub use text_input::inline::{Decoration, DecorationPlan, InputIcon};');
+  inject('native.rs', 'impl ComponentContext {', readFileSync(path.join(here, 'binding.rs'), 'utf8'));
+  inject('native.rs', '    /// Draws the component in its view', `    /// Optional formatting for the next sibling input.
+    fn input_decorations(&self) -> Option<Rc<crate::DecorationPlan>> { None }`);
+  inject('richedit.rs', '    /// Runs `f` with RichEdit', '    pub(crate) fn document(&self) -> Option<windows::Win32::UI::Controls::RichEdit::ITextDocument> { use windows::core::Interface; self.services.cast().ok() }');
+  inject('image.rs', '/// Decodes the first frame of an encoded image with WIC', `pub(crate) fn input_icon(bytes: &[u8]) -> Option<Arc<Frame>> { decode_wic(bytes, 96).ok()?.frames().first().cloned() }
+pub(crate) fn input_bgra(width: u32, height: u32, data: Vec<u8>) -> Arc<Frame> { Frame::new(Pixels { width, height, data }) }`);
+  mkdirSync(path.join(src, 'text_input'), { recursive: true });
+  cpSync(path.join(here, 'inline.rs'), path.join(src, 'text_input/inline.rs'));
+  inject('text_input.rs', '/// The native side of an input view', 'pub(crate) mod inline;');
+  inject('text_input.rs', '    reported_text: RefCell<String>,', '    inline: inline::State,');
+  inject('text_input.rs', '                reported_text: RefCell::default(),', '                inline: Default::default(),');
+  inject('text_input.rs', '        input.with_editor(|e| e.set_text(text));', '        input.inline.invalidate();');
+  inject('text_input.rs', '        let twips = 1440.0 / richedit::dpi(surface.hwnd());', '        self.inline.invalidate();');
+  inject('text_input.rs', '        let needs_record =', '        self.inline.prepare(self, e, &key);');
+  inject('text_input.rs', '            if self.drawn.borrow().as_ref().is_some_and(|d| d.key == key)', '            self.inline.layout(self, e, cx);');
+  inject('text_input.rs', '            // SAFETY: a COM call between BeginDraw and EndDraw.\n            unsafe {\n                cx.dc.DrawImage(', '            let clip = self.inline.begin(cx);');
+  inject('text_input.rs', '            if faded {\n                cx.pop();', '            self.inline.finish(cx, clip);');
+  inject('text_input.rs', '    #[test]\n    fn indicator_thumb_follows_the_text_scroll()', readFileSync(path.join(here, 'render_test.rs'), 'utf8'));
+  return ['--config', `paths = ["${crate.replaceAll('\\', '/')}"]`];
+}

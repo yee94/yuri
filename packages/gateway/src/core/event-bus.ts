@@ -5,6 +5,7 @@ import { SqliteManager, type SqliteDb } from './sqlite.ts';
 import type { CanonicalEvent, CanonicalEventType } from './types.ts';
 
 export interface PublishEventInput {
+  readonly id?: string;
   readonly type: CanonicalEventType;
   readonly instanceId?: string;
   readonly directory?: string;
@@ -242,7 +243,7 @@ export const CanonicalEventBusLive = Layer.effect(
       const properties = input.properties ?? {};
       const evt: CanonicalEvent = {
         seq: currentSeq,
-        id: `evt_${currentSeq}_${idPrefix}${idCounter.toString(16).padStart(4, '0')}`,
+        id: input.id ?? `evt_${currentSeq}_${idPrefix}${idCounter.toString(16).padStart(4, '0')}`,
         type: input.type,
         timestamp: Date.now(),
         instanceId: input.instanceId ?? 'opencode:builtin',

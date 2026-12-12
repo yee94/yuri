@@ -5,6 +5,7 @@
  */
 import { errorMessage } from './core/values.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -342,6 +343,7 @@ export async function installPinnedOpenCode2Cli(
     fetch?: typeof fetch;
     timeoutMs?: number;
     extractDir?: string;
+    officialRegistryOnly?: boolean;
     extract?: (archivePath: string, extractDir: string) => Promise<void> | void;
   } = {},
 ): Promise<string> {
@@ -362,26 +364,34 @@ export async function installPinnedOpenCode2Cli(
   const archivePath = path.join(cacheDir, 'opencode2-cli.tgz');
   const packageName = npmPackageForOpenCode2(platform, arch);
 
-  if (!fs.existsSync(archivePath)) {
-    const registry = resolveNpmRegistry(options);
-    const metadataResponse = await fetchImpl(`${registry}/${encodeURIComponent(packageName)}/${version}`, {
+  if (options.officialRegistryOnly || !fs.existsSync(archivePath)) {
+    const registry = options.officialRegistryOnly ? 'https://registry.npmjs.org' : resolveNpmRegistry(options);
+    const requestOptions = (): RequestInit => ({
       signal: AbortSignal.timeout(timeoutMs),
+      ...(options.officialRegistryOnly ? { redirect: 'error' } : {}),
     });
+    const metadataResponse = await fetchImpl(`${registry}/${encodeURIComponent(packageName)}/${version}`, requestOptions());
     if (!metadataResponse.ok) {
       throw new Error(
         `Failed to resolve ${packageName}@${version} on ${registry}: ${metadataResponse.status} ${metadataResponse.statusText}`,
       );
     }
-    const metadata = (await metadataResponse.json()) as { dist?: { tarball?: string } };
+    const metadata = (await metadataResponse.json()) as { dist?: { tarball?: string; integrity?: string } };
     const tarball = metadata?.dist?.tarball;
     if (typeof tarball !== 'string' || !/^https?:\/\//.test(tarball)) {
       throw new Error(`No tarball found for ${packageName}@${version} on ${registry}`);
     }
-    const tarResp = await fetchImpl(tarball, { signal: AbortSignal.timeout(timeoutMs) });
+    if (options.officialRegistryOnly && new URL(tarball).origin !== registry) {
+      throw new Error('Unexpected OpenCode download source');
+    }
+    const tarResp = await fetchImpl(tarball, requestOptions());
     if (!tarResp.ok) {
       throw new Error(`Failed to download ${tarball}: ${tarResp.status} ${tarResp.statusText}`);
     }
     const bytes = Buffer.from(await tarResp.arrayBuffer());
+    if (options.officialRegistryOnly && metadata.dist?.integrity !== `sha512-${createHash('sha512').update(bytes).digest('base64')}`) {
+      throw new Error('OpenCode package integrity check failed');
+    }
     fs.mkdirSync(path.dirname(archivePath), { recursive: true });
     const temp = `${archivePath}.tmp`;
     fs.writeFileSync(temp, bytes);

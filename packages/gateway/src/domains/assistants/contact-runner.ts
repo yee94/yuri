@@ -7,6 +7,7 @@ import { Effect, Fiber, Scope, Semaphore, Stream } from 'effect';
 import type { GatewayConfigData } from '../../core/config.ts';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
+import { scriptPluginNamespace } from '../../plugins/tool-name.ts';
 import {
   ASSIGN_CODES,
   AssignError,
@@ -43,7 +44,7 @@ import {
   upsertContactWatch,
   type ContactDb,
 } from './contact-store.ts';
-import { createContactTools, filterRegisteredProjects, summarizeScheduledTask } from './contact-tools.ts';
+import { createContactTools, filterRegisteredProjects, scriptSourcePreview, summarizeScheduledTask } from './contact-tools.ts';
 import { runContactTurn } from './harness.ts';
 import type {
   ContactAssistantSnapshot,
@@ -85,9 +86,12 @@ export interface ContactRunnerDeps {
   readonly clearContactMemory: (assistantID: string, options?: { upToOrdinal?: number | null }) => Record<string, unknown>;
   readonly resetContact: (assistantID: string, options?: { upToOrdinal?: number | null }) => Record<string, unknown>;
   readonly deliverPeerMessage: (fromAssistantID: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  readonly linkScheduledTask: (assistantID: string, projectID: string, taskID: string) => void;
   readonly listScheduledTaskLinks: (assistantID: string) => Array<Record<string, unknown>>;
   readonly projectWatches: ReturnType<typeof createProjectSessionWatchStore>;
+  readonly listTriggers?: (assistantID: string) => ReadonlyArray<Record<string, unknown>>;
+  readonly createTrigger?: (assistantID: string, input: Record<string, unknown>) => Record<string, unknown>;
+  readonly updateTrigger?: (assistantID: string, triggerId: string, patch: Record<string, unknown>) => Record<string, unknown>;
+  readonly removeTrigger?: (assistantID: string, triggerId: string) => Record<string, unknown>;
   readonly isClosed: () => boolean;
 }
 
@@ -308,7 +312,7 @@ const extractToolContentText = (content: unknown): string => {
     .join('\n');
 };
 
-const projectReadSessionMessages = (rows: Loose[], limit: number) => {
+export const projectReadSessionMessages = (rows: Loose[], limit: number) => {
   const filtered = rows.filter((entry) => {
     const info = entry?.info && typeof entry.info === 'object' ? entry.info : entry;
     const kind = info?.type ?? info?.role;
@@ -468,7 +472,7 @@ export function buildProjectWatchReviewUserText(input: {
   ].join('\n');
 }
 
-const toV2PromptInput = (
+export const toV2PromptInput = (
   sessionID: string,
   parts: ReadonlyArray<Record<string, unknown>>,
   messageID?: string,
@@ -493,7 +497,7 @@ const toV2PromptInput = (
   };
 };
 
-const isMissingResult = (res: Loose): boolean => {
+export const isMissingResult = (res: Loose): boolean => {
   const status = res?.response?.status ?? res?.status ?? res?.error?.status;
   return status === 404 || res?.error?.name === 'NotFoundError';
 };
@@ -1698,7 +1702,7 @@ export function executeHarnessContactTurn(
           kind: task.schedule?.kind,
           time: task.schedule?.time || task.schedule?.times?.[0],
           timezone: task.schedule?.timezone,
-          prompt: task.execution?.prompt,
+          prompt: task.execution?.prompt ?? scriptSourcePreview(task.execution?.source),
           cron: task.schedule?.cron ?? null,
           date: task.schedule?.date ?? null,
           times: task.schedule?.times ?? null,
@@ -1838,7 +1842,9 @@ export function executeHarnessContactTurn(
       throw new AssignError(ASSIGN_CODES.PROJECT_REQUIRED, 'Specify a registered projectPath or projectID from list_projects.');
     };
 
+    const nativeTools = deps.ports.pluginTools?.tools() ?? [];
     const contactTools = createContactTools({
+      scriptPluginNamespaces: [...new Set(nativeTools.map((tool) => `yuri.${scriptPluginNamespace(tool.pluginId)}`))],
       searchMemory: memory.search,
       getMemoryContext: memory.read,
       listModels: deps.ports.loadModels
@@ -2179,7 +2185,12 @@ export function executeHarnessContactTurn(
       resolveResource: resolveResourceWork,
       scheduleTask: deps.ports.scheduledTasks?.create
         ? async (params: Record<string, unknown>) => {
-            const projectID = resolveScheduleProjectID(params);
+            const scriptSource = typeof params.script === 'string' && params.script.trim() ? params.script : undefined;
+            const hasProjectScope = ['projectID', 'projectId', 'projectPath'].some(
+              (key) => typeof params[key] === 'string' && (params[key] as string).trim(),
+            );
+            // A script task without an explicit project is global (projectId ''); session tasks always need a project.
+            const projectID = scriptSource !== undefined && !hasProjectScope ? '' : resolveScheduleProjectID(params);
             const kind = typeof params.kind === 'string' && params.kind.trim() ? params.kind.trim() : 'daily';
             const weekdays = Array.isArray(params.weekdays)
               ? params.weekdays.map((item) => Number(item)).filter((item) => Number.isInteger(item))
@@ -2201,17 +2212,19 @@ export function executeHarnessContactTurn(
                 ...(weekdays && weekdays.length > 0 ? { weekdays } : {}),
                 ...(cron ? { cron } : {}),
               },
-              execution: {
-                prompt: String(params.prompt ?? ''),
-                providerID: String(params.providerID ?? snapshot.providerID),
-                modelID: String(params.modelID ?? snapshot.modelID),
-                reuseSession: params.reuseSession !== false && params.reuseSession !== 'false',
-              },
+              execution: scriptSource !== undefined
+                ? { kind: 'script', source: scriptSource }
+                : {
+                    prompt: String(params.prompt ?? ''),
+                    providerID: String(params.providerID ?? snapshot.providerID),
+                    modelID: String(params.modelID ?? snapshot.modelID),
+                    reuseSession: params.reuseSession !== false && params.reuseSession !== 'false',
+                  },
+              assistantID: req.assistantID,
             };
             const created = (await deps.ports.scheduledTasks!.create!(projectID, taskPayload)) as Loose;
             const task = created?.task ?? created;
             const taskID = String(task?.id ?? created?.taskID ?? '');
-            if (projectID && taskID) deps.linkScheduledTask(req.assistantID, projectID, taskID);
             return {
               task,
               taskID,
@@ -2220,7 +2233,9 @@ export function executeHarnessContactTurn(
               kind: task?.schedule?.kind || kind,
               time: task?.schedule?.time || task?.schedule?.times?.[0] || time || null,
               timezone: task?.schedule?.timezone || timezone || null,
-              prompt: task?.execution?.prompt || taskPayload.execution.prompt,
+              ...(scriptSource !== undefined
+                ? { executionKind: 'script', sourcePreview: scriptSourcePreview(scriptSource) }
+                : { prompt: task?.execution?.prompt || (taskPayload.execution as Loose).prompt }),
             };
           }
         : undefined,
@@ -2237,14 +2252,16 @@ export function executeHarnessContactTurn(
             const query = typeof params.query === 'string' ? params.query.trim().toLowerCase() : '';
             const tasks: Loose[] = [];
             const failed: Loose[] = [];
-            for (const project of scoped) {
+            // Global script tasks (projectId '') join the listing unless a project scope was given.
+            const listTargets: Array<Record<string, unknown>> = scope ? scoped : [...scoped, { id: '' }];
+            for (const project of listTargets) {
               try {
                 const listed = await deps.ports.scheduledTasks!.list!(String(project.id));
                 if (!Array.isArray(listed)) throw new Error('Invalid scheduled task list');
                 for (const rawTask of listed as Loose[]) {
                   const task = rawTask?.task && typeof rawTask.task === 'object' ? rawTask.task : rawTask;
                   const summary = { ...summarizeScheduledTask(task, String(project.id)), projectPath: project.path };
-                  if (query && !JSON.stringify([summary.id, summary.name, summary.providerID, summary.modelID, task?.execution?.prompt]).toLowerCase().includes(query)) {
+                  if (query && !JSON.stringify([summary.id, summary.name, (summary as Loose).providerID, (summary as Loose).modelID, task?.execution?.prompt, task?.execution?.source]).toLowerCase().includes(query)) {
                     continue;
                   }
                   tasks.push(summary);
@@ -2305,10 +2322,15 @@ export function executeHarnessContactTurn(
             const projectID = String(params.projectID ?? params.projectId ?? '').trim();
             const taskID = String(params.taskID ?? params.taskId ?? '').trim();
             const localProjects = registeredProjects.filter((p) => !p.target);
-            if (localProjects.length > 0 && !localProjects.some((p) => p.id === projectID)) {
+            // projectID '' addresses a global script task, which belongs to no registered project.
+            if (projectID !== '' && localProjects.length > 0 && !localProjects.some((p) => p.id === projectID)) {
               throw new AssignError(ASSIGN_CODES.PROJECT_REQUIRED, 'projectID must be a registered project from list_scheduled_tasks.');
             }
             const execution: Record<string, unknown> = {};
+            if (typeof params.script === 'string' && params.script.trim()) {
+              execution.kind = 'script';
+              execution.source = params.script;
+            }
             if (typeof params.prompt === 'string' && params.prompt.trim()) execution.prompt = params.prompt.trim();
             if (params.providerID || params.modelID || params.model) {
               const catalog = deps.ports.loadModels
@@ -2355,6 +2377,14 @@ export function executeHarnessContactTurn(
             return { task, projectID };
           }
         : undefined,
+      runScript: deps.ports.runScript
+        ? (input: { source: string; name?: string; wait: boolean; signal?: AbortSignal }) =>
+            deps.ports.runScript!({ ...input, assistantID: req.assistantID })
+        : undefined,
+      listTriggers: deps.listTriggers ? () => deps.listTriggers!(req.assistantID) : undefined,
+      createTrigger: !req.peer && deps.createTrigger ? (input: Record<string, unknown>) => deps.createTrigger!(req.assistantID, input) : undefined,
+      updateTrigger: !req.peer && deps.updateTrigger ? (triggerId: string, patch: Record<string, unknown>) => deps.updateTrigger!(req.assistantID, triggerId, patch) : undefined,
+      deleteTrigger: !req.peer && deps.removeTrigger ? (triggerId: string) => deps.removeTrigger!(req.assistantID, triggerId) : undefined,
       currentAssistant: snapshot,
       onCard: (card: Record<string, unknown>) => {
         req.signal.throwIfAborted();
@@ -2405,6 +2435,34 @@ export function executeHarnessContactTurn(
     }));
 
     const allTools: ContactToolDefinition[] = [...contactTools, ...yuriTools, ...openCodeTools, ...pluginTools];
+    const toolNames = nativeTools.length ? new Set(allTools.map(({ name }) => name)) : undefined;
+    for (const tool of nativeTools) {
+      let name = tool.name;
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(name) || toolNames!.has(name)) {
+        const suffix = crypto.createHash('sha256').update(JSON.stringify([tool.pluginId, name])).digest('hex').slice(0, 16);
+        const base = `${tool.pluginId}_${name}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 35);
+        name = `${base}_${suffix}`;
+        for (let i = 2; toolNames!.has(name); i++) name = `${base}_${suffix}_${i}`;
+      }
+      toolNames!.add(name);
+      allTools.push({
+        name, description: tool.description, parameters: tool.inputSchema ?? {},
+        execute: async (_id, params, callSignal) => {
+          const signal = callSignal && callSignal !== req.signal ? AbortSignal.any([req.signal, callSignal]) : req.signal;
+          signal.throwIfAborted();
+          if (deps.ports.pluginTools?.getTool(tool.pluginId, tool.name) !== tool) {
+            return { content: [{ type: 'text', text: 'Plugin tool is unavailable.' }], details: { code: 'plugin_unavailable' }, isError: true };
+          }
+          try {
+            const res = await Effect.runPromise(tool.execute(params, { signal, caller: { kind: 'assistant', assistantID: req.assistantID }, surface: 'assistant' }), { signal });
+            return { content: [{ type: 'text', text: typeof res === 'string' ? res : JSON.stringify(res) }], details: res, terminate: false };
+          } catch {
+            signal.throwIfAborted();
+            return { content: [{ type: 'text', text: 'Plugin tool execution failed.' }], details: { code: 'plugin_error' }, isError: true };
+          }
+        },
+      });
+    }
     const toolGroups = [
       ...createYuriContactToolGroups(allTools),
       ...createOpenCodeContactToolGroups(allTools),
@@ -2672,6 +2730,21 @@ export function forkWatchSettlementFiber(input: {
     readonly workerText: string;
     readonly target?: unknown;
   }) => void;
+  /** O(1) gate checked before looking up session metadata for assistant triggers. */
+  readonly hasEnabledSessionTriggers?: () => boolean;
+  /** Fired for settled local sessions when at least one `session.settled` assistant trigger is enabled. */
+  readonly onSessionSettled?: (event: {
+    readonly sessionID: string;
+    readonly status: 'complete' | 'error' | 'cancelled';
+    readonly directory?: string;
+    readonly title?: string;
+    readonly lastText?: string;
+    readonly eventId: string;
+    readonly at: number;
+    readonly isSystemSession: boolean;
+    readonly causalDepth: number;
+    readonly originTriggerId?: string;
+  }) => void;
 }) {
   const db = input.db as unknown as ContactDb;
 
@@ -2914,6 +2987,71 @@ export function forkWatchSettlementFiber(input: {
 
     if (shouldDrainProjectWatches) {
       input.onProjectWatchReady?.();
+    }
+
+    // Assistant Code Mode Triggers (`session.settled`): zero overhead when no trigger is enabled.
+    if (!eventTarget && input.onSessionSettled && input.hasEnabledSessionTriggers?.()) {
+      try {
+        const client = input.openCodeClient?.() as Loose;
+        let session: Loose = null;
+        if (typeof client?.session?.get === 'function') {
+          const got = await client.session.get({ sessionID });
+          if (!got?.error) session = got?.data ?? got;
+        }
+        const meta = session?.metadata?.yuri;
+        const triggerMeta = meta?.assistantTrigger && typeof meta.assistantTrigger === 'object' ? meta.assistantTrigger : null;
+        const causalDepth =
+          typeof triggerMeta?.causalDepth === 'number' && Number.isFinite(triggerMeta.causalDepth)
+            ? triggerMeta.causalDepth
+            : 0;
+        const originTriggerId =
+          typeof triggerMeta?.triggerId === 'string' && triggerMeta.triggerId.trim()
+            ? triggerMeta.triggerId.trim()
+            : undefined;
+        const isSystemSession = Boolean(
+          session?.parentID ||
+            meta?.assistant ||
+            meta?.llm ||
+            meta?.smallModel ||
+            meta?.scheduledTask ||
+            meta?.worker,
+        );
+        const rawDir =
+          (typeof session?.location?.directory === 'string' && session.location.directory.trim()) ||
+          (typeof session?.directory === 'string' && session.directory.trim()) ||
+          (typeof event.directory === 'string' && event.directory.trim()) ||
+          (typeof props.directory === 'string' && props.directory.trim()) ||
+          '';
+        const title = typeof session?.title === 'string' && session.title.trim() ? session.title.trim() : undefined;
+        let lastText = '';
+        let dedupeToken = '';
+        if (client) {
+          const listed = await listSessionMessages(client, { sessionID, limit: 20, order: 'desc' });
+          if (listed.supported && listed.messages.length > 0) {
+            lastText = extractWorkerLastText(listed.messages);
+            const newest = listed.messages[0]?.info ?? listed.messages[0];
+            if (typeof newest?.id === 'string' && newest.id) dedupeToken = newest.id;
+          }
+        }
+        const at = input.clock();
+        const eventId = dedupeToken
+          ? `session:${sessionID}:${dedupeToken}:${status}`
+          : `session:${sessionID}:${status}:${Math.floor(at / 1000)}`;
+        input.onSessionSettled({
+          sessionID,
+          status,
+          ...(rawDir ? { directory: canonicalLocalDir(rawDir) } : {}),
+          ...(title ? { title } : {}),
+          ...(lastText ? { lastText: lastText.slice(0, 4000) } : {}),
+          eventId,
+          at,
+          isSystemSession,
+          causalDepth,
+          ...(originTriggerId ? { originTriggerId } : {}),
+        });
+      } catch {
+        // Best-effort trigger dispatch; never stall the settlement fiber.
+      }
     }
   };
 

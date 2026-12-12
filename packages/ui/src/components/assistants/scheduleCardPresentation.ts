@@ -1,12 +1,15 @@
 import { isPlainObject, unique } from 'radashi';
 type ScheduleKind = 'daily' | 'weekly' | 'once' | 'cron'
 type Weekday = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat'
-type Translate = (key: `sessions.scheduledTasks.editor.scheduleType.${ScheduleKind}` | `sessions.scheduledTasks.dialog.schedule.weekdayShort.${Weekday}` | 'assistants.contact.card.schedule.timeUnavailable') => string
+type Translate = (key: `sessions.scheduledTasks.editor.scheduleType.${ScheduleKind}` | `sessions.scheduledTasks.dialog.schedule.weekdayShort.${Weekday}` | 'assistants.contact.card.schedule.timeUnavailable' | 'settings.common.scope.global') => string
 type Schedule = { kind: ScheduleKind; timezone?: string; time?: string; times?: string[]; weekdays?: number[]; date?: string; cron?: string }
-type ScheduleCard = { kind: string | null; time: string | null; timezone: string | null; cron?: string | null; date?: string | null; times?: string[] | null; weekdays?: number[] | null }
+type ScheduleCard = { projectID?: unknown; kind: string | null; time: string | null; timezone: string | null; cron?: string | null; date?: string | null; times?: string[] | null; weekdays?: number[] | null }
 const isRecord = (value: unknown): value is Record<string, unknown> => isPlainObject(value)
 const isTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
 const isWeekday = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6
+
+/** `projectID === ''` is the card protocol's identity for a global (projectless) script task. */
+export const isGlobalScheduleCard = (card: { projectID?: unknown }): boolean => card.projectID === ''
 
 /** Only legacy snapshots require the existing assistant-scoped task lookup. */
 export const needsScheduleCardDetails = (card: ScheduleCard): boolean => {
@@ -57,5 +60,6 @@ export const getScheduleCardPresentation = (card: ScheduleCard, t: Translate) =>
     cadence = unique(card.weekdays.filter(isWeekday)).sort((a, b) => a - b)
       .map((day) => t(`sessions.scheduledTasks.dialog.schedule.weekdayShort.${days[day]}`)).join(', ')
   }
-  return { value: value || t('assistants.contact.card.schedule.timeUnavailable'), cadence, clock, timezone: card.timezone }
+  const scopeLabel = isGlobalScheduleCard(card) ? t('settings.common.scope.global') : null
+  return { value: value || t('assistants.contact.card.schedule.timeUnavailable'), cadence, clock, timezone: card.timezone, scopeLabel }
 }

@@ -32,6 +32,8 @@ const OPERATIONS_SKILL_DOCUMENTS = [
   'references/remote-connections.md',
   'references/deep-links.md',
   SCHEDULED_TASK_SKILL_REFERENCE,
+  'references/scripts.md',
+  'references/script-workflows.md',
 ] as const;
 
 const GUI_SKILL_DOCUMENTS = [
@@ -40,6 +42,7 @@ const GUI_SKILL_DOCUMENTS = [
   'references/ui-surfaces.md',
   'references/plugin-styles.md',
   'references/gui-api.md',
+  'references/host-plugin-tools.md',
   'references/workflow.md',
   'references/global-pages.md',
   'references/work-status.md',

@@ -6,7 +6,7 @@ import { getAllModelFamilies, getDisplayModelName, getDefaultModels, groupModels
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 import { defaultUsageSelectedModels, toggleUsageSelectedModel } from '../ui/src/lib/quota/model-selection-core.js';
-import { isMagpieRefreshConflict, magpieRefreshKey, mergeMagpieRefreshResult, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
+import { isMagpieRefreshConflict, magpieRefreshKey, mergeMagpieRefreshResult, preserveMagpieManualRefresh, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
 import type { HostUsageQuotaCache } from './usage-insights-cache';
 import type { UsageQuotaPreferences } from './usage-insights-core';
 
@@ -187,7 +187,6 @@ export function createSettingsUsage(deps: UsageDependencies) {
   };
 
   async function readMagpie(token: number) {
-    const prior = state.results, builtins = prior.filter(r => r.source !== 'magpie');
     try {
       const aggregate = object(await request(token, scopedSettingsPath('/api/quota/magpie?refresh=1', deps.directory)));
       if (!Array.isArray(aggregate.sources)) throw new Error('Invalid Magpie sources');
@@ -201,14 +200,22 @@ export function createSettingsUsage(deps: UsageDependencies) {
         p.error ||= p.malformed; sources.push(p);
       }
       if (!current(token)) return;
+      const prior = state.results, builtins = prior.filter(r => r.source !== 'magpie');
+      const priorMagpie = new Map(prior.filter(r => r.source === 'magpie').map(r => [r.providerId, r]));
       const incoming: ProviderResult[] = [], nextErrors = Object.fromEntries(Object.entries(state.errors).filter(([id]) => QUOTA_PROVIDERS.some(p => p.id === id)));
       for (const s of sources) {
-        if (s.error && !s.clearPrevious && (!s.results.length || s.malformed)) {
+        // Fresh Magpie readings can omit the manual-refresh hint. Preserve it for the same account.
+        const results = s.results.map(result => {
+          const previous = priorMagpie.get(result.providerId);
+          if (!previous || previous.sourceId !== s.id) return result;
+          return preserveMagpieManualRefresh(previous, result);
+        });
+        if (s.error && !s.clearPrevious && (!results.length || s.malformed)) {
           nextErrors[s.id] = true;
           const retained = prior.filter(r => r.sourceId === s.id);
-          for (const r of s.results) { const i = retained.findIndex(pr => pr.providerId === r.providerId); if (i < 0) retained.push(r); else retained[i] = r; }
+          for (const r of results) { const i = retained.findIndex(pr => pr.providerId === r.providerId); if (i < 0) retained.push(r); else retained[i] = r; }
           incoming.push(...retained);
-        } else { if (s.error) nextErrors[s.id] = true; incoming.push(...s.results); }
+        } else { if (s.error) nextErrors[s.id] = true; incoming.push(...results); }
       }
       if (incomplete) for (const r of prior.filter(r => r.source === 'magpie' && !sources.some(s => s.id === r.sourceId))) { incoming.push(r); nextErrors[r.sourceId ?? 'magpie'] = true; }
       if (incomplete && aggregate.incomplete !== true) nextErrors.magpie = true;

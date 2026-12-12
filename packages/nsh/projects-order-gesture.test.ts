@@ -35,7 +35,7 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
     quiet: '', action: '', field: '', sessionCount: String,
     nativeDensity: () => nativeLayoutDensity(),
     geometry: projectHomeGeometry, homeGeometry: () => projectHomeDensityGeometry(), projectArchiveRailColors, projectHomeDivider,
-    homePressStyle: () => ({}), mutedIcon: () => '#ffffff', token: () => '#ffffff', colorScheme: () => 'light', reduceMotion: () => false,
+    mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}), mutedIcon: () => '#ffffff', token: () => '#ffffff', colorScheme: () => 'light', reduceMotion: () => false,
     relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}), ProjectsSessionIndicator: 'Indicator', Input: 'Input', NativeShimmerText: 'NativeShimmerText',
     createSessionTitleGeneratingSignal: () => () => false,
     sessionWork: () => ({ running: new Set() }),

@@ -1,6 +1,6 @@
 ---
 name: yuri
-description: Operate Yuri projects, workspaces, sessions, archives, scheduled tasks, history import, deep links, remote hosts, SSH config sync, and Relay pairing.
+description: Operate Yuri projects, workspaces, sessions, archives, scheduled tasks, scripts, history import, deep links, remote hosts, SSH config sync, and Relay pairing.
 ---
 
 # Yuri
@@ -9,11 +9,31 @@ Load only the matching reference. Bound helpers expose available operations via 
 
 - [Projects](references/projects.md): register/edit/remove projects, manage task/session lifecycle (「归档」 / "settled", local and Remote Project sessions), discover remote hosts.
 - [Scheduled tasks](references/scheduled-tasks.md): create, run, and inspect scheduled tasks and run history.
+- [Scripts](references/scripts.md): sandboxed `yuri.*` JS runtime — globals, limits, error codes, full API, running (`run_script` / `run-script`) and scheduling scripts.
+- [Script workflows](references/script-workflows.md): read before writing any script — form choice, dry run, delegating to sessions, waking assistants, skip/state, model matching, error handling, remote hosts.
 - [Session import](references/history-import.md): import normalized historical conversations into the bound Host.
 - [Deep links](references/deep-links.md) & [resource identity](references/projects.md#resource-identity-and-scope).
 - [Remote connections](references/remote-connections.md): SSH setup, config sync, and Relay pairing.
 
 For themes, UI changes, or Yuri GUI plugins, load the `change-yuri` skill.
+
+Script namespaces:
+
+| Namespace | Use |
+|---|---|
+| `yuri.projects` | Manage registered project directories. |
+| `yuri.sessions` | Read and operate on coding sessions. |
+| `yuri.assistants` | Manage assistants, send messages and read memory. |
+| `yuri.tasks` | Manage saved tasks and runs. |
+| `yuri.models` | List and fuzzy-match available models. |
+| `yuri.hosts` | List authorized machines. |
+| `yuri.git` | Read repository changes. |
+| `yuri.github` | Read repository issues and pull requests. |
+| `yuri.web` | Search the web. |
+| `yuri.opencode` | Read OpenCode capabilities. |
+| `yuri.links` | Build deep links. |
+| `yuri.plugins` | Call tools registered on the current Host. |
+| `yuri.api` | Discover available signatures and schemas via `describe(prefix?)`. |
 
 ## Open-source reference
 

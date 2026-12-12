@@ -1,11 +1,15 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './zh-TW.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages['zh-TW'],
+  ...assistantAutomationMessages['zh-TW'],
+  ...scheduledScriptMessages['zh-TW'],
   ...usageInsightsMessages['zh-TW'],
   'chat.find.label': '搜尋已載入的對話',
   'chat.find.count': '{current} / {total}',
@@ -2728,6 +2732,9 @@ export const dict: Record<I18nKey, string> = {
   'commandPalette.error.sessions': '聊天搜尋無法載入。仍會顯示可用結果。',
   'commandPalette.description': '搜尋檔案、會話和命令。',
   'commandPalette.input.placeholder': '搜尋檔案、會話、命令...',
+  'commandPalette.recent.title': '最近搜尋',
+  'commandPalette.recent.clear': '清除',
+  'commandPalette.recent.removeAria': '從最近搜尋中移除 {query}',
   'commandPalette.error.messages': '訊息搜尋無法載入，其他結果仍會顯示。',
   'commandPalette.error.files': '檔案搜尋暫時無法使用。',
   'commandPalette.error.filesPartial': '部分專案暫時無法搜尋檔案。',
@@ -3173,6 +3180,8 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.localSetup.actions.checking': '偵測中...',
   'onboarding.localSetup.actions.checkAndContinue': '我已完成安裝，偵測並繼續',
   'onboarding.localSetup.actions.checkNow': '立即偵測',
+  'onboarding.localSetup.actions.install': '一鍵安裝 OpenCode',
+  'onboarding.localSetup.errors.installFailed': 'OpenCode 安裝失敗，請檢查網路後重試。',
   'onboarding.localSetup.helper.checkAndContinue': '點擊偵測 OpenCode CLI 是否可用。成功後將自動進入主介面。',
   'onboarding.localSetup.status.watching': '正在等待 OpenCode',
   'onboarding.localSetup.status.autoContinue': '偵測到後將自動繼續。',

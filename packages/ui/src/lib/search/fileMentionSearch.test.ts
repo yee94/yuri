@@ -10,6 +10,16 @@ import {
   type FileMentionSearchHit,
 } from './fileMentionSearch';
 
+const hit = (relativePath: string, isDirectory = false): FileMentionSearchHit => {
+  const name = relativePath.split('/').filter(Boolean).pop() || relativePath;
+  return {
+    relativePath,
+    name,
+    extension: !isDirectory && name.includes('.') ? name.split('.').pop()?.toLowerCase() : undefined,
+    isDirectory,
+  };
+};
+
 const loadYuriCatalog = (): FileMentionSearchHit[] => {
   const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   const files = execFileSync('git', ['ls-files'], { cwd: repoRoot, encoding: 'utf8' })
@@ -25,18 +35,9 @@ const loadYuriCatalog = (): FileMentionSearchHit[] => {
       directories.add(`${prefix}/`);
     }
   }
-  const toHit = (relativePath: string, isDirectory: boolean): FileMentionSearchHit => {
-    const name = relativePath.split('/').filter(Boolean).pop() || relativePath;
-    return {
-      relativePath,
-      name,
-      extension: !isDirectory && name.includes('.') ? name.split('.').pop()?.toLowerCase() : undefined,
-      isDirectory,
-    };
-  };
   return [
-    ...[...directories].map((dir) => toHit(dir, true)),
-    ...files.map((file) => toHit(file, false)),
+    ...[...directories].map((dir) => hit(dir, true)),
+    ...files.map((file) => hit(file)),
   ];
 };
 
@@ -48,15 +49,36 @@ const rank = (query: string, limit = 12): string[] => (
 
 const rankedHits = (query: string, limit = 12) => rankFileMentionSearch(catalog, query, { limit });
 
+// These paths are ranking fixtures, including files removed from the application.
+const rankingFixture = [
+  '.env', '.npmrc', '.nvmrc', 'vite.config.ts', 'packages/ui/src/App.tsx',
+  'packages/ui/src/components/chat/ChatInput.tsx',
+  'packages/ui/src/components/chat/chatInputSurface.ts',
+  'packages/ui/src/components/chat/chatInputSurface.test.ts',
+  'packages/ui/src/components/chat/FileMentionAutocomplete.tsx',
+  'packages/ui/src/components/chat/FileMentionAutocomplete.test.ts',
+  'packages/ui/src/components/chat/fileMentionAutocompleteState.ts',
+  'packages/ui/src/components/chat/__tests__/fileMentionAutocompleteState.test.ts',
+  'packages/ui/src/composer/use-composer-controller.ts',
+  'packages/ui/src/composer/use-composer-controller.test.ts',
+  'packages/ui/src/composer/delivery.ts', 'packages/ui/src/composer/delivery.test.ts',
+  'packages/ui/src/sync/input-store.ts', 'packages/ui/src/sync/input-store.test.ts',
+  'packages/ui/src/sync/remote-input-store.ts',
+  'packages/ui/src/lib/settings/search.ts', 'packages/ui/src/lib/search/fuzzySearch.ts',
+  'packages/ui/src/lib/search/fileMentionSearch.ts',
+  'packages/nsh/transcript-search.ts',
+].map(file => hit(file)).concat(hit('docs/', true));
+const rankFixture = (query: string) => rankFileMentionSearch(rankingFixture, query, { limit: 12 }).map(hit => hit.relativePath);
+
 describe('file mention search — Yuri catalog', () => {
   test('indexes the current repository tree', () => {
     expect(catalog.length).toBeGreaterThan(1000);
-    expect(catalog.some((hit) => hit.relativePath === 'packages/ui/src/components/chat/ChatInput.tsx')).toBe(true);
+    expect(catalog.some((hit) => hit.relativePath === 'packages/nsh/session-composer.tsx')).toBe(true);
     expect(catalog.some((hit) => hit.relativePath === 'packages/ui/src/composer/' && hit.isDirectory)).toBe(true);
   });
 
   test('ChatInput.tsx ranks the source file first and keeps tests behind it', () => {
-    const ranked = rank('ChatInput.tsx');
+    const ranked = rankFixture('ChatInput.tsx');
     expect(ranked[0]).toBe('packages/ui/src/components/chat/ChatInput.tsx');
     expect(ranked).not.toContain('.env');
     expect(ranked).not.toContain('packages/ui/src/App.tsx');
@@ -66,7 +88,7 @@ describe('file mention search — Yuri catalog', () => {
   });
 
   test('ChatInput without suffix still prefers the source component over tests and junk', () => {
-    const ranked = rank('ChatInput');
+    const ranked = rankFixture('ChatInput');
     expect(ranked[0]).toBe('packages/ui/src/components/chat/ChatInput.tsx');
     expect(ranked.indexOf('packages/ui/src/components/chat/ChatInput.tsx'))
       .toBeLessThan(ranked.indexOf('packages/ui/src/components/chat/chatInputSurface.ts'));
@@ -83,7 +105,7 @@ describe('file mention search — Yuri catalog', () => {
   });
 
   test('search.ts prefers the exact basename source file', () => {
-    const ranked = rank('search.ts');
+    const ranked = rankFixture('search.ts');
     expect(ranked[0]).toBe('packages/ui/src/lib/settings/search.ts');
     expect(ranked.indexOf('packages/ui/src/lib/settings/search.ts'))
       .toBeLessThan(ranked.indexOf('packages/ui/src/lib/search/fuzzySearch.ts'));
@@ -110,7 +132,7 @@ describe('file mention search — Yuri catalog', () => {
   });
 
   test('input-store ranks the sync module ahead of its test and does not leak dotfiles', () => {
-    const ranked = rank('input-store');
+    const ranked = rankFixture('input-store');
     expect(ranked[0]).toBe('packages/ui/src/sync/input-store.ts');
     // Sibling modules such as remote-input-store.ts may rank between the two.
     expect(ranked.slice(0, 4)).toContain('packages/ui/src/sync/input-store.test.ts');
@@ -126,19 +148,19 @@ describe('file mention search — Yuri catalog', () => {
   });
 
   test('fileMentionAutocompleteState.ts ranks the source module ahead of its test', () => {
-    const ranked = rank('fileMentionAutocompleteState.ts');
+    const ranked = rankFixture('fileMentionAutocompleteState.ts');
     expect(ranked[0]).toBe('packages/ui/src/components/chat/fileMentionAutocompleteState.ts');
     expect(ranked[1]).toBe('packages/ui/src/components/chat/__tests__/fileMentionAutocompleteState.test.ts');
     expect(ranked).not.toContain('vite.config.ts');
   });
 
   test('searching for a test filename keeps that test file first', () => {
-    const ranked = rank('fileMentionAutocompleteState.test.ts');
+    const ranked = rankFixture('fileMentionAutocompleteState.test.ts');
     expect(ranked[0]).toBe('packages/ui/src/components/chat/__tests__/fileMentionAutocompleteState.test.ts');
   });
 
   test('use-composer-controller ranks source ahead of the colocated test', () => {
-    const ranked = rank('use-composer-controller');
+    const ranked = rankFixture('use-composer-controller');
     expect(ranked[0]).toBe('packages/ui/src/composer/use-composer-controller.ts');
     expect(ranked[1]).toBe('packages/ui/src/composer/use-composer-controller.test.ts');
     expect(ranked).not.toContain('.env');
@@ -158,7 +180,7 @@ describe('file mention search — Yuri catalog', () => {
   });
 
   test('FileMentionAutocomplete.tsx ranks the component source first', () => {
-    expect(rank('FileMentionAutocomplete.tsx')[0]).toBe(
+    expect(rankFixture('FileMentionAutocomplete.tsx')[0]).toBe(
       'packages/ui/src/components/chat/FileMentionAutocomplete.tsx',
     );
   });
@@ -186,7 +208,7 @@ describe('file mention search — Yuri catalog', () => {
   });
 
   test('delivery.ts prefers composer source over the test twin', () => {
-    const ranked = rank('delivery.ts');
+    const ranked = rankFixture('delivery.ts');
     expect(ranked[0]).toBe('packages/ui/src/composer/delivery.ts');
     expect(ranked.indexOf('packages/ui/src/composer/delivery.ts'))
       .toBeLessThan(ranked.indexOf('packages/ui/src/composer/delivery.test.ts'));
@@ -205,7 +227,7 @@ describe('file mention search — Yuri catalog', () => {
   });
 
   test('fileMention ranks mention source files ahead of tests and junk', () => {
-    const ranked = rank('fileMention');
+    const ranked = rankFixture('fileMention');
     expect(ranked[0]).toBe('packages/ui/src/lib/search/fileMentionSearch.ts');
     expect(ranked).toContain('packages/ui/src/components/chat/fileMentionAutocompleteState.ts');
     expect(ranked.indexOf('packages/ui/src/components/chat/FileMentionAutocomplete.tsx'))
@@ -216,7 +238,7 @@ describe('file mention search — Yuri catalog', () => {
 
   test('does not insert unmatched short junk for an ordinary identifier query', () => {
     for (const query of ['ChatInput', 'fileMention', 'input-store', 'use-composer-controller']) {
-      const ranked = rank(query);
+      const ranked = rankFixture(query);
       expect(ranked, query).not.toContain('.env');
       expect(ranked, query).not.toContain('.npmrc');
       expect(ranked, query).not.toContain('.nvmrc');
@@ -225,16 +247,6 @@ describe('file mention search — Yuri catalog', () => {
 });
 
 describe('file mention search — synthetic mix', () => {
-  const hit = (relativePath: string, isDirectory = false): FileMentionSearchHit => {
-    const name = relativePath.split('/').filter(Boolean).pop() || relativePath;
-    return {
-      relativePath,
-      name,
-      extension: !isDirectory && name.includes('.') ? name.split('.').pop()?.toLowerCase() : undefined,
-      isDirectory,
-    };
-  };
-
   const project = [
     hit('src/yi.ts'),
     hit('src/yi/index.ts'),

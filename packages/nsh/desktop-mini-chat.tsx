@@ -74,7 +74,7 @@ import {
   desktopPalette,
   desktopStageOpaqueColor,
 } from './desktop-theme';
-import { DesktopWindowsWindowControls } from './desktop-titlebar';
+import { titleBarRightInset } from './desktop-titlebar';
 import {
   registerMiniChatWindowOwner,
   unregisterMiniChatWindowOwner,
@@ -541,7 +541,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
       titleBar: {
         style: 'hidden',
         height: headerHeight,
-        controlsOffset: { x: 16, y: Math.max(8, Math.round(headerHeight / 2 - 7)) },
+        controlsOffset: mac ? { x: 16, y: Math.max(8, Math.round(headerHeight / 2 - 7)) } : null,
       },
     });
   });
@@ -768,7 +768,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
             gap: 8,
             backgroundColor: 'transparent',
             paddingLeft: mac ? Math.ceil(78 / desktopState.zoomFactor()) : 12,
-            paddingRight: mac ? 10 : 0,
+            paddingRight: mac ? 10 : titleBarRightInset() + 8,
           }}
         >
           <View
@@ -845,11 +845,6 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
             >
               <Icon name="external-link" size={14} color={p().mutedForeground} />
             </Button>
-            <DesktopWindowsWindowControls
-              visible
-              height={DESKTOP_GEOMETRY.headerHeight}
-              testID="desktop-mini-chat-window-controls"
-            />
           </View>
         </View>
       </View>

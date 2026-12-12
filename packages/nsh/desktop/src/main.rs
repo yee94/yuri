@@ -129,6 +129,7 @@ fn main() -> ExitCode {
     params.insert("desktop".into(), JsonValue::Bool(true));
     params.insert("devMode".into(), JsonValue::Bool(is_dev));
     params.insert("draftStorage".into(), JsonValue::Bool(true));
+    params.insert("openCodeInstaller".into(), JsonValue::Bool(true));
     params.insert(
         "platform".into(),
         JsonValue::String(os::platform_name().to_owned()),
@@ -233,6 +234,12 @@ fn main() -> ExitCode {
     let mut options = platform::AppOptions {
         app_id: app_id.clone(),
         title: if is_dev { "Yuri Dev" } else { "Yuri" }.to_owned(),
+        #[cfg(target_os = "windows")]
+        icon: if dev_server.is_some() {
+            Some(PathBuf::from("scripts/windows-installer.ico"))
+        } else {
+            Some(bundle_dir.join("icon.ico"))
+        },
         size: (1280, 800),
         limits: platform::Limits::standalone(),
         notifications: true,
@@ -246,7 +253,10 @@ fn main() -> ExitCode {
         // In NSH v0.8.0's window model v2, closing the hidden host container window (e.g. if an
         // uncaught runtime error unhides it) should hide that host window instead of quitting the
         // entire app and closing the real Yuri workspace window underneath.
-        options.keep_alive_on_close = true;
+        #[cfg(target_os = "macos")]
+        {
+            options.keep_alive_on_close = true;
+        }
         let effective_ws_url = match dev_proxy::start(rt.handle(), &ws_url) {
             Ok(proxy_url) => proxy_url,
             Err(err) => {

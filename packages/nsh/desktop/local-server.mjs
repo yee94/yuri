@@ -86,6 +86,29 @@ function writeLocalState(statePath, next) {
   }
 }
 
+// Runs in a short-lived child so downloading and extracting never block the desktop Gateway.
+async function installDesktopOpenCode() {
+  const dist = path.dirname(resolveGatewayEntry());
+  const { installPinnedOpenCode2Cli, isOpenCode2VersionAtLeast, openCodeBinaryName, readOpenCode2BinaryVersion } =
+    await import(pathToFileURL(path.join(dist, 'cli-support.mjs')).href);
+  const { version } = readJsonSafe(path.join(dist, '../node_modules/@opencode/client/package.json')) ?? {};
+  if (!/^2\.\d+\.\d+$/.test(version) || !isOpenCode2VersionAtLeast(version)) throw new Error('Invalid OpenCode version');
+  const dir = path.join(resolveGatewayDataDir(resolveAppDataDir()), 'opencode-cli', version);
+  const binary = path.join(dir, openCodeBinaryName());
+  if (fs.existsSync(binary) && readOpenCode2BinaryVersion(binary) === version) return binary;
+  fs.mkdirSync(dir, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(dir, '.install-'));
+  try {
+    const verified = await installPinnedOpenCode2Cli({
+      version, dataDir: staging, timeoutMs: 180_000, officialRegistryOnly: true,
+    });
+    fs.renameSync(verified, binary);
+    return binary;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 function resolveGatewayEntry() {
   for (const key of ['YURI_GATEWAY_ENTRY', 'YURI_WEB_SERVER_ENTRY']) {
     const override = (process.env[key] || '').trim();
@@ -420,7 +443,7 @@ function createNshDesktopRemoteDesktopAdapter({ rpc }) {
   };
 }
 
-function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
+export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
   const sshHostsPath = path.join(appDataDir, 'ssh-hosts.json');
   const connectionsPath = path.join(appDataDir, 'connections.json');
 
@@ -429,7 +452,7 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
     return Array.isArray(data?.hosts) ? data.hosts.filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim()) : [];
   };
 
-  const readDirectConnections = () => {
+  const readConnections = () => {
     const data = readJsonSafe(connectionsPath);
     const list = Array.isArray(data?.connections) ? data.connections : [];
     const selfPort = getSelfPort();
@@ -438,7 +461,7 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
       const id = typeof conn.id === 'string' ? conn.id.trim() : '';
       if (!id || id === 'local') return false;
       if (typeof conn.sshHostId === 'string' && conn.sshHostId.trim()) return false;
-      if (conn.relay && typeof conn.relay === 'object') return false;
+      if (conn.relay != null) return typeof conn.relay === 'object';
       const url = typeof conn.url === 'string' ? conn.url.trim() : '';
       if (!/^https?:\/\//i.test(url)) return false;
       if (isSelfLoopbackUrl(url, selfPort)) return false;
@@ -467,10 +490,15 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
           ...(typeof ssh.proxyJump === 'string' && ssh.proxyJump ? { proxyJump: ssh.proxyJump } : {}),
         });
       }
-      for (const conn of readDirectConnections()) {
+      for (const conn of readConnections()) {
         const id = conn.id.trim();
         if (seen.has(id)) continue;
         seen.add(id);
+        if (conn.relay) {
+          hosts.push({ id, name: (typeof conn.label === 'string' && conn.label.trim()) || id, source: 'relay',
+            revision: JSON.stringify([conn.relay.serverId, conn.transportId, conn.authorizationId]) });
+          continue;
+        }
         hosts.push({
           id,
           name: (typeof conn.label === 'string' && conn.label.trim()) || conn.url.trim(),
@@ -494,7 +522,27 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
         const token = typeof result?.token === 'string' ? result.token.trim() : '';
         return { baseUrl, ...(token ? { token } : {}) };
       }
-      const direct = readDirectConnections().find((entry) => entry.id.trim() === id);
+      const direct = readConnections().find((entry) => entry.id.trim() === id);
+      if (direct?.relay) {
+        // The virtual origin is never dialled. Rust resolves the saved pairing on every request.
+        const baseUrl = 'https://relay.invalid';
+        const { transportId, authorizationId, relay: { serverId } } = direct;
+        return { baseUrl, dial() { throw new Error('relay_task_http_only'); }, async fetch(target, init) {
+          const request = new Request(target, init);
+          const url = new URL(request.url);
+          if (url.origin !== baseUrl || !url.pathname.startsWith('/api/') || !serverId) throw new Error('invalid_relay_target');
+          const body = request.body ? Buffer.from(await request.arrayBuffer()).toString('base64') : null;
+          request.signal.throwIfAborted();
+          const result = await rpc.call('relayRequest', {
+            hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search,
+            verb: request.method, contentType: request.headers.get('content-type'), body,
+          }, request.method === 'GET' ? 15_000 : 300_000);
+          request.signal.throwIfAborted();
+          return new Response(result.body ? Buffer.from(result.body, 'base64') : null, {
+            status: result.status, headers: { 'content-type': result.contentType || 'application/json' },
+          });
+        } };
+      }
       if (direct) {
         const token = typeof direct.token === 'string' ? direct.token.trim() : '';
         return { baseUrl: direct.url.trim(), ...(token ? { token } : {}) };
@@ -1023,7 +1071,11 @@ function isMainEntry() {
   }
 }
 
-if (isMainEntry()) {
+if (isMainEntry() && process.argv[2] === '--install-opencode') {
+  installDesktopOpenCode().then(binary => process.stdout.write(JSON.stringify(binary))).catch(() => {
+    process.exitCode = 1;
+  });
+} else if (isMainEntry()) {
   main().catch((err) => {
     const message = err instanceof Error ? err.stack || err.message : String(err);
     emitEvent({ type: 'error', message });

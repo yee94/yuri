@@ -116,8 +116,10 @@ export async function readSettingsCollection(send: SettingsRequest, domain: Sett
   }
   if (domain === 'skills.installed') return settingsRows(settingsObject(await send(scoped('/api/config/skills?summary=true'))).skills);
   const raw = await send(`/api/${domain === 'agents' ? 'agent' : 'command'}${directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ''}`);
-  const rows = settingsRows(Array.isArray(raw) ? raw : settingsObject(raw).data);
-  if (domain !== 'agents') return rows;
+  const listed = settingsRows(Array.isArray(raw) ? raw : settingsObject(raw).data);
+  if (domain !== 'agents') return listed;
+  // OpenCode keys agent config by `id`; `name` is only a display label (built-in `explore` is named `Explore`).
+  const rows = listed.map(item => typeof item.id === 'string' && item.id && item.id !== item.name ? { ...item, name: item.id, displayName: item.name } : item);
   const metadata = settingsObject(await send(scoped('/api/config/agents/metadata'), 'POST', { names: rows.map(item => item.name) }));
   const agents = settingsObject(metadata.agents), names = new Set(rows.map(item => item.name));
   const mapped = rows.map(item => {

@@ -3,11 +3,12 @@ import { fixtureRequest } from './new-session-request.js';
 /** Scheduled-task native engine fixture; never loaded by the production Host. */
 export function createHost() {
   const scope = settingsEngineFixtureScope('schedule-host');
-  let requests = 0, toggles = 0, runs = 0, deletes = 0, auditReads = 0;
+  let requests = 0, toggles = 0, runs = 0, deletes = 0, auditReads = 0, scriptApiReads = 0;
   const makeTask = (id, name, enabled) => ({
     id, name, enabled,
     schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
-    execution: { prompt: 'Inspect native scheduled task history', providerID: 'test', modelID: 'native-model', agent: 'build', variant: 'high' },
+    execution: { kind: 'script', source: 'return "Inspect native scheduled task history";' },
+    ...(id === 'daily' ? { missingDependencies: [{ kind: 'plugin', pluginId: 'team.tools', tool: 'read' }] } : {}),
     state: { lastStatus: 'success', lastRunAt: 1700000000000, nextRunAt: Date.now() + 7200000 },
   });
   let tasks = [makeTask('daily', 'Native daily schedule', true), makeTask('paused', 'Native paused schedule', false)];
@@ -20,8 +21,23 @@ export function createHost() {
     scope.admit(input);
     const route = fixtureRequest(input), { path, method, params } = route, { body } = input;
     if ((method === 'GET' || method === 'DELETE') && body !== undefined) throw new Error('Unexpected scheduled fixture body');
-    if (path === '/fixture/schedules/audit') { route.expect('GET'); return { status: 200, body: { requests, toggles, runs, deletes, auditReads: ++auditReads } }; }
+    if (path === '/fixture/schedules/audit') { route.expect('GET'); return { status: 200, body: { requests, toggles, runs, deletes, scriptApiReads, auditReads: ++auditReads } }; }
     requests++;
+    if (path === '/api/config/settings') { route.expect('GET'); return { status: 200, body: {} }; }
+    if (path === '/api/yuri/scripts/api') {
+      route.expect('GET'); scriptApiReads++;
+      return { status: 200, body: { methods: [{ name: 'yuri.plugins.demo.readItem', signature: 'readItem(input)', description: 'Read one item.' }] } };
+    }
+    if (path === '/api/yuri/scripts/generate') {
+      route.expect('POST');
+      if (!body?.prompt || typeof body.prompt !== 'string') throw new Error('Missing AI prompt');
+      return { status: 200, body: { job: { id: 'gen_1', status: 'done', draft: { name: 'AI Generated Task', projectId: 'project', schedule: { kind: 'daily', times: ['08:30'], timezone: 'UTC' }, source: "const model = await yuri.models.match('auto deepseek flash');\nawait yuri.sessions.create({ project: 'project', prompt: 'AI prompt', model, wait: true });\n" } } } };
+    }
+    if (path === '/api/yuri/scripts/run') {
+      route.expect('POST');
+      if (!body?.source?.includes('yuri.models.match') || !body.source.includes('wait: true') || body.source.includes("status === 'failed'") || body.source.includes('@default')) throw new Error('Unexpected script template');
+      return { status: 200, body: { run: { ...run('test'), projectId: '', taskId: '', trigger: 'adhoc', sessionId: null, directory: null, caller: { kind: 'user' }, sourceSnapshot: body.source, result: 'Dry run result', logs: '[info] test log', trace: [] } } };
+    }
     if (path === '/api/yuri/scheduled-tasks') { route.expect('GET'); return { status: 200, body: { tasks: tasks.map(task => ({ projectId: 'project', task })), failedProjectIds: [] } }; }
     if (path === '/api/yuri/scheduled-task-runs') {
       route.expect('GET', ['limit', 'before', 'projectId', 'taskId'], ['limit']);

@@ -15,6 +15,7 @@ import type { Theme } from '../ui/src/types/theme';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import { createStore, createTimeout } from './kit';
+import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { NativeShimmerText } from './text-motion';
 
 export type TaskRailAction = { id: 'read' | 'pin' | 'settle' | 'restore'; label: I18nKey; accessibilityLabel?: I18nKey; icon: IconName; disabled?: boolean; fullSwipe?: boolean; destructive?: boolean };
@@ -130,8 +131,8 @@ export function ProjectsTaskCard(props: {
       }}</Each>
     </View></If>
     <View class="relative flex-col bg-background" style={{ transform: [{ translateX: st.offset() }], transitionProperty: 'transform', transitionDuration: st.dragging() || reduceMotion() ? 0 : 150, transitionTimingFunction: 'ease-out' }}>
-      <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col active:bg-accent ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
-        accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: bodyInset, paddingRight: inset, paddingVertical: 14 }}
+      <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
+        accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: bodyInset, paddingRight: inset, paddingVertical: 14, ...mobilePressTransition('card') }} activeStyle={mobilePressActiveStyle('card')}
         onLongPress={props.onMenu ? () => { if (props.dragMoved?.()) return; props.cancelDrag?.(); if (!suppress) { suppress = true; openMenu(); } } : undefined}
         onPress={() => { if (props.consumeDragClick?.()) return; if (!props.current || suppress) return; if (st.offset()) { close(); props.onReveal?.(null); return; } props.onReveal?.(null); props.onSelect(); }}>
         <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
@@ -163,7 +164,7 @@ export function ProjectsTaskCard(props: {
           <If when={props.pinned}><View class="items-center justify-center" style={{ width: actionSize, marginRight: -inset }} accessibilityLabel={t('sessions.sidebar.session.actions.pinned')}><Icon name="pushpin-2-fill" size={12} color={muted()} /></View></If>
         </View>
       </View>
-      <If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full active:bg-accent" style={{ top: 4, width: actionSize, height: actionSize }} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}><Icon name="more-2" size={14} color={muted()} /></Button></If>
+      <If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full" style={{ top: 4, width: actionSize, height: actionSize, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}><Icon name="more-2" size={14} color={muted()} /></Button></If>
       <View class="absolute bottom-0 right-0" style={{ left: bodyInset, height: 1, backgroundColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} />
     </View>
   </View>;

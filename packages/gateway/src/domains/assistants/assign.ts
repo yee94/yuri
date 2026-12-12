@@ -765,15 +765,18 @@ export async function assignSession(input: Loose = {}) {
   });
   // Subscriber identity lives on `assigned`, not `assistant`.
   // `yuri.assistant.assistantID` marks a hidden system binding.
-  const metadata = {
-    yuri: {
-      assigned: {
-        from: 'contact',
-        assistantID: assistant.id || assistant.assistantID || null,
-        name: assistant.name || null,
-      },
-    },
-  };
+  // A caller-supplied `metadata` (script runtime provenance) replaces the assistant default verbatim.
+  const metadata = input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+    ? input.metadata
+    : {
+        yuri: {
+          assigned: {
+            from: 'contact',
+            assistantID: assistant.id || assistant.assistantID || null,
+            name: assistant.name || null,
+          },
+        },
+      };
   const promptInput = {
     directory,
     messageID,

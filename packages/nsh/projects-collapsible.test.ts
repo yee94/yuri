@@ -244,6 +244,7 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
         projectHomeSurface: () => ({}),
       },
       './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
+      './mobile-press-motion': { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) },
       './projects-remote-catalog': catalogMod,
       './runtime': {
         bindRemoteRequest: () => async () => ({ data: [], cursor: {} }),

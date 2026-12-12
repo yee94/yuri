@@ -1,11 +1,15 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './uk.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages.uk,
+  ...assistantAutomationMessages['uk'],
+  ...scheduledScriptMessages['uk'],
   ...usageInsightsMessages.uk,
   'mobile.files.media.playAria': 'Відтворити медіа',
   'sessions.sidebar.session.menu.markUnread': 'Позначити як непрочитане',
@@ -2718,6 +2722,9 @@ export const dict: Record<I18nKey, string> = {
   "commandPalette.error.sessions": "Не вдалося завантажити пошук чатів. Доступні результати залишаються видимими.",
   "commandPalette.description": "Пошук файлів, сесій і команд.",
   "commandPalette.input.placeholder": "Пошук файлів, сесій, команд...",
+  "commandPalette.recent.title": "Нещодавні пошуки",
+  "commandPalette.recent.clear": "Очистити",
+  "commandPalette.recent.removeAria": "Вилучити {query} з нещодавніх пошуків",
   "commandPalette.error.messages": "Не вдалося завантажити пошук повідомлень. Інші результати досі показано.",
   "commandPalette.group.messages": "Повідомлення",
   "commandPalette.group.showMore": "Показати ще {count}",
@@ -3152,6 +3159,8 @@ export const dict: Record<I18nKey, string> = {
   "onboarding.localSetup.actions.checking": "Перевірка...",
   "onboarding.localSetup.actions.checkAndContinue": "Я завершив встановлення, перевірте та продовжуйте",
   "onboarding.localSetup.actions.checkNow": "Перевірити зараз",
+  "onboarding.localSetup.actions.install": "Установити OpenCode",
+  "onboarding.localSetup.errors.installFailed": "Не вдалося встановити OpenCode. Перевірте з’єднання та повторіть спробу.",
   "onboarding.localSetup.helper.checkAndContinue": "Натисніть, щоб перевірити, чи доступний OpenCode CLI. У разі успіху ви автоматично перейдете на головний екран.",
   "onboarding.localSetup.status.watching": "Очікування OpenCode",
   "onboarding.localSetup.status.autoContinue": "Ми автоматично продовжимо після виявлення.",

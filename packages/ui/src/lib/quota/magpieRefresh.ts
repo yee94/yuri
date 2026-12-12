@@ -149,6 +149,25 @@ function rebuildFlattenedWindows(
   return windows;
 }
 
+export function preserveMagpieManualRefresh(previous: ProviderResult, refreshed: ProviderResult): ProviderResult {
+  const usage = refreshed.usage;
+  if (!usage?.accounts?.length) return refreshed;
+  const manualAccounts = new Set<string>();
+  for (const account of previous.usage?.accounts ?? []) {
+    if (account.manualRefresh === true) manualAccounts.add(account.id);
+  }
+  if (!manualAccounts.size) return refreshed;
+  return {
+    ...refreshed,
+    usage: {
+      ...usage,
+      accounts: usage.accounts.map(account => account.manualRefresh === undefined && manualAccounts.has(account.id)
+        ? { ...account, manualRefresh: true }
+        : account),
+    },
+  };
+}
+
 /**
  * Merges a targeted Magpie refresh result into the existing provider list while preserving
  * all unrelated providers and (for single-account refreshes) all sibling accounts untouched.
@@ -171,26 +190,8 @@ export function mergeMagpieRefreshResult(
   const existing = results[index];
   const user = typeof target.user === 'string' ? target.user : '';
   if (!user || !existing.usage?.accounts?.length || !refreshed.usage?.accounts?.length) {
-    const existingManual = new Set(
-      (existing.usage?.accounts ?? [])
-        .filter((account) => account.manualRefresh === true)
-        .map((account) => account.id),
-    );
-    const preserved = existingManual.size > 0 && refreshed.usage?.accounts?.length
-      ? {
-          ...refreshed,
-          usage: {
-            ...refreshed.usage,
-            accounts: refreshed.usage.accounts.map((account) => (
-              existingManual.has(account.id) && account.manualRefresh !== true
-                ? { ...account, manualRefresh: true }
-                : account
-            )),
-          },
-        }
-      : refreshed;
     const next = results.slice();
-    next[index] = preserved;
+    next[index] = preserveMagpieManualRefresh(existing, refreshed);
     return next;
   }
 
@@ -211,7 +212,7 @@ export function mergeMagpieRefreshResult(
       if (targetMatches.length === 1) matchIndex = targetMatches[0];
     }
     const previous = matchIndex >= 0 ? accounts[matchIndex] : undefined;
-    const nextAccount = previous?.manualRefresh === true && incoming.manualRefresh !== true
+    const nextAccount = previous?.manualRefresh === true && incoming.manualRefresh === undefined
       ? { ...incoming, manualRefresh: true }
       : incoming;
     if (matchIndex >= 0) accounts[matchIndex] = nextAccount;

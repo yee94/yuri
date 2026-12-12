@@ -107,7 +107,7 @@ vi.mock('./desktop-motion', () => ({
 }));
 vi.mock('./desktop-titlebar', () => ({
   desktopLeftControlsClearance: () => 78,
-  DesktopWindowsWindowControls: () => null,
+  titleBarRightInset: () => 0,
 }));
 vi.mock('./confirm-dialog', () => ({}));
 

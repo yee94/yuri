@@ -219,6 +219,35 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
     return number;
   };
 
+  const githubReads = {
+    'issues/list': async (input: Body, signal?: AbortSignal) => {
+      const client = await octokit();
+      const { owner, repo } = await repository(null, input);
+      const page = Math.max(1, Number(input.page) || 1);
+      const { data } = await client.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 50, page, ...(signal ? { request: { signal } } : {}) });
+      return { connected: true, issues: data.filter((entry) => !entry.pull_request), page, hasMore: data.length === 50 };
+    },
+    'issues/get': async (input: Body, signal?: AbortSignal) => {
+      const client = await octokit();
+      const { owner, repo } = await repository(null, input);
+      return { connected: true, issue: (await client.rest.issues.get({ owner, repo, issue_number: pullNumber(input.number), ...(signal ? { request: { signal } } : {}) })).data };
+    },
+    'issues/comments': async (input: Body, signal?: AbortSignal) => {
+      const client = await octokit();
+      const { owner, repo } = await repository(null, input);
+      return { connected: true, comments: (await client.rest.issues.listComments({ owner, repo, issue_number: pullNumber(input.number), per_page: 100, ...(signal ? { request: { signal } } : {}) })).data };
+    },
+    'pulls/list': async (input: Body, signal?: AbortSignal) => {
+      const client = await octokit();
+      const { owner, repo } = await repository(null, input);
+      const page = Math.max(1, Number(input.page) || 1);
+      const { data } = await client.rest.pulls.list({ owner, repo, state: 'open', per_page: 50, page, ...(signal ? { request: { signal } } : {}) });
+      return { connected: true, prs: data, page, hasMore: data.length === 50 };
+    },
+  };
+
+  const readGithub = (endpoint: keyof typeof githubReads, input: Body, signal?: AbortSignal) => githubReads[endpoint](input, signal);
+
   const registerGithub = (router: GatewayRouter) => {
     const get = (pattern: string, handler: (ctx: RouteContext) => Promise<unknown>) =>
       router.get(`/api/github/${pattern}`, route(async (ctx) => json(await handler(ctx))));
@@ -310,29 +339,12 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
       const { owner, repo } = await repository(ctx);
       return { branches: (await client.rest.repos.listBranches({ owner, repo, per_page: 100 })).data.map((entry) => entry.name) };
     });
-    const page = (ctx: RouteContext) => Math.max(1, Number(ctx.query.get('page')) || 1);
-    get('issues/list', async (ctx) => {
-      const client = await octokit();
-      const { owner, repo } = await repository(ctx);
-      const { data } = await client.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 50, page: page(ctx) });
-      return { connected: true, issues: data.filter((entry) => !entry.pull_request), page: page(ctx), hasMore: data.length === 50 };
-    });
-    get('issues/get', async (ctx) => {
-      const client = await octokit();
-      const { owner, repo } = await repository(ctx);
-      return { connected: true, issue: (await client.rest.issues.get({ owner, repo, issue_number: pullNumber(ctx.query.get('number')) })).data };
-    });
-    get('issues/comments', async (ctx) => {
-      const client = await octokit();
-      const { owner, repo } = await repository(ctx);
-      return { connected: true, comments: (await client.rest.issues.listComments({ owner, repo, issue_number: pullNumber(ctx.query.get('number')), per_page: 100 })).data };
-    });
-    get('pulls/list', async (ctx) => {
-      const client = await octokit();
-      const { owner, repo } = await repository(ctx);
-      const { data } = await client.rest.pulls.list({ owner, repo, state: 'open', per_page: 50, page: page(ctx) });
-      return { connected: true, prs: data, page: page(ctx), hasMore: data.length === 50 };
-    });
+    for (const endpoint of Object.keys(githubReads) as (keyof typeof githubReads)[]) {
+      get(endpoint, (ctx) => readGithub(endpoint, {
+        directory: ctx.query.get('directory'), remote: ctx.query.get('remote'),
+        number: ctx.query.get('number'), page: ctx.query.get('page'),
+      }, ctx.request.signal));
+    }
     get('pulls/context', async (ctx) => {
       const client = await octokit();
       const { owner, repo } = await repository(ctx);
@@ -728,5 +740,5 @@ export function createProjectsPreviewTerminal(deps: ProjectsDeps) {
     }
   };
 
-  return { register: registerRoutes, registerProject: register };
+  return { register: registerRoutes, registerProject: register, readGithub };
 }

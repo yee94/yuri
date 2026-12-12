@@ -76,6 +76,9 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os:
     nsh: { signal, platform: { os }, host: { params: { nativeProjectsSearch: os === 'ios' } }, nativeComponent: (name: string) => name, lifecycle: () => 'active', computed: (work: () => unknown) => work, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), cleanup: (work: () => void) => cleanups.push(work), List: 'List', Scroll: 'Scroll', Text: 'Text', View: 'View', safeArea: () => ({ top: 0, left: 0, right: 0, bottom: 0 }), colorScheme: () => 'dark', token: (name: string) => name },
     'nsh/base': { Button: 'Button', Input: 'Input' }, './navigation-page': { NavPage: 'NavPage', hasFixedNavigationBack: () => false }, './Icon': { Icon: 'Icon' }, './i18n': { language: () => 'en', t: (key: string) => key },
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults }, '../ui/src/lib/pathNormalization': { normalizePath }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
+    '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata: () => null },
+    // Recent searches have their own store contract (search-recents.test.ts); keep this wire file-search only.
+    './search-recents': { recentSearches: { items: () => [], refresh: async () => {}, record: async () => {}, remove: async () => {}, clear: async () => {} } },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
     './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
     // Settings search never enables remote project results; the inert list keeps the local-only path under test.

@@ -258,6 +258,8 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
       '../ui/src/lib/scheduledTaskRunDuration': { formatCompactRunDuration: () => '5s', resolveRunDurationMs: () => 5000 },
       './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' },
       './projects-presentation': { configuredProjectIcon: () => undefined },
+      './mobile-press-motion': { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) },
+      './native-action-menu': { NativeActionMenuButton: 'NativeActionMenuButton' },
       './settings-controls': {
         SettingsFeedback: 'SettingsFeedback',
         SettingsGroup: 'SettingsGroup',

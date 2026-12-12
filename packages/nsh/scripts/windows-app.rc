@@ -1,0 +1,2 @@
+// NSH loads the window and tray icon from resource 1.
+1 ICON "windows-installer.ico"

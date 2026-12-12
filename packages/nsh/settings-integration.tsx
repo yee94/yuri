@@ -10,7 +10,7 @@ import { SettingsIntegrationFields } from './settings-integration-fields';
 import { DESKTOP_BUTTON_ACTIVE_STYLE, desktopGlassDividerColor, desktopGlassInsetFill, desktopIconButtonHoverStyle, desktopIconButtonStyle, desktopPalette } from './desktop-theme';
 
 /** Official integration transport. OAuth URLs and user-entered secrets live only in this page. */
-export function SettingsIntegration(props: { integrationID: string; directory?: string; disabled?: boolean; hideEmptyAuthNotice?: boolean; onSaved?: () => void }) {
+export function SettingsIntegration(props: { integrationID: string; directory?: string; disabled?: boolean; hideEmptyAuthNotice?: boolean; hideEnvironment?: boolean; onSaved?: () => void }) {
   const state = settingsPageLifetime(), pollTimer = createTimeout(), expiryTimer = createTimeout();
   const [s, setS] = createStore({ info: {} as Row, key: '', showKey: false, attempt: null as Row | null, code: '', answers: {} as Record<string, IntegrationFormDraft>, showErrors: {} as Record<string, boolean> });
   let polling: SettingsOperation | null = null, attemptOp: SettingsOperation | null = null;
@@ -93,7 +93,7 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
   };
   const copy = async (val: string, op: SettingsOperation | null = state.operation()) => { if (op?.current()) try { await Clipboard.writeText(val); } catch { if (op.current()) state.error.set(t('settings.providers.page.toast.oauthLinkCopyFailed')); } };
   void reload(); state.observeOperation(op => { clearTimers(); polling = null; if (op) void reload(op); });
-  const envMethods = () => methods().filter(m => m.type === 'env');
+  const envMethods = () => props.hideEnvironment ? [] : methods().filter(m => m.type === 'env');
   const isDesktop = () => { try { return platform?.desktop === true; } catch { return false; } };
 
   if (isDesktop()) {

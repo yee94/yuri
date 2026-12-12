@@ -21,6 +21,13 @@ describe('native Agent editor uses the real catalog and stored prompt', () => {
     const editor = await nativeAgentEditor(async () => ({ config }), { name: 'agent', ...catalog });
     expect(editor.model).toBe(model); expect(editor.system).toBe(system);
   });
+  test.each([
+    [{ model: 'p/saved#low' }, 'p/saved#low'],
+    [{ model: 'p/saved', variant: 'high' }, 'p/saved#high'],
+  ])('a saved model wins over a catalog that has not reloaded yet', async (config, model) => {
+    const editor = await nativeAgentEditor(async () => ({ source: 'md', config }), { name: 'explore', model: { providerID: 'p', modelID: 'old' } });
+    expect(editor.model).toBe(model);
+  });
   test('read failure rejects rather than allowing an empty prompt overwrite', async () => {
     await expect(nativeAgentEditor(async () => { throw new Error('Offline'); }, { name: 'agent' })).rejects.toThrow('Offline');
   });

@@ -96,7 +96,7 @@ struct GuiPluginAppCatalog {
     let json: [String: Any]
 
     init(_ args: [String: Any], intent: GuiPluginPreviewIntent) throws {
-        let keysSet = Set(args.keys)
+        let keysSet = Set(args.keys).subtracting(["providerIcons"])
         guard intent.isCatalog,
               keysSet == ["name", "expectedHost", "apps", "enabledPluginCount"]
                 || keysSet == ["name", "expectedHost", "apps", "enabledPluginCount", "fileExtensions"],
@@ -117,6 +117,11 @@ struct GuiPluginAppCatalog {
         }
         guard plugins.count <= enabled else { throw GuiPluginPreviewFailure.invalid }
         var result: [String: Any] = ["apps": apps, "enabledPluginCount": enabled]
+        if let raw = args["providerIcons"] {
+            guard !intent.inventoryOnly, enabled > 0, let icons = raw as? [[String: String]], icons.count <= 64,
+                  try JSONSerialization.data(withJSONObject: icons).count <= 384 * 1024 else { throw GuiPluginPreviewFailure.invalid }
+            result["providerIcons"] = icons
+        }
         if let rawExtensions = args["fileExtensions"] {
             guard let extensions = rawExtensions as? [String], extensions.count <= 512,
                   !intent.inventoryOnly || extensions.isEmpty,

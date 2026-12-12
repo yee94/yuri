@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GatewayRouter } from '../../core/router.ts';
+import { runRemoteProjectOperation } from './projects-remote.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import { createSettingsStore } from '../config/settings-store.ts';
 import { createSessionIndex } from '../sessions/session-index.ts';
@@ -36,6 +37,28 @@ import {
   YURI_GUI_SKILL_ID,
   YURI_SKILL_ID,
 } from './session-skill.ts';
+
+it('bounds discovery, retains host order and reports unavailable Relay pairings without leaking errors', async () => {
+  const hosts = Array.from({ length: 9 }, (_, i) => ({ id: String(i), name: `Box ${i}`, source: 'relay' }));
+  let active = 0, peak = 0;
+  const release = vi.fn();
+  const result = await runRemoteProjectOperation({
+    supported: true,
+    list: async () => ({ supported: true, hubId: 'hub', hosts, projects: [] }),
+    acquireTask: async hostId => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, hostId === '0' ? 10 : 0));
+      active--;
+      if (hostId === '1') throw Object.assign(new Error('internal details'), { code: 'remote_authorization_required' });
+      return { target: { hubId: 'hub', hostId, instanceId: `i${hostId}` }, release, request: vi.fn(), json: vi.fn() };
+    },
+  }, 'remote-hosts', {});
+  expect(peak).toBe(4);
+  expect(result.complete).toBe(false);
+  expect(result.failed).toEqual([{ hostId: '1', name: 'Box 1', source: 'relay', code: 'remote_authorization_required' }]);
+  expect(result.hosts).toMatchObject(hosts.filter(h => h.id !== '1').map(h => ({ name: h.name, target: { hostId: h.id } })));
+  expect(release).toHaveBeenCalledTimes(8);
+});
 
 function runCommand(command: string, input?: unknown): Promise<{ code: number | null; stdout: string; stderr: string; value: any }> {
   return new Promise((resolve, reject) => {

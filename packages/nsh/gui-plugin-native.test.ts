@@ -98,6 +98,9 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
   precondition(result.json["enabledPluginCount"] as? Int == 2 && Set(result.json.keys) == ["apps", "enabledPluginCount"])
   let withExts = try GuiPluginAppCatalog(catalog([app], 2).merging(["fileExtensions":["eficy", "report.json"]]) { _,b in b }, intent:full)
   precondition((withExts.json["fileExtensions"] as? [String]) == ["eficy", "report.json"] && Set(withExts.json.keys) == ["apps", "enabledPluginCount", "fileExtensions"])
+  let icons = [["providerID":"custom", "dark":"night", "light":"day"]]
+  let withIcons = try GuiPluginAppCatalog(catalog([app], 1).merging(["providerIcons":icons]) { _,b in b }, intent:full)
+  precondition((withIcons.json["providerIcons"] as? [[String:String]]) == icons)
   _ = try GuiPluginAppCatalog(catalog([], 9007199254740991 as Int64), intent:inventory)
   let malformedCatalogs = [catalog([app, app], 2), catalog([app], 0), catalog([], true), catalog([], 0.5),
    catalog([], -1), catalog([], 9007199254740992 as Int64), catalog([app.merging(["extra":true]) { a,_ in a }], 1),

@@ -214,7 +214,7 @@ import {
 } from './desktop-state';
 import { archiveDesktopSessions } from './desktop-session-mutations';
 import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette, desktopStageOpaqueColor } from './desktop-theme';
-import { DesktopHeader, DesktopTitlebarLeftControls } from './desktop-titlebar';
+import { DesktopHeader, DesktopTitlebarLeftControls, titleBarRightInset } from './desktop-titlebar';
 
 const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
   import('./desktop-chat').then(m => m.DesktopChat),
@@ -804,7 +804,7 @@ function YuriDesktopShell(props: {
         titleBar: {
           style: 'hidden',
           height: headerHeight,
-          controlsOffset: { x: 16, y: Math.max(8, Math.round(headerHeight / 2 - 7)) },
+          controlsOffset: platform.os === 'macos' ? { x: 16, y: Math.max(8, Math.round(headerHeight / 2 - 7)) } : null,
         },
       });
     });
@@ -1821,6 +1821,13 @@ function YuriDesktopShell(props: {
   });
 
   const showPrimaryChat = () => !workbenchPanel.open() || !workbenchPanel.expanded();
+  const workspaceHeader = () => (
+    <DesktopHeader
+      sessionTitle={liveTitle()}
+      contextUsage={shell.contextUsage()}
+      onRefresh={() => { void run(refresh); }}
+    />
+  );
   const showChatAboveTerminal = () => !terminalPanel.open() || !terminalPanel.expanded();
   const starPromptBlockers = new Map<string, () => boolean>();
   const registerStarPromptBlocker = (key: string) => props.isPrimaryWindow ? (blocked: () => boolean) => {
@@ -2081,7 +2088,8 @@ function YuriDesktopShell(props: {
                     testID="desktop-reauth-banner"
                     style={{
                       flexShrink: 0,
-                      paddingHorizontal: 16,
+                      paddingLeft: 16,
+                      paddingRight: 16 + titleBarRightInset(),
                       paddingVertical: 10,
                       backgroundColor: p().dark ? 'rgba(191, 97, 106, 0.18)' : 'rgba(218, 30, 40, 0.08)',
                       borderBottomWidth: 1,
@@ -2161,6 +2169,7 @@ function YuriDesktopShell(props: {
                     flex: 1,
                     minHeight: 0,
                     display: isExclusive() ? 'none' : 'flex',
+                    position: 'relative',
                   }}
                 >
                   <ResizablePanelGroup
@@ -2349,11 +2358,7 @@ function YuriDesktopShell(props: {
                           </ResizablePanel>
                         </ResizablePanelGroup>
 
-                        <DesktopHeader
-                          sessionTitle={liveTitle()}
-                          contextUsage={shell.contextUsage()}
-                          onRefresh={() => { void run(refresh); }}
-                        />
+                        {platform.os !== 'windows' && workspaceHeader()}
                       </View>
                     </ResizablePanel>
 
@@ -2387,6 +2392,7 @@ function YuriDesktopShell(props: {
                       </View>
                     </ResizablePanel>
                   </ResizablePanelGroup>
+                  {platform.os === 'windows' && workspaceHeader()}
                 </View>
               </View>
             </ResizablePanel>
@@ -2426,7 +2432,7 @@ function YuriDesktopShell(props: {
               titleBar={{
                 style: 'hidden',
                 height: 52,
-                controlsOffset: { x: 18, y: 19 },
+                controlsOffset: platform.os === 'macos' ? { x: 18, y: 19 } : null,
               }}
               onOpenChange={e => {
                 if (!e.open) desktopState.setupTourOpen.set(false);
@@ -2797,10 +2803,10 @@ export function YuriDesktopApp() {
                 titleBar={{
                   style: 'hidden',
                   height: DESKTOP_GEOMETRY.headerHeight,
-                  controlsOffset: {
+                  controlsOffset: mac ? {
                     x: 16,
                     y: Math.max(8, Math.round(DESKTOP_GEOMETRY.headerHeight / 2 - 7)),
-                  },
+                  } : null,
                 }}
                 ref={node => {
                   registerDesktopWindowRef(id, node);

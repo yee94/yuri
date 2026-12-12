@@ -80,13 +80,18 @@ export function AssistantContactCard(props: { card: Row; disabled: boolean; onOp
   const schedule = computed(() => {
     const { kind: k, time, timezone, cron, date, times, weekdays } = props.card;
     return getScheduleCardPresentation(resolveScheduleCard({
-      kind: text(k) || null, time: text(time) || null, timezone: text(timezone) || null, cron: cron == null ? cron : text(cron), date: date == null ? date : text(date),
+      projectID: props.card.projectID, kind: text(k) || null, time: text(time) || null, timezone: text(timezone) || null, cron: cron == null ? cron : text(cron), date: date == null ? date : text(date),
       times: Array.isArray(times) ? times.filter((v): v is string => typeof v === 'string') : times === null ? null : undefined,
       weekdays: Array.isArray(weekdays) ? weekdays.filter((v): v is number => typeof v === 'number') : weekdays === null ? null : undefined,
     }, task()), t);
   });
   const model = () => text(props.card.providerID) && text(props.card.modelID) ? `${props.card.providerID}/${props.card.modelID}` : '';
   const aria = () => kind() === 'session' ? t('assistants.contact.card.session.aria', { title: title() }) : t(`assistants.contact.card.${kind() === 'assistant' ? 'assistant' : 'schedule'}.aria`, { name: title() });
+  const label = () => {
+    const base = t(`assistants.contact.card.${kind()}.label`);
+    const scopeLabel = kind() === 'schedule' ? schedule().scopeLabel : null;
+    return scopeLabel ? `${base} · ${scopeLabel}` : base;
+  };
   const scale = () => nativeDensity().scale, arrow = (): JSX.Element => <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />;
   const desktop = platform?.desktop === true;
   return <View testID={`assistant-contact-card-${kind()}`} role="button" accessible focusable={!props.disabled} disabled={props.disabled} accessibilityLabel={aria()} accessibilityState={{ disabled: props.disabled }} onPress={props.onOpen}
@@ -96,7 +101,7 @@ export function AssistantContactCard(props: { card: Row; disabled: boolean; onOp
     <AssistantBubbleSurface variant="card" />
     <View class="flex-row items-center gap-2" style={{ height: 32 * scale(), marginBottom: 8 * scale() }}>
       <If when={kind() === 'assistant'} else={<Icon name={kind() === 'session' ? 'chat-thread' : 'calendar'} size={16} color={token('muted-foreground')} />}><AssistantAvatar bot={bot() ?? { id: props.card.assistantID }} size={32} active /></If>
-      <Text class="flex-1 min-w-0 text-muted-foreground" style={meta}>{t(`assistants.contact.card.${kind()}.label`)}</Text>
+      <Text class="flex-1 min-w-0 text-muted-foreground" style={meta}>{label()}</Text>
       <If when={kind() === 'session'} else={arrow()}><If when={!!statusLabel()}><View class="flex-row items-center gap-1.5"><View class="size-1.5 rounded-full" style={{ backgroundColor: statusColor() }} /><Text style={{ ...meta, color: statusColor() }}>{statusLabel()}</Text></View></If></If>
     </View>
     <View class="justify-center" style={{ height: (kind() === 'assistant' ? 40 : 20) * scale() }}><Text class="font-medium text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{title()}</Text></View>

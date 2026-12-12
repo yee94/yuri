@@ -1,11 +1,15 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './pl.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages.pl,
+  ...assistantAutomationMessages['pl'],
+  ...scheduledScriptMessages['pl'],
   ...usageInsightsMessages.pl,
   'chat.find.label': 'Szukaj we wczytanej rozmowie',
   'chat.find.count': '{current} / {total}',
@@ -1931,6 +1935,9 @@ export const dict: Record<I18nKey, string> = {
   'commandPalette.empty.noResults': 'Nie znaleziono wyników.',
   'commandPalette.empty.searchingFiles': 'Wyszukiwanie plików...',
   'commandPalette.input.placeholder': 'Szukaj plików, sesji i poleceń...',
+  'commandPalette.recent.title': 'Ostatnie wyszukiwania',
+  'commandPalette.recent.clear': 'Wyczyść',
+  'commandPalette.recent.removeAria': 'Usuń {query} z ostatnich wyszukiwań',
   'commandPalette.item.newSession': 'Nowa sesja',
   'commandPalette.item.newMiniChat': 'Nowe okno Mini Chat',
   'commandPalette.item.newWorktreeDraft': 'Nowy szkic drzewa pracy',
@@ -3356,6 +3363,8 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.localSetup.actions.checkAndContinue': 'Sprawdź i kontynuuj',
   'onboarding.localSetup.intro': 'OpenCode to serce Yuri — zainstaluj je, aby zacząć.',
   'onboarding.localSetup.actions.checkNow': 'Sprawdź teraz',
+  'onboarding.localSetup.actions.install': 'Zainstaluj OpenCode',
+  'onboarding.localSetup.errors.installFailed': 'Nie udało się zainstalować OpenCode. Sprawdź połączenie i spróbuj ponownie.',
   'onboarding.localSetup.status.watching': 'Czekanie na OpenCode',
   'onboarding.localSetup.status.autoContinue': 'Przejdziemy dalej automatycznie, gdy zostanie wykryty.',
   'onboarding.localSetup.advanced.title': 'Ustaw niestandardową ścieżkę binarki',

@@ -17,16 +17,8 @@ use crate::os::app_data_dir;
 const EVENT_PREFIX: &str = "__YURI_LOCAL_SERVER__ ";
 const MAX_LOG_LINES: usize = 80;
 
-#[derive(Debug, Clone)]
-pub struct PreparedHostTarget {
-    pub base_url: String,
-    pub token: String,
-}
-
-pub type PrepareSshHostFuture =
-    Pin<Box<dyn Future<Output = Result<PreparedHostTarget, (String, u16)>> + Send>>;
-pub type PrepareSshHostHandler =
-    Arc<dyn Fn(String) -> PrepareSshHostFuture + Send + Sync + 'static>;
+pub type HostRpcFuture = Pin<Box<dyn Future<Output = Result<Value, (String, u16)>> + Send>>;
+pub type HostRpcHandler = Arc<dyn Fn(String, Value) -> HostRpcFuture + Send + Sync + 'static>;
 pub type OpenRemoteDesktopHandler =
     Arc<dyn Fn() -> Result<crate::remote_desktop::RemoteDesktopTicket, (String, u16)> + Send + Sync + 'static>;
 pub type DesktopNotificationHandler = Arc<dyn Fn(Value) + Send + Sync + 'static>;
@@ -131,7 +123,7 @@ impl Inner {
 pub struct LocalServerManager {
     inner: Arc<Mutex<Inner>>,
     notify: Arc<Notify>,
-    rpc_handler: Arc<Mutex<Option<(TokioHandle, PrepareSshHostHandler)>>>,
+    rpc_handler: Arc<Mutex<Option<(TokioHandle, HostRpcHandler)>>>,
     remote_desktop_handler: Arc<Mutex<Option<OpenRemoteDesktopHandler>>>,
     remote_desktop_state: Arc<Mutex<(bool, bool)>>,
     notification_handler: Arc<Mutex<Option<DesktopNotificationHandler>>>,
@@ -188,10 +180,10 @@ impl LocalServerManager {
         });
     }
 
-    pub fn set_prepare_ssh_host_handler(
+    pub fn set_host_rpc_handler(
         &self,
         rt: TokioHandle,
-        handler: PrepareSshHostHandler,
+        handler: HostRpcHandler,
     ) {
         let mut guard = self.rpc_handler.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some((rt, handler));
@@ -496,7 +488,7 @@ impl LocalServerManager {
                                             .unwrap_or("")
                                             .trim()
                                             .to_owned();
-                                        if !req_id.is_empty() && method == "prepareSshHost" {
+                                        if !req_id.is_empty() && matches!(method.as_str(), "prepareSshHost" | "relayRequest") {
                                             let registered = rpc_handler
                                                 .lock()
                                                 .unwrap_or_else(|e| e.into_inner())
@@ -504,14 +496,13 @@ impl LocalServerManager {
                                             if let Some((rt_handle, handler)) = registered {
                                                 let inner_reply = Arc::clone(&inner);
                                                 rt_handle.spawn(async move {
-                                                    let resp = match handler(host_id).await {
-                                                        Ok(target) => json!({
-                                                            "type": "rpcResponse",
-                                                            "id": req_id,
-                                                            "ok": true,
-                                                            "baseUrl": target.base_url,
-                                                            "token": target.token,
-                                                        }),
+                                                    let resp = match handler(host_id, val).await {
+                                                        Ok(mut result) => {
+                                                            result["type"] = json!("rpcResponse");
+                                                            result["id"] = json!(req_id);
+                                                            result["ok"] = json!(true);
+                                                            result
+                                                        }
                                                         Err((code, status)) => json!({
                                                             "type": "rpcResponse",
                                                             "id": req_id,
@@ -907,6 +898,31 @@ fn find_gateway_runtime() -> Result<(PathBuf, &'static str), String> {
         "Neither Bun nor Node.js 22.13+ was found on PATH (set YURI_BUN_BIN / YURI_NODE_BIN or install Bun)"
             .to_owned(),
     )
+}
+
+pub(crate) async fn install_opencode() -> Result<String, &'static str> {
+    static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _lock = INSTALL.lock().await;
+    let (runtime, _) = find_gateway_runtime().map_err(|_| "runtime_not_found")?;
+    let entry = find_local_server_entry().map_err(|_| "local_server_not_found")?;
+    let mut cmd = tokio::process::Command::new(runtime);
+    cmd.arg(entry)
+        .arg("--install-opencode")
+        .env("YURI_NSH_DESKTOP_APP_DATA", app_data_dir())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let output = cmd.output().await.map_err(|_| "opencode_install_failed")?;
+    if !output.status.success() {
+        return Err("opencode_install_failed");
+    }
+    let binary: String = serde_json::from_slice(&output.stdout).map_err(|_| "opencode_install_failed")?;
+    if !Path::new(&binary).is_absolute() || !Path::new(&binary).is_file() {
+        return Err("opencode_install_failed");
+    }
+    Ok(binary)
 }
 
 fn find_local_server_entry() -> Result<PathBuf, String> {

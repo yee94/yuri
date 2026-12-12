@@ -80,6 +80,7 @@ describe('OpenCodeSharedServiceDriver helpers', () => {
     expect(normalizeUpstreamOpenCodeEvent({ type: 'server.connected', data: {} })).toBeNull();
 
     const cache = new Map<string, string>();
+    expect(normalizeUpstreamOpenCodeEvent({ id: 'evt_checkpoint', type: 'session.compaction.started.1', data: { sessionID: 's', reason: 'auto' } })?.id).toBe('evt_checkpoint');
     const started = normalizeUpstreamOpenCodeEvent({
       id: 'evt_1',
       type: 'session.execution.started.1',

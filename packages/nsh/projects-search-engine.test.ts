@@ -65,6 +65,34 @@ test('native search previews all five domains, expands independently, preserves 
   ]);
 }, 150_000);
 
+test('native search records the opened query, keeps its results under the opened target and replays a recent search', () => {
+  const audit = 'JSON.parse(app.texts().find(text=>text.startsWith("{\\"calls\\"")))';
+  const sessionReads = `${audit}.calls.filter(call=>call.path==="/api/session").length`;
+  run([
+    'await app.press("id:search-fixture-open");',
+    'await app.type("id:projects-global-search", "needle");',
+    'await app.waitFor("id:projects-search-session:s1");',
+    'await app.press("id:search-fixture-audit");',
+    'await app.waitUntil(()=>app.texts().some(text=>text.startsWith("{\\"calls\\"")));',
+    `const before=${sessionReads};`,
+    'await app.press("id:projects-search-session:s1");',
+    'await app.waitFor("text:chat:s1:/global/other-project:title");',
+    'await app.back();',
+    'await app.waitFor("id:projects-search-session:s1");',
+    'await app.press("id:search-fixture-audit");',
+    `await app.waitUntil(()=>app.texts().some(text=>text.startsWith("{\\"calls\\"")) && ${audit}.calls.some(call=>call.path==="/api/config/settings"&&call.method==="PUT"&&call.query==="needle"));`,
+    `expect(${sessionReads}).toBe(before);`,
+    'await app.back();',
+    'await app.press("id:search-fixture-open");',
+    'await app.waitFor("id:projects-search-recent-needle");',
+    'await app.press("id:projects-search-recent-needle");',
+    'await app.waitFor("id:projects-search-session:s1");',
+    'await app.press("id:search-fixture-audit");',
+    `await app.waitUntil(()=>${sessionReads}>before);`,
+    `expect(${audit}.rejected).toBe(0);`,
+  ]);
+}, 150_000);
+
 test('native no-Focus search skips files without narrowing global title/body/project domains', () => {
   run([
     'await app.press("id:search-fixture-focus-toggle");',

@@ -4,6 +4,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createAssistantSwipe } from './assistants-swipe-core';
 import { assistantPanelShadow, assistantPanelStyle } from './assistants-workspace';
+import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 
 export function AssistantSwipeRow(props: {
   binding: unknown;
@@ -78,7 +79,7 @@ export function AssistantSwipeRow(props: {
       </View>
     </If>
     <View {...pan.panHandlers} class={props.pinned ? 'items-center gap-1' : 'flex-row items-center min-h-20 px-3 py-3.5 gap-3'} style={{ ...(props.pinned ? {} : assistantPanelStyle()), transform: [{ translateX: offset() }] }}>
-      <View testID={`assistant-open-${props.id}`} class={props.pinned ? 'items-center gap-2 flex-1' : 'flex-row items-center gap-3 flex-1'} role="button" disabled={props.disabled} accessibilityLabel={props.name} onLongPress={press(() => { if (!touching || panned) return; swipe.suppress(); props.onMenu(); })} onPress={press(() => {
+      <View testID={`assistant-open-${props.id}`} class={props.pinned ? 'items-center gap-2 flex-1' : 'flex-row items-center gap-3 flex-1'} style={mobilePressTransition('card')} activeStyle={mobilePressActiveStyle('card')} role="button" disabled={props.disabled} accessibilityLabel={props.name} onLongPress={press(() => { if (!touching || panned) return; swipe.suppress(); props.onMenu(); })} onPress={press(() => {
         const select = swipe.select(); touching = false;
         if (select) props.onOpen();
       })}>{props.children}</View>

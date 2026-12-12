@@ -1,5 +1,5 @@
 import { signal, Storage } from 'nsh';
-import { modelCost, modelHasReasoning, modelHasToolCall, normalizeModelModalities, rawModelVariants } from './chat-models-helpers';
+import { modelCost, modelHasReasoning, modelHasToolCall, modelReleased, normalizeModelModalities, rawModelVariants } from './chat-models-helpers';
 import { list, record, text, type Connection, type Row } from './model';
 import type { RemoteRuntimeTarget } from './runtime';
 import { nativeCatalogCache } from './catalog-cache';
@@ -54,6 +54,8 @@ function compactModel(raw: Row): Row {
     };
     if (hasKeys(compacted)) result.capabilities = compacted;
   }
+  const released = modelReleased(raw);
+  if (released !== undefined) result.time = { released };
   const cost = modelCost(raw);
   if (cost) result.cost = cost;
   // Variant keys drive the effort picker; avoid storing bulky per-variant config blobs.

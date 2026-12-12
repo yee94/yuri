@@ -5,7 +5,7 @@ import { projectsFixtureAuthority } from './projects-fixture-authority.js';
 export function createHost() {
   const calls = [], contentReads = new Map();
   const authority = projectsFixtureAuthority('search-fixture');
-  let rejected = 0;
+  let rejected = 0, recentSearches = [];
   const snapshot = () => ({ calls: calls.map(row => ({ ...row })), rejected });
   return { call(name, input) {
     if (name === 'projectsSearch.fixture.audit') {
@@ -14,11 +14,23 @@ export function createHost() {
     }
     try {
       if (name === 'connection.list' && input && Object.keys(input).length === 0) return authority.snapshot();
-      if (name !== 'runtime.request' || !input || Object.keys(input).some(key => !['path', 'method', 'body', 'expectedHost'].includes(key)) || input.body !== undefined) throw new Error('Unexpected search fixture call');
+      if (name !== 'runtime.request' || !input || Object.keys(input).some(key => !['path', 'method', 'body', 'expectedHost'].includes(key))) throw new Error('Unexpected search fixture call');
       authority.accept(input);
       const req = fixtureRequest(input), { path, params } = req;
+      const settingsWrite = path === '/api/config/settings' && req.method === 'PUT';
+      if (input.body !== undefined && !settingsWrite) throw new Error('Unexpected search fixture body');
       let body;
-      if (path === '/api/session') {
+      if (path === '/api/config/settings') {
+        // Recent searches are the only settings the global search reads or writes.
+        req.expect(req.method === 'PUT' ? 'PUT' : 'GET');
+        if (settingsWrite) {
+          const next = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body.recentSearches : undefined;
+          if (Object.keys(input.body ?? {}).join() !== 'recentSearches' || !Array.isArray(next) || next.length > 10 || next.some(item => typeof item !== 'string' || !item.trim())) throw new Error('Invalid recent search write');
+          recentSearches = [...next];
+        }
+        calls.push({ path, query: recentSearches.join('\n'), directory: '', method: req.method });
+        return { status: 200, body: { recentSearches: [...recentSearches] } };
+      } else if (path === '/api/session') {
         req.expect('GET', ['parentID', 'limit', 'order', 'search'], ['parentID', 'limit', 'order']);
         if (params.get('parentID') !== 'null' || params.get('limit') !== '30' || params.has('search') && !params.get('search').trim()) throw new Error('Invalid global title search');
         body = { data: Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, title: `needle chat ${i}`, location: { directory: '/global/other-project' }, time: { updated: 100 - i } })), cursor: {} };

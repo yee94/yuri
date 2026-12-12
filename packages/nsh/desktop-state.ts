@@ -2602,6 +2602,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     apps: readonly GuiApp[];
     enabledPluginCount: number;
     fileExtensions?: readonly string[];
+    providerIcons?: readonly import('./gui-plugin-preview').GuiProviderIcon[];
     hasWorkStatus: boolean;
     workStatusPluginIds: readonly string[];
     commandShortcuts?: readonly GuiPluginCommandShortcut[];
@@ -2757,6 +2758,7 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         apps: payload.apps,
         enabledPluginCount: payload.enabledPluginCount,
         ...(payload.fileExtensions !== undefined ? { fileExtensions: payload.fileExtensions } : {}),
+        ...(payload.providerIcons !== undefined ? { providerIcons: payload.providerIcons } : {}),
       });
       let commandShortcuts: readonly GuiPluginCommandShortcut[] | undefined;
       if (payload.commandShortcuts !== undefined) {

@@ -315,6 +315,24 @@ module.exports.default=G.Plugin.define({setup(ctx){
     expect(f.root.children).toHaveLength(0);
     expect(f.counts).toMatchObject({ setup: 1, pageRender: 0, cleanup: 1 });
   });
+  it('publishes only validated provider icons and decodes shared artwork once per catalog', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAQUJD';
+    const decode = vi.fn(async () => {});
+    vi.stubGlobal('Image', class { naturalWidth = 64; naturalHeight = 64; decode = decode; });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(png);
+    try {
+      const customCode = `const G=require('@opencode/plugin/gui');module.exports.default=G.Plugin.define({setup(ctx){
+        const registry=G.Registry.define('yuri.provider-icon');
+        for (const providerID of ['custom-a','custom-b']) ctx.add(registry,{providerID,icon:'<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>'});
+        ctx.add(registry,{providerID:'unsafe',icon:'<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>'});
+      }});`;
+      const f = await launch(false, false, undefined, undefined, { customCode }, { intent: { kind: 'catalog', inventoryOnly: false } });
+      expect(f.catalog[0]).toMatchObject({ providerIcons: ['custom-a', 'custom-b'].map(providerID => ({ providerID, dark: png, light: png })) });
+      expect(decode).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('emits fileExtensions whitelist in catalog only for extensions with both yuri.file-icon and a matching LinkHandler', async () => {
     const pluginCode = `const G=require('@opencode/plugin/gui');
 module.exports=G.Plugin.define({setup(ctx){

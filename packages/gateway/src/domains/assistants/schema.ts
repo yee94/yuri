@@ -142,6 +142,44 @@ export function ensureAssistantSchema(db: SqliteDb, now: number): void {
     CREATE INDEX IF NOT EXISTS assistant_project_watch_delivery_state
       ON assistant_project_watch_delivery(watch_id, state, id);
     CREATE INDEX IF NOT EXISTS assistant_project_watch_worker ON assistant_project_watch_delivery(message_id);
+    CREATE TABLE IF NOT EXISTS assistant_trigger (
+      trigger_id TEXT PRIMARY KEY,
+      assistant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      kind TEXT NOT NULL,
+      config TEXT NOT NULL,
+      source TEXT NOT NULL,
+      once INTEGER NOT NULL DEFAULT 0,
+      overlap TEXT NOT NULL DEFAULT 'queue',
+      script_state TEXT,
+      script_dependencies TEXT,
+      last_run_at INTEGER,
+      last_status TEXT,
+      last_error TEXT,
+      last_run_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS assistant_trigger_assistant
+      ON assistant_trigger(assistant_id, enabled, created_at DESC);
+    CREATE INDEX IF NOT EXISTS assistant_trigger_kind
+      ON assistant_trigger(kind, enabled);
+    CREATE TABLE IF NOT EXISTS assistant_trigger_event (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      trigger_id TEXT NOT NULL,
+      assistant_id TEXT NOT NULL,
+      event_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      name TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      received_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      run_id TEXT,
+      UNIQUE (trigger_id, event_id)
+    );
+    CREATE INDEX IF NOT EXISTS assistant_trigger_event_queue
+      ON assistant_trigger_event(trigger_id, status, id);
   `);
   addColumn(db, 'assistant_v2', 'variant', 'TEXT');
   addColumn(db, 'assistant_v2', 'mode', "TEXT NOT NULL DEFAULT 'continuous'");

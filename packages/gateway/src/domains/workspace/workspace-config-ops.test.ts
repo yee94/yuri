@@ -526,6 +526,13 @@ describe('config', () => {
     });
   });
 
+  it('round-trips recent global searches so every client reads the same list', async () => {
+    const written = await call('PUT', '/api/config/settings', { recentSearches: ['relay', '大搜'] });
+    expect(written.status).toBe(200);
+    expect(written.data.recentSearches).toEqual(['relay', '大搜']);
+    expect((await call('GET', '/api/config/settings')).data.recentSearches).toEqual(['relay', '大搜']);
+  });
+
   it('notifies project catalog changes from every settings writer, only when the catalog really changes', async () => {
     const start = projectCatalogChanges;
     await call('PUT', '/api/config/settings', { themeId: 'theme-only' });
@@ -541,6 +548,18 @@ describe('config', () => {
       projects: [...(current.projects as unknown[]), { id: 'proj-new', path: '/workspace/new' }],
     }));
     expect(projectCatalogChanges).toBe(start + 3);
+  });
+
+  it('merges hubProjectLayout patches per project for the same hub and replaces across hubs', async () => {
+    const put = (hubProjectLayout: unknown) => call('PUT', '/api/config/settings', { hubProjectLayout });
+    await put({ hubId: 'hub-m', order: ['a', 'b', 'c'], collapsed: {} });
+    await put({ hubId: 'hub-m', order: [], collapsed: { a: true } });
+    const second = await put({ hubId: 'hub-m', order: [], collapsed: { b: true } });
+    expect(second.data.hubProjectLayout).toEqual({ hubId: 'hub-m', order: ['a', 'b', 'c'], collapsed: { a: true, b: true } });
+    const reordered = await put({ hubId: 'hub-m', order: ['c', 'b', 'a'], collapsed: {} });
+    expect(reordered.data.hubProjectLayout).toEqual({ hubId: 'hub-m', order: ['c', 'b', 'a'], collapsed: { a: true, b: true } });
+    const otherHub = await put({ hubId: 'hub-n', order: [], collapsed: { z: true } });
+    expect(otherHub.data.hubProjectLayout).toEqual({ hubId: 'hub-n', order: [], collapsed: { z: true } });
   });
 
   it('resolves custom provider protocol URLs', async () => {
@@ -748,6 +767,41 @@ describe('config', () => {
     const dictationRes = await call('GET', '/api/dictation/status?provider=local');
     expect(dictationRes.status).toBe(200);
     expect(dictationRes.data).toMatchObject({ provider: 'local', available: false, models: [], ttsModels: [] });
+  });
+
+  it('applies native agent mutations as OpenCode fields without persisting the transport envelope', async () => {
+    const configDir = path.join(home, '.config', 'opencode');
+    const agentFile = path.join(configDir, 'agents', 'probe.md');
+    const configFile = path.join(configDir, 'opencode.json');
+    fs.mkdirSync(path.dirname(agentFile), { recursive: true });
+    fs.writeFileSync(agentFile, '---\nmodel: old/model\nvariant: high\n---\nOriginal prompt\n');
+    try {
+      const patched = await call('PATCH', '/api/config/agents/probe', { native: { model: 'new/model#low' }, scope: 'user' });
+      expect(patched.status).toBe(200);
+      expect((await call('GET', '/api/config/agents/probe/config')).data).toEqual({
+        source: 'md',
+        scope: 'user',
+        config: { model: 'new/model#low', system: 'Original prompt' },
+      });
+
+      expect((await call('PATCH', '/api/config/agents/probe', { native: { model: null, system: null }, scope: 'user' })).status).toBe(200);
+      expect(fs.readFileSync(agentFile, 'utf8')).toBe('');
+
+      expect((await call('PATCH', '/api/config/agents/explore', { native: { model: 'p/m#v' }, scope: 'user' })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).agents).toEqual({ explore: { model: 'p/m#v' } });
+      expect((await call('PATCH', '/api/config/agents/explore', { native: { system: null }, scope: 'user' })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).agents).toEqual({ explore: { model: 'p/m#v' } });
+
+      expect((await call('POST', '/api/config/agents/created', { native: { mode: 'subagent', model: 'p/m', system: 'Body' }, scope: 'user' })).status).toBe(200);
+      expect(fs.readFileSync(path.join(configDir, 'agents', 'created.md'), 'utf8')).toBe('---\nmode: subagent\nmodel: p/m\n---\nBody');
+
+      fs.writeFileSync(agentFile, '---\nmodel: old/model\nnative:\n  model: lost/model\nscope: user\n---\nPrompt');
+      expect((await call('PATCH', '/api/config/agents/probe', { native: { model: 'kept/model' }, scope: 'user' })).status).toBe(200);
+      expect(fs.readFileSync(agentFile, 'utf8')).toBe('---\nmodel: kept/model\n---\nPrompt');
+    } finally {
+      fs.rmSync(path.join(configDir, 'agents'), { recursive: true, force: true });
+      fs.rmSync(configFile, { force: true });
+    }
   });
 });
 

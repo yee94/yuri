@@ -1,0 +1,394 @@
+import { cleanup, signal } from 'nsh';
+import { t } from './i18n';
+import { record, text } from './model';
+import { isRun, type ScheduledTaskRun, type ScriptTraceEntry } from './schedules-state';
+
+/**
+ * Shared script-task logic for mobile and desktop schedule views: run DTO reading, history folding,
+ * designed error copy, call-trace presentation, the new-task template and the editor dry run.
+ * UI lives in schedules-script-ui.tsx; nothing here is platform specific.
+ */
+
+// ---------------------------------------------------------------- run DTO
+
+const isTrace = (value: unknown): value is ScriptTraceEntry => {
+  const entry = record(value);
+  return typeof entry.name === 'string' && typeof entry.args === 'string' && typeof entry.ok === 'boolean'
+    && Number.isInteger(entry.line) && Number.isInteger(entry.seq) && Number.isFinite(entry.durationMs);
+};
+
+/** Reads `{ run }` from the script routes; a malformed run is `null` (never partially trusted). */
+export function readScriptRun(body: unknown): ScheduledTaskRun | null {
+  const raw = record(record(body).run);
+  if (!isRun(raw)) return null;
+  const run = { ...raw } as ScheduledTaskRun;
+  if (raw.trace !== undefined) run.trace = Array.isArray(raw.trace) ? raw.trace.filter(isTrace) : [];
+  if (raw.logs !== undefined && typeof raw.logs !== 'string') delete run.logs;
+  if (raw.sourceSnapshot !== undefined && raw.sourceSnapshot !== null && typeof raw.sourceSnapshot !== 'string') delete run.sourceSnapshot;
+  return run;
+}
+
+export const runIsTerminal = (run: ScheduledTaskRun) => run.status !== 'running';
+export const isOverlapSkip = (run: ScheduledTaskRun) => run.status === 'skipped' && run.skipReason === 'overlap';
+
+export type RunGroup = { head: ScheduledTaskRun; runs: ScheduledTaskRun[] };
+/** Newest-first runs: consecutive "condition not met" skips of the same task and reason fold into one row (head = newest). */
+export function foldRuns(runs: readonly ScheduledTaskRun[]): RunGroup[] {
+  const out: RunGroup[] = [];
+  for (const run of runs) {
+    const prev = out[out.length - 1];
+    if (prev && run.status === 'skipped' && prev.head.status === 'skipped' && run.projectId === prev.head.projectId && run.taskId === prev.head.taskId && (run.skipReason ?? '') === (prev.head.skipReason ?? '')) prev.runs.push(run);
+    else out.push({ head: run, runs: [run] });
+  }
+  return out;
+}
+
+export const skipReasonText = (run: ScheduledTaskRun) =>
+  isOverlapSkip(run)
+    ? t('sessions.scheduledTasks.script.skip.overlap')
+    : run.skipReason === 'loop_guard'
+      ? t('sessions.scheduledTasks.script.skip.loopGuard')
+      : run.skipReason === 'queue_full'
+        ? t('sessions.scheduledTasks.script.skip.queueFull')
+        : text(run.skipReason);
+export const runStatusLabel = (run: ScheduledTaskRun) => isOverlapSkip(run) ? t('sessions.scheduledTasks.script.status.skippedOverlap') : t(({ success: 'sessions.scheduledTasks.dialog.status.success', error: 'sessions.scheduledTasks.dialog.status.error', running: 'sessions.scheduledTasks.dialog.status.running', skipped: 'sessions.scheduledTasks.script.status.skipped', cancelled: 'sessions.scheduledTasks.script.status.cancelled' } as const)[run.status]);
+
+export function callerLabel(run: ScheduledTaskRun): string {
+  const c = record(run.caller);
+  if (c.kind === 'assistant') return [t('sessions.scheduledTasks.script.caller.assistant'), text(c.assistantID)].filter(Boolean).join(' · ');
+  if (c.kind === 'session') return [t('sessions.scheduledTasks.script.caller.session'), text(c.sessionID)].filter(Boolean).join(' · ');
+  return t('sessions.scheduledTasks.script.caller.user');
+}
+
+// ---------------------------------------------------------------- error copy
+
+export type ScriptErrorInfo = { code: string; title: string; hint?: string; line?: number; detail?: string };
+const CODE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^interrupted$/, 'interrupted'], [/exceeded \d+ms of CPU time/, 'cpu_limit'], [/computed for more than \d+ms without awaiting/, 'cpu_slice_exceeded'],
+  [/exceeded \d+ yuri calls/, 'call_limit'], [/exceeded the memory limit/, 'memory_limit'], [/result exceeds \d+ bytes/, 'result_too_large'],
+  [/^run\.state (?:is not JSON serializable|exceeds \d+ bytes)/, 'invalid_state'], [/^SyntaxError:/, 'syntax_error'],
+  [/^Script runtime is unavailable$/, 'upstream_error'],
+];
+const KNOWN = ['cpu_limit', 'cpu_slice_exceeded', 'call_limit', 'memory_limit', 'syntax_error', 'script_error', 'model_unavailable', 'cancelled', 'interrupted', 'result_too_large', 'invalid_state', 'project_not_found', 'not_found', 'remote_unavailable', 'remote_target_mismatch', 'workspace_forbidden', 'conflict', 'validation_error', 'unknown_method', 'upstream_error', 'remote_unsupported', 'session_failed', 'timeout', 'state_too_large', 'result_not_serializable', 'script_stalled'] as const;
+/** Host-side start failures have no script-specific remedy. */
+const ALIASES: Readonly<Record<string, string>> = { runtime_unavailable: 'upstream_error', start_failed: 'upstream_error' };
+/** Codes whose own message is the useful part: the user's script error, or the session's failure text. */
+const DETAIL_CODES = new Set(['script_error', 'session_failed']);
+const LINE_SUFFIX = /\s*\(line (\d+)\)$/;
+
+/**
+ * Newer Hosts send `errorCode` / `errorLine`; older ones store only `message (line N)`, so the code is then
+ * recovered from the failing call's trace entry or the engine's stable messages. Unknown ⇒ the user's own script error.
+ */
+export function scriptErrorCode(run: ScheduledTaskRun): string {
+  if (run.status === 'cancelled') return 'cancelled';
+  if (run.errorCode) {
+    const code = ALIASES[run.errorCode] ?? run.errorCode;
+    return (KNOWN as readonly string[]).includes(code) ? code : 'upstream_error';
+  }
+  const message = text(run.error).replace(LINE_SUFFIX, '');
+  const failed = [...(run.trace ?? [])].reverse().find(e => !e.ok && e.error && e.error.message === message);
+  if (failed?.error) return (KNOWN as readonly string[]).includes(failed.error.code) ? failed.error.code : 'call_failed';
+  return CODE_PATTERNS.find(([re]) => re.test(message))?.[1] ?? 'script_error';
+}
+
+export function scriptErrorInfo(run: ScheduledTaskRun): ScriptErrorInfo | null {
+  if (run.status === 'cancelled') return { code: 'cancelled', title: t('sessions.scheduledTasks.script.error.cancelled') };
+  if (run.status !== 'error') return null;
+  const raw = text(run.error), lineMatch = LINE_SUFFIX.exec(raw);
+  const line = typeof run.errorLine === 'number' && run.errorLine > 0 ? run.errorLine : lineMatch ? Number(lineMatch[1]) : undefined;
+  const message = raw.replace(LINE_SUFFIX, ''), code = scriptErrorCode(run);
+  const key = code;
+  const hintKey = `sessions.scheduledTasks.script.errorHint.${key}` as Parameters<typeof t>[0];
+  const hasHint = ['cpu_limit', 'cpu_slice_exceeded', 'call_limit', 'memory_limit', 'model_unavailable', 'result_too_large'].includes(key);
+  const showDetail = DETAIL_CODES.has(key) && !!message;
+  return { code: key, title: t(`sessions.scheduledTasks.script.error.${key}` as Parameters<typeof t>[0]), ...(hasHint ? { hint: t(hintKey) } : {}), ...(line ? { line } : {}), ...(showDetail ? { detail: message } : {}) };
+}
+
+// ---------------------------------------------------------------- trace
+
+export const traceCallName = (e: ScriptTraceEntry) => `yuri.${e.name}`;
+export function traceFailure(e: ScriptTraceEntry): string { const code = e.error?.code ?? ''; return (KNOWN as readonly string[]).includes(code) ? t(`sessions.scheduledTasks.script.error.${code}` as Parameters<typeof t>[0]) : t('sessions.scheduledTasks.script.error.call_failed'); }
+export const formatTraceMs = (ms: number) => ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
+/** `sessions.create` summaries carry the created session; anything else has none. */
+export function traceSession(e: ScriptTraceEntry): { id: string; directory: string } | null {
+  if (e.name !== 'sessions.create' || !e.ok || !e.result) return null;
+  try {
+    const result = record(JSON.parse(e.result)), id = text(result.sessionID), directory = text(result.directory);
+    return id && directory ? { id, directory } : null;
+  } catch { return null; }
+}
+export function traceMarks(trace: readonly ScriptTraceEntry[] | undefined): Record<number, 'ok' | 'fail'> {
+  const marks: Record<number, 'ok' | 'fail'> = {};
+  for (const e of trace ?? []) if (e.line > 0 && marks[e.line] !== 'fail') marks[e.line] = e.ok ? 'ok' : 'fail';
+  return marks;
+}
+
+// ---------------------------------------------------------------- list chips
+
+// ---------------------------------------------------------------- new-task template
+
+const escapeTemplate = (s: string) => s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+const inlineComment = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
+/** Starting point for a new task. Keeps scripts human-readable: omit model for default, or fuzzy-match via yuri.models.match(). */
+export function newScriptTemplate(projectId: string, prompt = '', preferredModel = '', projectName = ''): string {
+  const query = preferredModel.trim();
+  const modelLines = query ? [`const model = await yuri.models.match(${JSON.stringify(query)})`] : [];
+  const modelProp = query ? ['  model,'] : [];
+  const promptText = escapeTemplate(prompt || t('sessions.scheduledTasks.script.template.prompt'));
+  if (!projectId) {
+    return [
+      `// ${t('sessions.scheduledTasks.script.template.globalHint')}`,
+      `// ${t('sessions.scheduledTasks.script.template.modelMatchComment')}`,
+      ...modelLines,
+      'const { projects } = await yuri.projects.list()',
+      `if (!projects.length) return run.skip(${JSON.stringify(t('sessions.scheduledTasks.script.template.noProjects'))})`,
+      'await yuri.sessions.create({',
+      '  project: projects[0].id,',
+      `  prompt: \`${promptText}\`,`,
+      ...modelProp,
+      '  wait: true,',
+      '})',
+      '',
+    ].join('\n');
+  }
+  const projectLabel = inlineComment(projectName);
+  return [
+    `// ${t('sessions.scheduledTasks.script.template.modelMatchComment')}`,
+    ...modelLines,
+    'await yuri.sessions.create({',
+    `  project: ${JSON.stringify(projectId)},${projectLabel ? ` // ${projectLabel}` : ''}`,
+    `  prompt: \`${promptText}\`,`,
+    ...modelProp,
+    '  wait: true,',
+    '})',
+    '',
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------- dry run
+
+export type DryRunPhase = 'idle' | 'starting' | 'running' | 'cancelling' | 'done' | 'failed';
+type Request = (path: string, method?: string, body?: unknown) => Promise<unknown>;
+
+/**
+ * Editor "dry run". Starts the unsaved source without waiting and polls the run: the native transports apply a
+ * global HTTP timeout to blocking calls, and a model turn inside the script may take arbitrarily long, so the
+ * client never holds one long request and never imposes a deadline of its own. Only the user cancels.
+ */
+export function createScriptDryRun(deps: { request: Request; current: () => boolean; active?: () => boolean }) {
+  const phase = signal<DryRunPhase>('idle'), run = signal<ScheduledTaskRun | null>(null), failed = signal(false), cancelFailed = signal(false);
+  let sequence = 0, inFlight = false;
+  cleanup(() => { sequence++; }); // leaving the editor stops observing; the run itself continues on the Host
+  const visible = () => deps.current() && deps.active?.() !== false;
+  return {
+    phase, run, failed, cancelFailed,
+    refresh: async () => {
+      const current = run();
+      if (inFlight || !visible() || !current || runIsTerminal(current)) return;
+      const seq = sequence;
+      inFlight = true;
+      try {
+        const next = readScriptRun(await deps.request(runDetailPath(current.id)));
+        if (seq !== sequence || !deps.current() || next?.id !== current.id) return;
+        run.set(next);
+        if (runIsTerminal(next)) phase.set('done');
+      } catch { /* transient read failure: keep observing */ }
+      finally { inFlight = false; }
+    },
+    start: async (source: string, name?: string, extra?: Record<string, unknown>) => {
+      if (!visible() || phase() === 'starting' || phase() === 'running' || phase() === 'cancelling') return;
+      const seq = ++sequence;
+      failed.set(false); cancelFailed.set(false); run.set(null); phase.set('starting');
+      try {
+        const started = readScriptRun(await deps.request('/api/yuri/scripts/run', 'POST', {
+          ...(extra ?? {}),
+          source,
+          ...(name?.trim() ? { name: name.trim().slice(0, 200) } : {}),
+        }));
+        if (seq !== sequence || !deps.current()) return;
+        if (!started) throw new Error('invalid_run');
+        run.set(started);
+        phase.set(runIsTerminal(started) ? 'done' : 'running');
+      } catch { if (seq === sequence) { failed.set(true); phase.set('failed'); } }
+    },
+    cancel: async () => {
+      const current = run();
+      if (!visible() || !current || phase() !== 'running') return;
+      const seq = sequence;
+      phase.set('cancelling');
+      cancelFailed.set(false);
+      try {
+        const response = record(await deps.request(runCancelPath(current.id), 'POST'));
+        if (response.cancelled !== true && seq === sequence && phase() === 'cancelling') phase.set('running');
+      } catch {
+        if (seq === sequence && phase() === 'cancelling') { cancelFailed.set(true); phase.set('running'); }
+      }
+    },
+  };
+}
+
+/** Run-detail reads use the same non-blocking GET and keep polling while the run is live. */
+export const runDetailPath = (runId: string) => `/api/yuri/scripts/runs/${encodeURIComponent(runId)}`;
+export const runCancelPath = (runId: string) => `${runDetailPath(runId)}/cancel`;
+
+// ---------------------------------------------------------------- AI configuration generator
+
+export type GeneratedScheduleDraft = {
+  kind: 'daily' | 'weekly' | 'once' | 'cron';
+  timezone: string;
+  times?: string[];
+  weekdays?: number[];
+  date?: string;
+  time?: string;
+  cron?: string;
+};
+
+export type GeneratedTaskDraft = {
+  name?: string;
+  projectId?: string;
+  schedule?: GeneratedScheduleDraft;
+  source: string;
+};
+
+export type ScriptGenerateJob = {
+  id: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  draft?: GeneratedTaskDraft;
+  errorCode?: string;
+};
+
+export const generateJobPath = (jobId: string) => `/api/yuri/scripts/generate/${encodeURIComponent(jobId)}`;
+export const generateCancelPath = (jobId: string) => `${generateJobPath(jobId)}/cancel`;
+
+export function readScriptGenerateJob(body: unknown): ScriptGenerateJob | null {
+  const raw = record(record(body).job);
+  const id = text(raw.id), status = text(raw.status);
+  if (!id || !['running', 'done', 'error', 'cancelled'].includes(status)) return null;
+  const rawDraft = record(raw.draft);
+  const source = typeof rawDraft.source === 'string' ? rawDraft.source : '';
+  const rawSched = record(rawDraft.schedule);
+  const schedKind = text(rawSched.kind);
+  const schedule: GeneratedScheduleDraft | undefined = ['daily', 'weekly', 'once', 'cron'].includes(schedKind)
+    ? {
+        kind: schedKind as GeneratedScheduleDraft['kind'],
+        timezone: text(rawSched.timezone),
+        ...(Array.isArray(rawSched.times) ? { times: rawSched.times.filter((v): v is string => typeof v === 'string') } : {}),
+        ...(Array.isArray(rawSched.weekdays) ? { weekdays: rawSched.weekdays.filter((v): v is number => typeof v === 'number') } : {}),
+        ...(typeof rawSched.date === 'string' ? { date: rawSched.date } : {}),
+        ...(typeof rawSched.time === 'string' ? { time: rawSched.time } : {}),
+        ...(typeof rawSched.cron === 'string' ? { cron: rawSched.cron } : {}),
+      }
+    : undefined;
+  const draft: GeneratedTaskDraft | undefined = status === 'done' && source
+    ? {
+        ...(typeof rawDraft.name === 'string' && rawDraft.name.trim() ? { name: rawDraft.name.trim() } : {}),
+        ...(typeof rawDraft.projectId === 'string' ? { projectId: rawDraft.projectId } : {}),
+        ...(schedule ? { schedule } : {}),
+        source,
+      }
+    : undefined;
+  return {
+    id,
+    status: status as ScriptGenerateJob['status'],
+    ...(draft ? { draft } : {}),
+    ...(typeof raw.errorCode === 'string' && raw.errorCode ? { errorCode: raw.errorCode } : {}),
+  };
+}
+
+export type ScriptAiPhase = 'idle' | 'starting' | 'running' | 'cancelling' | 'done' | 'failed';
+
+/**
+ * Non-blocking AI task configuration generator. Uses start + poll + cancel (never holds a single long HTTP request)
+ * so slow reasoning models never hit native transport timeouts and users can cancel immediately.
+ */
+export function createScriptAiGenerator(deps: {
+  request: Request;
+  current: () => boolean;
+  active?: () => boolean;
+  onApplied: (draft: GeneratedTaskDraft) => void;
+}) {
+  const phase = signal<ScriptAiPhase>('idle');
+  const jobId = signal('');
+  const errorKey = signal<'noModel' | 'failed' | ''>('');
+  let sequence = 0, inFlight = false;
+  cleanup(() => { sequence++; });
+  const visible = () => deps.current() && deps.active?.() !== false;
+
+  const finish = (job: ScriptGenerateJob) => {
+    if (job.status === 'done' && job.draft) {
+      jobId.set('');
+      errorKey.set('');
+      phase.set('done');
+      deps.onApplied(job.draft);
+      return;
+    }
+    if (job.status === 'cancelled') {
+      jobId.set('');
+      errorKey.set('');
+      phase.set('idle');
+      return;
+    }
+    if (job.status === 'error') {
+      jobId.set('');
+      errorKey.set(job.errorCode === 'no_model' ? 'noModel' : 'failed');
+      phase.set('failed');
+    }
+  };
+
+  return {
+    phase,
+    errorKey,
+    refresh: async () => {
+      const id = jobId();
+      if (inFlight || !visible() || !id || (phase() !== 'running' && phase() !== 'cancelling')) return;
+      const seq = sequence;
+      inFlight = true;
+      try {
+        const next = readScriptGenerateJob(await deps.request(generateJobPath(id)));
+        if (seq !== sequence || !deps.current() || next?.id !== id) return;
+        if (next.status !== 'running') finish(next);
+      } catch { /* transient poll failure: keep waiting */ }
+      finally { inFlight = false; }
+    },
+    start: async (payload: Record<string, unknown>) => {
+      if (!visible() || phase() === 'starting' || phase() === 'running' || phase() === 'cancelling') return;
+      const seq = ++sequence;
+      errorKey.set('');
+      jobId.set('');
+      phase.set('starting');
+      try {
+        const started = readScriptGenerateJob(await deps.request('/api/yuri/scripts/generate', 'POST', payload));
+        if (seq !== sequence || !deps.current()) return;
+        if (!started) throw new Error('invalid_job');
+        if (started.status === 'running') {
+          jobId.set(started.id);
+          phase.set('running');
+        } else {
+          finish(started);
+        }
+      } catch {
+        if (seq === sequence) {
+          errorKey.set('failed');
+          phase.set('failed');
+        }
+      }
+    },
+    cancel: async () => {
+      const id = jobId();
+      if (!visible() || !id || phase() !== 'running') return;
+      const seq = sequence;
+      phase.set('cancelling');
+      try {
+        await deps.request(generateCancelPath(id), 'POST');
+        if (seq === sequence) {
+          jobId.set('');
+          errorKey.set('');
+          phase.set('idle');
+        }
+      } catch {
+        if (seq === sequence && phase() === 'cancelling') phase.set('running');
+      }
+    },
+  };
+}

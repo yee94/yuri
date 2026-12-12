@@ -113,6 +113,11 @@ import NativeShell
         switch name {
         case "blur": field.resignFirstResponder()
         case "clear": field.text = ""; committedText = ""
+        case "setText":
+            let text = (args as? [String: Any])?["value"] as? String ?? ""
+            field.unmarkText()
+            field.text = text
+            committedText = text
         default: break
         }
     }

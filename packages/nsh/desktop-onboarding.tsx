@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, createAnimatedValue, effect, Image, lifecycle, openUrl, platform, reduceMotion, signal, Text, View } from 'nsh';
+import { cleanup, Clipboard, createAnimatedValue, effect, host, Image, lifecycle, openUrl, platform, reduceMotion, signal, Text, View } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { YuriMark } from './branding';
 import { buildDesktopStartupConnectingRingUri } from './desktop-illustrations';
@@ -20,6 +20,8 @@ import {
 } from './desktop-motion';
 import {
   DESKTOP_GEOMETRY,
+  desktopButtonHoverStyle,
+  desktopButtonStyle,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassInsetFill,
@@ -400,7 +402,7 @@ function createAutoTimeout() {
 
 /**
  * Electron-aligned onboarding ChooserScreen:
- * - Tab 1: Local OpenCode setup (install command copy, auto-polling `/health`, manual Check Now, custom binary picker)
+ * - Tab 1: Local OpenCode recovery (auto-polling `/health`, manual retry, custom binary picker)
  * - Tab 2: Connect Remote Host (Direct URL / E2EE Relay pairing link)
  * Also handles local Node.js server failure recovery cleanly.
  */
@@ -415,6 +417,7 @@ export function DesktopOnboardingChooser(props: {
   const copied = signal(false);
   const checking = signal(false);
   const applying = signal(false);
+  const installing = signal(false);
   const advancedOpen = signal(false);
   const binaryPath = signal('');
   const checkError = signal('');
@@ -444,7 +447,7 @@ export function DesktopOnboardingChooser(props: {
   effect(() => {
     pollTimer.clear();
     const runId = ++pollRun;
-    if (props.mode !== 'needs-opencode' || activeTab() !== 'local' || celebratingReady()) return;
+    if (props.mode !== 'needs-opencode' || activeTab() !== 'local' || celebratingReady() || installing()) return;
     const isCurrent = () => alive && pollRun === runId;
     const tick = async () => {
       if (!isCurrent()) return;
@@ -461,7 +464,7 @@ export function DesktopOnboardingChooser(props: {
           return;
         }
       } catch {
-        // Keep polling while user installs OpenCode.
+        // Keep polling while the local service recovers.
       }
       if (isCurrent()) pollTimer.schedule(() => { void tick(); }, POLL_INTERVAL_MS);
     };
@@ -487,11 +490,27 @@ export function DesktopOnboardingChooser(props: {
       const available = await probeLocalOpenCode(() => true);
       if (!alive) return;
       if (available) triggerLocalReady();
-      else checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
+      else checkError.set(t('onboarding.desktopRecovery.localUnavailable.title'));
     } catch {
       if (alive) checkError.set(t('onboarding.localSetup.errors.detectionFailed'));
     } finally {
       if (alive) checking.set(false);
+    }
+  }
+
+  async function handleInstall() {
+    if (installing() || applying() || checking() || celebratingReady()) return;
+    installing.set(true);
+    checkError.set('');
+    try {
+      const status = await native<OpenCodeStatus>('desktop.localServer.installOpenCode', {}, { timeout: 0 });
+      if (!alive || activeTab() !== 'local') return;
+      if (isOpenCodeAvailable(status)) triggerLocalReady();
+      else checkError.set(t('onboarding.desktopRecovery.localUnavailable.title'));
+    } catch {
+      if (alive) checkError.set(t('onboarding.localSetup.errors.installFailed'));
+    } finally {
+      if (alive) installing.set(false);
     }
   }
 
@@ -514,12 +533,12 @@ export function DesktopOnboardingChooser(props: {
     try {
       const res = (await native('desktop.localServer.setOpenCodeBinary', {
         opencodeBinary: trimmed,
-      })) as OpenCodeStatus | null;
-      if (!alive) return;
+      }, { timeout: 0 })) as OpenCodeStatus | null;
+      if (!alive || activeTab() !== 'local') return;
       if (isOpenCodeAvailable(res)) triggerLocalReady();
-      else checkError.set(t('onboarding.localSetup.errors.cliNotReady'));
-    } catch (err) {
-      if (alive) checkError.set(err instanceof Error ? err.message : String(err));
+      else checkError.set(t('onboarding.desktopRecovery.localUnavailable.title'));
+    } catch {
+      if (alive) checkError.set(t('onboarding.desktopRecovery.localUnavailable.title'));
     } finally {
       if (alive) applying.set(false);
     }
@@ -610,7 +629,7 @@ export function DesktopOnboardingChooser(props: {
             >
               {(
                 [
-                  ['local', 'onboarding.chooser.tabs.localInstall'],
+                  ['local', 'onboarding.desktopRecovery.localUnavailable.useLocal'],
                   ['remote', 'onboarding.chooser.tabs.connectRemote'],
                 ] as const
               ).map(([id, labelKey]) => {
@@ -712,63 +731,74 @@ export function DesktopOnboardingChooser(props: {
                 )}
               >
                 <View style={{ gap: 14 }}>
-                  <Text style={{ fontSize: 13, color: tp().fgMuted, textAlign: 'center', lineHeight: 20 }}>
-                    {t('onboarding.localSetup.intro')}
-                  </Text>
-
-                  {/* Syntax-highlighted Liquid Glass install command box (matching Electron ChooserScreen) */}
-                  <View
-                    style={{
-                      ...desktopTourGlassCardStyle({ radius: 14 }),
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 10,
-                      paddingHorizontal: 14,
-                      paddingVertical: 12,
-                    }}
-                  >
-                    <If
-                      when={copied()}
-                      else={
-                        <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
-                          <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: tp().cyan }}>curl</Text>
-                          <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fgMuted }}>-fsSL</Text>
-                          <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fg }}>https://opencode.ai/v2/install</Text>
-                          <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fgMuted }}>|</Text>
-                          <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: tp().cyan }}>bash</Text>
-                        </View>
-                      }
-                    >
-                      <Text style={{ flex: 1, fontSize: 12, fontFamily: 'monospace', color: tp().emerald }}>
-                        {t('onboarding.common.status.copiedToClipboard')}
-                      </Text>
-                    </If>
+                  <If when={host.params.openCodeInstaller === true}>
                     <Button
-                      testID="desktop-onboarding-copy-cmd"
-                      accessibilityLabel={t('onboarding.common.copyToClipboard')}
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 14,
-                        backgroundColor: desktopGlassInsetFill(),
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        ...desktopSpringTransition(),
-                      }}
-                      hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
-                      activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                      onPress={() => { void handleCopyInstall(); }}
+                      testID="desktop-onboarding-install-opencode"
+                      disabled={installing() || applying() || checking()}
+                      style={{ ...desktopButtonStyle('solid', 'md'), alignSelf: 'stretch' }}
+                      hoverStyle={desktopButtonHoverStyle('solid')}
+                      activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                      onPress={() => { void handleInstall(); }}
                     >
-                      <DesktopConfirmPop active={() => copied()}>
-                        <Icon
-                          name={copied() ? 'check' : 'file-copy'}
-                          size={14}
-                          color={copied() ? tp().emerald : tp().fgMuted}
-                        />
-                      </DesktopConfirmPop>
+                      <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg }}>
+                        {installing() ? t('opencodeUpgrade.screen.installing') : t('onboarding.localSetup.actions.install')}
+                      </Text>
                     </Button>
-                  </View>
+                  </If>
+                  <If when={(advancedOpen() || host.params.openCodeInstaller !== true) && platform.os !== 'windows'}>
+                    <View
+                      style={{
+                        ...desktopTourGlassCardStyle({ radius: 14 }),
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        paddingHorizontal: 14,
+                        paddingVertical: 12,
+                      }}
+                    >
+                      <If
+                        when={copied()}
+                        else={
+                          <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                            <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: tp().cyan }}>curl</Text>
+                            <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fgMuted }}>-fsSL</Text>
+                            <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fg }}>https://opencode.ai/v2/install</Text>
+                            <Text style={{ fontSize: 12, fontFamily: 'monospace', color: tp().fgMuted }}>|</Text>
+                            <Text style={{ fontSize: 12, fontFamily: 'monospace', fontWeight: '600', color: tp().cyan }}>bash</Text>
+                          </View>
+                        }
+                      >
+                        <Text style={{ flex: 1, fontSize: 12, fontFamily: 'monospace', color: tp().emerald }}>
+                          {t('onboarding.common.status.copiedToClipboard')}
+                        </Text>
+                      </If>
+                      <Button
+                        testID="desktop-onboarding-copy-cmd"
+                        accessibilityLabel={t('onboarding.common.copyToClipboard')}
+                        style={{
+                          width: 28,
+                          height: 28,
+                          borderRadius: 14,
+                          backgroundColor: desktopGlassInsetFill(),
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          ...desktopSpringTransition(),
+                        }}
+                        hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
+                        activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                        onPress={() => { void handleCopyInstall(); }}
+                      >
+                        <DesktopConfirmPop active={() => copied()}>
+                          <Icon
+                            name={copied() ? 'check' : 'file-copy'}
+                            size={14}
+                            color={copied() ? tp().emerald : tp().fgMuted}
+                          />
+                        </DesktopConfirmPop>
+                      </Button>
+                    </View>
+                  </If>
 
                   {/* Liquid Glass Watching status card */}
                   <View
@@ -795,7 +825,7 @@ export function DesktopOnboardingChooser(props: {
                     </View>
                     <Button
                       testID="desktop-onboarding-check-now"
-                      disabled={checking()}
+                      disabled={checking() || installing()}
                       style={{
                         borderRadius: 999,
                         paddingHorizontal: 12,
@@ -927,7 +957,7 @@ export function DesktopOnboardingChooser(props: {
                       </View>
                       <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
                         <Button
-                          disabled={applying() || !binaryPath().trim()}
+                          disabled={applying() || installing() || !binaryPath().trim()}
                           style={{
                             height: 30,
                             paddingHorizontal: 14,

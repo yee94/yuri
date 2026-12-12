@@ -1458,6 +1458,7 @@ const toLlmHistoryItem = (message: Loose, { provenance = null, dateTransition = 
   let content = [message.text.trim() || (files.length > 0 ? '[attachment]' : ''), ...cards].filter(Boolean).join('\n');
   if (message.role === 'assistant') {
     const source = message.turnID?.startsWith(`scheduled_${message.assistantID}_`) ? 'scheduled-task result'
+      : message.turnID?.startsWith(`trigger_${message.assistantID}_`) ? 'assistant trigger result'
       : message.turnID?.startsWith(`resume_${message.assistantID}_`) ? 'assigned-session result'
       : message.turnID?.startsWith('project_watch_') ? 'project session review' : null;
     if (source) {

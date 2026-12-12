@@ -845,5 +845,7 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     });
   };
 
-  return { status, worktrees, primaryRoot, createWorktree, resolveIdentity, register };
+  const diffSummary = (directory: string, staged: boolean) => Effect.runPromise(native.gitDiffSummary(directory, staged));
+
+  return { status, diff, diffSummary, worktrees, primaryRoot, createWorktree, resolveIdentity, register };
 }

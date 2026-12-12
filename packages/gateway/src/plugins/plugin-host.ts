@@ -23,6 +23,8 @@ import type {
   YuriPluginManifest,
 } from '../core/types.ts';
 import { RuntimeSupervisor, type TrackedRuntimeDriver } from '../runtime/supervisor.ts';
+import type { ScriptCaller, ScriptTaskRef } from '../domains/scripts/contract.ts';
+import { validPluginToolSegment } from './tool-name.ts';
 import { defaultConfigLocations, type ConfigLocations } from './config-files.ts';
 import {
   CAPABLE_HEADER,
@@ -49,12 +51,23 @@ export interface YuriPluginRoute {
   readonly handler: RouteHandler;
 }
 
+export interface YuriToolContext {
+  readonly signal: AbortSignal;
+  readonly caller: ScriptCaller;
+  readonly runId?: string;
+  readonly task?: ScriptTaskRef | null;
+  readonly surface: 'assistant' | 'script';
+}
+
 export interface YuriAssistantTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema?: Record<string, unknown>;
-  readonly execute: (input: Record<string, unknown>) => Effect.Effect<unknown, GatewayError>;
+  readonly sensitive?: true;
+  readonly execute: (input: Record<string, unknown>, ctx?: YuriToolContext) => Effect.Effect<unknown, GatewayError>;
 }
+
+export interface YuriPluginTool extends YuriAssistantTool { readonly pluginId: string }
 
 export interface YuriPlugin {
   readonly manifest: YuriPluginManifest;
@@ -71,7 +84,10 @@ export interface YuriPluginHostService {
   readonly effect: typeof Effect;
   readonly register: (plugin: YuriPlugin) => Effect.Effect<void, GatewayError>;
   readonly list: () => ReadonlyArray<YuriPluginManifest>;
-  readonly tools: () => ReadonlyArray<YuriAssistantTool>;
+  readonly tools: () => ReadonlyArray<YuriPluginTool>;
+  readonly getTool: (pluginId: string, name: string) => YuriPluginTool | undefined;
+  readonly setToolsEnabled: (pluginId: string, enabled: boolean) => boolean;
+  readonly unregisterTools: (pluginId: string) => boolean;
   readonly channels: () => ReadonlyArray<ChannelAdapter>;
   /** Mounts the Yuri plugin routes, then every plugin route registered before or after this call. */
   readonly attach: (router: GatewayRouter) => void;
@@ -165,6 +181,11 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
     Effect.gen(function* () {
       const supervisor = yield* RuntimeSupervisor;
       const plugins = new Map<string, YuriPlugin>();
+      const pluginTools = new Map<string, { enabled: boolean; tools: Map<string, YuriPluginTool> }>();
+      let activeTools: readonly YuriPluginTool[] = [];
+      const refreshTools = () => {
+        activeTools = [...pluginTools.values()].filter(({ enabled }) => enabled).flatMap(({ tools }) => [...tools.values()]);
+      };
       const routers: GatewayRouter[] = [];
       const store = createPluginConfigStore(options.configLocations ?? defaultConfigLocations);
       const getNpmInfo = options.getNpmInfo ?? createNpmInfo();
@@ -198,8 +219,22 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           if (plugin.runtimeDrivers?.some((driver) => !driver.kind.startsWith('plugin:'))) {
             return yield* Effect.fail(invalidPlugin('PLUGIN_DRIVER_INVALID', 'Plugin driver kinds must use plugin:'));
           }
+          const tools = new Map<string, YuriPluginTool>();
+          for (const tool of plugin.tools ?? []) {
+            if (!validPluginToolSegment(manifest.id) || !validPluginToolSegment(tool.name)) {
+              return yield* Effect.fail(invalidPlugin('PLUGIN_TOOL_NAME_INVALID', 'Invalid plugin tool namespace'));
+            }
+            if (tools.has(tool.name)) {
+              return yield* Effect.fail(invalidPlugin('PLUGIN_TOOL_DUPLICATE', `Duplicate tool "${tool.name}" in plugin "${manifest.id}"`));
+            }
+            tools.set(tool.name, { ...tool, pluginId: manifest.id, execute: (input, ctx) => tool.execute(input, ctx) });
+          }
           for (const driver of plugin.runtimeDrivers ?? []) yield* supervisor.registerDriver(driver);
           plugins.set(manifest.id, plugin);
+          if (tools.size) {
+            pluginTools.set(manifest.id, { enabled: true, tools });
+            refreshTools();
+          }
           for (const router of routers) mount(router, plugin);
         });
 
@@ -496,7 +531,27 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
         effect: Effect,
         register,
         list: () => [...plugins.values()].map((plugin) => plugin.manifest),
-        tools: () => [...plugins.values()].flatMap((plugin) => plugin.tools ?? []),
+        tools: () => activeTools,
+        getTool: (pluginId, name) => {
+          const group = pluginTools.get(pluginId);
+          return group?.enabled ? group.tools.get(name) : undefined;
+        },
+        setToolsEnabled: (pluginId, enabled) => {
+          const group = pluginTools.get(pluginId);
+          if (!group) return false;
+          if (group.enabled !== enabled) {
+            group.enabled = enabled;
+            refreshTools();
+          }
+          return true;
+        },
+        unregisterTools: (pluginId) => {
+          if (!pluginTools.delete(pluginId)) return false;
+          const plugin = plugins.get(pluginId);
+          if (plugin && !plugin.gui && !plugin.routes?.length && !plugin.channels?.length && !plugin.runtimeDrivers?.length) plugins.delete(pluginId);
+          refreshTools();
+          return true;
+        },
         channels: () => [...plugins.values()].flatMap((plugin) => plugin.channels ?? []),
         attach,
       };

@@ -1004,6 +1004,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_task_preserves_prompt_and_uses_only_saved_authorization() {
+        use base64::engine::general_purpose::STANDARD;
+        let (key, host_enc_pub_jwk) = mock_host_key();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = RelayConfiguration {
+            relay_url: format!("ws://{}", listener.local_addr().unwrap()),
+            server_id: "fixture".into(),
+            host_enc_pub_jwk,
+        };
+        let conn = crate::store::SavedConnection {
+            id: "fixture".into(), label: "Box".into(), url: String::new(),
+            token: "fixture-only".into(), last_used_at: 0.0, relay: Some(config.clone()),
+            ssh_host_id: None, editor_version: None, authorization_id: None, transport_id: None,
+        };
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut ws, mut rx, mut tx) = accept_mock_relay(stream, key).await;
+            let mut body = Vec::new();
+            while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
+                let frame = rx.decrypt(&bytes).unwrap();
+                let id = u32::from_be_bytes(frame[1..5].try_into().unwrap());
+                match frame[0] {
+                    1 => {
+                        let head: Value = serde_json::from_slice(&frame[5..]).unwrap();
+                        assert_eq!(head["path"], "/api/session/s/prompt");
+                        assert_eq!(head["query"], "directory=%2Fwork");
+                        assert_eq!(head["method"], "POST");
+                        assert_eq!(head["headers"]["authorization"], "Bearer fixture-only");
+                    }
+                    2 => body.extend_from_slice(&frame[5..]),
+                    4 => {
+                        assert_eq!(body, br#"{"text":"hello"}"#);
+                        send_mock_frame(&mut ws, &mut tx, 3, id, br#"{"status":201}"#).await;
+                        send_mock_frame(&mut ws, &mut tx, 2, id, b"{} ").await;
+                        send_mock_frame(&mut ws, &mut tx, 4, id, &[]).await;
+                        return;
+                    }
+                    _ => panic!("unexpected frame"),
+                }
+            }
+            panic!("request missing");
+        });
+        let input = json!({"verb":"POST", "path":"/api/session/s/prompt?directory=%2Fwork",
+            "contentType":"application/json", "body":STANDARD.encode(br#"{"text":"hello"}"#),
+            "authorization":"ignored"});
+        let tunnel = RelayTunnel::new(config);
+        let request = crate::bridge::relay_host_request(&conn, tunnel.clone(), &input);
+        let reply = tokio::time::timeout(Duration::from_secs(5), request).await.unwrap().unwrap();
+        assert_eq!(reply["status"], 201);
+        assert_eq!(reply["body"], STANDARD.encode(b"{} "));
+        server.await.unwrap();
+        tunnel.close().await;
+    }
+
+    #[tokio::test]
     async fn terminal_rebinds_same_pty_with_a_fresh_token_and_output_cursor() {
         let (host_key, host_enc_pub_jwk) = mock_host_key();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,11 +1,15 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './ja.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages.ja,
+  ...assistantAutomationMessages['ja'],
+  ...scheduledScriptMessages['ja'],
   ...usageInsightsMessages.ja,
   'chat.find.label': '読み込み済みの会話を検索',
   'chat.find.count': '{current} / {total}',
@@ -2757,6 +2761,9 @@ export const dict: Record<I18nKey, string> = {
   'commandPalette.error.sessions': 'チャット検索を読み込めませんでした。利用できる結果は表示されたままです。',
   'commandPalette.description': 'ファイル、セッション、コマンドを検索します。',
   'commandPalette.input.placeholder': 'ファイル、セッション、コマンドを検索...',
+  'commandPalette.recent.title': '最近の検索',
+  'commandPalette.recent.clear': 'クリア',
+  'commandPalette.recent.removeAria': '最近の検索から {query} を削除',
   'commandPalette.error.messages': 'メッセージ検索を読み込めませんでした。ほかの結果は表示されたままです。',
   'commandPalette.error.files': 'ファイル検索は一時的に利用できません。',
   'commandPalette.error.filesPartial': '一部のプロジェクトでファイルを検索できませんでした。',
@@ -3204,6 +3211,8 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.localSetup.docs.default': 'OpenCodeドキュメント',
   'onboarding.localSetup.actions.checking': '確認中…',
   'onboarding.localSetup.actions.checkNow': '今すぐ確認',
+  'onboarding.localSetup.actions.install': 'OpenCode をインストール',
+  'onboarding.localSetup.errors.installFailed': 'OpenCode をインストールできませんでした。接続を確認して再試行してください。',
   'onboarding.localSetup.helper.checkAndContinue': 'クリックしてOpenCode CLIが利用可能か確認します。成功すると自動的にメイン画面に進みます。',
   'onboarding.localSetup.status.watching': 'OpenCodeを待機中',
   'onboarding.localSetup.field.alreadyInstalled': 'すでにインストール済みですか？OpenCode CLIのパスを設定:',

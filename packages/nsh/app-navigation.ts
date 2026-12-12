@@ -85,6 +85,15 @@ export function openTaskEditor(item?: Row) {
 }
 export const showChat = (route: ChatRoute) => nav.setRoutes([...nav.routes().slice(0, 1), route]);
 export const openChat = (target: ChatTarget, options?: { messageID?: string; forked?: boolean }) => showChat({ kind: 'chat', target, messageID: options?.messageID, ...(options?.forked ? { forked: true } : {}) });
+/**
+ * A Chat opened from global search stacks over the search page so Back returns to the same query and results.
+ * Re-opening the Chat the search was launched from replaces it instead, so one session never mounts twice.
+ */
+export function openChatFromSearch(target: ChatTarget, options?: { messageID?: string }) {
+  const routes = nav.routes(), searchIndex = routes.length - 1, below = searchIndex > 0 ? displayedRoute(routes[searchIndex - 1]) : undefined;
+  if (routes[searchIndex]?.kind !== 'project-search' || (below?.kind === 'chat' && below.target.kind === target.kind && below.target.id === target.id && !below.target.remote === !target.remote)) { openChat(target, options); return; }
+  nav.push({ kind: 'chat', target, messageID: options?.messageID });
+}
 /** Sub-agent sessions stack over their parent, so Back returns to the parent conversation. */
 export const openChildChat = (target: ChatTarget) => nav.push({ kind: 'chat', target });
 /** A draft started from a conversation replaces it like `showChat`, so Back returns to Home. */

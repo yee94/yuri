@@ -83,7 +83,10 @@ function loadModule<T>(file: string, imports: Record<string, unknown>): T {
   return exports as T;
 }
 
-function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolean } = {}) {
+function loadDesktopOnboarding(options: {
+  locale?: 'en' | 'zh-CN'; dark?: boolean; os?: 'macos' | 'windows';
+  native?: (name: string) => Promise<unknown>;
+} = {}) {
   const locale = options.locale ?? 'zh-CN';
   const palette = options.dark ? DARK_PALETTE : LIGHT_PALETTE;
   const dict = locale === 'zh-CN' ? zhCN : en;
@@ -97,8 +100,9 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
       Image: component('Image'),
       lifecycle: () => 'active',
       openUrl: async () => {},
-      platform: { os: 'macos', desktop: true },
-      reduceMotion: () => false,
+      host: { params: { openCodeInstaller: true } },
+      platform: { os: options.os ?? 'macos', desktop: true },
+      reduceMotion: () => !!options.native,
       signal: makeSignal,
       Text: component('Text'),
       View: component('View'),
@@ -114,7 +118,7 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
       t: (key: keyof typeof en, params: Record<string, string | number> = {}) =>
         (dict[key] ?? en[key]).replace(/\{(\w+)\}/g, (whole, name: string) => String(params[name] ?? whole)),
     },
-    './runtime': { native: async () => null },
+    './runtime': { native: options.native ?? (async () => null) },
     './state': { loadConnections: async () => {}, refresh: async () => {} },
     './desktop-ssh-core': {
       isSshPhaseBusy: (phase: string | null | undefined) =>
@@ -145,6 +149,8 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
     },
     './desktop-theme': {
       DESKTOP_GEOMETRY: { headerHeight: 48 },
+      desktopButtonStyle: () => ({}),
+      desktopButtonHoverStyle: () => ({}),
       desktopGlassActiveFill: () => 'rgba(255,255,255,0.1)',
       desktopGlassDividerColor: () => 'rgba(255,255,255,0.06)',
       desktopGlassInsetFill: () => 'rgba(255,255,255,0.06)',
@@ -159,6 +165,7 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
       DesktopTourRise: component('DesktopTourRise'),
       DesktopTourStageCanvas: component('DesktopTourStageCanvas'),
       desktopTourGlassCardStyle: () => ({}),
+      desktopTourWindowSurfaceStyle: () => ({}),
       desktopTourPalette: () => ({
         dark: Boolean(options.dark),
         fg: palette.foreground,
@@ -217,6 +224,25 @@ function collectText(node: TreeNode | undefined): string {
   if (node.type === 'text') return String(node.props.value ?? '');
   return node.children.map(collectText).join('');
 }
+
+test.each(['macos', 'windows'] as const)('one-click installation on %s waits for readiness and allows retry', async os => {
+  const native = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ isOpenCodeReady: true });
+  const onLocalReady = vi.fn();
+  const { DesktopOnboardingChooser } = loadDesktopOnboarding({ os, native });
+  const tree = resolveTree(DesktopOnboardingChooser({ mode: 'needs-opencode', onLocalReady, onRetryLocalServer: vi.fn() }));
+  const button = findByTestId(tree, 'desktop-onboarding-install-opencode');
+  expect(collectText(button)).toBe('一键安装 OpenCode');
+  expect(findByTestId(tree, 'desktop-onboarding-copy-cmd')).toBeUndefined();
+  expect(native).not.toHaveBeenCalled();
+  const press = button!.props.onPress as () => void;
+  press();
+  press();
+  expect(native).toHaveBeenCalledExactlyOnceWith('desktop.localServer.installOpenCode', {}, { timeout: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(onLocalReady).not.toHaveBeenCalled();
+  press();
+  await vi.waitFor(() => expect(onLocalReady).toHaveBeenCalledTimes(1));
+});
 
 describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
   test('maps local, OpenCode API, remote, syncing, and remote-error startup phases to Electron status copy', () => {

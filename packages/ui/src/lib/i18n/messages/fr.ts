@@ -1,10 +1,14 @@
 import { settingsDict } from './fr.settings';
 import { remoteProjectMessages } from './remote-projects';
+import { assistantAutomationMessages } from './assistant-automation';
+import { scheduledScriptMessages } from './scheduled-scripts';
 import { usageInsightsMessages } from './usage-insights';
 import { tourMessages } from './tour';
 
 export const dict = {
   ...remoteProjectMessages.fr,
+  ...assistantAutomationMessages['fr'],
+  ...scheduledScriptMessages['fr'],
   ...usageInsightsMessages.fr,
   'chat.find.label': 'Rechercher dans la conversation chargée',
   'chat.find.count': '{current} / {total}',
@@ -2451,6 +2455,9 @@ export const dict = {
   'commandPalette.error.sessions': 'Impossible de charger la recherche de chats. Les résultats disponibles restent affichés.',
   'commandPalette.description': 'Recherchez des fichiers, des sessions et des commandes.',
   'commandPalette.input.placeholder': 'Rechercher des fichiers, des sessions, des commandes...',
+  'commandPalette.recent.title': 'Recherches récentes',
+  'commandPalette.recent.clear': 'Effacer',
+  'commandPalette.recent.removeAria': 'Retirer {query} des recherches récentes',
   'commandPalette.error.messages': 'La recherche dans les messages n’a pas pu se charger. Les autres résultats restent affichés.',
   'commandPalette.error.files': 'La recherche de fichiers est temporairement indisponible.',
   'commandPalette.error.filesPartial': 'La recherche de fichiers a échoué dans certains projets.',
@@ -2895,6 +2902,8 @@ export const dict = {
   'onboarding.localSetup.docs.default': 'Documents OpenCode',
   'onboarding.localSetup.actions.checking': 'Vérification…',
   'onboarding.localSetup.actions.checkNow': 'Vérifiez maintenant',
+  'onboarding.localSetup.actions.install': 'Installer OpenCode',
+  'onboarding.localSetup.errors.installFailed': 'Impossible d’installer OpenCode. Vérifiez votre connexion et réessayez.',
   'onboarding.localSetup.actions.checkAndContinue': 'J’ai terminé l’installation, vérifier et continuer',
   'onboarding.localSetup.helper.checkAndContinue': 'Cliquez pour vérifier si OpenCode CLI est disponible. En cas de succès, vous entrerez automatiquement dans l\'écran principal.',
   'onboarding.localSetup.status.watching': 'En attendant OpenCode',

@@ -1,5 +1,5 @@
 import { Context } from 'effect';
-import type { ScheduledTask } from './scheduled-tasks.ts';
+import type { ScriptRunner } from '../scripts/contract.ts';
 
 export interface UpstreamResult {
   readonly ok: boolean;
@@ -16,15 +16,9 @@ export interface AutomationPortsData {
     path: string,
     options?: { directory?: string; method?: 'GET' | 'POST'; body?: unknown },
   ) => Promise<UpstreamResult>;
-  readonly executor?: {
-    /** Returns once the session accepted the prompt; `status` is set only if already terminal. */
-    readonly start: (input: {
-      projectId: string;
-      directory: string;
-      runId: string;
-      task: ScheduledTask;
-    }) => Promise<{ sessionId: string; status?: 'success' | 'error'; error?: string }>;
-  };
+  /** Getter because the runner's tasks handler depends on the scheduler. Script tasks fail visibly without it. */
+  readonly scriptRunner?: () => ScriptRunner | null;
+  readonly hasPluginTool?: (pluginId: string, name: string) => boolean | undefined;
   readonly listProjects?: () => Promise<ReadonlyArray<{ id: string; paths: ReadonlyArray<string> }>>;
   readonly managedToolToken?: string;
 }

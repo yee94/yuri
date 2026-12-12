@@ -293,6 +293,7 @@ import {
   SessionReplyMotionTail,
 } from './session-reply-motion';
 import { deviceChatPreferences } from './settings-preferences-device';
+import { fetchScheduledTask, findScheduledTask } from './schedules-state';
 import {
   createNativeSpeech,
   createNativeSpeechFollow,
@@ -556,15 +557,10 @@ function DesktopContactCard(props: {
           desktopState.selectedAssistantId.set(text(bot.id));
           desktopOpenMainTab('assistant');
         } else if (card.cardType === 'schedule') {
-          let item = app
-            .tasks()
-            .find(entry => entry.projectId === card.projectID && record(entry.task).id === card.taskID);
-          if (!item && text(card.projectID)) {
-            const task = list(
-              record(await req(`/api/projects/${encodeURIComponent(text(card.projectID))}/scheduled-tasks`)).tasks,
-            ).find(entry => entry.id === card.taskID);
-            if (task) item = { projectId: text(card.projectID), task };
-          }
+          const identity = { projectId: typeof card.projectID === 'string' ? card.projectID : '', taskId: text(card.taskID) };
+          const item = typeof card.projectID === 'string' && identity.taskId
+            ? findScheduledTask(identity) ?? await fetchScheduledTask(req, identity)
+            : undefined;
           if (!valid()) return;
           if (!item) throw new Error(t('common.unavailable'));
           desktopState.creatingScheduleTask.set(false);

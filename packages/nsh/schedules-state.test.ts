@@ -44,6 +44,29 @@ beforeEach(async () => {
 afterEach(() => { harness.cleanups.forEach(stop => stop()); });
 
 describe('scheduled task catalog native authority', () => {
+  it('opens a global task by the full identity and scopes its mutation to the empty project', async () => {
+    const { createScheduledCatalog, findScheduledTask } = await import('./schedules-state');
+    const global = { projectId: '', task: { ...task().task, execution: { kind: 'script', source: 'return 1' } } };
+    const catalog = createScheduledCatalog();
+    harness.request.mockResolvedValueOnce({ tasks: [task(), global], failedProjectIds: [] });
+    await catalog.load();
+    expect(findScheduledTask({ projectId: '', taskId: 't /' })).toEqual(global);
+    harness.request.mockResolvedValueOnce({ tasks: [{ ...global.task, enabled: false }] });
+    await catalog.mutate(global, 'toggle');
+    expect(harness.request).toHaveBeenLastCalledWith('/api/yuri/scheduled-tasks/t%20%2F?projectId=', 'PATCH', { task: { id: 't /', enabled: false } });
+    expect(harness.app.tasks().find(row => row.projectId === 'p /')).toEqual(task());
+  });
+
+  it('shares an in-flight catalog read between list and detail', async () => {
+    const { createScheduledCatalog } = await import('./schedules-state');
+    const pending = deferred();
+    harness.request.mockReturnValueOnce(pending.promise);
+    const reads = [createScheduledCatalog().revalidate(), createScheduledCatalog().revalidate()];
+    pending.resolve({ tasks: [task('live')], failedProjectIds: [] });
+    await Promise.all(reads);
+    expect(harness.request).toHaveBeenCalledTimes(1);
+    expect(harness.app.tasks()).toEqual([task('live')]);
+  });
   it('uses the Web enabled-first/name order without mutating authority or ordering by task id', async () => {
     const { sortScheduledTasks } = await import('./schedules-state');
     const source = [task('z', 'p /', false), task('later-id'), task('earlier-id')];
@@ -182,6 +205,94 @@ describe('scheduled task catalog native authority', () => {
 });
 
 describe('scheduled run history native paging', () => {
+  it('accepts global script runs and folds only adjacent skips of the same task and reason', async () => {
+    const { createScheduledHistory } = await import('./schedules-state');
+    const { foldRuns } = await import('./schedules-script');
+    const history = createScheduledHistory({ projectId: '', taskId: 't /' });
+    const script = (id: string, status: string, skipReason: string | null) => ({ ...run(id), projectId: '', status, skipReason });
+    harness.request.mockResolvedValueOnce({ runs: [script('one', 'skipped', 'quiet'), script('two', 'skipped', 'quiet'), script('three', 'cancelled', null), script('four', 'skipped', 'quiet')], nextCursor: null, complete: true });
+    await history.load();
+    expect(harness.request).toHaveBeenCalledWith('/api/yuri/scheduled-task-runs?limit=20&projectId=&taskId=t%20%2F');
+    expect(foldRuns(history.runs()).map(g => g.runs.map(r => r.id))).toEqual([['one', 'two'], ['three'], ['four']]);
+  });
+
+  it('maps structured run errors to designed copy and keeps the useful message', async () => {
+    const { scriptErrorInfo } = await import('./schedules-script');
+    const failed = (errorCode: string, error: string, errorLine: number | null = null) =>
+      ({ ...run(), projectId: '', status: 'error', caller: { kind: 'user' }, errorCode, errorLine, error }) as never;
+    expect(scriptErrorInfo(failed('session_failed', 'tool crashed'))).toMatchObject({ code: 'session_failed', detail: 'tool crashed' });
+    expect(scriptErrorInfo(failed('script_error', 'boom (line 7)', 7))).toMatchObject({ code: 'script_error', line: 7, detail: 'boom' });
+    const start = scriptErrorInfo(failed('start_failed', 'raw upstream text'));
+    expect(start).toMatchObject({ code: 'upstream_error' });
+    expect(start).not.toHaveProperty('detail');
+    expect(scriptErrorInfo(failed('timeout', 'schedule run timed out'))).toMatchObject({ code: 'timeout' });
+  });
+
+  it('runs unsaved source once, cancels by id, and reads the final outcome', async () => {
+    const { createScriptDryRun } = await import('./schedules-script');
+    const live = { ...run(), projectId: '', taskId: '', status: 'running', trigger: 'adhoc', finishedAt: null, durationMs: null };
+    const done = { ...live, status: 'cancelled', finishedAt: 2000, durationMs: 1000, logs: 'done', sourceSnapshot: 'return 1' };
+    const pending = deferred();
+    harness.request.mockResolvedValueOnce({ run: live }).mockResolvedValueOnce({ cancelled: true }).mockReturnValueOnce(pending.promise);
+    let visible = true;
+    const test = createScriptDryRun({ request: harness.request, current: () => true, active: () => visible });
+    await test.start('return 1', 'Test');
+    await test.start('do not submit twice');
+    visible = false;
+    await test.refresh();
+    expect(harness.request).toHaveBeenCalledExactlyOnceWith('/api/yuri/scripts/run', 'POST', { source: 'return 1', name: 'Test' });
+    visible = true;
+    await test.cancel();
+    expect(harness.request).toHaveBeenLastCalledWith('/api/yuri/scripts/runs/newest/cancel', 'POST');
+    const reads = [test.refresh(), test.refresh()];
+    pending.resolve({ run: done });
+    await Promise.all(reads);
+    await test.refresh();
+    expect(harness.request).toHaveBeenCalledTimes(3);
+    expect(test.run()).toEqual(done);
+    expect(test.phase()).toBe('done');
+  });
+
+  it('generates readable templates using models.match, avoiding @default/PROJECT_ID and status===failed boilerplate', async () => {
+    const { newScriptTemplate } = await import('./schedules-script');
+    const projectTpl = newScriptTemplate('prj_1', '', '', 'Yuri Repo');
+    expect(projectTpl).toContain('modelMatchComment');
+    expect(projectTpl).toContain('"prj_1", // Yuri Repo');
+    expect(projectTpl).not.toContain('models.pick');
+    expect(projectTpl).not.toContain('@default');
+    expect(projectTpl).not.toContain("status === 'failed'");
+
+    const withModel = newScriptTemplate('prj_1', '', 'auto deepseek flash', 'Yuri Repo');
+    expect(withModel).toContain('yuri.models.match("auto deepseek flash")');
+    expect(withModel).toContain('  model,');
+
+    const globalTpl = newScriptTemplate('');
+    expect(globalTpl).toContain('globalHint');
+    expect(globalTpl).toContain('modelMatchComment');
+    expect(globalTpl).toContain('yuri.projects.list()');
+    expect(globalTpl).not.toContain('PROJECT_ID');
+    expect(globalTpl).not.toContain('models.pick');
+    expect(globalTpl).not.toContain("status === 'failed'");
+  });
+
+  it('starts AI generation non-blockingly, polls until done, applies draft, and maps no_model', async () => {
+    const { createScriptAiGenerator } = await import('./schedules-script');
+    const applied: unknown[] = [];
+    harness.request
+      .mockResolvedValueOnce({ job: { id: 'gen_1', status: 'running' } })
+      .mockResolvedValueOnce({ job: { id: 'gen_1', status: 'done', draft: { name: 'Check', projectId: 'prj_1', source: 'return 1;' } } });
+    const gen = createScriptAiGenerator({ request: harness.request, current: () => true, active: () => true, onApplied: d => applied.push(d) });
+    await gen.start({ prompt: 'daily check' });
+    expect(gen.phase()).toBe('running');
+    await gen.refresh();
+    expect(gen.phase()).toBe('done');
+    expect(applied).toEqual([{ name: 'Check', projectId: 'prj_1', source: 'return 1;' }]);
+
+    harness.request.mockResolvedValueOnce({ job: { id: 'gen_2', status: 'error', errorCode: 'no_model' } });
+    await gen.start({ prompt: 'another' });
+    expect(gen.phase()).toBe('failed');
+    expect(gen.errorKey()).toBe('noModel');
+  });
   it('paginates global history with opaque encoded cursor, stable order and deduplication', async () => {
     const { createScheduledHistory } = await import('./schedules-state'); const history = createScheduledHistory();
     harness.request.mockResolvedValueOnce({ runs: [run()], nextCursor: 'opaque+/=', complete: false }); await history.load();

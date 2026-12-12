@@ -94,6 +94,8 @@ export function desktopTourPalette() {
     rose: dark ? '#fb7185' : '#e11d48',
     deepseek: '#4d6bfe',
     fg: p.foreground,
+    connectPanel: p.background,
+    connectNode: p.elevated,
     fgMuted: p.mutedForeground,
     fgSubtle: dark ? 'rgba(255, 255, 255, 0.44)' : 'rgba(15, 23, 42, 0.46)',
     border: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)',
@@ -1976,12 +1978,16 @@ export function DesktopTourConnectTopology(props: {
 
   const nodeW = 152;
   const padX = 14;
+  const coreRadius = 28;
+  const haloRadius = 46;
 
   return (
     <View
       testID="desktop-tour-connect-topology"
       style={{
         ...desktopTourGlassCardStyle({ variant: 'regular', radius: 18 }),
+        backgroundColor: tp().connectPanel,
+        backgroundImage: tp().cardSheen,
         height: 192,
         position: 'relative',
         flexDirection: 'row',
@@ -2133,7 +2139,7 @@ export function DesktopTourConnectTopology(props: {
           cx.strokeStyle = p.dark ? 'rgba(52, 211, 153, 0.34)' : 'rgba(5, 150, 105, 0.28)';
           cx.setLineDash([6, 12]);
           cx.beginPath();
-          cx.arc(0, 0, 46, 0, Math.PI * 2);
+          cx.arc(0, 0, haloRadius, 0, Math.PI * 2);
           cx.stroke();
           cx.restore();
         }}
@@ -2246,16 +2252,17 @@ export function DesktopTourConnectTopology(props: {
       </View>
 
       {/* Center E2EE Core Glass Lens */}
-      <View style={{ alignItems: 'center', gap: 6, zIndex: 2 }}>
+      <View style={{ flex: 1, position: 'relative', alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch', zIndex: 2 }}>
         <View
           style={{
-            ...desktopTourGlassCapsuleStyle({
-              variant: 'clear',
-              radius: 28,
-              tint: tp().glassTintSelected,
-            }),
-            width: 56,
-            height: 56,
+            width: coreRadius * 2,
+            height: coreRadius * 2,
+            borderRadius: coreRadius,
+            backgroundColor: tp().connectNode,
+            backgroundImage: tp().cardSelectedSheen,
+            borderColor: tp().borderStrong,
+            borderWidth: 1,
+            boxShadow: tp().cardSelectedShadow,
             alignItems: 'center',
             justifyContent: 'center',
           }}
@@ -2264,19 +2271,24 @@ export function DesktopTourConnectTopology(props: {
         </View>
         <View
           style={{
-            ...desktopTourGlassCapsuleStyle({
-              variant: 'clear',
-              tint: tp().glassTintEmerald,
-            }),
-            paddingHorizontal: 8,
-            paddingVertical: 2.5,
+            position: 'absolute',
+            top: '50%',
+            marginTop: haloRadius + 8,
+            borderRadius: 999,
+            backgroundColor: tp().connectNode,
+            backgroundImage: tp().cardSheen,
+            borderColor: tp().glassTintEmerald,
+            borderWidth: 1,
+            boxShadow: tp().cardShadow,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
             flexDirection: 'row',
             alignItems: 'center',
             gap: 4,
           }}
         >
-          <Icon name="shield-check" size={10} color={tp().emerald} />
-          <Text style={{ fontSize: 10, fontWeight: '600', color: tp().emerald }}>
+          <Icon name="shield-check" size={12} color={tp().emerald} />
+          <Text style={{ fontSize: 11, fontWeight: '600', color: tp().emerald }}>
             {t('tour.connectTunnelLabel')}
           </Text>
         </View>

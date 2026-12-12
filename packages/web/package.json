@@ -1,6 +1,6 @@
 {
   "name": "@yuriai/web",
-  "version": "0.4.0-beta.75",
+  "version": "0.4.0-beta.76",
   "private": false,
   "type": "module",
   "license": "Elastic-2.0",
@@ -35,6 +35,7 @@
   "dependencies": {
     "@wecom/aibot-node-sdk": "1.0.7",
     "@clack/prompts": "^1.1.0",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@larksuite/channel": "0.7.1",
     "@larksuite/vercel-chat-adapter": "0.3.0",
     "@octokit/rest": "^22.0.1",
@@ -51,17 +52,18 @@
     "luxon": "^3.5.0",
     "openai": "^4.79.0",
     "qrcode-terminal": "^0.12.0",
+    "quickjs-emscripten-core": "0.32.0",
     "radashi": "^13.1.2",
     "reflect-metadata": "^0.2.2",
     "web-push": "^3.6.7",
     "yaml": "^2.8.1"
   },
   "optionalDependencies": {
-    "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.75",
-    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.75",
-    "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.75",
-    "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.75",
-    "@yuriai/gateway-native-win32-x64": "0.4.0-beta.75"
+    "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.76",
+    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.76",
+    "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.76",
+    "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.76",
+    "@yuriai/gateway-native-win32-x64": "0.4.0-beta.76"
   },
   "devDependencies": {
     "@opencode/ai": "2.2.1",
