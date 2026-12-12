@@ -1,9 +1,9 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.85",
+  "version": "0.4.0-beta.86",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.85"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.86"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
