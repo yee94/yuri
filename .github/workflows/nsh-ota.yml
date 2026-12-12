@@ -123,12 +123,14 @@ jobs:
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/$api/jobs/$job/logs" \
             | grep -F "OTA shell fingerprint verified for channel '$CHANNEL' (epoch " > "$RUNNER_TEMP/verified-epochs"
           for platform in mobile desktop; do
-            label=NSH var=OTA_EPOCH
-            if [[ "$platform" == desktop ]]; then label='NSH Desktop'; var=DESKTOP_OTA_EPOCH; fi
+            label=NSH prefix=''
+            if [[ "$platform" == desktop ]]; then label='NSH Desktop'; prefix=DESKTOP_; fi
             hash=$(node packages/nsh/scripts/ota-shell-fingerprint.mjs "$platform")
+            [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
             epoch=$(sed -nE "s/^.* $label OTA shell fingerprint verified for channel '$CHANNEL' \\(epoch ([1-9][0-9]*)\\): $hash[[:space:]]*$/\\1/p" "$RUNNER_TEMP/verified-epochs")
             [[ "$epoch" =~ ^[1-9][0-9]*$ ]]
-            echo "$var=$epoch" >> "$GITHUB_ENV"
+            echo "${prefix}OTA_EPOCH=$epoch" >> "$GITHUB_ENV"
+            echo "YURI_NSH_${prefix}OTA_SHELL_FINGERPRINT=$hash" >> "$GITHUB_ENV"
           done
       - name: Validate EdgeOne and release target
         env:
