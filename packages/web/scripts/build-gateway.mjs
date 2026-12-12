@@ -25,6 +25,7 @@ const buildResult = await Bun.build({
   entrypoints: [
     path.join(gatewayDir, 'src/web-entry.ts'),
     path.join(gatewayDir, 'src/cli-support.ts'),
+    path.join(gatewayDir, 'src/domains/ops/cli-update/cli-update-worker.ts'),
   ],
   outdir: outDir,
   target: 'node',

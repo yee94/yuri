@@ -2078,6 +2078,10 @@ export async function startGatewayServer(
     ...options.workspaceOptions,
     ops: {
       ...options.workspaceOptions?.ops,
+      currentVersion: options.workspaceOptions?.ops?.currentVersion ?? options.getHostUpdateVersion?.() ?? yuriVersion,
+      serverId:
+        options.workspaceOptions?.ops?.serverId ??
+        (async () => (await services.auth.relayHooks().getServerId?.().catch(() => null)) ?? 'local'),
       llm: options.workspaceOptions?.ops?.llm ?? services.llm.delegate,
       defaultModel:
         options.workspaceOptions?.ops?.defaultModel ??
