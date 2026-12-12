@@ -98,6 +98,7 @@ jobs:
           TESTFLIGHT_VERSION: ${{ steps.request.outputs.version }}
           TESTFLIGHT_BUILD_NUMBER: ${{ steps.request.outputs.build_number }}
           TESTFLIGHT_EXTERNAL_BETA_GROUP_ID: ${{ vars.NSH_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID }}
+          TESTFLIGHT_PUBLIC_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL || 'https://testflight.apple.com/join/rT1dvHjm' }}
           TESTFLIGHT_INTERNAL_BETA_GROUP_ID: ${{ vars[matrix.app == 'native' && 'NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID' || 'TESTFLIGHT_INTERNAL_BETA_GROUP_ID'] }}
           TESTFLIGHT_DISTRIBUTION: ${{ steps.request.outputs.distribution }}
         run: |

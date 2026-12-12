@@ -21,7 +21,7 @@ const privateKeyPath = requireEnv('APP_STORE_CONNECT_PRIVATE_KEY_PATH');
 const distribution = process.env.TESTFLIGHT_DISTRIBUTION || 'external';
 if (!['internal', 'external', 'both'].includes(distribution)) throw new Error('Invalid TestFlight distribution.');
 const publishExternal = distribution !== 'internal';
-const betaGroupId = publishExternal ? requireEnv('TESTFLIGHT_EXTERNAL_BETA_GROUP_ID') : null;
+let betaGroupId = process.env.TESTFLIGHT_EXTERNAL_BETA_GROUP_ID?.trim();
 const bundleId = requireEnv('TESTFLIGHT_BUNDLE_ID');
 const buildNumber = requireEnv('TESTFLIGHT_BUILD_NUMBER');
 const releaseVersion = requireEnv('TESTFLIGHT_VERSION');
@@ -335,6 +335,15 @@ async function getPublicLink() {
 async function main() {
   const app = await getApp();
   const groups = assertSuccess(await api(`/v1/apps/${app.id}/betaGroups?${query({ limit: '200' })}`), 'List app TestFlight groups');
+  if (publishExternal && !betaGroupId) {
+    const invitation = requireEnv('TESTFLIGHT_PUBLIC_URL');
+    const matches = (groups?.data ?? []).filter(({ attributes }) => attributes?.isInternalGroup === false
+      && attributes.publicLinkEnabled === true && attributes.publicLink === invitation);
+    if (groups?.links?.next || matches.length !== 1) {
+      throw new Error(`Expected one enabled external TestFlight group matching the public invitation for ${bundleId}.`);
+    }
+    betaGroupId = matches[0].id;
+  }
   if (publishExternal && (groups?.links?.next || !groups?.data?.some(group => group.id === betaGroupId && group.attributes?.isInternalGroup === false))) {
     throw new Error(`Configured external TestFlight group does not belong to ${bundleId} or is not external.`);
   }

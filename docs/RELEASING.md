@@ -272,7 +272,7 @@ gh run watch <run-id> --repo yee94/yuri
 
 - `TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 YuriAI 内测组。仅有一个内部组时可省略。
 - `NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 Yuri Native 内测组。
-- `NSH_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID` 指向 Yuri Native 外测组。送审前验证群组属于 Yuri Native 且为外部组。
+- `NSH_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID` 指向 Yuri Native 外测组。未配置时，按官网的 `YURI_NSH_IOS_INSTALL_URL` 匹配唯一启用了该公开链接的外测组。送审前验证群组属于 Yuri Native 且为外部组。
 - `YURI_NSH_IOS_INSTALL_URL` 为官网构建、发布流程和 Native OTA 提供 Yuri Native 的公开邀请链接。未配置时使用当前公开邀请地址。
 
 `mobile-release.yml` 在 YuriAI 上传 IPA 后写入内测请求。`nsh-native-beta.yml` 上传 Yuri Native 后验证内测关联，并为稳定版写入外测请求。`testflight-review.yml` 在源 workflow 完成后按 App 读取同仓库请求，校验 run 和 commit，匹配 Bundle ID、marketing version 与 build number。YuriAI 只关联内测组。Yuri Native 稳定版在外测组关联回读成功后提交 Beta App Review，Apple 批准后可供外测安装。
