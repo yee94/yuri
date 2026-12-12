@@ -59,6 +59,8 @@ while IFS=$'\t' read -r id run digest name expires; do
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || continue
   source=$(gh api "$api/runs/$run" --jq '[.path,.event,.head_branch] | join(":")') || continue
   case "$source" in
+    .github/workflows/release.yml:push:nsh-beta/v[0-9]*-beta.[0-9]*|.github/workflows/release.yml:push:nsh-stable/v[0-9]*)
+      [[ $key == yuri-build-v1-ota-deps-* ]] || continue ;;
     .github/workflows/release-build-cache.yml:push:main|.github/workflows/release-build-cache.yml:push:feat/nsh-desktop|\
     .github/workflows/release-build-cache.yml:workflow_dispatch:main|.github/workflows/release-build-cache.yml:workflow_dispatch:feat/nsh-desktop)
       [[ $key == yuri-build-* ]] || continue ;;

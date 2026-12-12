@@ -9,6 +9,60 @@ import { expect, it } from 'vitest';
 const script = fileURLToPath(new URL('../../.github/actions/nsh-release-toolchain/artifact.sh', import.meta.url));
 const identity = fileURLToPath(new URL('../../.github/actions/release-build/identity.mjs', import.meta.url));
 
+it.skipIf(process.platform === 'win32')('restores only OTA dependencies, preserves workspace aliases and rolls back an incomplete graph', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'yuri-ota-deps-'));
+  const runner = path.join(cwd, 'runner');
+  const tool = '.github/actions/nsh-release-toolchain/ota-deps.mjs';
+  const env = { ...process.env, RUNNER_TEMP: runner, NSH_OTA_TARGETS: 'both' };
+  const write = (file, value) => {
+    mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    writeFileSync(path.join(cwd, file), value);
+  };
+  try {
+    write(tool, readFileSync(path.join(path.dirname(script), 'ota-deps.mjs')));
+    write('node_modules/typescript/index.js', 'compiler');
+    write('packages/ui/package.json', '{}');
+    write('packages/nsh/scripts/stage-native-application.mjs', `
+      import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+      export async function stageNativeApplication({ root, entry }) {
+        mkdirSync(root);
+        writeFileSync(root + '/entry', entry);
+        readFileSync('packages/ui/node_modules/@scope/shared/index.js');
+        if (entry.includes('Desktop')) readFileSync('node_modules/desktop/index.js');
+      }
+    `);
+    for (const target of ['mobile', 'desktop']) {
+      const stage = `runner/ota-stage/${target}`;
+      const dependencies = { '@scope/shared': { version: '1', locations: ['node_modules/@scope/shared', 'source/packages/ui/node_modules/@scope/shared'] } };
+      if (target === 'desktop') dependencies.desktop = { version: '1', locations: ['node_modules/desktop'] };
+      write(`${stage}/native-application.json`, JSON.stringify({ dependencies }));
+      write(`${stage}/project/source/packages/ui/app.ts`, 'private application source');
+      for (const name of Object.keys(dependencies)) write(`${stage}/project/node_modules/${name}/index.js`, name);
+    }
+    execFileSync(process.execPath, [tool, 'pack'], { cwd, env });
+    expect(() => statSync(path.join(runner, 'ota-deps/packages/ui/app.ts'))).toThrow();
+    rmSync(path.join(cwd, 'node_modules'), { recursive: true });
+    rmSync(path.join(runner, 'ota-stage'), { recursive: true });
+    mkdirSync(path.join(runner, 'ota-stage'));
+    execFileSync(process.execPath, [tool, 'stage'], { cwd, env });
+    expect(readFileSync(path.join(runner, 'ota-stage/desktop/entry'), 'utf8')).toBe('packages/nsh/DesktopApp.tsx');
+    expect(statSync(path.join(cwd, 'packages/ui/node_modules/@scope/shared')).ino).toBe(statSync(path.join(cwd, 'node_modules/@scope/shared')).ino);
+    rmSync(path.join(cwd, 'node_modules'), { recursive: true });
+    rmSync(path.join(cwd, 'packages/ui/node_modules'), { recursive: true });
+    rmSync(path.join(runner, 'ota-stage'), { recursive: true });
+    mkdirSync(path.join(runner, 'ota-stage'));
+    write('runner/ota-deps/node_modules/@scope/shared/index.js', 'shared');
+    write('runner/ota-deps/packages/ui/node_modules/@scope/shared/index.js', 'shared');
+    const failed = spawnSync(process.execPath, [tool, 'stage'], { cwd, env, encoding: 'utf8' });
+    expect(failed.stderr).toContain('node_modules/desktop/index.js');
+    for (const dir of ['node_modules', 'packages/ui/node_modules', 'runner/ota-stage/mobile']) {
+      expect(() => statSync(path.join(cwd, dir))).toThrow();
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(process.platform === 'win32')('isolates native changes from version bumps and dependency-only reuse', () => {
   const cwd = mkdtempSync(path.join(tmpdir(), 'yuri-native-key-'));
   try {

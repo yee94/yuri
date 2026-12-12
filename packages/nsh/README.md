@@ -158,6 +158,12 @@ SDK 构建在 `.nsh/ota-sdk-cache/{ios,android}` 下各维护一份源码和 Car
 
 `Warm native release builds` 预热桌面 Rust 宿主、桌面所用的 Gateway Native 和 Windows Bun 下载缓存。发布时优先恢复未签名的桌面程序。依赖归档排除 Yuri 主程序和自身的编译记录。CI 通过 `YURI_DESKTOP_PREBUILT_HOST` 将本次验证或编译的程序交给正式包构建，客户端代码、Gateway JS、版本、OTA 配置和签名每次重新生成。本地 `desktop:build` 默认仍从源码构建。
 
+NSH OTA 发布按目标端、Bun 和 Node 版本、锁文件、补丁、工作区依赖及打包脚本复用依赖。首次构建从两端的打包清单中提取依赖和 TypeScript，归档不包含业务源码、签名文件或 OTA 包。后续标签下载时校验来源和 SHA-256，用当前提交重新生成源码目录。缺少依赖时清理本次恢复的目录并重新安装。重跑、历史提交恢复和仅更新安装入口的任务沿用完整安装流程。
+
+`Warm native release builds` 会预热双端 OTA 依赖。手动运行时勾选 `verify`，即可在干净的 macOS runner 上恢复依赖并输出两端源码目录的摘要，供对比首次安装的结果。
+
+移动端与桌面端在独立目录并行打包。所有目标成功后才发布，任一失败都会等待另一端退出再清理签名文件。EdgeOne 部署后同时验收当前两端清单、签名、包摘要及 Range 下载，随后每批最多校验 6 个历史入口。
+
 ## 验证
 
 ```sh

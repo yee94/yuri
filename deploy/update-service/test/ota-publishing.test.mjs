@@ -69,6 +69,42 @@ test('NSH OTA-only derives the installer version separately from the active pack
   }
 });
 
+test.each(['mobile', 'desktop'])('NSH waits for both builds and blocks publication on %s failure', async failing => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const build = workflow.jobs.release.steps.find(step => step.name === 'Build signed package and manifest').run;
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-parallel-'));
+  try {
+    await assert.rejects(exec('bash', ['-c', `
+      git() { if [[ "$1" == show ]]; then echo 1119; fi; }
+      gh() { [[ "$1" == api ]]; }
+      node() {
+        local target=mobile other=desktop
+        if [[ "$3" == */nsh-desktop-* ]]; then target=desktop; other=mobile; fi
+        if [[ "$3" == *installers ]]; then return 0; fi
+        touch "$RUNNER_TEMP/$target"
+        for i in {1..100}; do
+          if [[ -f "$RUNNER_TEMP/$other" ]]; then break; fi
+          sleep 0.01
+        done
+        [[ -f "$RUNNER_TEMP/$other" ]] || return 2
+        if [[ "$target" == "$FAILING" ]]; then return 3; fi
+        sleep 0.1
+        [[ -s "$YURI_NSH_OTA_RELEASE_SECRET_FILE" ]] && echo "$target" > "$RUNNER_TEMP/completed"
+      }
+      ${build}
+    `], { cwd: root, env: {
+      ...process.env, FAILING: failing, RUNNER_TEMP: directory, CHANNEL: 'beta', OTA_EPOCH: '10', DESKTOP_OTA_EPOCH: '3',
+      NSH_OTA_TARGETS: 'both', OTA_ONLY: '0', OTA_ORIGIN: 'https://example.com', RELEASE_TAG: 'v0.4.0-beta.21',
+      GITHUB_REPOSITORY: 'org/repo', YURI_NSH_OTA_NATIVE_ONLY: '0', YURI_NSH_RELEASE_BUILD: '1120',
+      YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT: 'fixture',
+      MANIFEST_SECRET: 'fixture', RELEASE_SECRET: 'fixture', RELEASE_CERT: 'fixture',
+    } }), { code: 1 });
+    assert.equal((await readFile(path.join(directory, 'completed'), 'utf8')).trim(), failing === 'desktop' ? 'mobile' : 'desktop');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test.each(['full', 'native-only', 'ota-only'])('NSH %s release updates compatible feeds', async (mode) => {
   const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
   const publish = workflow.jobs.release.steps.find(step => step.name === 'Publish signed channel and verify EdgeOne').run;

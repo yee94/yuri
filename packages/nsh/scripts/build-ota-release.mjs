@@ -67,7 +67,10 @@ try {
       await copyFile(process.env.YURI_NSH_OTA_EXISTING_PACKAGE, artifact);
     } else {
       const entry = isDesktop ? 'packages/nsh/DesktopApp.tsx' : 'packages/nsh/MobileApp.tsx';
-      const stage = await stageNativeApplication({ root: path.join(work, 'source'), entry });
+      const prepared = process.env.YURI_OTA_STAGE;
+      const stage = prepared
+        ? { cwd: path.join(prepared, target, 'project'), entry: 'App.tsx' }
+        : await stageNativeApplication({ root: process.env.YURI_OTA_COLLECT ? path.join(process.env.YURI_OTA_COLLECT, target) : path.join(work, 'source'), entry });
       const scopedConfig = JSON.parse(await readFile(path.join(stage.cwd, 'nsh.json'), 'utf8'));
       await writeFile(path.join(stage.cwd, 'nsh.json'), JSON.stringify({ ...scopedConfig, version: release.version, build: release.build }));
       const publishArgs = [
