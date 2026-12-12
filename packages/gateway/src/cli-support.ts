@@ -222,7 +222,7 @@ function installedOpenCode2BinaryCandidates(
 
 export function readOpenCode2BinaryVersion(
   binaryPath: string,
-  options: { spawnSync?: typeof spawnSync } = {},
+  options: { spawnSync?: typeof spawnSync; probeTimeoutMs?: number } = {},
 ): string {
   if (typeof binaryPath !== 'string' || !binaryPath.trim()) return '';
   const run = typeof options.spawnSync === 'function' ? options.spawnSync : spawnSync;
@@ -230,7 +230,7 @@ export function readOpenCode2BinaryVersion(
     const result = run(binaryPath, ['--version'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 8_000,
+      timeout: options.probeTimeoutMs ?? 8_000,
       windowsHide: true,
     });
     if (result.status !== 0) return '';
@@ -344,6 +344,8 @@ export async function installPinnedOpenCode2Cli(
     timeoutMs?: number;
     extractDir?: string;
     officialRegistryOnly?: boolean;
+    probeTimeoutMs?: number;
+    onStage?: (stage: 'download' | 'integrity' | 'extract' | 'write' | 'probe') => void;
     extract?: (archivePath: string, extractDir: string) => Promise<void> | void;
   } = {},
 ): Promise<string> {
@@ -365,6 +367,7 @@ export async function installPinnedOpenCode2Cli(
   const packageName = npmPackageForOpenCode2(platform, arch);
 
   if (options.officialRegistryOnly || !fs.existsSync(archivePath)) {
+    options.onStage?.('download');
     const registry = options.officialRegistryOnly ? 'https://registry.npmjs.org' : resolveNpmRegistry(options);
     const requestOptions = (): RequestInit => ({
       signal: AbortSignal.timeout(timeoutMs),
@@ -389,15 +392,18 @@ export async function installPinnedOpenCode2Cli(
       throw new Error(`Failed to download ${tarball}: ${tarResp.status} ${tarResp.statusText}`);
     }
     const bytes = Buffer.from(await tarResp.arrayBuffer());
+    options.onStage?.('integrity');
     if (options.officialRegistryOnly && metadata.dist?.integrity !== `sha512-${createHash('sha512').update(bytes).digest('base64')}`) {
       throw new Error('OpenCode package integrity check failed');
     }
+    options.onStage?.('write');
     fs.mkdirSync(path.dirname(archivePath), { recursive: true });
     const temp = `${archivePath}.tmp`;
     fs.writeFileSync(temp, bytes);
     fs.renameSync(temp, archivePath);
   }
 
+  options.onStage?.('extract');
   const extractDir = options.extractDir || path.join(cacheDir, 'extract');
   if (typeof options.extract === 'function') {
     await options.extract(archivePath, extractDir);
@@ -418,12 +424,14 @@ export async function installPinnedOpenCode2Cli(
   if (!extractedBinary) {
     throw new Error(`Archive ${archivePath} did not contain ${binaryName}`);
   }
+  options.onStage?.('write');
   fs.mkdirSync(path.dirname(outputBinary), { recursive: true });
   fs.copyFileSync(extractedBinary, outputBinary);
   if (platform !== 'win32') {
     fs.chmodSync(outputBinary, 0o755);
   }
 
+  options.onStage?.('probe');
   const preparedVersion = readOpenCode2BinaryVersion(outputBinary, options);
   if (preparedVersion !== version) {
     throw new Error(`Installed opencode2 version mismatch: expected ${version}, got ${preparedVersion || 'unknown'}`);

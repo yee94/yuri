@@ -916,7 +916,15 @@ pub(crate) async fn install_opencode() -> Result<String, &'static str> {
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let output = cmd.output().await.map_err(|_| "opencode_install_failed")?;
     if !output.status.success() {
-        return Err("opencode_install_failed");
+        let failure = serde_json::from_slice::<Value>(&output.stdout).unwrap_or_default();
+        return Err(match failure["stage"].as_str() {
+            Some("download") => "download",
+            Some("integrity") => "integrity",
+            Some("extract") => "extract",
+            Some("write") => "write",
+            Some("probe") => "probe",
+            _ => "prepare",
+        });
     }
     let binary: String = serde_json::from_slice(&output.stdout).map_err(|_| "opencode_install_failed")?;
     if !Path::new(&binary).is_absolute() || !Path::new(&binary).is_file() {

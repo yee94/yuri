@@ -369,6 +369,19 @@ export function DesktopStartupSplash(props: {
 
 type OpenCodeStatus = { openCodeRunning?: boolean; isOpenCodeReady?: boolean };
 
+function installError(stage?: string) {
+  switch (stage) {
+    case 'download': return t('onboarding.localSetup.errors.download');
+    case 'integrity': return t('onboarding.localSetup.errors.integrity');
+    case 'extract': return t('onboarding.localSetup.errors.extract');
+    case 'write': return t('onboarding.localSetup.errors.write');
+    case 'probe': return t('onboarding.localSetup.errors.probe');
+    case 'settings': return t('onboarding.localSetup.errors.settings');
+    case 'inactive': return t('onboarding.localSetup.errors.inactive');
+    default: return t('onboarding.localSetup.errors.installFailed');
+  }
+}
+
 function isOpenCodeAvailable(res: OpenCodeStatus | null | undefined): boolean {
   return Boolean(res?.openCodeRunning || res?.isOpenCodeReady);
 }
@@ -503,9 +516,10 @@ export function DesktopOnboardingChooser(props: {
     installing.set(true);
     checkError.set('');
     try {
-      const status = await native<OpenCodeStatus>('desktop.localServer.installOpenCode', {}, { timeout: 0 });
+      const status = await native<OpenCodeStatus & { installFailure?: string }>('desktop.localServer.installOpenCode', {}, { timeout: 0 });
       if (!alive || activeTab() !== 'local') return;
-      if (isOpenCodeAvailable(status)) triggerLocalReady();
+      if (status?.installFailure) checkError.set(installError(status.installFailure));
+      else if (isOpenCodeAvailable(status)) triggerLocalReady();
       else checkError.set(t('onboarding.desktopRecovery.localUnavailable.title'));
     } catch {
       if (alive) checkError.set(t('onboarding.localSetup.errors.installFailed'));

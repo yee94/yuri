@@ -4504,13 +4504,13 @@ pub fn register(
                 };
                 let binary = if install {
                     if !crate::github_star::foreground().await {
-                        call.reject("desktop_not_active");
+                        call.resolve(json!({ "installFailure": "inactive" }));
                         return;
                     }
                     match crate::local_server::install_opencode().await {
                         Ok(binary) => binary,
                         Err(code) => {
-                            call.reject(code);
+                            call.resolve(json!({ "installFailure": code }));
                             return;
                         }
                     }
@@ -4542,7 +4542,11 @@ pub fn register(
                 )
                 .await, Ok((200..=299, _, _)))
                 {
-                    call.reject("opencode_settings_failed");
+                    if install {
+                        call.resolve(json!({ "installFailure": "settings" }));
+                    } else {
+                        call.reject("opencode_settings_failed");
+                    }
                     return;
                 }
                 let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 125).await;

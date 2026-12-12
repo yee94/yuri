@@ -15,7 +15,7 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
   const bun = path.join(root, windows ? 'bun/bun.exe' : 'bun/bin/bun');
   const server = path.join(root, 'server');
   await expect(access(path.join(server, 'opencode-cli'))).rejects.toMatchObject({ code: 'ENOENT' });
-  const home = await mkdtemp(path.join(tmpdir(), 'yuri-desktop-opencode-'));
+  const home = await mkdtemp(path.join(tmpdir(), 'yuri 安装-'));
   const env = {
     HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
     ...(windows ? { SystemRoot: process.env.SystemRoot, APPDATA: home, LOCALAPPDATA: home } : {}),
@@ -34,7 +34,7 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
   const cli = path.join(env.YURI_NSH_DESKTOP_APP_DATA, 'opencode-cli', version, windows ? 'opencode.exe' : 'opencode');
   const run = args => execFileSync(cli, args, { env, cwd: home, encoding: 'utf8', timeout: 15000 });
   const install = () => JSON.parse(execFileSync(bun, [path.join(server, 'local-server.mjs'), '--install-opencode'], {
-    env, cwd: server, encoding: 'utf8', timeout: 200000,
+    env: { ...env, PATH: home }, cwd: server, encoding: 'utf8', timeout: 200000,
   }));
   const launch = async (firstRun = false) => {
     const child = spawn(bun, ['--smol', path.join(server, 'local-server.mjs')], {

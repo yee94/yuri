@@ -18,6 +18,8 @@ Windows 隐藏标题栏时，NSH Win32 宿主统一绘制并处理最小化、�
 
 macOS 和 Windows 桌面包不携带 OpenCode CLI。本机 Gateway 复用已就绪的共享服务，按已有配置与本机 CLI 启动。启动未就绪时，用户可在前台点击安装。原生桥 `desktop.localServer.installOpenCode` 用桌面运行时执行 `local-server.mjs --install-opencode`，从官方 npm 仓库下载与 `@opencode/client` 同版本的当前平台 CLI，校验 SHA-512 和可执行版本后移入 Yuri 数据目录的 `opencode-cli/<version>/`。安装与手动选择路径共用设置保存、服务重试和就绪检测。安装入口随桌面宿主交付。
 
+安装器通过随包 Bun 解压已验证的 CLI，免用系统 `tar`。安装失败时原生桥通过 `installFailure` 返回失败阶段，界面分别提示下载、校验、解压、写入、运行检查或设置保存失败。临时目录清理失败不影响已安装的 CLI。
+
 桌面主窗口的整个工作区视口用当前主题绘制实色底，半透明主题背景先与对应的浅色或深色底合成。窗口打开和缩放期间，视口直接覆盖其范围，侧栏和输入区仍可在其上使用原生玻璃材质。
 
 桌面 GitHub Star 提示由 `desktop-star-prompt.tsx` 挂载在连接本机 Host 的主窗口。每个设备配置累计五个来自当前可见会话的成功执行回执，按 Host 和事件 ID 去重。窗口空闲 15 秒后检查本机 GitHub CLI 的 Star 状态，有待确认请求、会话仍在运行或打开弹层时暂缓。已 Star、成功打开仓库或选择「不再提示」后，本地持久化关闭。`desktop.githubStar` 原生桥仅接受本地直连 Host 范围和固定仓库的操作，一键 Star 要求应用在前台。CLI 不可用时打开系统浏览器。新增原生桥随桌面安装器交付。

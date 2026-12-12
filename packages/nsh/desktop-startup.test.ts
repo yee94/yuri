@@ -226,7 +226,7 @@ function collectText(node: TreeNode | undefined): string {
 }
 
 test.each(['macos', 'windows'] as const)('one-click installation on %s waits for readiness and allows retry', async os => {
-  const native = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ isOpenCodeReady: true });
+  const native = vi.fn().mockResolvedValueOnce({ installFailure: 'extract' }).mockResolvedValueOnce({ isOpenCodeReady: true });
   const onLocalReady = vi.fn();
   const { DesktopOnboardingChooser } = loadDesktopOnboarding({ os, native });
   const tree = resolveTree(DesktopOnboardingChooser({ mode: 'needs-opencode', onLocalReady, onRetryLocalServer: vi.fn() }));

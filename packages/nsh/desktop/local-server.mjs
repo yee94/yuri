@@ -87,25 +87,36 @@ function writeLocalState(statePath, next) {
 }
 
 // Runs in a short-lived child so downloading and extracting never block the desktop Gateway.
-async function installDesktopOpenCode() {
+async function installDesktopOpenCode(onStage) {
   const dist = path.dirname(resolveGatewayEntry());
   const { installPinnedOpenCode2Cli, isOpenCode2VersionAtLeast, openCodeBinaryName, readOpenCode2BinaryVersion } =
     await import(pathToFileURL(path.join(dist, 'cli-support.mjs')).href);
   const { version } = readJsonSafe(path.join(dist, '../node_modules/@opencode/client/package.json')) ?? {};
   if (!/^2\.\d+\.\d+$/.test(version) || !isOpenCode2VersionAtLeast(version)) throw new Error('Invalid OpenCode version');
   const dir = path.join(resolveGatewayDataDir(resolveAppDataDir()), 'opencode-cli', version);
-  const binary = path.join(dir, openCodeBinaryName());
-  if (fs.existsSync(binary) && readOpenCode2BinaryVersion(binary) === version) return binary;
+  const name = openCodeBinaryName();
+  const binary = path.join(dir, name);
+  const probeTimeoutMs = process.platform === 'win32' ? 30_000 : 8_000;
+  if (fs.existsSync(binary) && readOpenCode2BinaryVersion(binary, { probeTimeoutMs }) === version) return binary;
+  onStage('write');
   fs.mkdirSync(dir, { recursive: true });
   const staging = fs.mkdtempSync(path.join(dir, '.install-'));
   try {
     const verified = await installPinnedOpenCode2Cli({
-      version, dataDir: staging, timeoutMs: 180_000, officialRegistryOnly: true,
+      version, dataDir: staging, timeoutMs: 180_000, officialRegistryOnly: true, probeTimeoutMs, onStage,
+      extractDir: path.join(staging, 'unpack'),
+      // The packaged runtime can unpack the verified npm tarball without a system tar on PATH.
+      extract: IS_BUN ? async (archivePath, destination) => {
+        const archive = new Bun.Archive(await Bun.file(archivePath).bytes());
+        await archive.extract(destination, { glob: `package/bin/${name}` });
+      } : undefined,
     });
+    onStage('write');
     fs.renameSync(verified, binary);
     return binary;
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    // A transient Windows file lock during cleanup must not invalidate an installed CLI.
+    try { fs.rmSync(staging, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Best effort. */ }
   }
 }
 
@@ -1072,7 +1083,9 @@ function isMainEntry() {
 }
 
 if (isMainEntry() && process.argv[2] === '--install-opencode') {
-  installDesktopOpenCode().then(binary => process.stdout.write(JSON.stringify(binary))).catch(() => {
+  let stage = 'prepare';
+  installDesktopOpenCode(next => { stage = next; }).then(binary => process.stdout.write(JSON.stringify(binary))).catch(() => {
+    process.stdout.write(JSON.stringify({ stage }));
     process.exitCode = 1;
   });
 } else if (isMainEntry()) {
