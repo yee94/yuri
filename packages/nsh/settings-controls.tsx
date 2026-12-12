@@ -601,7 +601,7 @@ export function SettingsInputRow(props: { label?: string; description?: string; 
   </SettingsRow>;
 }
 
-/** Bounded-height code/prompt editor matching the desktop Liquid Glass settings card aesthetic; falls back to multiline Input on mobile. */
+/** Share the syntax editor across platforms, falling back only on hosts without Editor. */
 export function SettingsCodeEditor(props: {
   testID?: string;
   accessibilityLabel?: string;
@@ -645,7 +645,7 @@ export function SettingsCodeEditor(props: {
   });
   return (
     <If
-      when={isDesktop() && typeof Editor !== 'undefined'}
+      when={typeof Editor !== 'undefined'}
       else={() => (
         <SettingsTextInput
           testID={props.testID}

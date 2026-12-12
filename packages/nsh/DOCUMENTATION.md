@@ -90,7 +90,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `schedules*.ts*` | 定时任务目录、详情、opaque 游标历史和隔离写入。`projectId === ''` 为全局任务。脚本运行、跳过折叠、运行详情及插件依赖提示由移动端与桌面端共用。脚本编辑器按 Host 复用 `/api/yuri/scripts/api` 的 SWR 快照，原生补全按命名空间查询已编译目录。旧 Host 返回的会话形态仅显示详情。 |
 | `settings*.ts*` | 设置目录及各自拥有的表单/集合；导航由 application 装配 |
 | `settings-basics.tsx` 已保存连接 | 列表沿用移动 WebView 的实例图标和连接状态，地址在编辑页查看。新增区直接提供扫码和连接链接，沿用 Welcome 的扫码和链接浮层。原生选择提交后返回，失败且选择未变时在目标行提示。 |
-| `settings-controls.tsx` / `native-density.ts` | [原生设置页面、分组、行与控件合同](./SETTINGS-DESIGN.md)；迁移保留原搜索锚点、业务作用域及保存 owner |
+| `settings-controls.tsx` / `native-density.ts` | [原生设置页面、分组、行与控件合同](./SETTINGS-DESIGN.md)；迁移保留原搜索锚点、业务作用域及保存 owner。`SettingsCodeEditor` 在移动端和桌面端共用原生 `Editor`，仅在宿主缺少该组件时回退到多行输入框。 |
 | `local-compatibility-preferences*.ts` | transport-scoped 品牌文本与设备级 Capacitor iOS 兼容 flag 的本地串行 owner/Storage adapter；Prefs 已实际消费，品牌仅接受原生持久 transportID，无 root、Host PUT 或原生 UI 副作用，合同见 `tests/local-compatibility-preferences/README.md` |
 | `settings-preferences-fields.tsx` / `settings-preferences-preview-visibility.ts` | Chat 三类偏好的纯展示与 Scroll-content 实测交集；唯一预览 clock 只在当前页面、真实可见且系统允许动态效果时运行，不拥有读写、receipt 或导航；合同见 `tests/settings-preferences-fields-contract.md` |
 | `settings-sessions*.ts*` / `settings-preferences-device*.ts` / `settings-voice-catalog*.ts*` | Sessions 的 CLI/browser/passkey 独立区块、设备内 Chat 偏好和真实 say/原生声音目录；root、Chat 与 Swift 已接线，系统认证与设备验收边界见 `tests/settings-sessions-preferences-voice-contract.md` |
