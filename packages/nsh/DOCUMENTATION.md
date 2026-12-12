@@ -4,6 +4,8 @@
 
 ## Ownership
 
+移动端 Projects 的本地、远程、置顶会话和任务行在 350ms 长按后进入待拖排状态，随后相对长按时的位置纵向移动至少 4pt 才接管滚动、测量行和显示浮层。静止松手保留点击，任务卡仍支持长按菜单。项目卡收起时正文用 160ms 缓出动画，标题按压反馈和箭头旋转独立回弹，重新展开会取消待执行的卸载。
+
 桌面侧栏拖排由 `desktop-sidebar-drag.ts` 和 `projects-order-touch.ts` 处理。行坐标、指针位置和碰撞检测统一使用窗口坐标，列表滚动指令和相邻行位移使用局部坐标。鼠标达到拖拽阈值后若先松手再完成测量，按松手位置提交一次。取消手势、切换窗口数据、改变缩放或排序范围时放弃待提交的拖排。
 
 Windows 的锚定弹层在所属窗口内布局和绘制，菜单、选择器、提示框会受窗口边界约束。`desktop/windows-input/stage.mjs` 在构建副本中关闭独立弹窗的显示器工作区注册，让 Direct2D 的 `backdropFilter` 能采样同一绘制目标中的背景。宿主通过 `host.params.inWindowOverlays` 声明该能力，`desktop-theme.ts` 对旧宿主保留高遮挡底色。
@@ -565,7 +567,7 @@ iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为
 
 `/api/yuri/session-index` 由 `session-index-read.ts` 做内容摘要校验：Host 在完整响应里带 `contentTag`（投影后正文的摘要），客户端下次带 `?contentTag=` 读取，内容未变时 Host 只回 `{ available, unchanged, contentTag }`，调用方拿到的是上一次完整响应的同一对象，后续采用、live 事件回放与形状校验不变。根目录刷新、桌面 host pool 与项目页 controller 共用 `sessionIndexReader`，按 Host + 授权分别保存最后一份完整副本（最多 8 个归属），每次调用仍各自向 Host 发起读取。摘要不匹配的 `unchanged` 应答从不当作数据，会改为完整读取；不带摘要的旧 Host 始终完整读取。读取失败不清除最后一份完整副本。
 
-首页 Usage 球按 Host 与 lease 共享一次在途的 24 小时摘要读取，并在可见性、lease 与 epoch 稳定 300 毫秒后才发起，前后台恢复期间显示缓存值。项目页把 OpenCode 项目 id 解析为规范根目录时，同一 Host 上已经问过的 id 不再重复读取 `/api/project`。
+首页 Usage 球只显示设备本地当天零点起的 `today` 总额。详情页的区间和筛选不回写该金额。内存和磁盘缓存均校验统计起点，可见时在零点清除旧金额并重新读取，恢复前台时重新校验。相同 Host、lease 和日期共享一次在途读取，可见性、lease 与 epoch 稳定 300 毫秒后才发起。项目页把 OpenCode 项目 id 解析为规范根目录时，同一 Host 上已经问过的 id 不再重复读取 `/api/project`。
 
 iOS 的 GUI 插件资源读取仍是每个读取者独占一条配对 Relay 通道（读取可以有意阻塞，不能占用共享隧道的接收循环）。流干净结束后通道归还到空闲池，供同一 Relay、同一原生 generation 的下一个读取者复用，最多 4 条、空闲 20 秒关闭；取消、出错或前后台切换时直接关闭。Android 的 GUI 资源读取走共享隧道，没有这一步。
 

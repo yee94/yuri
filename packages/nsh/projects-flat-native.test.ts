@@ -41,6 +41,24 @@ test('the native file tree shows an external worktree branch before opening the 
   });
 });
 
+test('a delayed release with slight finger drift still opens the project session', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(root, 'home', fixture => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], {
+      cwd: fixture.directory, encoding: 'utf8', timeout: 45_000,
+      input: [
+        'const row = "id:project-session-fixture_extra_1";',
+        'await app.waitFor(row);',
+        'await app.dragAndHold(row, { x: 1, y: 2 }, { hold: 420 });',
+        'expect(app.shows("id:projects-session-drag-overlay-/repo")).toBe(false);',
+        'await app.drop();',
+        'await app.waitUntil(() => app.texts().filter(t => t === "Extra fixture row 1").length === 2);',
+      ].join('\n'),
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60_000);
+
 test('the native project card lays out primary, attached and worktree roots in one paged group', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(root, 'home', fixture => {
@@ -107,7 +125,7 @@ test('the native project card lays out primary, attached and worktree roots in o
       'const beforeHold = runningTitles();',
       'await app.longPress("id:project-session-projects_session >> nth=0");',
       'expect(app.dialogs()).toHaveLength(0); expect(runningTitles()).toBe(beforeHold);',
-      'await app.dragAndHold("id:project-session-attached-session", { x: 0, y: 0 });',
+      'await app.dragAndHold("id:project-session-attached-session", { x: 0, y: 5 }, { hold: 400 });',
       'await app.waitFor("id:projects-session-drag-overlay-/repo");',
       'await app.drop();',
       'await app.waitFor("id:projects-session-drag-overlay-/repo", { state: "gone" });',

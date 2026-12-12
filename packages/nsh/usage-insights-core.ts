@@ -33,7 +33,7 @@ export type UsageQuotaPreferences = Partial<Pick<NonNullable<UsageState['setting
   magpieUsageUrl?: string;
 };
 export type UsageQuotaSnapshot = { results: ProviderResult[]; preferences: UsageQuotaPreferences | null; updatedAt?: number };
-export type UsageHeroSummary = { identityKey: string; fetchedAt: number; hasAnalytics: boolean; costUsd: number; totalTokens: number };
+export type UsageHeroSummary = { identityKey: string; startTs: number; fetchedAt: number; hasAnalytics: boolean; costUsd: number; totalTokens: number };
 export interface UsageInsightsCache {
   readAnalytics(requestKey: string): UsageAnalyticsResponse | null; writeAnalytics(requestKey: string, analytics: UsageAnalyticsResponse): void;
   readQuota(): UsageQuotaSnapshot | null; writeQuota(snapshot: UsageQuotaSnapshot): void;
@@ -66,7 +66,7 @@ export function formatInsightsCompactOrbCurrency(usd: number, currency: UsageAna
     : amount >= 999.5 ? `${sym}${trim(amount / 1000)}K` : amount >= 9.95 ? `${sym}${Math.round(amount)}` : amount >= 0.05 ? `${sym}${trim(amount)}` : `${sym}0`;
 }
 
-/** Maps today's 24h USD spend to a semantic chromatic glass temperature tier for the circular Usage Tab orb. */
+/** Maps today's USD spend to a semantic chromatic glass temperature tier for the circular Usage Tab orb. */
 export const resolveUsageOrbTone = (costUsd: number | null | undefined, hasAnalytics: boolean): UsageOrbTone =>
   (!hasAnalytics || !fin(costUsd) ? 'idle' : costUsd >= 650 ? 'peak' : costUsd >= 250 ? 'warm' : costUsd >= 50 ? 'active' : 'calm');
 
@@ -155,7 +155,9 @@ export function orderQuotaCards(results: ProviderResult[], preferences: UsageQuo
 export function buildUsageAnalyticsRequestPath(p: { range: UsageAnalyticsRange; groupBy: UsageAnalyticsGroupBy; provider: string | null; model: string | null; project: string | null; refresh?: boolean; tzOffsetMinutes?: number }): string {
   const s = new URLSearchParams({ range: p.range, groupBy: p.groupBy });
   for (const k of ['provider', 'model', 'project'] as const) if (p[k]) s.set(k, p[k]!);
-  s.set('tzOffsetMinutes', String(typeof p.tzOffsetMinutes === 'number' ? p.tzOffsetMinutes : new Date().getTimezoneOffset()));
+  const local = new Date();
+  if (p.range === 'today') local.setHours(0, 0, 0, 0);
+  s.set('tzOffsetMinutes', String(p.tzOffsetMinutes ?? local.getTimezoneOffset()));
   if (p.refresh) s.set('refresh', '1');
   return `/api/usage/analytics?${s.toString()}`;
 }
@@ -197,10 +199,6 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
     if (disposed) return;
     setStore(patch);
     const next = setStore.peek();
-    if (identityKey && patch.analytics !== undefined && next.range === '24h' && !next.provider && !next.model && !next.project) {
-      const nextSummary = summarizeUsageHero(identityKey, next.analytics);
-      if (nextSummary) publishUsageHeroSummary(nextSummary);
-    }
     deps.changed?.(next);
   }
 
@@ -306,10 +304,16 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
 const heroClient = createQueryClient({ maxEntries: 12 }), usageHeroListeners = new Set<(summary: UsageHeroSummary) => void>();
 
 /** Extract a compact, truthful today (since local midnight) spend summary for the circular Usage Tab orb. */
-export const summarizeUsageHero = (identityKey: string, analytics: UsageAnalyticsResponse | null, fetchedAt = Date.now()): UsageHeroSummary | null =>
-  (!analytics || analytics.meta.emptyReason === 'no_opencode_db' ? null : { identityKey, fetchedAt, hasAnalytics: true, costUsd: analytics.summary.costUsd, totalTokens: analytics.summary.totalTokens });
-export const readCachedUsageHeroSummary = (identityKey: string | null): UsageHeroSummary | null => (identityKey ? heroClient.getQueryData<UsageHeroSummary>([identityKey]) ?? null : null);
-export const isUsageHeroSummaryFresh = (summary: UsageHeroSummary | null, now = Date.now()): boolean => Boolean(summary && now - summary.fetchedAt < USAGE_HERO_CACHE_TTL_MS);
+export function summarizeUsageHero(identityKey: string, analytics: UsageAnalyticsResponse | null, fetchedAt = Date.now()): UsageHeroSummary | null {
+  if (analytics?.meta?.range !== 'today' || analytics.meta.startTs !== new Date().setHours(0, 0, 0, 0)
+    || analytics.meta.emptyReason === 'no_opencode_db' || !Number.isFinite(analytics.summary?.costUsd)) return null;
+  return { identityKey, startTs: analytics.meta.startTs, fetchedAt, hasAnalytics: true, costUsd: analytics.summary.costUsd, totalTokens: analytics.summary.totalTokens };
+}
+export function readCachedUsageHeroSummary(identityKey: string | null): UsageHeroSummary | null {
+  const summary = identityKey ? heroClient.getQueryData<UsageHeroSummary>([identityKey]) : null;
+  return summary?.startTs === new Date().setHours(0, 0, 0, 0) ? summary : null;
+}
+export const isUsageHeroSummaryFresh = (summary: UsageHeroSummary | null, now = Date.now()): boolean => Boolean(summary && summary.startTs === new Date(now).setHours(0, 0, 0, 0) && now - summary.fetchedAt < USAGE_HERO_CACHE_TTL_MS);
 export function publishUsageHeroSummary(summary: UsageHeroSummary): void { heroClient.setQueryData([summary.identityKey], summary); for (const l of usageHeroListeners) l(summary); }
 export function subscribeUsageHeroSummary(listener: (summary: UsageHeroSummary) => void): () => void { usageHeroListeners.add(listener); return () => { usageHeroListeners.delete(listener); }; }
 

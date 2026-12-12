@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestNshRuntime } from './kit/test-signals';
 
@@ -402,11 +404,82 @@ describe('NSH usage-insights core & Settings entry', () => {
     controller.dispose();
   });
 
-  it('summarizes 24h spend for the circular Usage Tab orb and isolates cache by Host identity', () => {
+  it('keeps the local-day orb amount when refreshing rolling 24h details', async () => {
+    const identityKey = 'rolling-test', today = makeAnalytics(12), rolling = makeAnalytics(240);
+    today.meta.range = 'today';
+    today.meta.startTs = new Date().setHours(0, 0, 0, 0);
+    rolling.meta.range = '24h';
+    publishUsageHeroSummary(summarizeUsageHero(identityKey, today)!);
+    const controller = createUsageInsightsController({ identityKey, current: () => true, send: async () => rolling });
+    controller.setRange('24h');
+    await controller.fetchAnalytics(true);
+    expect(controller.state().analytics?.summary.costUsd).toBe(240);
+    expect(readCachedUsageHeroSummary(identityKey)?.costUsd).toBe(12);
+    controller.dispose();
+  });
+
+  it('rejects yesterday’s persisted today response and retires a fresh summary at midnight', () => {
+    vi.useFakeTimers();
+    try {
+      const midnight = new Date(2026, 11, 12).getTime(), yesterday = makeAnalytics(240);
+      vi.setSystemTime(midnight - 1000);
+      yesterday.meta.range = 'today';
+      yesterday.meta.startTs = new Date().setHours(0, 0, 0, 0);
+      publishUsageHeroSummary(summarizeUsageHero('overnight', yesterday)!);
+      vi.setSystemTime(midnight);
+      expect(readCachedUsageHeroSummary('overnight')).toBeNull();
+      expect(summarizeUsageHero('overnight', yesterday, 0)).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reloads the visible orb at midnight even with an outstanding request from yesterday', async () => {
+    const core = await import('./usage-insights-core'), kit = await import('./kit');
+    const midnight = new Date(2026, 11, 12).getTime(), id = 'midnight-flight';
+    const yesterday = makeAnalytics(240), today = makeAnalytics(0);
+    yesterday.meta.range = today.meta.range = 'today';
+    yesterday.meta.startTs = new Date(2026, 11, 11).getTime();
+    today.meta.startTs = midnight;
+    let finish!: (value: UsageAnalyticsResponse) => void;
+    const pending = new Promise<UsageAnalyticsResponse>(resolve => { finish = resolve; });
+    const request = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(today), write = vi.fn();
+    const cleanups: Array<() => void> = [];
+    const modules: Record<string, unknown> = {
+      nsh: { nativeComponent: () => 'Glass', platform: { os: 'ios', version: '26' }, reduceMotion: () => true, colorScheme: () => 'dark',
+        cleanup: (fn: () => void) => cleanups.push(fn), computed: (fn: unknown) => fn, effect: (fn: () => void) => fn(), untracked: (fn: () => unknown) => fn(), token: () => '' },
+      './kit': { ...kit, createActive: (fn: unknown) => fn }, './usage-insights-core': core,
+      './state': { app: { connection: () => id, online: () => true, runtimeScope: () => 1 }, epoch: () => 1, captureHostOperation: () => ({ current: () => true, request }) },
+      './usage-insights-cache': { usageHostCacheKey: () => id, loadUsageInsightsCache: async () => {}, readCachedUsageAnalytics: () => yesterday, writeCachedUsageAnalytics: write },
+      './usage-currency': { loadUsageCurrencyPreference: () => {}, usageDisplayCurrency: () => 'USD' }, './i18n': { t: () => '' },
+    };
+    const exports = {} as typeof import('./usage-dock-bar');
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(midnight - 1000);
+      vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, 'usage-dock-bar.tsx'), 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
+      }).outputText, { exports, Date, jsx: () => null, If: 'If', Each: 'Each', require: (key: string) => modules[key] ?? {} });
+      exports.UsageDockBar({ active: true, selected: false, onSelect: () => {} });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(240);
+      expect(request).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(301);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1][0]).toContain('range=today');
+      finish(yesterday);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(0);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally { cleanups.forEach(fn => fn()); vi.useRealTimers(); }
+  });
+
+  it('summarizes today’s spend for the circular Usage Tab orb and isolates cache by Host identity', () => {
     const analytics = makeAnalytics(440);
+    analytics.meta.range = 'today';
+    analytics.meta.startTs = new Date().setHours(0, 0, 0, 0);
     const summary = summarizeUsageHero('host-a', analytics, 1_000);
     expect(summary).toEqual({
       identityKey: 'host-a',
+      startTs: analytics.meta.startTs,
       fetchedAt: 1_000,
       hasAnalytics: true,
       costUsd: 440,

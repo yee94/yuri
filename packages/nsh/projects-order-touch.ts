@@ -36,6 +36,9 @@ export function createProjectsSessionDrag(options: {
   scroll: ProjectsOrderScroll; changed(value: ProjectsSessionDragProjection | null): void; commit(active: string, over: string, visibleIDs: readonly string[]): void;
   batch?: (fn: () => void) => void;
   pageScale?: () => number;
+  /** On tappable session rows a hold only arms sorting. Measure movement from that point. */
+  holdMovePx?: number;
+  onLift?: () => void;
   activation?: 'hold' | 'distance' | 'auto'; distancePx?: number; holdMs?: number; allowPartialGeometry?: boolean; computeShifts?: boolean | (() => boolean);
 }) {
   type Active = { serial: number; generation: number; id: string; finger: number; x: number; y: number; latestY: number; ids: string[]; mode: 'hold' | 'distance'; claimed: boolean; release?: () => void; frames?: Frame[]; measuredIds: Set<string>; measuringMissing: boolean; own?: Frame; viewport?: { top: number; height: number }; originOffset: number; over?: string; shifts: ReadonlyMap<string, number>; pendingScroll?: number; forward: boolean; backward: boolean };
@@ -46,7 +49,9 @@ export function createProjectsSessionDrag(options: {
   const valid = (v: Active) => !disposed && v === active && v.serial === serial && v.generation === options.generation() && options.current();
   const sameIDs = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
   let pendingDrop = false;
+  let armedY: number | undefined;
   function cancel(suppress = true) {
+    armedY = undefined;
     pendingDrop = false;
     if (active && suppress) suppressed = active.id;
     serial++; clearTimeout(hold); clearTimeout(tick); hold = tick = undefined;
@@ -80,7 +85,9 @@ export function createProjectsSessionDrag(options: {
       }
     }
     if (prevProj?.id === v.id && prevProj.over === target.id && prevProj.y === own.y + dy) return;
+    const lifting = !prevProj;
     options.changed(prevProj = { id: v.id, over: target.id, x: own.x, y: own.y + dy, width: own.width, height: own.height, shifts: v.shifts });
+    if (lifting) options.onLift?.();
   }
   async function measureFrame(id: string, scrolling?: Active): Promise<Frame | null> {
     const f = await options.geometry.get(id)?.measure();
@@ -172,13 +179,25 @@ export function createProjectsSessionDrag(options: {
               ? e.pointerType === 'touch' ? 'hold' : 'distance'
               : e.pointerType === 'mouse' ? 'distance' : 'hold';
       const v: Active = active = { serial, generation: options.generation(), id, finger: e.identifier, x: e.pageX, y: e.pageY, latestY: e.pageY, ids, mode, claimed: false, measuredIds: new Set(), measuringMissing: false, originOffset: options.scroll.offset(), shifts: new Map(), forward: false, backward: false };
-      if (mode === 'hold') hold = setTimeout(() => { void activate(v); }, holdMs);
+      if (mode === 'hold') hold = setTimeout(() => {
+        if (!valid(v)) { if (active === v) cancel(); return; }
+        if (options.holdMovePx) armedY = v.latestY;
+        else void activate(v);
+      }, holdMs);
     },
     move(id: string, e: Touch) {
       const v = active; if (!v || id !== v.id || pendingDrop) return;
       if (!valid(v) || e.touches.length !== 1 || e.identifier !== v.finger) return cancel();
       const prevY = v.latestY; v.latestY = e.pageY;
       if (!v.claimed) {
+        if (armedY !== undefined && options.holdMovePx) {
+          const dy = v.latestY - armedY;
+          if (Math.abs(dy) >= options.holdMovePx) {
+            v.forward = dy > 0; v.backward = dy < 0;
+            void activate(v);
+          }
+          return;
+        }
         const dist = Math.hypot(e.pageX - v.x, e.pageY - v.y);
         if (v.mode === 'distance') {
           if (dist >= distancePx) {
@@ -187,7 +206,8 @@ export function createProjectsSessionDrag(options: {
           }
           return;
         }
-        if (dist > 6) cancel();
+        // Losing eligibility for sorting alone must not eat a native press.
+        if (dist > 6) cancel(!options.holdMovePx || dist > 10);
         return;
       }
       v.forward ||= v.latestY > prevY; v.backward ||= v.latestY < prevY;
@@ -200,8 +220,8 @@ export function createProjectsSessionDrag(options: {
       if (e && (e.identifier !== v.finger || e.touches.length > 0)) return cancel();
       if (!valid(v)) return cancel(v.claimed);
       if (typeof e?.pageY === 'number' && Number.isFinite(e.pageY)) v.latestY = e.pageY;
-      // A desktop mouse can cross the threshold and release within one native layout turn.
-      if (v.mode === 'distance' && v.claimed && !v.frames) {
+      // A pointer can cross the threshold and release within one native layout turn.
+      if ((v.mode === 'distance' || options.holdMovePx) && v.claimed && !v.frames) {
         pendingDrop = true;
         return;
       }

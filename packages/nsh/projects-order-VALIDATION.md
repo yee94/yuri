@@ -2,7 +2,7 @@
 
 ## 已实现的生产合同
 
-- 首页目录和置顶正文采用 Web 的 **350ms hold / 6pt tolerance**。候选阶段保留原生滚动和横滑，激活后才接管 responder/root Scroll；正文不再长按开菜单，菜单保留显式 more，项目/工作树头仍长按开菜单。
+- 首页目录和置顶正文在 350ms 内允许 6pt 偏移，长按到时记录手指位置，此后纵向移动至少 4pt 才开始排序。候选阶段保留原生点击、滚动和横滑，激活后才接管 responder/root Scroll。正文菜单保留显式 more，项目和工作树头仍可长按开菜单。
 - 每个可见 SessionList 有独立 geometry、scope、序列令牌和 epoch。进行中列表不排序；置顶与所属目录互不转移。原额外 SessionOrderControl/Sheet、首页工作树 drag handle、项目与工作树 up/down 菜单已移除；ProjectDetail 保留真实工作树 handle，其 distance 8 与 Web 编辑入口一致。
 - grant 一次测量真实变高行与根 Scroll viewport/content，不使用 `dy / 56`。正文仅纵轴移动；原行 30% opacity、实测尺寸的 root Overlay、邻行位移。工作树 handle 保留自由平移，按真实 header 中心落点。
 - 边界自动滚动采用已安装 dnd-kit 6.3.1 的 pointer / 20% threshold / 移动方向意图，按 16ms 原生命令预算缩放其 10pt/5ms 速度；只有采用实际 native offset 后才继续发下一条。指针帧不读布局、不发网络、不遍历 session catalog；停在普通区域无持续 timer。

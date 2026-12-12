@@ -53,10 +53,10 @@ const ORB_PALETTES: Record<UsageOrbTone, { light: OrbVisualPalette; dark: OrbVis
 };
 
 const EQUALIZER_BAR_HEIGHTS = [8, 15, 11] as const;
-/** Spend since local midnight (the gateway resolves the day from the sent timezone offset); the short hero TTL revalidates it past midnight. */
+/** Spend since local midnight (the gateway resolves the day from the sent timezone offset). */
 const HERO_ANALYTICS_PATH = () => buildUsageAnalyticsRequestPath({ range: 'today', groupBy: 'provider', provider: null, model: null, project: null });
 /** One hero read per Host lease across every mounted orb; each publishes through the shared summary store. */
-let heroFlight: { id: string; current: () => boolean } | undefined;
+let heroFlight: { id: string; startTs: number; current: () => boolean } | undefined;
 const circle = (size: number): ViewStyle => ({ width: size, height: size, borderRadius: size / 2 });
 const spring = (property: string, stiffness: number, damping: number, delay?: number): ViewStyle =>
   (reduceMotion() ? {} : { transitionProperty: property, transitionTimingFunction: `spring(${stiffness}, ${damping})`, ...(delay !== undefined ? { transitionDelay: delay } : {}) });
@@ -70,7 +70,7 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
   const hostId = computed(() => usageHostCacheKey(app.connection()));
   const initialSummary = readCachedUsageHeroSummary(untracked(hostId));
   const [orb, setOrb] = createStore({ summary: initialSummary as UsageHeroSummary | null, entered: reduceMotion(), entranceSettled: reduceMotion(), pressed: false, glassReady: false, spendRevealed: Boolean(initialSummary?.hasAnalytics) || reduceMotion() });
-  const isVisible = createActive(() => props.active && app.online()), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout(), fetchTimer = createTimeout();
+  const isVisible = createActive(() => props.active), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout(), fetchTimer = createTimeout(), midnightTimer = createTimeout();
   let fetchToken = 0;
 
   cleanup(subscribeUsageHeroSummary((next) => { if (next.identityKey === untracked(hostId)) setOrb('summary', next); }));
@@ -94,29 +94,34 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
   });
 
   effect(() => {
-    const id = hostId(), visible = isVisible();
+    const id = hostId(), visible = isVisible(), online = app.online();
     app.runtimeScope(); epoch();
-    untracked(() => {
+    const refresh = () => {
       const cached = readCachedUsageHeroSummary(id);
-      if (orb.summary()?.identityKey !== id || (cached && cached !== orb.summary())) setOrb('summary', cached);
-      if (!visible || !id || isUsageHeroSummaryFresh(cached)) { fetchTimer.clear(); return; }
+      if (cached !== orb.summary()) setOrb('summary', cached);
+      midnightTimer.clear();
+      if (visible && id) midnightTimer.schedule(refresh, new Date().setHours(24, 0, 0, 0) - Date.now());
+      if (!visible || !online || !id || isUsageHeroSummaryFresh(cached)) { fetchTimer.clear(); return; }
       // Resume churns online/scope/epoch in quick succession; read once the lease has settled.
       fetchTimer.schedule(() => {
-        if (untracked(hostId) !== id || !untracked(isVisible) || isUsageHeroSummaryFresh(readCachedUsageHeroSummary(id))) return;
+        if (untracked(hostId) !== id || !untracked(isVisible) || !app.online() || isUsageHeroSummaryFresh(readCachedUsageHeroSummary(id))) return;
         const op = captureHostOperation();
         if (!op.current()) return;
         // A still-current read for this Host already delivers the same answer; only a retired lane is replaced.
-        if (heroFlight?.id === id && heroFlight.current()) return;
-        const ticket = ++fetchToken, analyticsPath = HERO_ANALYTICS_PATH(), own = { id, current: op.current };
+        const startTs = new Date().setHours(0, 0, 0, 0);
+        if (heroFlight?.id === id && heroFlight.startTs === startTs && heroFlight.current()) return;
+        const ticket = ++fetchToken, analyticsPath = HERO_ANALYTICS_PATH(), own = { id, startTs, current: op.current };
         heroFlight = own;
         void op.request(analyticsPath).then((payload) => {
           if (ticket !== fetchToken || !op.current() || untracked(hostId) !== id || !isUsageAnalyticsResponse(payload)) return;
-          writeCachedUsageAnalytics(id, analyticsPath, payload);
           const next = summarizeUsageHero(id, payload);
-          if (next) publishUsageHeroSummary(next);
+          if (!next || next.startTs !== startTs) return;
+          writeCachedUsageAnalytics(id, analyticsPath, payload);
+          publishUsageHeroSummary(next);
         }, () => { /* Keep fallback tab label when analytics endpoint is unavailable. */ }).finally(() => { if (heroFlight === own) heroFlight = undefined; });
       }, 300);
-    });
+    };
+    untracked(refresh);
   });
 
   const dark = () => colorScheme() === 'dark';
