@@ -1,7 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.86",
-  "notes": "## [0.4.0-beta.88] - 2026-12-12\n\n- 📊 手机用量页默认显示「今日」，从本地零点开始统计，和右下角用量球同步更新。修正了图表时间刻度与柱子错位的问题。\n",
+  "notes": "## [0.4.0-beta.89] - 2026-12-12\n\n- 📱 手机端编辑 OpenCode 全局配置和 Markdown 提示词时，和桌面端一样显示语法高亮与行号。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.86"
@@ -11,11 +11,11 @@
     }
   },
   "package": {
-    "version": "0.4.0-beta.88",
-    "build": 1197,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/36/bundles/yuri-nsh-beta-1197.nshpkg",
-    "sha256": "d29accf7c8e0f023f5c7153f9f615445e0acc35b20e5134c782569cee64b6ea3",
-    "size": 23067819,
+    "version": "0.4.0-beta.89",
+    "build": 1198,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/36/bundles/yuri-nsh-beta-1198.nshpkg",
+    "sha256": "34c8037e52e8bd5ac3542b458ef80b3cb05b286316874a10580d042d001df951",
+    "size": 23067794,
     "minRuntime": "0.9.0"
   }
 }
