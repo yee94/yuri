@@ -69,14 +69,14 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn has_drive_root(path: &str) -> bool {
+    matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..])
+}
+
 pub(crate) fn file_uri_from_host_path(host_path: &str) -> Result<String, String> {
     let normalized = if host_path.starts_with('/') {
         host_path.to_owned()
-    } else if host_path.len() >= 3
-        && host_path.as_bytes()[0].is_ascii_alphabetic()
-        && host_path.as_bytes()[1] == b':'
-        && (host_path.as_bytes()[2] == b'/' || host_path.as_bytes()[2] == b'\\')
-    {
+    } else if has_drive_root(host_path) {
         format!("/{}", host_path.replace('\\', "/"))
     } else {
         return Err("invalid_attachment_path".to_owned());
@@ -95,7 +95,7 @@ pub(crate) fn file_uri_from_host_path(host_path: &str) -> Result<String, String>
 }
 
 pub(crate) fn validate_resource_path(raw: &str) -> Result<String, String> {
-    if !raw.starts_with('/')
+    if !(raw.starts_with('/') || has_drive_root(raw))
         || raw.contains('\\')
         || raw.chars().any(|c| c.is_control())
         || raw.split('/').any(|seg| seg == "." || seg == "..")
@@ -1066,6 +1066,16 @@ mod tests {
         assert_eq!(val["width"], 64);
         assert_eq!(val["height"], 48);
         assert!(val["thumbnail"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn admits_normalized_drive_paths_for_host_reads() {
+        for path in ["C:/Temp/a b.png", "d:/", "/tmp/image.png"] {
+            assert_eq!(validate_resource_path(path).unwrap(), path);
+        }
+        for path in ["C:a.png", "C:/../a.png", "https://host/a.png", r"C:\Temp\a.png"] {
+            assert!(validate_resource_path(path).is_err());
+        }
     }
 
     #[test]

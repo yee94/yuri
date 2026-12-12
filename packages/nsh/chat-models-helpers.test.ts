@@ -127,6 +127,12 @@ describe('native model picker mirrors Web catalog/preferences contracts', () => 
     expect(contextLabel({ limit: { context: 628000 } }, 'zh-CN')).toBe('62.8万 ctx');
     expect(contextLabel({ limit: { context: NaN } })).toBe('');
   });
+  test('offers the sole built-in desktop catalog while respecting model visibility', () => {
+    const builtIn = { id: 'opencode', models: { free: { id: 'free' }, hidden: { id: 'hidden', hidden: true } } };
+    expect(pickerModels([builtIn], {}, true).map(entry => entry.modelID)).toEqual(['free']);
+    expect(pickerModels([builtIn], {})).toEqual([]);
+    expect(pickerModels([builtIn, ...providers], {}, true).some(entry => entry.providerID === 'opencode')).toBe(false);
+  });
   test('filters blocked opencode provider while keeping opencode-go', () => {
     const catalog = [
       { id: 'opencode', name: 'OpenCode', models: { legacy: { id: 'legacy', name: 'Legacy' } } },

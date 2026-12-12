@@ -103,13 +103,15 @@ function orderedModels(models: Row) {
   return result;
 }
 
-export function pickerModels(providers: Row[], preferences: Row): PickerModel[] {
+export function pickerModels(providers: Row[], preferences: Row, desktop = false): PickerModel[] {
   const hidden = modelRefs(preferences.hiddenModels), order = Array.isArray(preferences.providerOrder) ? preferences.providerOrder : [];
   const hiddenKeys = hidden.length ? new Set(hidden.map(r => fastModelKey(r.providerID, r.modelID))) : null;
   const orderMap = order.length ? new Map<unknown, number>(order.map((id, i) => [id, i])) : null;
   const fallbackRank = order.length;
   const rank = (p: Row) => orderMap?.get(p.id) ?? fallbackRank;
-  const sortedProviders = providers.filter(p => text(p.id).trim() !== 'opencode').sort((a, b) => rank(a) - rank(b));
+  // A fresh desktop service can expose only the built-in OpenCode models.
+  const onlyDefault = desktop && providers.length === 1;
+  const sortedProviders = providers.filter(p => onlyDefault || text(p.id).trim() !== 'opencode').sort((a, b) => rank(a) - rank(b));
   const out: PickerModel[] = [];
   for (let i = 0; i < sortedProviders.length; i++) {
     const provider = sortedProviders[i]!, providerID = text(provider.id);

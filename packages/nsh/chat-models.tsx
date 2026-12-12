@@ -501,7 +501,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   }
 
   const hasModels = computed(() => providers().some(p => Object.keys(record(p.models)).length > 0));
-  const entries = computed(() => tab === 'model' && (preferencesReady() || hasModels()) ? pickerModels(providers(), preferences()) : []);
+  const entries = computed(() => tab === 'model' && (preferencesReady() || hasModels()) ? pickerModels(providers(), preferences(), desktop) : []);
   const lists = computed(() => pickerLists(entries(), preferences(), selectedModel())), groups = computed(() => rankedPickerGroups(entries(), '', preferences(), selectedModel()));
   const hasQuery = computed(() => search().trim().length > 0), results = computed(() => hasQuery() ? rankPickerSearchEntries(entries(), search().trim(), preferences(), selectedModel()) : []);
   const rows = computed(() => hasQuery() ? pickerModelRows('search', results()) : pickerBrowseRows(lists(), groups(), { favorites: t('chat.modelControls.favorites'), recents: t('chat.modelControls.recent') }));

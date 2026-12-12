@@ -2151,7 +2151,8 @@ function DesktopServicesPopover(props: {
                         hoverStyle={{ backgroundColor: selected() ? 'transparent' : desktopGlassHoverFill() }}
                         onPress={() => {
                           desktopState.servicesMenuOpen.set(false);
-                          if (!selected()) {
+                          // Re-selecting Local must also check and recover the owned Gateway.
+                          if (!selected() || conn().id === 'local') {
                             const target = conn();
                             const targetLabel = label();
                             const sid = sshHostId();

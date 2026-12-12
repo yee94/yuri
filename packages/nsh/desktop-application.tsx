@@ -194,6 +194,7 @@ import {
   persistDesktopWindowSession,
   runWithDesktopWindowState,
   setDesktopState,
+  setDesktopWindowSessionRestoring,
   setFocusedDesktopWindowId,
   useDesktopWindowState,
   type DesktopContextUsage,
@@ -483,6 +484,8 @@ function DesktopHostScopeBridge(props: {
     const projectsStatus = app.notificationCatalog().domains.projects;
     const conn = app.connection();
     if (!lane || !conn || projectsStatus !== 'complete') return;
+    // Windows local setup already completed in the one-click chooser. Keep the tour available from the menu.
+    if (platform.os === 'windows' && conn.id === 'local') return;
     const scopeId = `${conn.id}:${conn.url}`;
     if (setupTourCheckedScope === scopeId) return;
     setupTourCheckedScope = scopeId;
@@ -795,6 +798,10 @@ function YuriDesktopShell(props: {
   if (hostWin) {
     const win = hostWin;
     registerDesktopWindowRef(props.windowId, win);
+    // The implicit first window has no <Window onOpenChange> callback.
+    if (props.isPrimaryWindow) {
+      cleanup(win.on('close', () => closeDesktopMainWindow(props.windowId)));
+    }
     cleanup(() => {
       cancelDesktopQuitShortcut(props.windowId);
       registerDesktopWindowRef(props.windowId, null);
@@ -2543,6 +2550,8 @@ function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }
  * and Quit/Reopen multi-window session restoration.
  */
 export function YuriDesktopApp() {
+  // Initial bounds events can precede async layout and connection hydration.
+  setDesktopWindowSessionRestoring(true);
   const deferredMenuCommandTimer = createTimeout();
   const deferMenuCommand = (cmd: Parameters<typeof emitDesktopShortcutCommand>[0]) => {
     const owner = useDesktopWindowState();
@@ -2786,9 +2795,9 @@ export function YuriDesktopApp() {
       }),
     );
     cleanup(
-      Application.on('quit', () => {
+      Application.on('quit', async () => {
         cancelDesktopQuitShortcut();
-        void handleDesktopQuitFreeze();
+        await handleDesktopQuitFreeze();
       }),
     );
     cleanup(

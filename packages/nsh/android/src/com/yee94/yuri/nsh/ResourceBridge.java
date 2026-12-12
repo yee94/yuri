@@ -253,6 +253,10 @@ public final class ResourceBridge {
         }
     }
 
+    private static boolean isAbsoluteHostPath(String path) {
+        return path.startsWith("/") || path.matches("[A-Za-z]:/.*");
+    }
+
     private static final class ReadRequest {
         final String path;
         final String requestID;
@@ -284,7 +288,7 @@ public final class ResourceBridge {
             String path = null;
             if (projectIcon == null) {
                 path = media != null ? media.path : contact != null ? "/" + contact.name : ResourceJson.text(value.get("path"));
-                if (path == null || !path.startsWith("/") || path.contains("\\") || RuntimeHostText.hasControl(path)) {
+                if (path == null || !isAbsoluteHostPath(path) || path.contains("\\") || RuntimeHostText.hasControl(path)) {
                     throw ResourceFailure.invalid();
                 }
                 for (String part : path.split("/", -1)) if (part.equals(".") || part.equals("..")) throw ResourceFailure.invalid();
@@ -318,9 +322,9 @@ public final class ResourceBridge {
                 String path = ResourceJson.text(source.get("path")), directory = ResourceJson.text(source.get("directory"));
                 Object target = source.get("target");
                 if (!source.keySet().equals(Set.of("kind", "name", "path", "directory", "target")) || path == null || directory == null
-                        || !directory.startsWith("/") || directory.contains("\\") || RuntimeHostText.hasControl(directory)
+                        || !isAbsoluteHostPath(directory) || directory.contains("\\") || RuntimeHostText.hasControl(directory)
                         || java.util.Arrays.stream(directory.split("/", -1)).anyMatch(part -> part.equals(".") || part.equals(".."))
-                        || !path.startsWith(directory.equals("/") ? "/" : directory + "/") || ResourceJson.object(target) == null) throw ResourceFailure.invalid();
+                        || !path.startsWith(directory.endsWith("/") ? directory : directory + "/") || ResourceJson.object(target) == null) throw ResourceFailure.invalid();
                 return new LinkedMedia(path, "", null, null, directory, target);
             }
             String mime = ResourceJson.text(source.get("mime"));

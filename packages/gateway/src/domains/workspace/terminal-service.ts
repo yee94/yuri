@@ -318,8 +318,7 @@ function hasBunNativeTerminal(): boolean {
     | { spawn?: unknown; Terminal?: unknown }
     | undefined;
   return Boolean(
-    process.platform !== 'win32' &&
-      bunGlobal &&
+    bunGlobal &&
       typeof bunGlobal.spawn === 'function' &&
       typeof bunGlobal.Terminal === 'function',
   );

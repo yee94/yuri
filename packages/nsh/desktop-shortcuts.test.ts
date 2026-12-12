@@ -6,6 +6,7 @@ import * as radashi from 'radashi';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from './model';
+import * as chatLayout from './desktop-chat-layout';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const compiledRegistrySource = ts.transpileModule(
@@ -1021,6 +1022,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
     const requireFn = (id: string) => {
       if (id === 'nsh') return nshMock;
       if (id === './kit/store') return storeMock;
+      if (id === './desktop-chat-layout') return chatLayout;
       if (id === './desktop-theme') {
         return {
           DESKTOP_GEOMETRY: {
@@ -1223,6 +1225,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
     const requireFn = (id: string) => {
       if (id === 'nsh') return nshMock;
       if (id === './kit/store') return storeMock;
+      if (id === './desktop-chat-layout') return chatLayout;
       if (id === './desktop-theme') {
         return {
           DESKTOP_GEOMETRY: {
@@ -1795,6 +1798,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
     const requireFn = (id: string) => {
       if (id === 'nsh') return nshMock;
       if (id === './kit/store') return storeMock;
+      if (id === './desktop-chat-layout') return chatLayout;
       if (id === './desktop-theme') {
         return {
           DESKTOP_GEOMETRY: {

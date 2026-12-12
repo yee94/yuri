@@ -37,6 +37,7 @@ type GitStatusInfo = { state: GuiWorkStatusWireInput['git']['state']; branch: st
 type WorktreeInfo = { name: string; path: string };
 type ChildSessionRow = { id: string; title: string; directory: string };
 type DirectoryStatusSnapshot = {
+  gitFailed?: boolean;
   gitInfo: GitStatusInfo;
   worktree: WorktreeInfo | null;
 };
@@ -201,8 +202,11 @@ export function DesktopWorkStatusPanel(props: {
         request(`/api/git/status?directory=${encodedDir}`),
         request(`/api/git/worktrees?directory=${encodedDir}`),
       ]);
+      const git = gitRes.status === 'fulfilled' ? gitRes.value : null;
+      const gitFailed = typeof record(git).isGitRepository !== 'boolean';
       return {
-        gitInfo: gitRes.status === 'fulfilled' ? parseGitInfo(gitRes.value) : prev.gitInfo,
+        gitFailed,
+        gitInfo: gitFailed ? prev.gitInfo : parseGitInfo(git),
         worktree: wtRes.status === 'fulfilled' && Array.isArray(wtRes.value) ? parseWorktree(wtRes.value, dir) : prev.worktree,
       };
     },
@@ -505,6 +509,20 @@ export function DesktopWorkStatusPanel(props: {
                 </View>
               </If>
 
+              <If when={dirSnapshot().gitFailed === true}>
+                <Button
+                  testID="desktop-work-status-git-retry"
+                  accessibilityLabel={`${t('gitView.toast.refreshRepositoryFailed')} · ${t('chat.questionDelegate.retry')}`}
+                  tooltip={t('chat.questionDelegate.retry')}
+                  style={{ ...rowStyle(), ...DESKTOP_BTN_TRANSITION }}
+                  hoverStyle={{ backgroundColor: hoverBg() }}
+                  disabled={dirStatusQuery.isFetching()}
+                  onPress={() => { void dirStatusQuery.refetch(true); }}
+                >
+                  <Icon name="git-branch" size={14} color={p().mutedForeground} />
+                  <Text style={labelStyle()}>{t('gitView.toast.refreshRepositoryFailed')}</Text>
+                </Button>
+              </If>
               <If when={!!gitInfo().branch}>
                 <View
                   style={rowStyle()}

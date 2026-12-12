@@ -2284,6 +2284,28 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos' });
   }, 60_000);
 
+  test('shows inline Git changes at Windows scaled desktop widths and switches to a popover on narrow windows', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("id:desktop-work-status-changes");
+      await app.waitUntil(() => {
+        const card = app.layout("id:desktop-composer-card");
+        const panel = app.layout("id:desktop-work-status-panel");
+        return card && panel && card.x + card.width <= panel.x;
+      });
+      await app.setViewport(900, 800);
+      await app.waitFor("id:desktop-work-status-panel", { state: "gone" });
+      await app.press("id:desktop-header-work-status-toggle");
+      await app.waitFor("id:desktop-work-status-backdrop");
+      await app.waitFor("id:desktop-work-status-changes");
+      await app.setViewport(1280, 800);
+      await app.waitFor("id:desktop-work-status-backdrop", { state: "gone" });
+      await app.waitFor("id:desktop-work-status-changes");
+    `, { platform: 'windows' });
+  }, 60_000);
+
   test('adapts session and welcome column widths responsively across viewports and avoids inline WorkStatus overlap', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);

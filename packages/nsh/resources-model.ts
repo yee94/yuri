@@ -25,17 +25,30 @@ export function resourceKind(path: string, mime = '', binary = false, containsNu
 }
 export const resourceCanPreview = (c: ResourceContent): boolean => (c.preview !== undefined ? c.preview !== 'unsupported' : c.kind === 'image' || c.kind === 'pdf');
 export const directResourcePreviewKind = (path: string, mime = ''): DirectResourcePreviewKind | null => { const k = resourceKind(path, mime); return k === 'image' ? 'image' : k === 'video' || k === 'audio' ? 'media' : null; };
+export const resourceAbsolute = (path: string) => path.startsWith('/') || /^[a-z]:[\\/]/i.test(path);
+export function resolveResourcePath(filePath: string, directory: string): string {
+  const normalized = filePath.replace(/\\/g, '/');
+  if (resourceAbsolute(normalized)) return normalized;
+  const base = directory.replace(/\\/g, '/').replace(/\/+$/, '');
+  return directory ? `${base}/${normalized}` : normalized;
+}
+const resourceRoot = (path: string) => path.startsWith('/') ? '/' : path.slice(0, 3);
 export function resourcePath(value: string): string {
   const path = value.replace(/\\/g, '/');
-  if (!path.startsWith('/') || path.includes('\0')) throw new Error('Invalid resource path');
+  if (!resourceAbsolute(path) || path.includes('\0')) throw new Error('Invalid resource path');
+  const root = resourceRoot(path);
   const segs: string[] = [];
-  for (const part of path.split('/')) { if (!part || part === '.') continue; if (part === '..') segs.pop(); else segs.push(part); }
-  return '/' + segs.join('/');
+  for (const part of path.slice(root.length).split('/')) { if (!part || part === '.') continue; if (part === '..') segs.pop(); else segs.push(part); }
+  return root + segs.join('/');
 }
-export const resourceName = (path: string) => resourcePath(path).split('/').pop() || '/';
-export const resourceWithin = (path: string, root: string) => root === '/' || path === root || path.startsWith(root + '/');
-export function resourceParent(path: string, root: string): string | null {
-  const normalized = resourcePath(path), base = resourcePath(root), parent = normalized.slice(0, normalized.lastIndexOf('/')) || '/';
+export const resourceName = (path: string) => {
+  const normalized = resourcePath(path);
+  return normalized.split('/').pop() || normalized;
+};
+export const resourceWithin = (path: string, root: string) => path === root || path.startsWith(root.endsWith('/') ? root : root + '/');
+export function resourceParent(path: string, root?: string): string | null {
+  const normalized = resourcePath(path), volume = resourceRoot(normalized), base = root === undefined ? volume : resourcePath(root);
+  const parent = normalized.slice(0, Math.max(volume.length, normalized.lastIndexOf('/')));
   return normalized !== base && resourceWithin(parent, base) ? parent : null;
 }
 export function resourceEntries(value: unknown, root: string): ResourceEntry[] {
@@ -52,7 +65,7 @@ export function resourceFence(currentHost: () => number) {
   let revision = 0;
   return { begin() { const host = currentHost(), token = ++revision; return () => token === revision && host === currentHost(); }, cancel() { revision++; } };
 }
-export const resourceServeRoute = (path: string) => '/api/fs/serve' + resourcePath(path).split('/').map(encodeURIComponent).join('/');
+export const resourceServeRoute = (path: string) => '/api/fs/serve/' + resourcePath(path).replace(/^\//, '').split('/').map(encodeURIComponent).join('/');
 export const resourceFindRoute = (directory: string, query: string) => `/api/fs/find?location%5Bdirectory%5D=${encodeURIComponent(directory)}&query=${encodeURIComponent(query)}&limit=40&type=file`;
 export const resourceWatchable = (path: string) => resourceKind(path) !== 'image';
 export function resourceStatFrom(value: unknown): ResourceStat {

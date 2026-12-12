@@ -76,7 +76,7 @@ import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { createPageOperations } from './page-operations';
 import { MobileLoopbackPreviewSheet, type MobileLoopbackPreviewTarget } from './mobile-loopback-preview-sheet';
 import { SessionResourceSheet } from './resource-navigation';
-import { directResourcePreviewKind, resourceKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
+import { directResourcePreviewKind, resolveResourcePath, resourceAbsolute, resourceKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
 import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
 import { MobilePromptHint, NativeSessionComposer } from './session-composer';
@@ -462,13 +462,13 @@ export function Chat(props: ChatPageProps) {
     if (lane?.current() && lane.scope && chat.active() && isRouteOnTop() && !overlays.sessionResource()) overlays.sessionResource.set({ ...resource, expectedHost: lane.scope });
   };
   const openChatLinkedFile = (path: string, directory: string, targetLine?: number) => {
-    const project = directory.startsWith('/') ? resourcePath(directory) : undefined;
-    openChatResource({ directory: project && resourceWithin(path, project) ? project : resourceParent(path, '/') ?? '/', path, targetLine });
+    const project = resourceAbsolute(directory) ? resourcePath(directory) : undefined;
+    openChatResource({ directory: project && resourceWithin(path, project) ? project : resourceParent(path) ?? path, path, targetLine });
   };
-  const openChatToolFile = (path: string, directory: string, targetLine?: number) => session && path.startsWith('/') ? openChatLinkedFile(resourcePath(path), directory, targetLine) : openChatFile(path, directory, targetLine);
+  const openChatToolFile = (path: string, directory: string, targetLine?: number) => session && resourceAbsolute(path) ? openChatLinkedFile(resourcePath(path), directory, targetLine) : openChatFile(path, directory, targetLine);
   function openChatFile(path: string | undefined, directory: string, targetLine?: number) {
     if (!session && path === undefined) { nav.push({ kind: 'files', directory, path: directory }); return; }
-    const root = resourcePath(directory), absolute = path === undefined ? undefined : resourcePath(path.startsWith('/') ? path : `${root}/${path}`);
+    const root = resourcePath(directory), absolute = path === undefined ? undefined : resourcePath(resolveResourcePath(path, root));
     if (absolute !== undefined && !resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
     if (!session && absolute !== undefined && !directResourcePreviewKind(absolute)) { openResourceFile(path!, directory, targetLine); return; }
     openChatResource({ directory: root, path: absolute, targetLine });

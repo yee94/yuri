@@ -1354,13 +1354,13 @@ export function DesktopTerminalDock() {
                           flexShrink: 1,
                           minWidth: 0,
                           paddingHorizontal: 4,
-                          borderRadius: 5,
+                          backgroundColor: 'transparent',
                           flexDirection: 'row',
                           alignItems: 'center',
                           gap: 5,
                           ...DESKTOP_BTN_TRANSITION,
                         }}
-                        hoverStyle={{ backgroundColor: selected() ? 'transparent' : p().hover }}
+                        hoverStyle={{ backgroundColor: 'transparent' }}
                         activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                         onPress={() => {
                           suppressAutoFocusScope = null;
