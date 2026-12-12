@@ -304,6 +304,27 @@ describe('scheduled run history native paging', () => {
     expect(gen.phase()).toBe('failed');
     expect(gen.errorKey()).toBe('noModel');
   });
+  it('ignores late drafts after cancellation and releases the editor after repeated poll failures', async () => {
+    const { createScriptAiGenerator } = await import('./schedules-script');
+    const pending = deferred(), onApplied = vi.fn();
+    const gen = createScriptAiGenerator({ request: harness.request, current: () => true, onApplied });
+    const job = { id: 'generation', status: 'running' };
+    harness.request.mockResolvedValueOnce({ job }).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ cancelled: true });
+    await gen.start({ prompt: 'hello' });
+    const refresh = gen.refresh();
+    await gen.cancel();
+    pending.resolve({ job: { ...job, status: 'done', draft: { source: 'return 1;' } } });
+    await refresh;
+    expect(onApplied).not.toHaveBeenCalled();
+    expect(gen.phase()).toBe('idle');
+    harness.request.mockResolvedValueOnce({ job }).mockRejectedValue(new Error('offline'));
+    await gen.start({ prompt: 'hello' });
+    await gen.refresh();
+    expect(gen.phase()).toBe('running');
+    await gen.refresh();
+    await gen.refresh();
+    expect(gen.phase()).toBe('failed');
+  });
   it('paginates global history with opaque encoded cursor, stable order and deduplication', async () => {
     const { createScheduledHistory } = await import('./schedules-state'); const history = createScheduledHistory();
     harness.request.mockResolvedValueOnce({ runs: [run()], nextCursor: 'opaque+/=', complete: false }); await history.load();

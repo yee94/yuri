@@ -28,9 +28,22 @@ export function createHost() {
       route.expect('GET'); scriptApiReads++;
       return { status: 200, body: { methods: [{ name: 'yuri.plugins.demo.readItem', signature: 'readItem(input)', description: 'Read one item.' }] } };
     }
+    if (path === '/api/config/catalog/providers') {
+      route.expect('GET');
+      return { status: 200, body: { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture', models: {
+        'draft-model': { id: 'draft-model', name: 'draft-model', variants: {} },
+        alternate: { id: 'alternate', name: 'Alternate writer', variants: {} },
+      } }] } };
+    }
+    if (path === '/api/yuri/scripts/generation-model') {
+      route.expect('GET');
+      return { status: 200, body: { model: { providerID: 'fixture', modelID: 'draft-model' } } };
+    }
     if (path === '/api/yuri/scripts/generate') {
       route.expect('POST');
       if (!body?.prompt || typeof body.prompt !== 'string') throw new Error('Missing AI prompt');
+      if (body.preferredProviderID !== 'fixture' || body.preferredModelID !== (body.prompt.includes('打招呼') ? 'alternate' : 'draft-model')) throw new Error('Wrong generation model');
+      if (body.prompt === 'bad response') return { status: 200, body: { job: { id: 'invalid', status: 'error', errorCode: 'invalid_output' } } };
       return { status: 200, body: { job: { id: 'gen_1', status: 'done', draft: { name: 'AI Generated Task', projectId: 'project', schedule: { kind: 'daily', times: ['08:30'], timezone: 'UTC' }, source: "const model = await yuri.models.match('auto deepseek flash');\nawait yuri.sessions.create({ project: 'project', prompt: 'AI prompt', model, wait: true });\n" } } } };
     }
     if (path === '/api/yuri/scripts/run') {

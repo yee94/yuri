@@ -400,7 +400,8 @@ export function TaskEditor(props: TaskEditorProps) {
   const formattedRuns = computed(() => { const r = cal.nextPreview(); return r?.ok ? r.formatted : []; });
   const paths = () => taskPaths({ projectId: f.projectID(), taskId: taskID() });
   const patchPath = () => f.projectID() ? paths().collection : paths().one;
-  const disabled = () => !state.interactive() || state.restoring() || state.busy() || state.committed() || state.uncertain();
+  const generating = signal(false);
+  const disabled = () => generating() || !state.interactive() || state.restoring() || state.busy() || state.committed() || state.uncertain();
   const weekdayItems = () => { const days = weekdayShortKeys.map((k, day) => ({ title: t(`sessions.scheduledTasks.dialog.schedule.weekdayShort.${k}`), day })), first = calendarPreferences().weekStartsOn; return [...days.slice(first), ...days.slice(0, first)]; };
 
   void state.initialize((value, op, ack) => {
@@ -531,13 +532,11 @@ export function TaskEditor(props: TaskEditorProps) {
     lockProject: !!taskID(),
     timezone: f.timezone().trim() || new Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     locale: activeLocale(),
-    ...(selected?.providerID ? { preferredProviderID: selected.providerID } : {}),
-    ...(selected?.modelID ? { preferredModelID: selected.modelID } : {}),
     current: {
       projectId: f.projectID(),
       name: f.name(),
       schedule: { kind: f.kind(), timezone: f.timezone(), times: f.times(), time: f.time(), date: f.date(), cron: f.cron(), weekdays: f.weekdays() },
-      source: f.source(),
+      source: !taskID() && f.source() === starter ? undefined : f.source(),
     },
   });
   const applyGeneratedDraft = (generated: GeneratedTaskDraft) => {
@@ -563,11 +562,11 @@ export function TaskEditor(props: TaskEditorProps) {
   return <NavPage headerBackTitle="" overlayContent popOnBack={!navigation.blocked()} popOnSwipe={!navigation.blocked()} onBackPress={() => { if (isDesktop()) { void navigation.cancel(); } else { navigation.back(); } }}
     headerRight={<View class="flex-row items-center gap-1.5">
       <If when={!!taskID()}><NativeActionMenuButton testID="features-task-more" title={text(taskAuthority().name)} class={isDesktop() ? 'disabled:opacity-40' : navigationIconActionClass('group')} style={isDesktop() ? desktopIconButtonStyle('ghost', 'md') : undefined} hoverStyle={isDesktop() ? desktopIconButtonHoverStyle('ghost') : undefined} activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined} disabled={disabled() || props.active === false} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: f.name() })} items={taskMenuItems()} onSelect={choice => { void handleMenuAction(choice); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></NativeActionMenuButton></If>
-      {editorSaveButton(state, { testID: 'features-task-save', saveLabel: 'sessions.scheduledTasks.editor.actions.save', onSave: () => { void save(); } })}
+      {editorSaveButton(state, { testID: 'features-task-save', saveLabel: 'sessions.scheduledTasks.editor.actions.save', disabled: generating(), onSave: () => { void save(); } })}
     </View>}
     title={t(props.item ? "sessions.scheduledTasks.editor.title.edit" : "sessions.scheduledTasks.editor.title.new")} class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}>
     <Scroll testID="task-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled" onScrollDragEnd={settingsPullToRefresh(() => { if (!disabled() && cal.error()) void loadCalendarPreferences(); })}>
-      <ScheduleAiGenerator disabled={disabled()} request={state.request} current={state.current} active={props.active !== false && !historyOpen()} buildPayload={buildAiPayload} onApply={applyGeneratedDraft} />
+      <ScheduleAiGenerator initialModel={selected} onBusy={value => generating.set(value)} disabled={disabled()} request={state.request} current={state.current} active={props.active !== false && !historyOpen()} buildPayload={buildAiPayload} onApply={applyGeneratedDraft} />
       <SettingsGroup>
         <SettingsRow label={t('sessions.scheduledTasks.dialog.project.label')}><SettingsSelect label={t('sessions.scheduledTasks.dialog.project.label')} value={f.projectID()} searchable items={[{ value: '', title: t('sessions.scheduledTasks.script.scope.global') }, ...app.projects().map(p => ({ value: p.id, title: p.name }))]} disabled={disabled() || !!taskID()} onChange={v => {
           form.setField('projectID', v);

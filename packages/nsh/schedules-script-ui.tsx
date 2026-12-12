@@ -1,4 +1,6 @@
-import { computed, lifecycle, signal, Text, View } from 'nsh';
+import { computed, effect, lifecycle, signal, Text, View } from 'nsh';
+import { ModelPicker } from './model-picker';
+import type { ModelRef } from './chat-models-helpers';
 import { Editor, type EditorDecoration, type EditorRef } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { t } from './i18n';
@@ -7,7 +9,7 @@ import { SettingsActionButton, SettingsGroup, SettingsRow, SettingsSpinner, Sett
 import { RunLogs, RunOverview, RunResult, RunTimeline } from './schedules-run-view';
 import { scheduledRunTarget, type ScheduledTaskRun } from './schedules-state';
 import { createScriptAiGenerator, createScriptDryRun, readScriptRun, runCancelPath, runDetailPath, scriptErrorInfo, skipReasonText, traceMarks, type GeneratedTaskDraft } from './schedules-script';
-import type { ChatTarget } from './model';
+import { record, text, type ChatTarget } from './model';
 import { missingScriptToolLabels, readScriptCompletions, scriptCompletions } from './schedules-script-api';
 
 const completionTriggers = ['.'];
@@ -120,6 +122,8 @@ export function ScheduleDryRun(props: { source: string; name: string; disabled: 
 }
 
 export function ScheduleAiGenerator(props: {
+  initialModel?: ModelRef;
+  onBusy: (busy: boolean) => void;
   disabled: boolean;
   request: Parameters<typeof createScriptAiGenerator>[0]['request'];
   current: () => boolean;
@@ -131,23 +135,51 @@ export function ScheduleAiGenerator(props: {
   const visible = () => props.current() && props.active !== false && lifecycle() === 'active';
   const gen = createScriptAiGenerator({ request: props.request, current: props.current, active: visible, onApplied: props.onApply });
   const busy = () => ['starting', 'running', 'cancelling'].includes(gen.phase());
-  createInterval(() => { void gen.refresh(); }, () => gen.phase() === 'running' || gen.phase() === 'cancelling' ? 1500 : false, { active: visible, immediate: true });
-  return <SettingsGroup testID="scheduled-script-ai" label={t('sessions.scheduledTasks.script.ai.label')}>
-    <SettingsRow layout="stacked">
-      <SettingsTextInput testID="scheduled-script-ai-prompt" value={prompt()} disabled={props.disabled || busy()} multiline fullWidth bordered
+  const chosen = signal<ModelRef | undefined>(props.initialModel?.providerID && props.initialModel.modelID ? props.initialModel : undefined);
+  const fallback = createQuery<ModelRef | null>({
+    active: () => visible() && !chosen(), key: () => ['schedule-generation-model'], keepPreviousData: false,
+    queryFn: async ({ request }) => {
+      const body = record(await request('/api/yuri/scripts/generation-model'));
+      if (body.model === null) return null;
+      const model = record(body.model), providerID = text(model.providerID), modelID = text(model.modelID);
+      if (!providerID || !modelID) throw new Error('invalid_generation_model');
+      return { providerID, modelID };
+    },
+  });
+  const model = () => chosen() ?? fallback.data();
+  const generate = () => {
+    const selected = model();
+    if (!selected || busy() || props.disabled || !prompt().trim()) return;
+    chosen.set(selected);
+    void gen.start({ ...props.buildPayload(prompt().trim()), preferredProviderID: selected.providerID, preferredModelID: selected.modelID });
+  };
+  effect(() => props.onBusy(busy()));
+  createInterval(() => { void gen.refresh(); }, () => gen.phase() === 'running' ? 1500 : false, { active: visible, immediate: true });
+  return <SettingsGroup testID="scheduled-script-ai">
+    <View class="p-3 gap-3">
+      <SettingsTextInput testID="scheduled-script-ai-prompt" value={prompt()} disabled={props.disabled || busy()} multiline inputStyle={{ minHeight: 72, height: 80, paddingHorizontal: 6, paddingVertical: 4 }}
         placeholder={t('sessions.scheduledTasks.script.ai.placeholder')}
         accessibilityLabel={t('sessions.scheduledTasks.script.ai.label')}
-        onChange={value => prompt.set(value)} />
-      <View class="flex-row flex-wrap items-center gap-2">
-        <SettingsActionButton testID="scheduled-script-ai-submit" compact icon="sparkling"
-          label={t(busy() ? 'sessions.scheduledTasks.script.ai.generating' : 'sessions.scheduledTasks.script.ai.action')}
-          disabled={props.disabled || busy() || !prompt().trim()}
-          onPress={() => { void gen.start(props.buildPayload(prompt().trim())); }} />
-        <If when={busy()}><SettingsSpinner active={visible()} size={15} /></If>
-        <If when={gen.phase() === 'running'}><SettingsActionButton testID="scheduled-script-ai-cancel" compact label={t('sessions.scheduledTasks.script.ai.cancel')} onPress={() => { void gen.cancel(); }} /></If>
+        onChange={value => { prompt.set(value); gen.resetFeedback(); }} />
+      <View class="flex-row items-center gap-3">
+        <View class="flex-1 min-w-0">
+          <ModelPicker testID="scheduled-script-ai-model" fullWidth align="start" showVariants={false} rememberRecent={false}
+            value={model() ?? { providerID: '', modelID: '' }} current={props.current} disabled={props.disabled || busy()}
+            emptyLabel={t(fallback.isLoading() ? 'common.loading' : 'chat.modelControls.selectModel')}
+            accessibilityLabel={t('sessions.scheduledTasks.script.ai.model')}
+            onChange={next => { chosen.set(next); gen.resetFeedback(); }} />
+        </View>
+        <If when={busy()} else={<SettingsActionButton testID="scheduled-script-ai-submit" compact icon="sparkling"
+          label={t(gen.phase() === 'failed' ? 'sessions.scheduledTasks.history.retry' : 'sessions.scheduledTasks.script.ai.action')}
+          disabled={props.disabled || !model() || !prompt().trim()} onPress={generate} />}>
+          <SettingsSpinner active={visible()} size={15} />
+          <SettingsActionButton testID="scheduled-script-ai-cancel" compact disabled={gen.phase() !== 'running'} label={t('sessions.scheduledTasks.script.ai.cancel')} onPress={() => { void gen.cancel(); }} />
+        </If>
       </View>
       <If when={gen.phase() === 'done'}><Text testID="scheduled-script-ai-applied" class="text-xs text-muted-foreground">{t('sessions.scheduledTasks.script.ai.applied')}</Text></If>
-      <If when={gen.phase() === 'failed' && !!gen.errorKey()}><Text testID="scheduled-script-ai-error" class="text-xs text-destructive">{t(gen.errorKey() === 'noModel' ? 'sessions.scheduledTasks.script.ai.noModel' : 'sessions.scheduledTasks.script.ai.failed')}</Text></If>
-    </SettingsRow>
+      <If when={!model() && fallback.data() === null}><Text class="text-xs text-destructive">{t('sessions.scheduledTasks.script.ai.noModel')}</Text></If>
+      <If when={!model() && !!fallback.error()}><SettingsActionButton compact label={t('sessions.scheduledTasks.history.retry')} onPress={() => fallback.invalidate()} /></If>
+      <If when={gen.phase() === 'failed'}><Text role="alert" testID="scheduled-script-ai-error" class="text-xs text-destructive">{t(gen.errorKey() === 'noModel' ? 'sessions.scheduledTasks.script.ai.noModel' : gen.errorKey() === 'invalidOutput' ? 'sessions.scheduledTasks.script.ai.invalidOutput' : 'sessions.scheduledTasks.script.ai.failed')}</Text></If>
+    </View>
   </SettingsGroup>;
 }

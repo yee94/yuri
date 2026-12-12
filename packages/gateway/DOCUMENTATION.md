@@ -75,6 +75,8 @@ Authenticated helper bindings apply to the current caller. OpenCode session inst
 
 ### Script runtime (`src/domains/scripts/`)
 
+`GET /api/yuri/scripts/generation-model` resolves the same default `{ model: { providerID, modelID } | null }` used by `POST /api/yuri/scripts/generate` without starting a generation. Editors send the displayed pair as `preferredProviderID` and `preferredModelID`. These fields select the draft writer only. The saved script controls execution.
+
 `scripts/` owns execution. `automation/` owns persistence of runs and task state (`script-run-store.ts`, `scheduled-tasks.ts`). Local handlers call domain services through ports. Handlers with a remote target use the admitted machine lease. HTTP `/api/yuri/scripts/*`, the assistant `run_script` tool, the session helper `run-script` and every scheduled task converge on `ScriptRunner.start`.
 
 `automation/legacy-task-script.ts` converts prompt-based tasks on write and at startup. Each successful migration preserves task identity, schedule and history, and seeds session reuse from the last session ID. A row that fails conversion stays eligible for migration at the next start. Converted tasks expose their original prompt and model as compatibility fields while the saved source is unchanged. NSH schedules use the script kind and tolerate missing prompt or model fields on authored scripts.

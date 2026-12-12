@@ -77,6 +77,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `chat-dispatch-controller.ts` / `chat-voice-controller.ts` | Chat 业务门面（Facade）：前者负责乐观发送、飞行动画、首发 admission、队列、斜杠命令与引用键盘；后者负责语音播报、自动朗读、听写、按住说话与附件选取 |
 | `mobile-init-model.ts` / `mobile-welcome.tsx` | 冷启动超时使用移动 WebView 的网络恢复提示。已进入应用的连接在后台恢复，只有授权失效时回到连接页 |
 | `features.tsx` | Bot 与计划任务编辑、模型目录、校验与提交反馈 |
+| `schedules-script-ui.tsx` / `schedules-script.ts` | 计划编辑器优先展示来源会话的模型，否则从当前 Host 查询草稿生成模型。选择只用于本次编辑的草稿生成。生成期间暂停表单编辑和保存，成功后回填未保存的草稿。 |
 | `schedules.tsx` / `schedules-script-ui.tsx` | 移动端计划首页和任务页的历史列表展示运行摘要。点击脚本记录进入 `task-run` 页面，按组切换运行并查看详情，返回时沿用原列表。 |
 | `schedules-run-view.tsx` | 移动端与桌面端共用运行概览、执行时间轴、结果卡片和分行日志。耗时条基于同一次运行的时钟，时间缺失时仅显示调用记录。参数、原始数据和源码按需展示。 |
 | `desktop-schedules.tsx` | 桌面计划的运行记录在任务编辑器共用的右侧栏打开。切换记录时更新侧栏，关闭运行详情时恢复原先的任务详情或编辑草稿。 |

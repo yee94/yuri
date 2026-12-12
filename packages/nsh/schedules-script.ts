@@ -350,8 +350,8 @@ export function createScriptAiGenerator(deps: {
 }) {
   const phase = signal<ScriptAiPhase>('idle');
   const jobId = signal('');
-  const errorKey = signal<'noModel' | 'failed' | ''>('');
-  let sequence = 0, inFlight = false;
+  const errorKey = signal<'noModel' | 'invalidOutput' | 'failed' | ''>('');
+  let sequence = 0, inFlight = false, pollFailures = 0;
   cleanup(() => { sequence++; });
   const visible = () => deps.current() && deps.active?.() !== false;
 
@@ -369,9 +369,9 @@ export function createScriptAiGenerator(deps: {
       phase.set('idle');
       return;
     }
-    if (job.status === 'error') {
+    if (job.status === 'error' || job.status === 'done') {
       jobId.set('');
-      errorKey.set(job.errorCode === 'no_model' ? 'noModel' : 'failed');
+      errorKey.set(job.errorCode === 'no_model' ? 'noModel' : job.status === 'done' || job.errorCode === 'invalid_output' ? 'invalidOutput' : 'failed');
       phase.set('failed');
     }
   };
@@ -379,21 +379,32 @@ export function createScriptAiGenerator(deps: {
   return {
     phase,
     errorKey,
+    resetFeedback: () => {
+      if (phase() === 'done' || phase() === 'failed') {
+        phase.set('idle');
+        errorKey.set('');
+      }
+    },
     refresh: async () => {
       const id = jobId();
-      if (inFlight || !visible() || !id || (phase() !== 'running' && phase() !== 'cancelling')) return;
+      if (inFlight || !visible() || !id || phase() !== 'running') return;
       const seq = sequence;
       inFlight = true;
       try {
         const next = readScriptGenerateJob(await deps.request(generateJobPath(id)));
-        if (seq !== sequence || !deps.current() || next?.id !== id) return;
+        if (seq !== sequence || !deps.current()) return;
+        if (!next || next.id !== id) return finish({ id, status: 'error' });
+        pollFailures = 0;
         if (next.status !== 'running') finish(next);
-      } catch { /* transient poll failure: keep waiting */ }
+      } catch {
+        if (seq === sequence && deps.current() && ++pollFailures >= 3) finish({ id, status: 'error' });
+      }
       finally { inFlight = false; }
     },
     start: async (payload: Record<string, unknown>) => {
       if (!visible() || phase() === 'starting' || phase() === 'running' || phase() === 'cancelling') return;
       const seq = ++sequence;
+      pollFailures = 0;
       errorKey.set('');
       jobId.set('');
       phase.set('starting');
@@ -417,7 +428,7 @@ export function createScriptAiGenerator(deps: {
     cancel: async () => {
       const id = jobId();
       if (!visible() || !id || phase() !== 'running') return;
-      const seq = sequence;
+      const seq = ++sequence;
       phase.set('cancelling');
       try {
         await deps.request(generateCancelPath(id), 'POST');

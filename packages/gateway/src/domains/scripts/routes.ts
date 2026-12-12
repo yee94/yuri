@@ -60,6 +60,9 @@ export function registerScriptRoutes(router: GatewayRouter, { runner, scheduledT
       };
     };
 
+    router.get(`${base}/generation-model`, route(async ({ request }) =>
+      json({ model: await activeGenerator().defaultModel(request.signal) })));
+
     router.post(
       `${base}/generate`,
       route(async (ctx) => {

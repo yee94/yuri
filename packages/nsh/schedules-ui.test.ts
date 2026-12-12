@@ -137,6 +137,30 @@ test.each(['ios', 'android', 'macos'])('%s run detail shows a compact interactiv
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
+test.each(['windows', 'ios'])('%s AI draft shows the actual model, spaces actions and clears outdated errors', platform => {
+  const result = runSettingsEngineFixture(directory, 'schedules-test-app.tsx', 'tests/schedules-host.js', [
+    `await app.setViewport(${platform === 'windows' ? '460, 830' : '350, 780'});`,
+    'await app.waitFor("id:scheduled-create");',
+    'await app.press("id:scheduled-create");',
+    'await app.waitFor("id:scheduled-script-ai-prompt");',
+    'const input = app.layout("id:scheduled-script-ai-prompt"), action = app.layout("id:scheduled-script-ai-submit");',
+    'expect(action.y - input.y - input.height).toBeGreaterThanOrEqual(8);',
+    'await app.waitUntil(() => app.texts().some(s => s.includes("draft-model")));',
+    'await app.type("id:scheduled-script-ai-prompt", "bad response");',
+    'await app.press("id:scheduled-script-ai-submit");',
+    'await app.waitFor("id:scheduled-script-ai-error");',
+    'await app.press("id:scheduled-script-ai-model");',
+    'await app.waitFor("text:Alternate writer");',
+    'await app.press("text:Alternate writer");',
+    'await app.waitFor("id:scheduled-script-ai-error", {state:"gone"});',
+    'await app.type("id:scheduled-script-ai-prompt", "每天早上助手给我打招呼");',
+    'await app.waitFor("id:scheduled-script-ai-error", {state:"gone"});',
+    'await app.press("id:scheduled-script-ai-submit");',
+    'await app.waitFor("id:scheduled-script-ai-applied");',
+  ], 60_000, [], platform);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test('scheduled script editor shows missing tools and reuses the completion catalog', () => {
   const steps = [
     'await app.waitFor("text:Native daily schedule");',

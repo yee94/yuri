@@ -94,6 +94,9 @@ describe('createScriptGenerator & routes', () => {
     });
 
     const dispatch = (req: Request) => Effect.runPromise(router.handle(req));
+    const preview = await dispatch(new Request('http://localhost/api/yuri/scripts/generation-model'));
+    expect(await preview?.json()).toEqual({ model: { providerID: 'openai', modelID: 'gpt-5' } });
+    expect(complete).not.toHaveBeenCalled();
 
     const res = await dispatch(new Request('http://localhost/api/yuri/scripts/generate?wait=1', {
       method: 'POST',

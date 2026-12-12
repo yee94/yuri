@@ -81,6 +81,7 @@ export interface ScriptGenerateDeps {
 }
 
 export interface ScriptGenerator {
+  readonly defaultModel: (signal: AbortSignal) => ReturnType<ScriptGenerateDeps['resolveModel']>;
   readonly start: (input: ScriptGenerateRequest) => { job: ScriptGenerateJob; done: Promise<ScriptGenerateJob> };
   readonly get: (jobId: string) => ScriptGenerateJob | null;
   readonly cancel: (jobId: string) => boolean;
@@ -238,6 +239,7 @@ function buildSystemPrompt(context: {
     '6. Sandbox: Top-level `await` is supported. No `fs`, `fetch`, `setTimeout`, `require`, or `import`. Use `run.skip(reason)` when a condition is not met, and `run.state` (JSON object) to remember values across runs.',
     '7. Schedule: Include `schedule` whenever the user mentions timing/frequency (or keep/update the current schedule). Times use 24-hour "HH:mm". `weekdays` uses 0=Sun..6=Sat. `cron` uses standard 5-field cron (minute hour dom month dow). Default timezone is the user timezone below.',
     `8. Match the user’s language (locale hint: ${context.locale}) for task name, prompts, and comments.`,
+    '9. For a greeting, reminder or assistant-led check, use a single await yuri.assistants.send(id, instructions); with a configured assistant. For a daily morning greeting without an exact time, use the current morning time or 09:00. Use sessions.create when the user wants a coding session every run. Treat starter code as an example only.',
     '',
     `Current date (UTC): ${context.todayIso}`,
     `User timezone: ${context.timezone}`,
@@ -268,6 +270,7 @@ export function createScriptGenerator(deps: ScriptGenerateDeps): ScriptGenerator
   };
 
   return {
+    defaultModel: signal => deps.resolveModel({}, signal),
     start(input) {
       prune();
       const id = `gen_${crypto.randomUUID()}`;
