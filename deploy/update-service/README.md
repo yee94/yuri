@@ -98,6 +98,8 @@ below).
 
 ## Mobile OTA endpoints
 
+The EdgeOne full snapshot builds the legacy OTA distribution and the NSH mobile and desktop mirrors concurrently in separate output directories. Deployment requires all three to pass integrity checks. The build runs from `main`, so changes to the mirror scripts must reach that branch to affect production.
+
 Yuri NSH uses separate signed static manifests at `/nsh-ota/<shell epoch>/{stable,beta}/latest.json`, with `latest.json.sig` alongside each manifest. EdgeOne mirrors their `.nshpkg` assets from immutable GitHub prereleases and verifies size and SHA-256 before deployment. Existing mobile and desktop clients continue to use the routes below. See the [NSH OTA release instructions](../../packages/nsh/README.md#生产-ota).
 
 Self-hosted Capgo-style OTA for Capacitor mobile clients.

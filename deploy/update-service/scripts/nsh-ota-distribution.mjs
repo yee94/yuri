@@ -82,18 +82,14 @@ async function mirrorTarget({ source, output, urlPrefix, packagePrefix, request 
 }
 
 export async function mirrorNshOta({ source, output, request = fetch }) {
-  await mirrorTarget({
-    source,
-    output,
-    urlPrefix: '/nsh-ota',
-    packagePrefix: 'yuri-nsh',
-    request,
-  });
-  await mirrorTarget({
-    source: path.join(source, 'desktop'),
-    output: path.join(output, 'desktop'),
-    urlPrefix: '/nsh-ota/desktop',
-    packagePrefix: 'yuri-nsh-desktop',
-    request,
-  });
+  await Promise.all([
+    mirrorTarget({ source, output, urlPrefix: '/nsh-ota', packagePrefix: 'yuri-nsh', request }),
+    mirrorTarget({
+      source: path.join(source, 'desktop'),
+      output: path.join(output, 'desktop'),
+      urlPrefix: '/nsh-ota/desktop',
+      packagePrefix: 'yuri-nsh-desktop',
+      request,
+    }),
+  ]);
 }
