@@ -32,13 +32,13 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: nsh-native-beta-testflight
-  queue: max
+  actions: read
 
 jobs:
   upload:
+    concurrency:
+      group: nsh-native-beta-testflight
+      queue: max
     if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true' && !inputs.skip_ios
     runs-on: xcode-27
     timeout-minutes: 90
@@ -161,6 +161,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: write
+      actions: read
     env:
       YURI_NSH_RELEASE_VERSION: ${{ inputs.version }}
       YURI_NSH_RELEASE_BUILD: ${{ inputs.build }}

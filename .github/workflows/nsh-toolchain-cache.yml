@@ -2,9 +2,9 @@ name: Warm NSH release toolchain cache
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/nsh-desktop]
     paths:
-      - .github/actions/nsh-release-toolchain/action.yml
+      - .github/actions/nsh-release-toolchain/**
       - .github/workflows/nsh-toolchain-cache.yml
       - packages/nsh/scripts/build-ota-sdk.mjs
       - packages/nsh/scripts/nsh-toolchain.mjs
@@ -19,10 +19,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   warm:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/nsh-desktop'
     strategy:
       fail-fast: false
       matrix:

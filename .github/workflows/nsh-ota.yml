@@ -62,6 +62,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: mobile-ota-production

@@ -63,8 +63,17 @@ runs:
         path: packages/nsh/.nsh/ci-toolchain/bin/nsh
         key: ${{ steps.identity.outputs.cli_key }}
 
-    - uses: actions/checkout@v4
+    - name: Find a verified CLI from another release or warm run
+      id: shared_cli
       if: steps.cli.outputs.cache-hit != 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/artifact.sh" restore '${{ steps.identity.outputs.cli_key }}' bin/nsh
+
+    - uses: actions/checkout@v4
+      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true'
       with:
         repository: longbridge/nsh
         ref: ${{ steps.identity.outputs.revision }}
@@ -72,7 +81,7 @@ runs:
         persist-credentials: false
 
     - name: Build the pinned NSH CLI on a cache miss
-      if: steps.cli.outputs.cache-hit != 'true'
+      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true'
       shell: bash
       env:
         NSH_CHANNEL: nightly
@@ -98,11 +107,27 @@ runs:
         printf 'NSH_BIN=%s\n' "$NSH_BIN" >> "$GITHUB_ENV"
 
     - name: Save the verified NSH CLI
-      if: steps.cli.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && steps.cli.outputs.cache-hit != 'true'
       uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
       with:
         path: packages/nsh/.nsh/ci-toolchain/bin/nsh
         key: ${{ steps.identity.outputs.cli_key }}
+
+    - name: Pack the verified CLI for other tags
+      id: pack_cli
+      continue-on-error: true
+      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/artifact.sh" pack '${{ steps.identity.outputs.cli_key }}' bin/nsh
+
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      if: steps.pack_cli.outcome == 'success'
+      continue-on-error: true
+      with:
+        name: ${{ steps.identity.outputs.cli_key }}
+        path: ${{ runner.temp }}/${{ steps.identity.outputs.cli_key }}.tgz
+        compression-level: 0
+        retention-days: 30
 
     - name: Restore the patched SDK
       id: sdk
@@ -112,8 +137,17 @@ runs:
         path: packages/nsh/.nsh/ci-toolchain/sdk/${{ inputs.platform }}
         key: ${{ steps.identity.outputs.sdk_key }}
 
-    - name: Build the patched SDK on a cache miss
+    - name: Find a verified SDK from another release or warm run
+      id: shared_sdk
       if: inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/artifact.sh" restore '${{ steps.identity.outputs.sdk_key }}' 'sdk/${{ inputs.platform }}'
+
+    - name: Build the patched SDK on a cache miss
+      if: inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true' && steps.shared_sdk.outputs.hit != 'true'
       shell: bash
       env:
         PLATFORM: ${{ inputs.platform }}
@@ -151,8 +185,24 @@ runs:
         printf 'NSH_DIST=%s\n' "$NSH_DIST" >> "$GITHUB_ENV"
 
     - name: Save the verified SDK
-      if: inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true'
       uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
       with:
         path: packages/nsh/.nsh/ci-toolchain/sdk/${{ inputs.platform }}
         key: ${{ steps.identity.outputs.sdk_key }}
+
+    - name: Pack the verified SDK for other tags
+      id: pack_sdk
+      continue-on-error: true
+      if: inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true' && steps.shared_sdk.outputs.hit != 'true'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/artifact.sh" pack '${{ steps.identity.outputs.sdk_key }}' 'sdk/${{ inputs.platform }}'
+
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      if: steps.pack_sdk.outcome == 'success'
+      continue-on-error: true
+      with:
+        name: ${{ steps.identity.outputs.sdk_key }}
+        path: ${{ runner.temp }}/${{ steps.identity.outputs.sdk_key }}.tgz
+        compression-level: 0
+        retention-days: 30
