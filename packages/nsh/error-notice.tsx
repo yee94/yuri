@@ -269,14 +269,17 @@ export function NativeFeedbackLayer(props: { children?: JSX.Element; layoutKey?:
 }
 
 /** Safe, localized copy only. A notice has no access to exceptions, URLs or credentials. */
-export function NativeErrorNotice(props: { testID: string; message: string; severity?: 'error' | 'warning'; busy?: boolean; onRetry?: () => void; onClose: () => void }) {
+export function NativeErrorNotice(props: { testID: string; message: string; description?: string; severity?: 'error' | 'warning'; busy?: boolean; onRetry?: () => void; onClose: () => void }) {
   const swipe = createSwipeNotice({ canStart: () => true, onDismiss: () => props.onClose() });
   effect(() => { props.message; swipe.reset(); swipe.opacity.set(1); swipe.translateX.set(0); swipe.translateY.set(0); return swipe.stopMotion; });
   return <View {...swipe.panHandlers} onWheel={swipe.onWheel} style={swipe.style}>
     <View testID={props.testID} style={{ ...noticeSurfaceStyle(24), paddingHorizontal: 14, paddingVertical: 13, gap: 11 }}>
       <View class="flex-row items-start min-w-0" style={{ gap: 11 }}>
         <NoticeBadge kind={props.severity === 'warning' ? 'warning' : 'error'} />
-        <Text testID={props.testID + '-message'} role={props.severity === 'warning' ? 'summary' : 'alert'} class="flex-1 min-w-0 text-sm font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.message}</Text>
+        <View class="flex-1 min-w-0" style={{ gap: 3 }}>
+          <Text testID={props.testID + '-message'} role={props.severity === 'warning' ? 'summary' : 'alert'} class="text-sm font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.message}</Text>
+          <If when={!!props.description}><Text testID={props.testID + '-description'} class="text-xs text-muted-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.description}</Text></If>
+        </View>
       </View>
       <View class="flex-row flex-wrap justify-end gap-2">
         <PillAction testID={props.testID + '-close'} label={t('mobile.surface.closeAria')} class={`${noticeBtn} bg-secondary active:bg-accent`} textClass="text-xs font-medium text-foreground" allowFontScaling onPress={props.onClose} />

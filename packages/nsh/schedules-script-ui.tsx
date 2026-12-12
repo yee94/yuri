@@ -100,7 +100,7 @@ export function ScheduleDependencyWarning(props: { dependencies: unknown }) {
   </SettingsRow></If>;
 }
 
-export function ScheduleCode(props: { source: string; label: string; onChange?: (source: string) => void; active?: boolean; disabled?: boolean; line?: number; trace?: ScheduledTaskRun['trace'] }) {
+export function ScheduleCode(props: { source: string; label: string; onChange?: (source: string) => void; active?: boolean; disabled?: boolean; line?: number; trace?: ScheduledTaskRun['trace']; minRows?: number; maxRows?: number }) {
   let editor: EditorRef | undefined;
   const catalog = props.onChange ? createQuery<ReturnType<typeof readScriptCompletions>>({
     key: () => ['scheduled-script-api'], active: () => props.active !== false && lifecycle() === 'active',
@@ -116,7 +116,7 @@ export function ScheduleCode(props: { source: string; label: string; onChange?: 
   }));
   return <Editor ref={node => { editor = node; }} testID={props.onChange ? 'scheduled-script-source' : undefined} accessibilityLabel={props.label} value={props.source}
     language="javascript" fontFamily={style().fontFamily} fontSize={style().fontSize} lineHeight={style().lineHeight} lineNumbers softWrap
-    readOnly={!props.onChange || props.disabled} diagnostics={diagnostics()} decorations={decorations()} minRows={props.onChange ? 9 : 3} maxRows={16}
+    readOnly={!props.onChange || props.disabled} diagnostics={diagnostics()} decorations={decorations()} minRows={props.minRows ?? (props.onChange ? 9 : 3)} maxRows={props.maxRows ?? 16}
     folding={false} completion={!!catalog?.data() && !props.disabled} completionTriggerCharacters={completionTriggers} scrollBeyondLastLine={false} class="rounded-lg border border-border bg-background"
     onCompletionRequest={event => {
       const items = scriptCompletions(catalog?.data(), props.source, event);

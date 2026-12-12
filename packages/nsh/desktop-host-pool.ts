@@ -826,7 +826,7 @@ function createDesktopHostPool() {
           assertCompleteList(
             value,
             'tasks',
-            i => !!text(i.projectId) && !!text(record(i.task).id),
+            i => typeof i.projectId === 'string' && !!text(record(i.task).id),
             'Invalid scheduled tasks snapshot',
           );
           if (!aliveScope()) return;

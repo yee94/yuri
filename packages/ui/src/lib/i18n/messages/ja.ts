@@ -7,6 +7,11 @@ import { settingsDict } from './ja.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
+  'native.feedback.failed': '操作を完了できませんでした',
+  'native.feedback.retry': 'この通知を閉じて、元のページでもう一度お試しください。',
+  'native.feedback.projects': 'プロジェクトを読み込めませんでした',
+  'native.feedback.assistants': 'アシスタントを読み込めませんでした',
+  'native.feedback.invalidList': 'サーバーから返された一覧が不完全か、形式が正しくありません。再読み込みしてください。',
   ...remoteProjectMessages.ja,
   ...assistantAutomationMessages['ja'],
   ...scheduledScriptMessages['ja'],

@@ -6,6 +6,11 @@ import { usageInsightsMessages } from './usage-insights';
 import { tourMessages } from './tour';
 
 export const dict = {
+  'native.feedback.failed': 'Échec de l’opération',
+  'native.feedback.retry': 'Fermez cet avis et réessayez depuis la page d’origine.',
+  'native.feedback.projects': 'Impossible de charger les projets',
+  'native.feedback.assistants': 'Impossible de charger les assistants',
+  'native.feedback.invalidList': 'Le serveur a renvoyé une liste incomplète ou mal formatée. Actualisez la page pour réessayer.',
   ...remoteProjectMessages.fr,
   ...assistantAutomationMessages['fr'],
   ...scheduledScriptMessages['fr'],

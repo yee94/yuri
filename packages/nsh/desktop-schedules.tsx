@@ -963,7 +963,7 @@ function DesktopScheduleDetailInspector(props: {
                 class="text-sm text-foreground"
               />
             </SettingsRow>
-          </SettingsGroup>}><SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')}><ScheduleDependencyWarning dependencies={task().missingDependencies} /><ScheduleCode source={text(exec().source)} label={t('sessions.scheduledTasks.script.editor.code.label')} /></SettingsGroup></If>
+          </SettingsGroup>}><SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')}><ScheduleDependencyWarning dependencies={task().missingDependencies} /><ScheduleCode source={text(exec().source)} label={t('sessions.scheduledTasks.script.editor.code.label')} minRows={24} maxRows={48} /></SettingsGroup></If>
 
           {/* 4. Per-Task Run History Section */}
           <View style={{ gap: 8 }}>
@@ -1933,7 +1933,6 @@ function DesktopSchedulesViewBody() {
                                   >
                                     {text(task().name) || taskId()}
                                   </Text>
-                                  <Icon name={isScriptTask(item()) ? 'code' : 'terminal'} size={13} color={p().mutedForeground} />
 
                                   <If when={!enabled()}>
                                     <View

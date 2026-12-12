@@ -1966,7 +1966,8 @@ function YuriDesktopShell(props: {
           const feedback = rootErrorFeedback();
           const rootErr = app.error();
           if (rootErr && (!feedback || (feedback.visible && feedback.current()))) {
-            return { title: rootErr, kind: 'error' as const };
+            const details = feedback?.message === rootErr ? feedback.details : undefined;
+            return { title: details?.title ?? rootErr, description: details?.description, kind: 'error' as const };
           }
           return desktopState.toast();
         })()}

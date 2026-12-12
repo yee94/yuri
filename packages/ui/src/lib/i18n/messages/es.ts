@@ -7,6 +7,11 @@ import { settingsDict } from './es.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
+  'native.feedback.failed': 'No se pudo completar la operación',
+  'native.feedback.retry': 'Cierra este aviso y vuelve a intentarlo desde la página original.',
+  'native.feedback.projects': 'No se pudieron cargar los proyectos',
+  'native.feedback.assistants': 'No se pudieron cargar los asistentes',
+  'native.feedback.invalidList': 'El servidor devolvió una lista incompleta o con un formato incorrecto. Actualiza la página para volver a intentarlo.',
   ...remoteProjectMessages.es,
   ...assistantAutomationMessages['es'],
   ...scheduledScriptMessages['es'],

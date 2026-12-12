@@ -7,6 +7,11 @@ import { settingsDict } from './ko.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
+  'native.feedback.failed': '작업을 완료하지 못했습니다',
+  'native.feedback.retry': '이 알림을 닫고 원래 페이지에서 다시 시도하세요.',
+  'native.feedback.projects': '프로젝트를 불러오지 못했습니다',
+  'native.feedback.assistants': '도우미를 불러오지 못했습니다',
+  'native.feedback.invalidList': '서버에서 받은 목록이 불완전하거나 형식이 잘못되었습니다. 새로고침해 주세요.',
   ...remoteProjectMessages.ko,
   ...assistantAutomationMessages['ko'],
   ...scheduledScriptMessages['ko'],

@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const hostPlatform = options?.platform ?? 'macos';
@@ -353,8 +353,14 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               ],
             };
           } else if (p === '/api/yuri/scheduled-tasks') {
-            body = {
-              tasks: [{ projectId: 'proj_1', task: { id: 'task_1', name: 'Daily digest', cron: '0 9 * * *', enabled: true } }],
+            body = ${options?.invalidSchedules === true} ? { tasks: [{ projectId: '', task: {} }] } : {
+              tasks: [
+                { projectId: 'proj_1', task: { id: 'task_1', name: 'Daily digest', cron: '0 9 * * *', enabled: true } },
+                { projectId: '', task: { id: 'task_global', name: 'Global reminder', enabled: true,
+                  schedule: { kind: 'cron', cron: '* * * * *', timezone: 'Asia/Shanghai' },
+                  execution: { kind: 'script', source: 'return 1' },
+                  state: { lastStatus: 'success', lastRunAt: Date.now() - 120000, nextRunAt: Date.now() - 60000 } } },
+              ],
               failedProjectIds: [],
             };
           } else if (p.startsWith('/api/yuri/scheduled-task-runs')) {
@@ -1136,12 +1142,25 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos' });
   }, 60_000);
 
+  test('shows the schedule failure and a separate explanation for an invalid response', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Yuri Workspace');
+      await app.press('id:desktop-nav-assistants');
+      await app.press('id:desktop-nav-schedules');
+      await app.waitFor('id:desktop-error-toast-description');
+      await app.waitFor('Failed to load schedules');
+      await app.waitFor('The server returned an incomplete or incorrectly formatted list. Refresh to try again.');
+    `, { platform: 'windows', invalidSchedules: true });
+  }, 60_000);
+
   test.each(['windows', 'macos'] as const)('%s opens schedule run details beside history in the editor inspector', platform => {
     runDesktopSmoke(`
       await app.setViewport(1365, 850);
       await app.waitFor('Yuri Workspace');
       await app.press('id:desktop-nav-schedules');
       await app.waitFor('Daily digest');
+      await app.waitFor('Global reminder');
+      expect(app.layout('id:desktop-error-toast')).toBeNull();
       await app.press('id:desktop-schedules-tab-history');
       await app.waitFor('id:desktop-run-open-first');
       await app.press('id:desktop-run-open-first');

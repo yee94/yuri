@@ -77,6 +77,20 @@ it.each(['projects', 'sessions', 'bots', 'tasks'] as const)('%s failure retains 
   expect(state.app.notificationCatalog().complete).toBe(false); expect(state.app.notificationCatalog().domains[domain]).toBe('failed');
 });
 
+it('accepts global schedules but preserves the last snapshot when scope or task ID is missing', async () => {
+  const state = await open(), normal = read;
+  const global = { projectId: '', task: { id: 'global' } };
+  read = path => path === paths.tasks ? { tasks: [global] } : normal(path);
+  await state.refresh();
+  expect(state.app.tasks()).toEqual([global]);
+  expect(state.app.notificationCatalog().complete).toBe(true);
+  for (const invalid of [{ task: { id: 'missing-scope' } }, { projectId: '', task: { id: '' } }]) {
+    read = path => path === paths.tasks ? { tasks: [invalid] } : normal(path);
+    await expect(state.refresh()).rejects.toThrow('Invalid scheduled tasks snapshot');
+    expect(state.app.tasks()).toEqual([global]);
+  }
+});
+
 it('partial schedules preserve failed-project prior rows but never publish complete, even when another project succeeds', async () => {
   const state = await open(); state.app.tasks.set([{ projectId: 'failed', task: { id: 'prior' } }]); const normal = read;
   read = path => path === paths.tasks ? { tasks: [{ projectId: 'good', task: { id: 'new' } }], failedProjectIds: ['failed'] } : normal(path);

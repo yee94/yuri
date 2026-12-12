@@ -7,6 +7,11 @@ import { settingsDict } from './zh-TW.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
+  'native.feedback.failed': '操作未能完成',
+  'native.feedback.retry': '請關閉此提示，回到原頁面再試一次。',
+  'native.feedback.projects': '無法載入專案清單',
+  'native.feedback.assistants': '無法載入助理清單',
+  'native.feedback.invalidList': '伺服器傳回的清單不完整或格式有誤，請重新整理後再試。',
   ...remoteProjectMessages['zh-TW'],
   ...assistantAutomationMessages['zh-TW'],
   ...scheduledScriptMessages['zh-TW'],
