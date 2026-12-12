@@ -1070,6 +1070,13 @@ async fn open_target_stream(
     }
 }
 
+#[cfg(any(windows, test))]
+mod gui_socks;
+#[cfg(any(windows, test))]
+pub(crate) use gui_socks::GuiSocks;
+#[cfg(test)]
+use gui_socks::serve_gui_socks;
+
 async fn handle_client_connection(
     socket: TcpStream,
     local_port: u16,
@@ -1945,6 +1952,28 @@ mod tests {
             active: AsyncMutex::new(Some(session)),
         });
 
+        // WebView2 sends a SOCKS5 CONNECT before HTTP, TLS or WebSocket traffic.
+        let socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(socks.local_addr().unwrap()).await.unwrap();
+        let (socket, _) = socks.accept().await.unwrap();
+        let target = slot.clone();
+        let task = tokio::spawn(async move { serve_gui_socks(socket, &target).await });
+        client.write_all(&[5, 1, 0]).await.unwrap();
+        let mut choice = [0; 2];
+        client.read_exact(&mut choice).await.unwrap();
+        assert_eq!(choice, [5, 0]);
+        client.write_all(b"\x05\x01\x00\x03\x09127.0.0.1").await.unwrap();
+        client.write_all(&upstream_port.to_be_bytes()).await.unwrap();
+        let mut reply = [0; 10];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply[..2], &[5, 0]);
+        client.write_all(b"GET / HTTP/1.1\r\nHost: plugin.test\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
+        assert!(response.contains("host=Host: plugin.test"));
+        drop(client);
+        task.await.unwrap().unwrap();
+
         let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_port = proxy_listener.local_addr().unwrap().port();
         let upstream_auth = format!("127.0.0.1:{upstream_port}");
@@ -2187,6 +2216,23 @@ mod tests {
             authorization_id: None,
             transport_id: None,
         };
+        let socks = GuiSocks::bind(&Handle::current(), ssh_conn.clone(), None).unwrap();
+        let mut plugin = TcpStream::connect(("127.0.0.1", socks.port)).await.unwrap();
+        plugin.write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]).await.unwrap();
+        plugin.write_all(&upstream_port.to_be_bytes()).await.unwrap();
+        let mut handshake = [0; 12];
+        plugin.read_exact(&mut handshake).await.unwrap();
+        assert_eq!(&handshake[..4], &[5, 0, 5, 0]);
+        plugin.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let mut page = String::new();
+        plugin.read_to_string(&mut page).await.unwrap();
+        assert!(page.contains("Yuri Site Preview"));
+        let mut incomplete = TcpStream::connect(("127.0.0.1", socks.port)).await.unwrap();
+        incomplete.write_all(&[5, 1, 0]).await.unwrap();
+        incomplete.read_exact(&mut handshake[..2]).await.unwrap();
+        drop(socks);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), incomplete.read(&mut handshake)).await.unwrap().unwrap(), 0);
+
         let resolved = manager
             .resolve(
                 &Handle::current(),

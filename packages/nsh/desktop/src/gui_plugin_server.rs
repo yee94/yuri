@@ -173,6 +173,8 @@ pub(crate) async fn ensure_started(
             return Ok(existing.clone());
         }
         guard.gui_plugin_server = Some(info.clone());
+        #[cfg(windows)]
+        let _ = nsh_platform_windows::YURI_GUI_PORT.set(port);
     }
 
     let storage_lock = Arc::new(Mutex::new(()));

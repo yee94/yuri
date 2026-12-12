@@ -61,6 +61,8 @@ pub(crate) struct BridgeState {
     diagnostics_events: VecDeque<Value>,
     voice_invalidator: Option<crate::voice::VoiceInvalidator>,
     pub(crate) gui_plugin_server: Option<crate::gui_plugin_server::GuiPluginServerInfo>,
+    #[cfg(any(windows, test))]
+    gui_networks: HashMap<(String, String), crate::browser_proxy::GuiSocks>,
     browser_proxy: Arc<crate::browser_proxy::BrowserProxyManager>,
     rt: Handle,
 }
@@ -95,6 +97,8 @@ impl BridgeState {
             diagnostics_events: VecDeque::new(),
             voice_invalidator: None,
             gui_plugin_server: None,
+            #[cfg(any(windows, test))]
+            gui_networks: HashMap::new(),
             browser_proxy: Arc::new(crate::browser_proxy::BrowserProxyManager::new()),
             rt,
         }
@@ -113,6 +117,34 @@ impl BridgeState {
             conn.relay.as_ref().map(|r| self.tunnel_for(r))
         };
         Ok((conn, tunnel))
+    }
+
+    #[cfg(any(windows, test))]
+    fn gui_network(&mut self, args: &Value) -> Result<Value, String> {
+        if let Some(owner) = args.get("release").and_then(Value::as_str) {
+            self.gui_networks.retain(|_, network| {
+                network.owners.remove(owner);
+                !network.owners.is_empty()
+            });
+            return Ok(Value::Null);
+        }
+        let expected = args.get("expectedHost");
+        let (conn, tunnel) = self.verify_scope_and_tunnel(expected, true)?;
+        if crate::browser_proxy::is_local_machine_connection(&conn, None) {
+            return Ok(json!({"direct": true}));
+        }
+        let lease = args["expectedHost"]["lease"].as_str().ok_or("host_scope_stale")?;
+        let key = (conn.id.clone(), lease.to_owned());
+        let network = match self.gui_networks.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                crate::browser_proxy::GuiSocks::bind(&self.rt, conn, tunnel)
+                    .map_err(|_| "gui_network_bind_failed")?,
+            ),
+        };
+        let owner = random_uuid();
+        network.owners.insert(owner.clone());
+        Ok(json!({"owner": owner, "port": network.port}))
     }
 
     pub(crate) fn selected_and_tunnel(
@@ -187,6 +219,8 @@ impl BridgeState {
             }
         }
         self.image_cache.remove_host(host_id);
+        #[cfg(any(windows, test))]
+        self.gui_networks.retain(|(id, _), _| id != host_id);
         self.browser_proxy
             .spawn_remove_host(&self.rt, host_id.to_owned());
 
@@ -224,6 +258,8 @@ impl BridgeState {
         }
         self.terminals.clear();
         self.image_cache.clear();
+        #[cfg(any(windows, test))]
+        self.gui_networks.clear();
         self.browser_proxy.spawn_clear_all(&self.rt);
         self.tunnels.drain().map(|(_, t)| t).collect()
     }
@@ -3448,6 +3484,18 @@ pub fn register(
         "plugins.preview.sheetClosed",
     ] {
         host.handle(noop, |call| call.resolve(json!(true)));
+    }
+
+    #[cfg(any(windows, test))]
+    {
+        let st = Arc::clone(&state);
+        host.handle("plugins.gui.network", move |call| {
+            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.gui_network(call.data()) {
+                Ok(value) => call.resolve(value),
+                Err(reason) => call.reject(reason),
+            }
+        });
     }
 
     // ---- Lazy Loopback GUI Plugin Asset & Storage Server ----

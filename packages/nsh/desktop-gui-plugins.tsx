@@ -284,6 +284,20 @@ export function executeDesktopGuiPluginShortcut(
 
 let serverInfoFlight: Promise<DesktopGuiServerInfo> | null = null;
 
+function releaseGuiNetwork(owner: string | undefined) {
+  if (owner) void native('plugins.gui.network', { release: owner }).catch(() => {});
+}
+
+async function acquireGuiNetwork(scope: RuntimeScope) {
+  const result = record(await native('plugins.gui.network', { expectedHost: scope }));
+  if (result.direct === true) return { suffix: '', owner: undefined };
+  const { owner, port } = result;
+  if (typeof owner !== 'string' || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('gui_network_unavailable');
+  }
+  return { suffix: `&yuriSocks=${port}`, owner };
+}
+
 async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
   const existing = untracked(guiServer.serverInfo);
   if (existing?.ready && existing.entryUrl && existing.origin) return existing;
@@ -634,6 +648,7 @@ export function DesktopGuiPluginSurface(props: {
   let currentHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
   let activeBridgeKey = '';
   let loadGeneration = 0;
+  let networkOwner: string | undefined;
   let lastWorkStatus = '';
   let lastWorkStatusAppearance: readonly unknown[] | undefined;
   let pendingPluginRefresh = false;
@@ -701,6 +716,7 @@ export function DesktopGuiPluginSurface(props: {
 
   cleanup(() => {
     activeBridgeKey = '';
+    releaseGuiNetwork(networkOwner);
     currentHandler?.dispose();
     currentHandler = undefined;
   });
@@ -737,11 +753,16 @@ export function DesktopGuiPluginSurface(props: {
     untracked(() => {
       currentHandler?.dispose();
       currentHandler = undefined;
+      const nextGen = ++loadGeneration;
+      if (host.params?.guiSocks === true) {
+        setSt('activeUrl', '');
+        releaseGuiNetwork(networkOwner);
+        networkOwner = undefined;
+      }
       if (!scope || !entryUrl) {
         if (untracked(st.activeUrl)) setSt('activeUrl', '');
         return;
       }
-      const nextGen = ++loadGeneration;
       const modeParam = isWorkStatus ? '&mode=work-status' : '';
       const nextUrl = `${entryUrl}?surface=${encodeURIComponent(surfaceId)}&r=${nextGen}${modeParam}`;
       let handlerBootstrapped = false;
@@ -807,7 +828,17 @@ export function DesktopGuiPluginSurface(props: {
           return handleDesktopGuiDevice(method, input, surfaceId);
         })),
       });
-      setSt('activeUrl', nextUrl);
+      if (host.params?.guiSocks !== true) setSt('activeUrl', nextUrl);
+      else void acquireGuiNetwork(scope).then(network => {
+        if (!alive() || nextGen !== loadGeneration || !sameRuntimeScope(scope, readScope())) {
+          releaseGuiNetwork(network.owner);
+          return;
+        }
+        networkOwner = network.owner;
+        setSt('activeUrl', nextUrl + network.suffix);
+      }, () => {
+        if (alive() && nextGen === loadGeneration) setPhase('error');
+      });
     });
   });
 
@@ -1180,9 +1211,12 @@ function DesktopGuiPluginCatalogProbeHost() {
   let probeHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
   let activeBaseKey = '';
   let activeDiscoveryKey = '';
+  let probeNetworkOwner: string | undefined;
 
   const stopProbe = () => {
     probeTimer.clear();
+    releaseGuiNetwork(probeNetworkOwner);
+    probeNetworkOwner = undefined;
     probeHandler?.dispose();
     probeHandler = undefined;
     probeWebViewRef = undefined;
@@ -1279,6 +1313,12 @@ function DesktopGuiPluginCatalogProbeHost() {
           }
 
           const ticketId = `desktop_catalog_${++surfaceCounter}`;
+          const network = host.params?.guiSocks === true ? await acquireGuiNetwork(scope) : undefined;
+          if (!isCurrent()) {
+            releaseGuiNetwork(network?.owner);
+            return;
+          }
+          probeNetworkOwner = network?.owner;
           const directory = desktopCurrentDirectory(app.projects()) || undefined;
           let catalogSettled = false;
           probeHandler = createDesktopGuiPluginBridgeHandler({
@@ -1325,7 +1365,7 @@ function DesktopGuiPluginCatalogProbeHost() {
             id: ticketId,
             key,
             scope,
-            entryUrl: `${info.entryUrl}?probe=${encodeURIComponent(ticketId)}`,
+            entryUrl: `${info.entryUrl}?probe=${encodeURIComponent(ticketId)}${network?.suffix ?? ''}`,
             origin: info.origin,
             directory,
           });

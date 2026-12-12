@@ -7,7 +7,7 @@ import { compareRelease, discoverPublicRelease, readPackageReleaseNotes, readRel
 import { AboutUpdateSheet } from './settings-about-update-view';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { createKeySet, createStore } from './kit';
-import { checkClientInstaller, checkClientPackage, desktopHostUpdateBusy, observeDesktopHostUpdates, restoreDesktopClientOffer, type ClientUpdateOffer as Offer } from './desktop-host-update';
+import { checkClientInstaller, checkClientPackage, desktopHostUpdateBusy, observeDesktopHostUpdates, restartDesktopUpdate, restoreDesktopClientOffer, type ClientUpdateOffer as Offer } from './desktop-host-update';
 
 type Channel = 'stable' | 'beta';
 type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'current' | 'checkFailed' | 'downloadFailed';
@@ -177,11 +177,19 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
         if (await restoreDesktopClientOffer(offer, shared.channel() ?? 'stable', updateLocale())) {
           await (offer.kind === 'installer' ? downloadUpdate() : downloadPackage());
         }
-        await (offer.kind === 'installer' ? installAndRestart() : restartToPackage());
+        await restartDesktopUpdate(offer);
         return;
       }
       if (await native<boolean>('runtime.reload') !== true) throw new Error('reload_unavailable');
-    } catch { const version = !sheetVisible() && platform?.desktop !== true ? shared.offer()?.update.version ?? null : null; setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) }); }
+    } catch {
+      if (host.params?.platform === 'windows') {
+        setShared({ reloadFailed: false, phase: 'ready' });
+        if (active()) notify({ kind: 'error', title: t('updateDialog.error.updateFailed') });
+        return;
+      }
+      const version = !sheetVisible() && platform?.desktop !== true ? shared.offer()?.update.version ?? null : null;
+      setShared({ reloadFailed: true, phase: 'ready', ...(version ? { readyNoticeVersion: version } : {}) });
+    }
   }
 
   if (answersMenuCheck) effect(() => {

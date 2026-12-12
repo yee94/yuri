@@ -38,6 +38,35 @@ export function stageWindowsInput(env, args = []) {
   function inject(file, anchor, code) {
     replace(file, anchor, code + '\n' + anchor);
   }
+  inject('lib.rs', 'mod text_input;', '/// Release the packaged Gateway before the updater swaps files.\npub static YURI_BEFORE_UPDATE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();');
+  inject('app.rs', '    nsh_core::restart::run_at_exit();', '    if let Some(stop) = crate::YURI_BEFORE_UPDATE.get() { stop(); }');
+  inject('lib.rs', 'mod text_input;', '/// Port of the trusted local GUI plugin entry page.\npub static YURI_GUI_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();');
+  cpSync(path.join(here, 'gui_network.rs'), path.join(src, 'native/gui_network.rs'));
+  inject('native.rs', 'impl ComponentContext {', '#[cfg(feature = "webview")]\nmod gui_network;');
+  inject('native/web.rs', '    /// The props asked for (applied once the controller is ready).', '    yuri_folder: RefCell<Option<String>>,');
+  inject('native/web.rs', '            props: RefCell::new(None),', '            yuri_folder: RefCell::new(None),');
+  inject('native/web.rs', '        let weak = Rc::downgrade(self);\n        with_environment(&folder, move |env| {', `        let folder = match super::gui_network::profile(&folder, self.props.borrow().as_ref().and_then(|p| p.src.as_deref()), crate::YURI_GUI_PORT.get().copied()) {
+            Some(profile) => {
+                self.yuri_folder.replace(Some(profile.clone()));
+                super::gui_network::retain(&profile);
+                profile
+            }
+            None => folder,
+        };`);
+  replace('native/web.rs', 'impl Drop for WebItem {\n    fn drop(&mut self) {\n        self.shutdown();', `impl Drop for WebItem {
+    fn drop(&mut self) {
+        self.shutdown();
+        if let Some(folder) = self.yuri_folder.take() && super::gui_network::release(&folder) {
+            let _ = ENVIRONMENTS.try_with(|envs| envs.borrow_mut().remove(&folder));
+            super::gui_network::discard(folder);
+        }`);
+  inject('native/web.rs', '                let state = match &env {', '                if !envs.contains_key(&key) { return Vec::new(); }');
+  inject('native/web_scheme.rs', '    options(&registrations(folder, Registrations::fix))', `    if let Some(args) = super::gui_network::arguments(folder) {
+        let options = CoreWebView2EnvironmentOptions::default();
+        // SAFETY: the environment has not been published to WebView2 yet.
+        unsafe { options.set_additional_browser_arguments(args) };
+        return Some(options.into());
+    }`);
   // With no monitor-sized overlay area NSH lays out anchored overlays in the owning
   // window. Direct2D can then sample its content instead of a transparent popup target.
   inject('lib.rs', 'mod text_input;', 'pub const YURI_IN_WINDOW_OVERLAYS: bool = true;');

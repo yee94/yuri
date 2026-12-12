@@ -7,6 +7,9 @@ mod composer_inline_chip_icons;
 mod composer_inline_chips;
 #[cfg(feature = "dev")]
 mod dev_proxy;
+#[cfg(all(test, not(windows)))]
+#[path = "../windows-input/gui_network.rs"]
+mod windows_gui_network;
 mod dock_menu;
 mod github_star;
 mod gui_plugin_server;
@@ -127,6 +130,8 @@ fn main() -> ExitCode {
     let host = HostChannel::new();
     let mut params = serde_json::Map::new();
     params.insert("desktop".into(), JsonValue::Bool(true));
+    #[cfg(windows)]
+    params.insert("guiSocks".into(), JsonValue::Bool(true));
     #[cfg(target_os = "windows")]
     params.insert(
         "inWindowOverlays".into(),
@@ -295,6 +300,11 @@ fn main() -> ExitCode {
         options.schemes = bundle.links.schemes().to_vec();
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        let server = std::sync::Arc::clone(&local_server);
+        let _ = platform::YURI_BEFORE_UPDATE.set(Box::new(move || server.shutdown()));
+    }
     let code = platform::run_app(platform::AppSource::Bundle(bundle), options);
     remote_desktop_host.stop_active_session();
     ssh_manager.shutdown_all();

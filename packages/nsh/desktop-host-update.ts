@@ -1,5 +1,5 @@
 import { host } from 'nsh';
-import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
+import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, installOnQuit, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { compareRelease, type ReleaseChannel } from './settings-about-release';
 
 export type ClientUpdateOffer = { kind: 'package'; update: PackageUpdate } | { kind: 'installer'; update: AppUpdate };
@@ -56,7 +56,27 @@ async function checkPackage(channel: ReleaseChannel, locale?: string): Promise<C
 
 const download = (offer: ClientUpdateOffer, onProgress?: Progress) =>
   offer.kind === 'installer' ? downloadUpdate(onProgress) : downloadPackage(onProgress);
-const restart = (offer: ClientUpdateOffer) => offer.kind === 'installer' ? installAndRestart() : restartToPackage();
+export async function restartDesktopUpdate(offer: ClientUpdateOffer) {
+  if (host.params?.platform !== 'windows') return offer.kind === 'installer' ? installAndRestart() : restartToPackage();
+  // Stage while the Gateway is alive. The Windows runner stops it before swapping directories.
+  if (offer.kind === 'installer') {
+    const { Application } = await import('nsh/desktop');
+    await installOnQuit();
+    Application.restart();
+  }
+  // A successful restart terminates this runtime. Bound only the exit handshake.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const stalled = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('desktop_update_did_not_restart')), 15_000);
+    });
+    if (offer.kind === 'installer') await stalled;
+    else await Promise.race([restartToPackage(), stalled]);
+    throw new Error('desktop_update_did_not_restart');
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // NSH downloads the result of its last check. A remote check can displace a local offer.
 export async function restoreDesktopClientOffer(offer: ClientUpdateOffer, channel: ReleaseChannel, locale?: string) {
@@ -84,7 +104,7 @@ export function observeDesktopHostUpdates(localBusy: () => boolean) {
         const { offer } = prepared;
         prepared = null;
         working = true;
-        try { await restart(offer); } finally { working = false; }
+        try { await restartDesktopUpdate(offer); } finally { working = false; }
         throw new Error('desktop_update_did_not_restart');
       }
       if (desktopHostUpdateBusy() || localBusy() || (channel !== 'stable' && channel !== 'beta')) throw new Error('desktop_updater_busy');

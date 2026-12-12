@@ -65,6 +65,7 @@ function createReactiveHarness() {
 function loadReactiveClientUpdate(options: {
   runtimeReload?: boolean;
   desktop?: boolean;
+  windows?: boolean;
   shellVersion?: string;
   runningPackageVersion?: string | null;
   updaterChannels?: Record<string, string>;
@@ -104,6 +105,8 @@ function loadReactiveClientUpdate(options: {
     onProgress?.({ received: 100, total: 100 });
   });
   const installAndRestart = vi.fn(async () => {});
+  const installOnQuit = vi.fn(async () => {});
+  const restart = vi.fn();
   const nativeCall = vi.fn(async (name: string, _data?: Record<string, unknown>) => {
     if (name === 'runtime.reload') return options.reload ? options.reload() : true;
     if (name === 'desktop.hostUpdate.reply') return null;
@@ -113,6 +116,7 @@ function loadReactiveClientUpdate(options: {
   const host = {
     available: () => true,
     params: {
+      ...(options.windows ? { platform: 'windows' } : {}),
       ...(options.runtimeReload === false ? {} : { runtimeReload: true }),
       ...(options.updaterChannels ? { updaterChannels: options.updaterChannels } : {}),
     },
@@ -142,7 +146,9 @@ function loadReactiveClientUpdate(options: {
     },
     'nsh/base': { AlertDialog: { show: async () => ({ action: 'confirm' }) } },
     './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
+    'nsh/desktop': { Application: { restart } },
     'nsh/updater': {
+      installOnQuit,
       checkForPackage,
       checkForUpdate,
       downloadUpdate,
@@ -187,7 +193,7 @@ function loadReactiveClientUpdate(options: {
   modules['./kit'] = kitExports;
   const updaterOut = ts.transpileModule(readFileSync(path.join(root, 'desktop-host-update.ts'), 'utf8'), { fileName: 'desktop-host-update.ts', compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
   const updaterExports: Record<string, unknown> = {};
-  vm.runInNewContext(updaterOut, { exports: updaterExports, require: (id: string) => {
+  vm.runInNewContext(updaterOut, { setTimeout, clearTimeout, exports: updaterExports, require: (id: string) => {
     if (!(id in modules)) throw new Error(`Unexpected updater dep: ${id}`);
     return modules[id];
   } });
@@ -241,11 +247,50 @@ function loadReactiveClientUpdate(options: {
     restartToPackage,
     downloadUpdate,
     installAndRestart,
+    installOnQuit,
+    restart,
     requestHostUpdate: (input: Record<string, unknown>) => updateRequest?.({ id: 'request', generation: 1, dispatchBy: Date.now() + 5_000, ...input }),
     getToast: () => toastPropReader?.() ?? null,
     getSheet: () => sheetPropReader?.() ?? null,
   };
 }
+
+test('Windows stages before restart and allows retry if the process never exits', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const env = loadReactiveClientUpdate({ desktop: true, windows: true, checkForPackage: async () => null,
+      checkForUpdate: async () => ({ version: '0.4.0-beta.18', url: 'https://release.example.invalid/app', canInstall: true }) });
+    const client = env.mod.createSettingsClientUpdate(() => true, () => {});
+    await client.pressUpdate();
+    client.updateNow();
+    await ticks();
+    const restarting = client.restart();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await restarting;
+    expect(env.installOnQuit).toHaveBeenCalledBefore(env.restart);
+    expect(env.installAndRestart).not.toHaveBeenCalled();
+    expect(client.phase()).toBe('ready');
+    expect(client.canRestart()).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('Windows refuses to restart if staging fails', async () => {
+  const env = loadReactiveClientUpdate({ desktop: true, windows: true, checkForPackage: async () => null,
+    checkForUpdate: async () => ({ version: '0.4.0-beta.18', url: 'https://release.example.invalid/app', canInstall: true }) });
+  const client = env.mod.createSettingsClientUpdate(() => true, () => {});
+  await client.pressUpdate();
+  client.updateNow();
+  await ticks();
+  expect(client.phase()).toBe('ready');
+  env.installOnQuit.mockRejectedValueOnce(new Error('stage failed'));
+  await client.restart();
+  expect(env.restart).not.toHaveBeenCalled();
+  expect(env.installAndRestart).not.toHaveBeenCalled();
+  expect(client.phase()).toBe('ready');
+  expect(client.canRestart()).toBe(true);
+});
 
 test('remote installer checks preserve an already downloaded local desktop offer', async () => {
   const installer = { version: '0.4.0-beta.18', url: 'https://release.example.invalid/desktop.tar.gz', canInstall: true };
